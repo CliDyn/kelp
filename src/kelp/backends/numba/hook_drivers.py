@@ -1692,11 +1692,12 @@ class ColumnDriver(_HookDriver):
             The sub-step length (> 0, the step length over ``n_sub``).
         n_sub : int (>= 1)
         kick, zlevel, has_field : bool
-            The ``A_z`` kick runs; the mesh has z-levels (else sigma); the
-            ``A_z`` field is given (on a sigma mesh only with :attr:`takes_stretch`).
+            The ``A_z`` kick runs; depths count from the surface to a floor (else sigma);
+            the ``A_z`` field is given (on a sigma mesh only with :attr:`takes_stretch`).
         az_field : float64 array ``(K, N)`` or None (needed with ``has_field``)
         az_const : float
         z_levels : float64 array or None (needed with ``has_field``)
+            The interfaces, ``(K,)`` of all columns or ``(K, N)`` of each its own.
         z_top : float
         top, bottom : (status, reason, stop)
             The outcome at the sea surface and at the bed: ``stop`` true
@@ -1752,7 +1753,14 @@ class ColumnDriver(_HookDriver):
                     and az_field.ndim == 2 and az_field.flags.c_contiguous):
                 raise ValueError("kelp: az_field must be a C-contiguous 2-D float64 array "
                                  "(K, N) with has_field")
-            z_levels = _dg._check_array("z_levels", z_levels, np.float64, None)
+            if getattr(z_levels, "ndim", 1) == 2:             # of each column its own
+                if (z_levels.dtype != np.float64 or not z_levels.flags.c_contiguous
+                        or z_levels.shape != az_field.shape):
+                    raise ValueError("kelp: z_levels with a column for each of az_field must be a "
+                                     f"C-contiguous float64 array of its shape {az_field.shape}, got "
+                                     f"{z_levels.dtype} {z_levels.shape}")
+            else:
+                z_levels = _dg._check_array("z_levels", z_levels, np.float64, None)
             if z_levels.shape[0] != az_field.shape[0]:
                 raise ValueError(f"kelp: az_field has {az_field.shape[0]} interfaces, "
                                  f"z_levels {z_levels.shape[0]}")

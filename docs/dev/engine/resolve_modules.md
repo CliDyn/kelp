@@ -8,7 +8,7 @@
   - Handles the top-level value in strict order: `raw is None` → `None`; `raw` not a `Mapping` → `ValueError`; `raw` empty → `None`.
   - Otherwise runs every check below in order, refusing before any output with messages prefixed `modules:` or `modules.<name>:`:
     1. *Section shape:* every module key must be a `str`, and each value a `Mapping` or `None`.
-    2. *Known modules* (sorted by name): an unknown name raises `ValueError` listing known modules (or `"none in this version"`); built-in classes are imported and verified via `_load_builtin`.
+    2. *Known modules* (sorted by name): an unknown name raises `ValueError` listing known modules (or `"none in this version"`); built-in classes are imported and verified via `_load_builtin`. Then `capabilities.refuse_unsupported(facts, names)` refuses a module that the run supports in no form, before its settings are read.
     3. *Per module* (sorted by name):
        - `inst = cls.parse_config(dict(entry or {}))` (a `ValueError` or `TypeError` from the module is re-raised as `ValueError("modules.<name>: ...")`; returning something that is not an instance of `cls` raises `TypeError`).
        - `canonical_config()` must return a `Mapping` (`TypeError`) with `str` keys (`ValueError`). Every nested value is checked strictly by exact type (`type(v)` in `{NoneType, bool, int, float, str, list, tuple, dict}`, finite floats, `str` dict keys): NumPy scalars (`numpy.float64`, `numpy.float32`, `numpy.int64`, `numpy.bool_`), arrays, `NaN`, and infinities are refused with `ValueError` naming `modules.<name>.<key path>` and the offending type, never converted. The validated mapping is round-tripped through `json.loads(json.dumps(dict(cfg), sort_keys=True, allow_nan=False))` so tuples become lists.

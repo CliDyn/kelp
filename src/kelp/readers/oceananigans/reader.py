@@ -21,8 +21,8 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import _render_datetime64, register, set_meshpath
-from .._records import (cell_scalars, decode, files, join, open_raw_file, open_scalars, side_speeds,
-                        uneven_records, with_dims)
+from .._records import (cell_scalars, decode, files, iso_date, join, open_raw_file, open_scalars,
+                        side_speeds, uneven_records, with_dims)
 from .._sides import (layers_that_move, refuse_other_times, side_stretch, stretch_of_height,
                       velocity_names, vertical_velocity)
 from ._grid import (CENTRE, ETA, HEAD, MEANS, ON_U, ON_V, build_mesh, load_grid, means, outer_flow,
@@ -34,16 +34,6 @@ _SNAPSHOTS = ("TimeInterval", "IterationInterval", "WallTimeInterval")
 _ADD_ETA = "eta = model.free_surface.displacement"
 
 
-def _date(text, what: str) -> Optional[str]:
-    """A date as ISO text, None for none."""
-    if text is None:
-        return None
-    try:
-        return np.datetime64(str(text), "us").item().isoformat()
-    except (ValueError, AttributeError):
-        raise ValueError(f"{HEAD}: {what} {text!r} is no date; write it as 2024-01-01T00:00:00") from None
-
-
 def _dated(raw: xr.Dataset, origin: Optional[str]) -> xr.Dataset:
     """One file with the date of its second 0 in the units of its time: ``mesh.time_origin`` or the
     attribute ``start_date``; numbers of seconds without either."""
@@ -53,7 +43,7 @@ def _dated(raw: xr.Dataset, origin: Optional[str]) -> xr.Dataset:
             raise ValueError(f"{HEAD}: the files hold dates ({time.attrs['units']}); remove "
                              "mesh.time_origin")
         return raw
-    start = _date(raw.attrs.get("start_date"), "start_date")
+    start = iso_date(raw.attrs.get("start_date"), "start_date", HEAD)
     if origin and start and origin != start:
         raise ValueError(f"{HEAD}: mesh.time_origin {origin} differs from start_date {start} of the "
                          "file; remove the key")
@@ -193,7 +183,7 @@ class OceananigansReader:
             # points only: the speeds are normal to the sides in any frame
             rotate=None if angles is None else lambda lon, lat: rotate_lonlat(lon, lat, euler_matrix(*angles)),
             moving_layers=options.get("moving_layers", "auto"),
-            time_origin=_date(options.get("time_origin"), "mesh.time_origin"))
+            time_origin=iso_date(options.get("time_origin"), "mesh.time_origin", HEAD))
         mesh.rotation_angles = angles
         return mesh
 
@@ -317,7 +307,7 @@ class OceananigansReader:
         """The files of ``data.ncinput`` that hold ``var``, else those of ``data.ncinput_scalars``,
         in the order of their times, with openers that give the times of the run: dated, and without
         the start record of means."""
-        origin = _date(config.mesh.options.get("time_origin"), "mesh.time_origin")
+        origin = iso_date(config.mesh.options.get("time_origin"), "mesh.time_origin", HEAD)
 
         def opener(path, skip):
             opened = open_raw_file(path)

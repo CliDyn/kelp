@@ -5,8 +5,8 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
 - `var_u: unod`/`vnod` (node-layout velocities), HEALPix and the NEMO T-point
   path require `numerics.uv_interp: barycentric` — `leastsq`/`edge_leastsq` fail at
   startup (element-centre math); NEMO `nemo_grid: cgrid` (skill `kelp-nemo`) and
-  `mesh.type: mitgcm`, `oceananigans`, `lonlat_centre` (skills `kelp-mitgcm`, `kelp-oceananigans`,
-  `kelp-lonlat`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
+  `mesh.type: mitgcm`, `oceananigans`, `roms`, `lonlat_centre` (skills `kelp-mitgcm`, `kelp-oceananigans`,
+  `kelp-roms`, `kelp-lonlat`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
   ELEMENT layout: keep `leastsq` (default, fused); decide from the variable's
   dimension (`elem` vs `nod2`), never from the name.
 - 3-D horizontal diffusion: only `scheme: uniform` works; `em`/`m1` raise (on
@@ -17,7 +17,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   mixing, next bullet, is separate and supported).
 - `mode.w_source: zero` (3-D only): not together with `mode.var_w`, `mode.w_positive` or
   `data.ncinput_w`; `file` is refused where the reader computes w (NEMO `cgrid`, MITgcm,
-  Oceananigans).
+  Oceananigans, ROMS).
 - NEMO `cgrid` 3-D on output whose `e3t` changes in time: `mesh.moving_layers`
   stays at `auto`; without `e3u`, `e3v` in the files set
   `mesh.nemo_side_thickness` by the NEMO version (skill `kelp-nemo`, point 6).
@@ -40,11 +40,13 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   `modules.iceberg`, `modules.buoyancy.resuspend`.
 - MITgcm 3-D: `mesh.moving_layers` has no `auto`. Set `rstar` or `off` by the namelist of the model run (skill
   `kelp-mitgcm`, checklist 4); `rstar` needs `ETAN`, and `UVELMASS`/`VVELMASS` are refused without the key.
+- ROMS 3-D: no `mesh.moving_layers`, the layers always move with `zeta`, which must be in `data.ncinput`. `mesh.vertical_transform` only for
+  files without `Vtransform` (skill `kelp-roms`, checklist 4).
 - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
   `var_az` on FESOM2 z-levels, on FESOM-C sigma (a variable on nodes and
   interfaces: the eddy viscosity `snu` or the tracer diffusivity `Kv`, which
   is `snu` times `PR_num` of the model's code, `docs/diffusion.md` §7; `Av` is on
-  elements and refused) and on NEMO
+  elements and refused), on ROMS 3-D (`AKs` / `AKt`) and on NEMO
   `cgrid` 3-D W points, naming the `grid_W` file in `data.ncinput_scalars`
   for NEMO): 3-D only, requires `enabled: true`, rejected with `em`/`m1`;
   `az_const: 0` with no `var_az` is silently dormant; MITgcm, Oceananigans,
@@ -64,7 +66,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   explicitly — the default `leastsq` silently takes the slow unfused path.
 - 3-D file whose vertical velocity has no `positive` attribute: write
   `mode.w_positive` explicitly, with the regional-mean number that decided it in a
-  comment (equatorial upwelling; see `kelp-run` step 4). MITgcm, Oceananigans and NEMO `cgrid` compute w: leave it unset.
+  comment (equatorial upwelling; see `kelp-run` step 4). MITgcm, Oceananigans, ROMS and NEMO `cgrid` compute w: leave it unset.
 - `mode.uv_vertical: linear` (u/v linear in depth instead of constant per layer): 3-D with `euler`/`rk2`/`rk4`;
   C-grids with levels: no `uv_interp` to set; node u/v need `uv_interp: barycentric`, element u/v `leastsq`/`edge_leastsq`/`barycentric`; FESOM2 element u/v
   need `meshpath` = the `fesom.mesh.diag.nc` FILE (its `nlevels`/`zbar_e_bottom`; a mesh directory loads the
@@ -85,7 +87,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
 - **A continuation, or a restart moved to another mesh** (crop ↔ full): anchors, frames,
   provenance and the input cost — [continuation.md](continuation.md).
 - `beaching.use_eta: true` requires an ssh/eta/zos variable in the data. On
-  side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `lonlat_centre`),
+  side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`),
   `beaching.criteria` must include `on_failure` (alone or with `coastal_element`
   or `stochastic`), and `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are
   refused (`docs/beaching.md` §6).
@@ -114,4 +116,4 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   `prefetch_size`, `prefetch_background` and the shared-cache keys. `kelp info --resume
   config.yaml` prints the checkpoint and the steps left. A custom driver with numbered
   kept restarts and per-chunk segments (`write_restart_file`) stays for chains that need
-  them (kelp-experiment). Rules: `docs/running.md` ("Resumable runs"), `docs/io_and_time/restarts.md`.
+  them (kelp-experiment). Rules: `docs/running/resume.md`, `docs/io_and_time/restarts.md`.

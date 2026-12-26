@@ -46,7 +46,7 @@
 - **`engine/capabilities.py`** — capability matrix of physics modules:
   `RunFacts` (incl. `max_age`, `sample_vars`, `aux_streams`, `maps`, `sigma_mean`, and `sample_interp`), `run_facts` (maps unsupported diffusion
   compositions to `None`), `CapabilityRow`, `ROWS` (first match decides),
-  `verdict`, `check_capabilities`, and `render_markdown` (generates the table in
+  `verdict`, `refuse_unsupported` (a module that no form of can run here, before `parse_config`), `check_capabilities`, and `render_markdown` (generates the table in
   [../capabilities.md](../../capabilities.md)). Imports only the standard library
   and `core/config.py:resolve_composition`. Notes: [engine.md](../engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:

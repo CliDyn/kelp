@@ -383,9 +383,9 @@ Two practical notes:
 
 ## 6. Meshes with velocities on the cell sides
 
-On an Arakawa C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans` or `lonlat_centre`,
+On an Arakawa C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` or `lonlat_centre`,
 `Mesh.sides`), beaching and resuspension run in both 2-D and 3-D. The mesh has
-fixed z-levels with no drying cells, and the reader records which cell sides are
+z-levels, or with `roms` layers that follow the bottom, with no drying cells, and the reader records which cell sides are
 closed (`SideGrid.closed_sides`: no flow at any level, land behind the side; a
 single-cell side that is not closed is an open edge of a regional mesh or crop).
 
@@ -411,8 +411,8 @@ default `criteria: [depth]` is refused). The four criteria mean:
 (and in `kelp info` and `FlowSampler`) with the messages:
 
 ```text
-velocities on the cell sides (a C-grid) do not support: beaching.criteria <list> (give on_failure, which strands a step that ends on land, alone or with coastal_element or stochastic; depth has no meaning on fixed levels)
-velocities on the cell sides (a C-grid) do not support: beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)
+velocities on the cell sides (a C-grid) do not support: beaching.criteria <list> (give on_failure, which strands a step that ends on land, alone or with coastal_element or stochastic; the criterion depth is for cells that fall dry, which these runs do not have)
+velocities on the cell sides (a C-grid) do not support: beaching.use_eta, dry_mask_var and zone_depth (no cell falls dry in these runs)
 ```
 
 `depth_min` and `rewet_hysteresis` have default values and have no effect on a

@@ -502,6 +502,11 @@ def _sigma_bed(*args, **kw) -> np.ndarray:
     return _sigma_column(*args, **kw)[0]
 
 
+def _surface_depth(mesh) -> float:
+    """The depth of the sea surface: the first interface of z-levels, else 0."""
+    return float(mesh.z_levels[0]) if getattr(mesh, "vertical_coord", "zlevel") == "zlevel" else 0.0
+
+
 def _zlevel_bed(mesh, state: ParticleState, nn: np.ndarray, mask: np.ndarray,
                 z_top: float, stretch=None) -> np.ndarray:
     """The bed (m) at which the column step holds each particle of ``mask`` on a z-level mesh, not
@@ -523,9 +528,8 @@ def _water_at_rest(mesh, state: ParticleState, on: np.ndarray) -> Tuple[np.ndarr
     from ..core.mesh import find_containing_elements
     e, ok = find_containing_elements(mesh, state.lon[on], state.lat[on],
                                      np.asarray(state.nearest_node)[on])
-    e, v = np.where(ok, e, 0), mesh.sides.vertical
-    levels = mesh.sides.cell_levels[e]
-    return e, np.where(ok & (levels > 0), v.zw[levels - 1] + v.cell_bottom_e3[e], 0.0)
+    e = np.where(ok, e, 0)
+    return e, mesh.sides.vertical.floor(e, np.where(ok, mesh.sides.cell_levels[e], 0), true=True)
 
 
 def cell_elevation(mesh, state: ParticleState, mask: np.ndarray, stretch) -> np.ndarray:
@@ -611,13 +615,15 @@ class ColumnStep:
         self._mesh = mesh
         self._numerics = numerics
         self._sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
+        #: the interfaces of a field of A_z, on a sigma mesh on the axis ``1 - sigma``; None where
+        #: the run can have none
+        self._z_levels = None
         if self._sigma:
-            self._z_top = 0.0
-            #: a field is read on the axis ``1 - sigma``; without one the levels are not used
-            self._z_levels = az_columns(mesh)[0] if plan.kick_stretch else None
+            if plan.kick_stretch:
+                self._z_levels = az_columns(mesh)[0]
         else:
             self._z_levels = np.ascontiguousarray(az_columns(mesh)[0], dtype=np.float64)
-            self._z_top = float(self._z_levels[0])
+        self._z_top = _surface_depth(mesh)
         self._dt = abs(float(numerics.dt))
         self._multistage = numerics.integrator in ("rk2", "rk4")
 
@@ -795,7 +801,7 @@ def _initial_status(resolved, mesh, kernels) -> dict:
     if setter is None:
         return {}
     vertical = getattr(getattr(resolved, "facts", None), "vertical", "2d")
-    z_top = 0.0 if vertical in ("2d", "sigma") else float(mesh.z_levels[0])
+    z_top = 0.0 if vertical == "2d" else _surface_depth(mesh)
     by_id = _module_names(resolved)
     return {"z_top": z_top, "initial": tuple(getattr(resolved, "initial", ())),
             "writer": by_id.get(setter.module_id, "")}
@@ -927,7 +933,7 @@ class PostStep:
                            if self._reads_depth else None)
         else:
             self._depth = np.ascontiguousarray(mesh.depth, dtype=np.float64)
-            self._z_top = 0.0 if self._sigma else float(mesh.z_levels[0])
+            self._z_top = _surface_depth(mesh)
         self._zero_bot: Optional[np.ndarray] = None
         self._dt = abs(float(numerics.dt))
         self._multistage = numerics.integrator in ("rk2", "rk4")
@@ -1270,7 +1276,7 @@ class UpdateStep:
         itself, after the horizontal move of the step, and the next step starts from that position
         and nearest node, so :func:`_zlevel_bed` returns the same number: also where the layers
         move, since the stretch at the end of a step and at the start of the next is one array."""
-        bed = _zlevel_bed(self._mesh, state, nn, mask, float(self._mesh.z_levels[0]), stretch)
+        bed = _zlevel_bed(self._mesh, state, nn, mask, _surface_depth(self._mesh), stretch)
         return np.ascontiguousarray(mask & (np.asarray(state.z) >= bed), dtype=np.float64)
 
     def _layer_arrays(self, state: ParticleState, mask: np.ndarray, nn: np.ndarray,

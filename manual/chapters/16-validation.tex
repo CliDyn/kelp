@@ -134,6 +134,13 @@ not met a step of the sea floor. In 180 days in the flow of twelve months the nu
 difference comes from the length of a degree, \SI{111120}{\metre} here and \SI{111177.5}{\metre} in the files, which makes the tracks
 \SI{0.1}{\percent} too fast. The full table stands in \srcfile{docs/validation\_and\_performance.md}, section~3.
 
+The ROMS reader is compared in the same way on hourly output of Hood Canal, a tidal fjord with cells of \SI{200}{\metre} and 30 layers
+that follow the bottom \citep[data of][]{xiong2024tracker}. The second program follows the volume fluxes in the moving layers. Over 23 hours with a
+step of \SI{60}{\second}, 2000 particles at all depths differ by \SI{2}{\metre} (median) and \SI{0.15}{\kilo\metre} (ninetieth percentile), as long as
+they have not met the coast or layers thinner than \SI{0.5}{\metre}; after a cell at the coast the numbers are \SI{11}{\metre} and
+\SI{0.73}{\kilo\metre}. The difference falls in proportion to the step. With the vertical diffusivity of the files an evenly mixed water column stays even within
+the sampling error of 5000 particles. The full tables stand in \srcfile{docs/roms/validation.md}.
+
 \begin{figure}[t]
 \centering
 \includegraphics[width=0.72\linewidth]{revtest_roundtrip.png}

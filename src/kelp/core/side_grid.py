@@ -36,10 +36,38 @@ _CORNERS = np.array([[0, 3], [1, 2], [0, 1], [3, 2]])
 _OUTWARD = np.array([-1, 1, -1, 1])
 #: a floor this far (m) below the last interface lies below it, a smaller one by rounding
 _BELOW = 1e-3
+_NO_TABLE = np.empty((0, 0))
+
+
+class SideLayers:
+    """The layers of a 3-D :class:`SideGrid` at rest, and all questions the rest of the code asks
+    about them (metres, positive down, layer 0 at the surface).
+
+    A layer is a number ``k`` with cells ``e`` (indices or a slice), or an array ``k`` with one cell
+    for each.  ``levels`` are the wet levels of these cells, 0 where a cell is dry or none was found.
+    Depths are measured as ``z`` of a particle is; ``true=True`` takes the thickness the water has
+    where the two differ (``ZLevelSides.cell_metres``).
+
+    - ``n_layers``, ``n_sides``; ``tables``: what the compiled kernels read
+    - ``top(k, e)``, ``thickness(k, e, levels, true=False)``: of the layer of a cell
+    - ``side_thickness(k)``: of the layer of every side
+    - ``open_levels(n)``: the open levels of every side, of the ``n`` both of its cells have
+    - ``floor(e, levels, true=False)``: the depth where a cell ends, 0 with 0 levels
+    - ``level_of(z, e, levels)``: the depth as a fractional level, ``s = k + `` the part of layer
+      ``k`` above it; ``depth_of(s, e, levels)`` is its inverse
+    - ``thinnest(z_lo, z_hi, levels, least=1.0)``: the smallest thickness of a wet layer that
+      overlaps the range, ``inf`` without one; every layer as thick, and as deep, as ``least`` times
+      at rest.  ``levels`` of the cells ``0, 1, ...``
+    - ``nominal``: an axis of interfaces, for its size and its first value, the surface
+    - ``interfaces``: the depths of the interfaces at rest, ``(K+1,)`` where every cell has the same
+      ones, else ``(K+1, E)``, of each cell its own;
+    - ``common_axis(what)``: the interfaces as depths of every cell, for a use named ``what``;
+      refused where the layers of the cells lie at depths of their own
+    """
 
 
 @dataclass(frozen=True)
-class ZLevelSides:
+class ZLevelSides(SideLayers):
     """Fixed z-levels with at most one partial level per cell and per side.
 
     Attributes
@@ -62,6 +90,161 @@ class ZLevelSides:
     side_kb: np.ndarray
     side_e3: np.ndarray
     cell_metres: str
+
+    @property
+    def n_layers(self) -> int:
+        return self.zw.size - 1
+
+    @property
+    def n_sides(self) -> int:
+        return int(self.side_kb.shape[0])
+
+    @property
+    def tables(self) -> tuple:
+        return self.zw, self.cell_bottom_e3, self.side_kb, self.side_e3, _NO_TABLE, _NO_TABLE
+
+    @property
+    def nominal(self) -> np.ndarray:
+        return self.zw
+
+    @property
+    def interfaces(self) -> np.ndarray:
+        return self.zw
+
+    def common_axis(self, what: str) -> np.ndarray:
+        return self.zw
+
+    def top(self, k, e):
+        return self.zw[k]
+
+    def thickness(self, k, e, levels, true: bool = False) -> np.ndarray:
+        own = (k == levels - 1) & (true or self.cell_metres == "shrunk")
+        return np.where(own, self.cell_bottom_e3[e], self.zw[k + 1] - self.zw[k])
+
+    def side_thickness(self, k: int) -> np.ndarray:
+        return np.where(self.side_kb == k, self.side_e3, self.zw[k + 1] - self.zw[k])
+
+    def open_levels(self, n: np.ndarray) -> np.ndarray:
+        kb = self.side_kb
+        return np.where(kb >= 0, np.minimum(n, kb + (self.side_e3 > 0)), n)
+
+    def floor(self, e, levels, true: bool = False) -> np.ndarray:
+        k = np.maximum(levels - 1, 0)
+        return np.where(levels > 0, self.zw[k] + self.thickness(k, e, levels, true), 0.0)
+
+    def _overhang(self, k, e, levels):
+        """Where ``k`` lies below the reference layer of a lowest cell that is thicker than it (not
+        by rounding), and the floors there."""
+        low = (levels > 0) & (k >= levels)
+        if not np.any(low):
+            return low, 0.0
+        floor = self.floor(e, levels)
+        return low & (floor - self.zw[levels] >= _BELOW), floor
+
+    def level_of(self, z, e, levels) -> np.ndarray:
+        k = np.searchsorted(self.zw, z, side="right") - 1
+        low, floor = self._overhang(k, e, levels)
+        k = np.clip(np.where(low & (z < floor), levels - 1, k), 0, self.n_layers - 1)
+        return k + (z - self.zw[k]) / self.thickness(k, e, levels)
+
+    def depth_of(self, s, e, levels) -> np.ndarray:
+        k = np.floor(s).astype(int)
+        low, floor = self._overhang(k, e, levels)
+        k = np.clip(k, 0, self.n_layers - 1)
+        depth = self.zw[k] + (s - k) * self.thickness(k, e, levels)
+        return np.where(low, np.maximum(depth, floor), depth)
+
+    def thinnest(self, z_lo: float, z_hi: float, levels, least: float = 1.0) -> float:
+        lowest = levels - 1
+        above = int(lowest.max())           # reference layers with a wet layer below them
+        top = np.concatenate([self.zw[lowest], self.zw[:above]]) * least
+        thick = np.concatenate([self.thickness(lowest, slice(levels.size), levels),
+                                np.diff(self.zw)[:above]]) * least
+        keep = (top < z_hi) & (top + thick > z_lo)
+        return float(thick[keep].min()) if keep.any() else np.inf
+
+
+@dataclass(frozen=True)
+class TerrainSides(SideLayers):
+    """Layers that follow the bottom: a wet cell has all of them, each cell and each side with
+    thicknesses of its own.
+
+    A side is open in all layers or closed.  What flows through it in a layer flows into the same
+    layer of the next cell, so a particle that crosses it keeps its layer, and its depth in metres
+    steps where the bottom slopes.
+
+    Attributes
+    ----------
+    cell_h : np.ndarray, (K, E) float64
+        Thickness (m) of the layers of every cell.  Above 0 in dry cells too: in them a depth is
+        measured that a particle takes ashore.
+    side_h : np.ndarray, (K, S) float64
+        Thickness (m) of the layers of every side, above 0 where it is open.
+    """
+    cell_h: np.ndarray
+    side_h: np.ndarray
+
+    @property
+    def n_layers(self) -> int:
+        return int(self.cell_h.shape[0])
+
+    @property
+    def n_sides(self) -> int:
+        return int(self.side_h.shape[1])
+
+    @cached_property
+    def interfaces(self) -> np.ndarray:
+        out = np.zeros((self.n_layers + 1, self.cell_h.shape[1]))
+        np.cumsum(self.cell_h, axis=0, out=out[1:])
+        return out
+
+    @cached_property
+    def tables(self) -> tuple:
+        no_level = np.full(self.n_sides, -1, np.int32)
+        return self.nominal, np.empty(0), no_level, np.empty(0), self.cell_h, self.side_h
+
+    @cached_property
+    def nominal(self) -> np.ndarray:
+        """The interfaces of the deepest cell."""
+        return self.interfaces[:, np.argmax(self.interfaces[-1])].copy()
+
+    def common_axis(self, what: str) -> np.ndarray:
+        raise NotImplementedError(f"{what} needs layers at the same depths in every cell; those of "
+                                  "this mesh follow the bottom")
+
+    def top(self, k, e):
+        return self.interfaces[k, e]
+
+    def thickness(self, k, e, levels, true: bool = False) -> np.ndarray:
+        return self.cell_h[k, e]
+
+    def side_thickness(self, k: int) -> np.ndarray:
+        return self.side_h[k]
+
+    def open_levels(self, n: np.ndarray) -> np.ndarray:
+        return n
+
+    def floor(self, e, levels, true: bool = False) -> np.ndarray:
+        return np.where(levels > 0, self.interfaces[-1, e], 0.0)
+
+    def level_of(self, z, e, levels) -> np.ndarray:
+        # the last interface not below z, by halving the steps
+        k = np.zeros(np.shape(z), dtype=int)
+        step = 1 << (self.n_layers - 1).bit_length()
+        while step := step >> 1:
+            on = np.minimum(k + step, self.n_layers - 1)
+            k = np.where(self.interfaces[on, e] <= z, on, k)
+        return k + (z - self.interfaces[k, e]) / self.cell_h[k, e]
+
+    def depth_of(self, s, e, levels) -> np.ndarray:
+        k = np.clip(np.floor(s).astype(int), 0, self.n_layers - 1)
+        return self.interfaces[k, e] + (s - k) * self.cell_h[k, e]
+
+    def thinnest(self, z_lo: float, z_hi: float, levels, least: float = 1.0) -> float:
+        wet = slice(levels.size)
+        top, thick = self.interfaces[:-1, wet] * least, self.cell_h[:, wet] * least
+        keep = (top < z_hi) & (top + thick > z_lo)
+        return float(thick[keep].min()) if keep.any() else np.inf
 
 
 @dataclass(frozen=True)
@@ -111,8 +294,8 @@ class SideGrid:
         True where a side carries no flow at any level: land lies behind it, with or without
         a dry cell in the mesh.  A side of one wet cell that is not closed is the open edge
         of a regional mesh.
-    vertical : ZLevelSides or None
-        The levels; None = a 2-D mesh.
+    vertical : SideLayers or None
+        The layers at rest; None = a 2-D mesh.
     moving : MovingLayers or None
         The layers of the run move, ``vertical`` is their state at rest; None = layers at rest.
     """
@@ -123,7 +306,7 @@ class SideGrid:
     cell_levels: np.ndarray
     n_wet: int
     closed_sides: np.ndarray
-    vertical: Optional[ZLevelSides] = None
+    vertical: Optional[SideLayers] = None
     moving: Optional[MovingLayers] = None
 
     @cached_property
@@ -132,7 +315,7 @@ class SideGrid:
         if self.side_width.size:
             return int(self.side_width.shape[0])
         if self.vertical is not None:
-            return int(self.vertical.side_kb.shape[0])
+            return self.vertical.n_sides
         return int(self.cell_sides.max(initial=-1)) + 1
 
     @cached_property
@@ -154,8 +337,7 @@ class SideGrid:
         a, b = self.side_cells.T
         n = np.minimum(self.cell_levels[a], self.cell_levels[np.where(b < 0, a, b)])
         if self.vertical is not None:
-            kb = self.vertical.side_kb
-            n = np.where(kb >= 0, np.minimum(n, kb + (self.vertical.side_e3 > 0)), n)
+            n = self.vertical.open_levels(n)
         return np.where(self.closed_sides, 0, n).astype(np.int32)
 
     @cached_property
@@ -164,11 +346,12 @@ class SideGrid:
 
         Returns
         -------
-        z : np.ndarray, (M,) float64
-            ``vertical.zw``, and one more interface at the deepest floor of the mesh where a
-            floor lies below ``zw[-1]`` (a last layer thicker than the reference layer), so
+        z : np.ndarray, (M,) or (M, E) float64
+            The interfaces of the layers, of all cells or of each its own (``SideLayers.interfaces``).
+            In the first case one more interface at the deepest floor of the mesh where a
+            floor lies below the last one (a last layer thicker than the reference layer), so
             that ``A_z`` falls to 0 at that floor.  Of ``A_z`` only: the layers, ``w`` and
-            the records stay on ``zw``.
+            the records do not see it.
         floor : np.ndarray, (E,) float64
             The floor (m) of every cell; 0 in dry cells.
 
@@ -177,12 +360,12 @@ class SideGrid:
         ValueError
             A 2-D mesh.
         """
-        zl = self.vertical
-        if zl is None:
+        if self.vertical is None:
             raise ValueError("the axis of A_z needs a 3-D SideGrid (vertical is None)")
-        zw, k = zl.zw, np.maximum(self.cell_levels - 1, 0)
-        e3 = zl.cell_bottom_e3 if zl.cell_metres == "shrunk" else zw[k + 1] - zw[k]
-        floor = np.where(self.cell_levels > 0, zw[k] + e3, 0.0)
+        zw = self.vertical.interfaces
+        floor = self.vertical.floor(slice(None), self.cell_levels)
+        if zw.ndim == 2:
+            return zw, floor
         deepest = floor.max()
         return (np.append(zw, deepest) if deepest - zw[-1] >= _BELOW else zw), floor
 
@@ -359,8 +542,31 @@ def check_side_grid(sides: SideGrid, elem_nodes: np.ndarray) -> None:
         raise ValueError(f"SideGrid: {_slot(c)} (side {ids[c]}) and {_slot(d)} (side {ids[d]}) lie on "
                          "the same edge but are two sides; an open side has one id in both cells, "
                          "two sides on one edge must both be closed (closed_sides)")
-    if zl is not None:
+    if isinstance(zl, TerrainSides):
+        _check_terrain(sides, zl)
+    elif zl is not None:
         _check_levels(sides, zl, shared, p, q)
+
+
+def _check_terrain(sides: SideGrid, layers: TerrainSides) -> None:
+    """The vertical part of :func:`check_side_grid` for layers that follow the bottom."""
+    K = layers.cell_h.shape[0]
+    _check_array("cell_h", layers.cell_h, (K, sides.cell_levels.size), np.float64)
+    _check_array("side_h", layers.side_h, (K, sides.n_sides), np.float64)
+    e = _first(sides.cell_levels[:sides.n_wet] != K)
+    if e is not None:
+        raise ValueError(f"SideGrid: cell {e} has {sides.cell_levels[e]} levels; with layers that "
+                         f"follow the bottom a wet cell has all {K}")
+    k = _first(~(np.isfinite(layers.cell_h) & (layers.cell_h > 0)))
+    if k is not None:
+        k, e = divmod(k, sides.cell_levels.size)
+        raise ValueError(f"SideGrid: layer {k} of cell {e} has the thickness {layers.cell_h[k, e]:g}")
+    k = _first(~(np.isfinite(layers.side_h) & (layers.side_h >= 0)
+                 & ((layers.side_h > 0) | sides.closed_sides)))
+    if k is not None:
+        k, i = divmod(k, sides.n_sides)
+        raise ValueError(f"SideGrid: layer {k} of side {i} has the thickness {layers.side_h[k, i]:g}; "
+                         "an open side is open in all layers")
 
 
 def _check_levels(sides: SideGrid, zl: ZLevelSides, shared: np.ndarray, p: np.ndarray,

@@ -128,13 +128,19 @@ def test_helper_refuses_exactly_3d_spatial_kh():
 
 
 def test_a_vertical_diffusivity_that_is_not_used_warns():
-    """``az_const`` without ``az_enabled`` gives no mixing; one warning says so."""
+    """``az_const`` or ``var_az`` without ``az_enabled`` gives no mixing; one warning says so.
+    Mutant: ``az_const`` alone looked at."""
     import warnings
 
-    with pytest.warns(UserWarning, match=r"az_const = 0\.01 is not used: az_enabled is false"):
-        DiffusionConfig(enabled=True, az_const=0.01)
+    for keys, name in (({"az_const": 0.01}, "az_const = 0.01"), ({"var_az": "AKs"}, "var_az = AKs"),
+                       ({"az_const": 0.01, "var_az": "AKs"}, "var_az = AKs")):
+        with pytest.warns(UserWarning) as told:
+            DiffusionConfig(enabled=True, **keys)
+        text, = (str(w.message) for w in told)
+        assert text.startswith(f"numerics.diffusion.{name} is not used: az_enabled is false")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         DiffusionConfig(enabled=True, az_enabled=True, az_const=0.01)
         DiffusionConfig(enabled=True, kh_zonal=10.0, kh_meridional=10.0)
+        DiffusionConfig(enabled=True, az_enabled=True, var_az="AKs")
         DiffusionConfig(az_const=0.01)                # the whole block is off

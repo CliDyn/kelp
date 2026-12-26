@@ -281,11 +281,11 @@ class PreflightContext:
     mesh_type : str
         ``mesh.type``.
     backend, vertical, integrator : str
-        As in the engine's run facts (``vertical``: ``"2d"``, ``"z_level"``
-        or ``"sigma"``).
+        As in the engine's run facts (``vertical``: ``"2d"``, ``"z_level"``,
+        ``"sigma"`` or ``"terrain"``).
     z_levels : ndarray or None
         The interface depths on z-level and HEALPix meshes; None on sigma
-        meshes.
+        meshes and where the layers follow the bottom.
     sigma : ndarray or None
         The sigma interfaces the run reads, 1 at the surface and 0 at the bed (above 0 at the
         last one where ``mode.max_levels`` cuts the lowest layers off); None on other meshes.
@@ -343,7 +343,7 @@ class PreflightContext:
         ``numerics.beaching.enabled``.
     z_levels_full : ndarray or None
         The interface depths before ``mode.max_levels`` cut them
-        (``z_levels`` itself in a run that cuts nothing); None on sigma meshes.
+        (``z_levels`` itself in a run that cuts nothing); None where ``z_levels`` is.
     bed_stepped : bool
         The bed depths are interface depths of the level table (the deepest
         level with data), because the mesh source holds no depth variable.
@@ -430,6 +430,11 @@ class PreflightContext:
         object.__setattr__(self, "modules", MappingProxyType(dict(self.modules)))
         object.__setattr__(self, "stream_fields", MappingProxyType(dict(self.stream_fields)))
         object.__setattr__(self, "_primary_units", MappingProxyType(dict(self._primary_units)))
+
+    @property
+    def z_top(self) -> float:
+        """The depth of the sea surface, m: the first of ``z_levels``, 0 without them."""
+        return 0.0 if self.z_levels is None else float(self.z_levels[0])
 
     def stream_field(self, stream: str, role: str) -> Optional[StreamFieldInfo]:
         """The role ``role`` of the stream ``stream`` as resolved for this run,

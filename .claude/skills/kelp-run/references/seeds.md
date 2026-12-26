@@ -21,6 +21,9 @@ when particles are released over time, or when they carry weights (a transport t
   np.savetxt("seeds.dat", np.column_stack([lonlat, depth]),
              fmt="%.8f %.8f %.3f")
   ```
+  Keep only seeds above the bed. On a mesh with velocities on the cell sides the bed comes from
+  `FlowSampler.bed_depth` (SKILL.md step 2). Where the layers move with the sea surface it is the bed under
+  the surface at the start of the run; for a later pulse pass `release_sec`, the seconds after the start.
 - A regular grid over the mesh → `generate_grid(mesh, nx, ny, margin)` (mesh-frame extents and
   coordinates: unrotate before saving on a rotated mesh). It drops the points outside
   the mesh, so its output is no complete lattice.

@@ -799,7 +799,7 @@ V1_CASES = {
          "night_band": [0.0, 30.0], "h_c": 0.0, "dt_switch": 600.0},
         {"w_down": 0.01, "w_up": 0.01, "day_t": 100.0, "day_b": 150.0, "night_t": 0.0,
          "night_b": 30.0, "sin_h_c": 0.0},
-        _SOLAR_SHA, "30a3d658e61d97e92a7e48164c74e127",
+        _SOLAR_SHA, "f9994d94fa2cfb6ed7e9a78e877b643f",
         {"dvm_rule": "solar_switch", "dvm_n_sub": 15, "dvm_h_c_deg": 0.0,
          "dvm_calendar_mapping": "labels"}),
     "solar_switch_reverse": (
@@ -809,7 +809,7 @@ V1_CASES = {
          "night_band": [50.0, 80.0], "h_c": -12.0, "dt_switch": 100.0},
         {"w_down": 0.01, "w_up": 0.005, "day_t": 0.0, "day_b": 20.0, "night_t": 50.0,
          "night_b": 80.0, "sin_h_c": math.sin(-12.0 * dvm.D2R)},
-        _SOLAR_SHA, "30a3d658e61d97e92a7e48164c74e127",
+        _SOLAR_SHA, "f9994d94fa2cfb6ed7e9a78e877b643f",
         {"dvm_rule": "solar_switch", "dvm_n_sub": 15, "dvm_h_c_deg": -12.0,
          "dvm_calendar_mapping": "labels"}),
     "isolume": (
@@ -822,7 +822,7 @@ V1_CASES = {
         {"w_down": 0.01, "w_up": 0.01, "i_pref": 0.005, "i_zen": 1.0, "i_s": 1e-06,
          "eps": 0.0, "k_c": 0.04, "deadband": 0.0, "z_min": 0.0,
          "z_max": sys.float_info.max},
-        _ISOLUME_SHA, "ef1dbe5448786cb64d6b100c6e5f66b5",
+        _ISOLUME_SHA, "830d7a656a87ed9a302b3741f0fd4b11",
         {"dvm_rule": "isolume", "dvm_n_sub": 15, "dvm_light_source": "solar",
          "dvm_attenuation": "constant", "dvm_calendar_mapping": "labels"}),
     "isolume_full": (
@@ -836,14 +836,14 @@ V1_CASES = {
          "z_max": 400.0, "dt_switch": 600.0},
         {"w_down": 0.004, "w_up": 0.004, "i_pref": 0.001, "i_zen": 1500.0, "i_s": 0.0,
          "eps": 0.0001, "k_c": 0.1, "deadband": 2.0, "z_min": 10.0, "z_max": 400.0},
-        _ISOLUME_SHA, "ef1dbe5448786cb64d6b100c6e5f66b5",
+        _ISOLUME_SHA, "830d7a656a87ed9a302b3741f0fd4b11",
         {"dvm_rule": "isolume", "dvm_n_sub": 15, "dvm_light_source": "solar",
          "dvm_attenuation": "constant", "dvm_calendar_mapping": "labels"}),
     "fixed_band": (
         {"rule": "fixed_band", "w_down": 0.01, "band": [50.0, 80.0]},
         {"rule": "fixed_band", "w_down": 0.01, "w_up": 0.01, "band": [50.0, 80.0]},
         {"w_down": 0.01, "w_up": 0.01, "band_t": 50.0, "band_b": 80.0},
-        _FIXED_SHA, "ec4e952b9eec89d8425f9f71232312ee",
+        _FIXED_SHA, "9828ddb35b85d989d24a3d5194a6f345",
         {"dvm_rule": "fixed_band", "dvm_n_sub": 15}),
 }
 

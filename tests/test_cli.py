@@ -215,8 +215,8 @@ class TestCliInfo:
         class _Recording(FesomCReader):
             @staticmethod
             def open_dataset(path, v_path=None, w_path=None, mode_cfg=None,
-                             diffusion=None, **kw):
-                seen["open_kw"] = dict(kw, diffusion=diffusion)
+                             diffusion=None, eta_path=None, **kw):
+                seen["open_kw"] = dict(kw, diffusion=diffusion, eta_path=eta_path)
                 return FesomCReader.open_dataset(path, v_path=v_path,
                                                  w_path=w_path,
                                                  mode_cfg=mode_cfg)
@@ -277,8 +277,8 @@ class TestCliInfo:
         text = cfg.read_text()
         if extra.startswith("  "):          # a key of the numerics section
             text = text.replace("  output_freq: 1\n", "  output_freq: 1\n" + extra)
-        else:
-            text += extra
+        else:                               # 3-D, where the module can run
+            text = text.replace("  Fdrift2D: true\n", "  Fdrift2D: false\n  Fdrift3D: true\n") + extra
         cfg.write_text(text)
         return cfg
 
@@ -529,7 +529,7 @@ time:
             "bubble a traceback"
         )
 
-    def test_info_dataset_open_failure_returns_nonzero(self, tmp_path):
+    def test_info_dataset_open_failure_returns_nonzero(self, tmp_path, capsys):
         """review CLI-#2: ``info`` must NOT silently return 0 when the
         dataset path is unreadable — that hides broken configs from
         CI."""
@@ -564,3 +564,8 @@ time:
             "info must return non-zero when the dataset can't be "
             "opened, so CI / shell scripts can detect the failure"
         )
+        # a file that is there and is no NetCDF file
+        capsys.readouterr()
+        bad_data.write_text("not a dataset")
+        assert cli_main(["info", str(cfg)]) == 1
+        assert capsys.readouterr().err.startswith(f"error: could not open dataset {str(bad_data)!r}: ")

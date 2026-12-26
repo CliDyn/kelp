@@ -37,7 +37,7 @@ Do this only for velocities that conserve volume in every cell, as those of the 
 
 ### Vertical diffusivity `az` at layer interfaces
 
-When a 3-D reader supports `diffusion.var_az`, `kelp.readers._sides.az_at_interfaces(a, sides, name, record)` turns the model's interface diffusivity `a` of shape `(K, n_wet)` (layer tops) or `(K + 1, n_wet)` (all interfaces) into `VelocityField.az` of shape `(M, E)` `float64` on `sides.az_columns`:
+When a 3-D reader supports `diffusion.var_az`, `kelp.readers._sides.az_at_interfaces(a, sides, name, record)` turns the model's interface diffusivity `a` of shape `(K, n_wet)` (layer tops) or `(K + 1, n_wet)` (all interfaces) into `VelocityField.az` of shape `(M, E)` `float64` on `sides.az_columns` (with `TerrainSides` the interfaces of each cell):
 
 - It verifies that every wet interface above a column's sea floor (`k < cell_levels[e]`) is finite (raising `ValueError` naming `name`, the count of wet cells, and `record` otherwise) and clips negative values above the floor to `0.0`.
 - Values stored in the file at or below the floor are ignored; every row `k >= cell_levels[e]` stores the linear continuation `lowest * (floor - z[k]) / (floor - zw[n - 1])` so linear interpolation in `az_field_kick` (`numerics/diffusion.py`) reaches `0.0` at each cell's exact `floor` (including partial bottom cells and bottom cells thicker than their reference layer). Dry cells hold `0.0`.

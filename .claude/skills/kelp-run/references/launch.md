@@ -44,5 +44,5 @@
   inputs, `dt`, `n_steps`, kelp version). Keep `checkpoint_freq` for hard kills. A
   custom driver with numbered kept restarts and per-chunk segments
   (`write_restart_file`) stays for chains that need them (kelp-experiment); see
-  [`docs/running.md`](../../../../docs/running.md) "Resumable runs" and
+  [`docs/running/resume.md`](../../../../docs/running/resume.md) and
   [`docs/io_and_time/restarts.md`](../../../../docs/io_and_time/restarts.md).

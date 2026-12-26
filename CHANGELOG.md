@@ -82,6 +82,17 @@ the tracker was developed privately from 2026-06.
   files of their own with their own interval. It matters for the spread of water over years. The key `axes` is required,
   because FESOM2 leaves this pair on its rotated grid when it turns the currents to east and north. Without the block
   runs are unchanged.
+- **`mesh.type: roms`**: NetCDF output of ROMS (Rutgers, UCLA) and CROCO, history or averages (`docs/roms.md`, skill `kelp-roms`,
+  `examples/config_roms.yaml`). 2-D and
+  3-D on the C-grid of the model, with its layers that follow the bottom and move with `zeta`; w from the flow through the sides; river
+  sides open, and a run stops where water crosses a side of land that was not known as a river. `mesh.vertical_transform` for files without `Vtransform`, `mesh.time_origin` for a clock without a date. Refused in 3-D:
+  cells that fall dry, ice shelves, a moving bed and icebergs. On hourly output of Hood Canal (ROMS) the tracks lie 2 m (median) and 150 m
+  (90 %) from those of an independent program after up to 23 hours. CROCO and UCLA files were tried as synthetic files only.
+- **Physics modules on layers that follow the bottom** (`mesh.type: roms` in 3-D): buoyancy, dvm, biofouling, regulated_sinking,
+  bgc_traits, windage, stokes, oil, beaching, and `sea_ice` with `mode: two_state` for a reader with a stream of the sea ice and a depth
+  for `z_entrain` (`docs/capabilities.md`).
+- **`numerics.diffusion.var_az` on layers that follow the bottom**: `AKs`, `AKt` of ROMS and CROCO, read at the interfaces of the
+  cell a particle is in. Checked on real files: an evenly mixed water column stays even.
 - **`mode.w_source: zero`**: a 3-D run in water without vertical motion, for every reader; no w is needed in the files
   (`docs/vertical/w.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
   refusals of a missing w (FESOM2, FESOM-C, HEALPix, `lonlat_centre`) name the key.
@@ -108,6 +119,12 @@ the tracker was developed privately from 2026-06.
   (`docs/writing_a_cgrid_reader/mesh.md` §1).
 - `MeshOption(record_default=False)` and an optional `mesh=` of `open_dataset` for readers
   (`docs/writing_a_cgrid_reader/records.md` §8).
+- For readers: C-grids whose layers follow the bottom, `kelp.core.side_grid.TerrainSides` with
+  `kelp.readers._sides.follow_the_bottom` and `ReaderDeclaration.vertical` (`docs/writing_a_cgrid_reader/mesh.md` §2). Water
+  particles, constant A_z and fields of it, the horizontal random walk and most physics modules run on them; `mesh.type: roms` makes them.
+- **A warning about a time step over whole cells** on every C-grid (NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`), in 2-D and
+  3-D, from `kelp run` and `kelp info`: when particles would cross more than one cell in a step in more than 1 % of the cells, by the
+  speeds of the first record, it names a better step (`docs/running.md`, "Time step"). `kelp info` reads that record. The tracks do not change.
 
 ### Changed
 
@@ -117,6 +134,21 @@ the tracker was developed privately from 2026-06.
   the same bit for bit; a stream holds the records of one step more in memory.
 - **The example configurations read ahead**: `numerics.prefetch_background: 1` is set in `examples/`. The key stays off
   when it is not given.
+- **Messages before a run**, all in `kelp info` and `kelp run`:
+  - `numerics.diffusion.var_az` without `az_enabled: true` gives the warning that `az_const` already gave: the run has no vertical mixing.
+  - The line `A_z kick:` ends with the variable, `A_z = AKs`. A viscosity as `var_az` in a ROMS run (`AKv`) gives a warning.
+  - `mode.sigma_layer: 0` is refused on layers that follow the bottom, as the other values are: layer 0 of such a model is the lowest one.
+  - `data.time_averaging: mean` in a ROMS run: the warning names the remedy `instant`, for a single record too.
+  - A missing variable of a ROMS run: at most 15 names of the files are listed, those of the same place first, with what to take instead
+    (`u` for `u_eastward`, `AKs` for a missing `var_az`).
+  - The warning on seeds below the bed counts seeds at the bed at rest by a tolerance of 1 cm, not by the rounding of the seed file.
+  - A module that cannot run on a mesh is refused with that reason before its settings are read.
+  - `time.start_date` with an offset (`"2021-06-01T01:00-07:00"`) is converted to UTC without a warning of NumPy.
+  - `kelp info` begins with "could not open dataset" only when a file cannot be read, not when a key is refused.
+- **Pages for ROMS users**: water that leaves a region and water that is new, with seeds even by volume (`docs/roms/exchange.md`); seeds at a
+  given depth or 1 m above the bed by `FlowSampler.bed_depth` (`docs/roms/layers.md`); files in local time (`docs/roms/files.md`).
+- Where the layers move with the sea surface the seeds are compared with the floor in the first record of the run, no longer with the
+  floor at rest: a seed released below the floor of that moment stays below it when the surface rises. The `Seeds:` line and the warning say so.
 - A run and `kelp info` name the variables and files taken as u, v and w with the sign of w (`Velocity:`), and the run also prints `mesh layout:`.
   They warn when u and v look exchanged by their `standard_name`, and when `numerics.sample_interp` is `barycentric` or `idw` on a C-grid, where nothing is interpolated between cells.
 - **Sampled variables on C-grids are linear in depth** in 3-D runs: `mode.sample_vars`, `statistics.variables` and the temperature, salinity

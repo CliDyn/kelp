@@ -410,8 +410,7 @@ def test_ocean_run_kelp_info_unchanged(tmp_path, capsys):
     capsys.readouterr()
     assert main(["info", str(cfg)]) == 1
     err = capsys.readouterr().err
-    assert err == (f"error: could not open dataset {str(tmp / 'vel.nc')!r}: "
-                   f"{_refusal(str(tmp / 'vel.nc'), -1)}\n")
+    assert err == f"error: {_refusal(str(tmp / 'vel.nc'), -1)}\n"
 
 
 # ---------------------------------------------------------------------------

@@ -396,7 +396,7 @@ def _decide_moving_layers(ds, thickness, mesh) -> xr.Dataset:
                         f"mesh.nemo_side_thickness: {other}", RuntimeWarning, stacklevel=2)
         least, most = limits()
         print(f"  moving layers: J from {least:.5f} to {most:.5f} ({len(stretch)} of {n} records), "
-              f"side thickness: {said}")
+              f"side thickness: {said}; J = thickness of the layers over that at rest")
         mesh.sides = dataclasses.replace(mesh.sides, moving=MovingLayers(source, least, most))
     else:
         print(f"  moving layers: at rest (e3t of {len(stretch)} of {n} records is that of the mesh file)")

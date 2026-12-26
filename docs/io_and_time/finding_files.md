@@ -134,7 +134,9 @@ along time per variable, and refuses `data.ncinput_w` (W is computed from side
 fluxes): [mitgcm/inputs.md](../mitgcm/inputs.md) §2 and [configuration/input_files.md](../configuration/input_files.md) §5.1. Oceananigans
 (`mesh.type: oceananigans`) and currents at cell centres (`mesh.type: lonlat_centre`)
 take paths, globs, or lists in the same keys; `lonlat_centre` also in
-`data.ncinput_w`: [oceananigans.md](../oceananigans.md) §3, [lonlat_centre.md](../lonlat_centre.md) §2. HEALPix
+`data.ncinput_w`: [oceananigans.md](../oceananigans.md) §3, [lonlat_centre.md](../lonlat_centre.md) §2. ROMS (`mesh.type: roms`) takes the same
+keys without `data.ncinput_w`, and leaves out a first record that repeats the last one of the file before:
+[roms/files.md](../roms/files.md) §2. HEALPix
 (`mesh.type: healpix`) takes one store per key: `ncinput` is u's store, and v,
 w and the sampled scalars may come from stores of their own (`ncinput_v`,
 `ncinput_w`, `ncinput_scalars`), each checked against `ncinput` (exact time

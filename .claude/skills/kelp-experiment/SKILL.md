@@ -12,7 +12,7 @@ long, or on a big mesh. It does not replace them:
 - **kelp-run** — turns one described task into **seeds + config + command**.
 - **kelp-config** — the **YAML** mechanics for one config.
 - **`docs/performance.md`** — measured cost model, big-mesh I/O knobs, SLURM ops.
-- **`docs/running.md`, "Resumable runs"** — `kelp run --resume`, `--max-wall`, `--stop-every`,
+- **`docs/running/resume.md`** — `kelp run --resume`, `--max-wall`, `--stop-every`,
   exit status 75 and the sizing of a leg; **`docs/io_and_time/restarts.md` §6** — the restart mechanics
   (resume mode, truncation, the standalone restart files of a custom driver).
 
@@ -271,7 +271,7 @@ Each step exists because skipping it cost a rerun at least once.
    complete checkpoint, the next leg continues; exit 0 = done, surplus legs print one line
    and exit 0 without work; anything else = a failure to read before the next leg runs. The
    trajectory store is appended in place and the statistics store continued, so nothing is
-   concatenated or merged at the end (`docs/running.md`, "Resumable runs"). Use the custom
+   concatenated or merged at the end (`docs/running/resume.md`). Use the custom
    leg driver instead only when the chain needs its own segments and numbered kept restarts
    (probe legs from mid-run restarts); its segments are concatenated at the end (with a
    `statistics:` section also merge the chunks' statistics stores:

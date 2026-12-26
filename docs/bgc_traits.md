@@ -191,7 +191,7 @@ auxiliary stream. `bgc_traits` uses this path by default for `temp_var` (when
   Below the mid-depth of a node's last wet layer the value of that layer holds,
   whatever the store has below the bed (`field_sampling.md` §2, "The scalars a
   module reads"); a wet layer without data is an invalid sample. On a
-  side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans` or `lonlat_centre`, `cgrid_modules.md`), the
+  side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` or `lonlat_centre`, `cgrid_modules.md`), the
   sample is that of the containing wet cell, linear in depth between the centres
   of its layers (`numerics.sample_interp: nearest`: the value of the layer), without
   interpolation between cells; the lowest wet layer holds at and below the cell floor, and a

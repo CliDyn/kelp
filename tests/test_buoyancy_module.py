@@ -1154,28 +1154,24 @@ def test_reentrain_codes_match_the_api():
 
 def test_reentrain_backward_refused(tmp_path):
     """A backward 3-D run with ``reentrain`` is refused with the ``to_surfaced`` outcome message
-    (the outcome check comes before the proposals rule); a forward 2-D run with the same section
-    keeps the capability message of the ``buoyancy_2d`` row, not the message of a ``post_step``
-    kernel in a 2-D run; a backward 2-D run gets the proposals message.
+    (the outcome check comes before the proposals rule); a 2-D run with the same section, forward or
+    backward, gets the capability message of the ``buoyancy_2d`` row, not the message of a ``post_step``
+    kernel in a 2-D run or of the proposals: no setting of the module repairs it.
 
-    Mutant: the 2-D refusal of a ``post_step`` kernel checked before the capability rows -> red
-    (the forward 2-D case)."""
+    Mutant: the capability rows read only after the module's own checks -> red (the backward
+    2-D case)."""
     section = _surfacing(reentrain=REENTRAIN)
     with pytest.raises(ValueError) as exc:
         _load(tmp_path, {"buoyancy": section}, time_dir=-1.0)
     assert str(exc.value) == ("modules.buoyancy: the surface outcome to_surfaced cannot run "
                               "backward (an absorbing outcome is not time-reversible); valid: "
                               "clamp_alive at both boundaries in a backward run")
-    with pytest.raises(ValueError) as exc:
-        _load(tmp_path, {"buoyancy": section}, three_d=False, name="2d.yaml")
-    assert str(exc.value).endswith("row 'buoyancy_2d': buoyancy needs a 3-D run "
-                                   "(mode.Fdrift3D: true)"), str(exc.value)
-    assert "post_step" not in str(exc.value)
-    with pytest.raises(ValueError) as exc:
-        _load(tmp_path, {"buoyancy": section}, three_d=False, time_dir=-1.0, name="2d_bwd.yaml")
-    assert str(exc.value) == ("modules.buoyancy: the status proposals alive/none cannot run "
-                              "backward (a proposed status change is not time-reversible); "
-                              "valid: a forward run")
+    for direction, name in ((1.0, "2d.yaml"), (-1.0, "2d_bwd.yaml")):
+        with pytest.raises(ValueError) as exc:
+            _load(tmp_path, {"buoyancy": section}, three_d=False, time_dir=direction, name=name)
+        assert str(exc.value).endswith("row 'buoyancy_2d': buoyancy needs a 3-D run "
+                                       "(mode.Fdrift3D: true)"), str(exc.value)
+        assert "post_step" not in str(exc.value)
 
 
 def test_reentrain_kelp_info(tmp_path, capsys, monkeypatch):

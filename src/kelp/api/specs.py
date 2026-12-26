@@ -384,7 +384,8 @@ class BackwardPolicy(enum.Enum):
 class RunShape:
     """The shape of a run that a module's optional ``for_run`` receives.
 
-    ``vertical`` is ``"2d"``, ``"z_level"`` or ``"sigma"`` (FESOM-C in 3-D);
+    ``vertical`` is ``"2d"``, ``"z_level"``, ``"sigma"`` (FESOM-C in 3-D) or ``"terrain"``
+    (layers that follow the bottom);
     ``sigma_layer`` is ``mode.sigma_layer`` (None when not set),
     ``sigma_mean`` is ``mode.sigma_mean`` and ``uv_vertical`` is
     ``mode.uv_vertical`` (``"layer"`` or ``"linear"``).

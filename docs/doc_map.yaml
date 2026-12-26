@@ -902,6 +902,14 @@ dev_readers_fesom:
   - src/kelp/readers/fesom2.py:read_eddy_record
   doc: docs/dev/readers/fesom.md
   verified_at: a85431d
+dev_readers_roms:
+  code:
+  - src/kelp/readers/roms/reader.py:RomsReader
+  - src/kelp/readers/roms/_grid.py:load_grid
+  - src/kelp/readers/roms/_grid.py:build_mesh
+  - src/kelp/readers/roms/_declare.py
+  doc: docs/dev/readers/roms.md
+  verified_at: 4624658e
 dev_readers_fesom14:
   code:
   - src/kelp/readers/fesom14/
@@ -1065,6 +1073,7 @@ dev_tracking_cli_and_checks:
   - src/kelp/tracking.py:_end_lines
   - src/kelp/side_checks.py:refuse_run
   - src/kelp/side_checks.py:check_layout
+  - src/kelp/side_checks.py:long_step_text
   - src/kelp/seedcheck.py
   doc: docs/dev/tracking/cli_and_checks.md
   verified_at: 766bce4
@@ -1558,14 +1567,95 @@ resume:
   - src/kelp/resume.py
   doc: docs/running.md
   verified_at: a85431d
+roms:
+  code:
+  - src/kelp/readers/roms/reader.py:RomsReader
+  - src/kelp/readers/roms/_grid.py:load_grid
+  - src/kelp/readers/roms/_grid.py:build_mesh
+  - src/kelp/readers/roms/_declare.py
+  doc: docs/roms.md
+  verified_at: 0b2bfeb6
+roms_edges:
+  code:
+  - src/kelp/readers/roms/_grid.py:load_grid
+  - src/kelp/readers/roms/_grid.py:build_mesh
+  doc: docs/roms/edges.md
+  verified_at: 0b2bfeb6
+roms_exchange:
+  code:
+  - src/kelp/readers/roms/reader.py:RomsReader
+  - src/kelp/statistics/weights.py
+  doc: docs/roms/exchange.md
+roms_files:
+  code:
+  - src/kelp/readers/roms/_grid.py:load_grid
+  - src/kelp/readers/roms/reader.py:RomsReader
+  doc: docs/roms/files.md
+  verified_at: 0b2bfeb6
+roms_hood_canal:
+  code:
+  - examples/config_roms.yaml
+  - src/kelp/readers/roms/reader.py:RomsReader
+  doc: docs/roms/hood_canal.md
+  verified_at: 0b2bfeb6
+roms_layers:
+  code:
+  - src/kelp/readers/roms/_grid.py:Layers
+  - src/kelp/readers/roms/reader.py:RomsReader
+  - src/kelp/core/side_grid.py:TerrainSides
+  - src/kelp/readers/_sides.py:vertical_velocity
+  doc: docs/roms/layers.md
+  verified_at: 0b2bfeb6
+roms_mixing:
+  code:
+  - src/kelp/readers/roms/reader.py:RomsReader
+  - src/kelp/readers/_sides.py:az_at_interfaces
+  - src/kelp/numerics/diffusion.py:az_field_kick
+  doc: docs/roms/mixing.md
+  verified_at: 0b2bfeb6
+roms_modules:
+  code:
+  - src/kelp/engine/capabilities.py
+  - src/kelp/core/side_grid.py:TerrainSides
+  doc: docs/roms/modules.md
+  verified_at: 0b2bfeb6
+roms_refusals:
+  code:
+  - src/kelp/readers/roms/_grid.py:load_grid
+  - src/kelp/readers/roms/_grid.py:build_mesh
+  - src/kelp/readers/roms/reader.py:RomsReader
+  - src/kelp/side_checks.py:refuse_run
+  doc: docs/roms/refusals.md
+  verified_at: 0b2bfeb6
+roms_time_step:
+  code:
+  - src/kelp/numerics/side_velocity.py:side_step_3d
+  - src/kelp/side_checks.py:long_step_text
+  - examples/config_roms.yaml
+  doc: docs/roms/time_step.md
+  verified_at: 0b2bfeb6
+roms_validation:
+  code:
+  - tests/test_roms_reader.py
+  - tests/_roms_files.py
+  - tests/test_terrain_layers.py
+  - tests/test_terrain_modules.py
+  doc: docs/roms/validation.md
+  verified_at: 0b2bfeb6
 running:
   code:
   - src/kelp/tracking.py:run_tracking
   - src/kelp/seedcheck.py:check_seeds
+  - src/kelp/side_checks.py:long_step_text
   - src/kelp/core/config.py:TimeConfig
   - src/kelp/cli/main.py:main
-  - src/kelp/resume.py:WallBudget
   doc: docs/running.md
+  verified_at: 766bce4
+running_resume:
+  code:
+  - src/kelp/cli/main.py:main
+  - src/kelp/resume.py:WallBudget
+  doc: docs/running/resume.md
   verified_at: 766bce4
 sea_ice:
   code:

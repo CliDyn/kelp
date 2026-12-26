@@ -95,7 +95,7 @@ Take 15 to 30 min if single tracks near steps of the sea floor matter.
 
 ```
 mesh layout: 13 tiles of 90 x 90 cells ..., 50 levels, 23 joints with water, 8 of them turned, ...; mesh.moving_layers: rstar
-moving layers: J from 0.70059 to 1.06379 (6 of 12 records), side thickness: of the files (UVELMASS, VVELMASS)
+moving layers: J from 0.70059 to 1.06379 (6 of 12 records), side thickness: of the files (UVELMASS, VVELMASS); J = thickness of the layers over that at rest
 record times resolved from data.time_stamp=centre, data.time_window=calendar_month; first 2010-01-16T12:00:00, last 2010-12-16T12:00:00
 ```
 

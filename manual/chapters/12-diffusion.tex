@@ -116,7 +116,7 @@ gradient of the fitted plane should the central difference be unavailable near a
 
 In three dimensions on a z-level, side-velocity, or sigma mesh, a vertical diffusivity $A_z$ adds a vertical
 random walk (\conf{az\_enabled}, with a constant \conf{az\_const} on every reader or a three-dimensional
-interface field \conf{var\_az} on FESOM2 z-level runs, FESOM-C sigma runs and NEMO \conf{cgrid} runs; HEALPix,
+interface field \conf{var\_az} on FESOM2 z-level runs, FESOM-C sigma runs, NEMO \conf{cgrid} runs and ROMS runs; HEALPix,
 FESOM~1.4, MITgcm and NEMO \conf{tpoint} support \conf{az\_const} only).
 
 With a constant diffusivity $A_z = \conf{az\_const} > 0$, each kick adds a Brownian increment in positive-down
@@ -164,7 +164,8 @@ meshes (\code{Mesh.sides}), the field sits on the containing wet cell's column (
 to zero, sets $A_z = 0$ at each wet cell's actual floor across partial bottom cells and bottom cells thicker
 than their reference layer (appending the deepest floor to the $A_z$ axis when it extends below the last
 reference interface), and continues that lowest wet layer's linear profile through all deeper rows so the
-profile reaches zero at the exact floor. Where the layers move with the sea surface (\cref{sec:vert-moving}) the field is given on the
+profile reaches zero at the exact floor. On ROMS and CROCO, \conf{var\_az} reads \code{AKs} or \code{AKt} on the interfaces of the layers
+of each cell (\srcfile{docs/roms/mixing.md}). Where the layers move with the sea surface (\cref{sec:vert-moving}) the field is given on the
 layers at rest: the kick is made there, at the depth $\depx/J$ with the time $\dt_{\mathrm{sub}}/J^2$, and its result is multiplied by $J$;
 in metres the particles then spread as $A_z$ says, and an even column stays even. Before any output file is created (in \code{kelp run},
 \code{kelp info}, and \fn{FlowSampler}), \fn{readers.check\_az\_source} validates the reader, dimension, step

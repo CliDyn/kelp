@@ -68,6 +68,10 @@ class ReaderDeclaration:
     velocity_layout : callable
         The mesh options -> ``"side"`` when the reader delivers velocities on
         the cell sides (``mesh.sides``), else None.
+    vertical : callable
+        The mesh options -> the form of the layers of a 3-D run, as in the capability table:
+        ``"z_level"``, or ``"terrain"`` where they follow the bottom
+        (:func:`kelp.readers._sides.follow_the_bottom`).
     normalise_yaml : callable, optional
         The mapping of a configuration file -> the same mapping with older
         spellings replaced.
@@ -85,6 +89,9 @@ class ReaderDeclaration:
         The model stamps a mean at the CENTRE of its averaging window, as the first text of
         ``time_stamp_hint`` says: a run with ``time_averaging: mean`` on files without time
         bounds is warned with that text.
+    always_instant : bool
+        With ``stamps_centred``: ``time_averaging: instant`` is right for the means of the model as
+        for its snapshots.  The warning names it as the remedy, for a single record too.
     var_az : callable, optional
         The mesh options -> None when the reader reads a field of the vertical
         diffusivity (``diffusion.var_az``), else a sentence that says why not.  None:
@@ -101,15 +108,27 @@ class ReaderDeclaration:
     """
     mesh_options: Tuple[MeshOption, ...] = ()
     velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
+    vertical: Callable[[Mapping[str, Any]], str] = lambda options: "z_level"
     normalise_yaml: Optional[Callable[[dict], dict]] = None
     needs: Optional[Callable[[Any], None]] = None
     time_averaging_default: Optional[str] = None
     time_stamp_hint: Optional[Tuple[str, str]] = None
     stamps_centred: bool = False
+    always_instant: bool = False
     var_az: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
     scalar_files: Callable[[Mapping[str, Any]], bool] = lambda options: False
     computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False
     eddy_velocity: Optional[EddyVelocityNames] = None
+
+
+def origin_as_text(raw: dict) -> dict:
+    """``ReaderDeclaration.normalise_yaml`` of a reader with the option ``time_origin``: YAML reads an
+    unquoted date as a date, the option is kept as text."""
+    mesh = raw.get("mesh")
+    origin = mesh.get("time_origin") if isinstance(mesh, dict) else None
+    if hasattr(origin, "isoformat"):
+        return {**raw, "mesh": {**mesh, "time_origin": origin.isoformat()}}
+    return raw
 
 
 def declaration(mesh_type: str) -> ReaderDeclaration:
@@ -150,6 +169,11 @@ def velocity_layout(mesh_cfg) -> Optional[str]:
     """``"side"`` when the run of ``mesh_cfg`` (a ``MeshConfig``) has its
     velocities on the cell sides, else None."""
     return declaration(mesh_cfg.type).velocity_layout(getattr(mesh_cfg, "options", {}))
+
+
+def vertical_form(mesh_cfg) -> str:
+    """The form of the layers of a 3-D run of ``mesh_cfg`` (a ``MeshConfig``)."""
+    return declaration(mesh_cfg.type).vertical(getattr(mesh_cfg, "options", {}))
 
 
 def resolve_mesh_options(mesh_type: str, options: Mapping[str, Any]) -> Dict[str, Any]:

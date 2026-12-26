@@ -667,6 +667,18 @@ def test_capability_rows(facts, row, reason):
         f"{text[reason]}")
 
 
+def test_a_run_without_icebergs_is_told_first():
+    """What no setting can repair comes before the demands of the module; a module with an allowed form
+    is asked for its settings first.  Mutant: the check after ``parse_config``."""
+    facts = dict(backend="numba", integrator="rk2", diffusion="off", composition=None, time_dir=1.0)
+    deep = RunFacts(mesh="side", vertical="terrain", **facts)
+    node = RunFacts(mesh="fesom2", vertical="z_level", **facts)
+    for name, run, text in (("iceberg", deep, "module 'iceberg' is not supported"),
+                            ("sea_ice", deep, "conc_var is required"),
+                            ("iceberg", node, "length_m is required")):
+        assert text in refused(registry.resolve_modules, {name: {}}, run)
+
+
 def test_healpix_allowed():
     assert resolve(section(), mesh="healpix").modules[0].capability.row_id == "iceberg_healpix"
 

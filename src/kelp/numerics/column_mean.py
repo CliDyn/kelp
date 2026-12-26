@@ -100,7 +100,8 @@ def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
     (``depth`` infinite with ``at_depth``) can be asked for, no depth in m.
     """
     if mesh.sides is not None:
-        return ColumnTable(z=np.array(mesh.sides.vertical.zw, dtype=np.float64),
+        axis = mesh.sides.vertical.common_axis("the mean over the water column")
+        return ColumnTable(z=np.array(axis, dtype=np.float64),
                            last=(mesh.sides.cell_levels - 1).astype(np.int32),
                            bed=cell_floor(mesh, np.arange(mesh.n_elements), True))
     if layout not in ("node", "element"):

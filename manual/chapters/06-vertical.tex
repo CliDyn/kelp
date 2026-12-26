@@ -431,7 +431,7 @@ velocity of FESOM~1.4 is also stored on the levels, which serve as the interface
 \cref{sec:vert-wprofile}.
 
 \paragraph{Cell sides.} On side-velocity meshes with levels (\cref{sec:mesh-sides}: NEMO \conf{cgrid}, MITgcm,
-Oceananigans, currents at cell centres) no table is built; \conf{linear} works on every side of a cell by itself. The
+Oceananigans, ROMS, currents at cell centres) no table is built; \conf{linear} works on every side of a cell by itself. The
 speed through a side follows straight lines between the centres of the layers of this side, with the thickness $h_k$ that
 the side has in layer $k$; a partial lowest layer counts with its own thickness. At the interface between the layers
 $k-1$ and $k$ the speed is
@@ -724,9 +724,24 @@ synthetic files only. In two dimensions the tracks move with $J$ times the speed
 estimate $J$ lies between 0.70 and 1.07 in 2010, the small values in shallow cells at high latitudes
 (\srcfile{docs/mitgcm/moving\_layers.md}).
 
+\paragraph{ROMS and CROCO.} The layers of these models follow the bottom and always move with the sea surface. With the depth at rest $h$, the
+stretching curve $C$ and the depth $h_c$, the interface at $\sigma\in[-1,0]$ lies at rest at the height \citep{shchepetkin2005roms}
+\begin{equation}\label{eq:vert-roms}
+  z_0 = h\,\frac{h_c\,\sigma + h\,C(\sigma)}{h_c+h} \quad (\code{Vtransform}=2), \qquad
+  z_0 = h_c\,\sigma + (h-h_c)\,C(\sigma) \quad (\code{Vtransform}=1),
+\end{equation}
+and in both cases at $z=\zeta+z_0\,(1+\zeta/h)$ with the sea surface $\zeta$. All layers of a column are thus stretched by $J=1+\zeta/h$, and the step above
+serves them, with a table of thicknesses for each cell in place of one for all. A side is as thick as the mean of its two cells in each layer. When the
+files do not name the transform, \conf{mesh.vertical\_transform} must. The depth of a particle counts from the moving surface, and a seed deeper than
+$h+\zeta$ lies below the bed. The variable \code{w} of the files is refused: it holds the motion along the sloping layers, which the particle
+has already by staying in its layer. In the output of a tidal fjord that would be an error of 44 to 81\,\% of \code{w} (rms). The computed flow through the
+layers together with the motion of the layers gives \code{w} of the files to 1 to 3\,\% (\srcfile{docs/roms/layers.md}). The statistic \code{w} and three-dimensional icebergs are
+refused on such layers.
+
 \codeanchor{The decision is \fn{\_decide\_moving\_layers} (\srcfile{readers/nemo/reader.py}); \fn{cell\_stretch},
 \fn{side\_stretch} and \fn{close\_surface} are in \srcfile{readers/\_sides.py}; the step is \fn{side\_step\_3d}
-(\srcfile{numerics/side\_velocity.py}) with \code{VelocityField.stretch}.}
+(\srcfile{numerics/side\_velocity.py}) with \code{VelocityField.stretch}; layers that follow the bottom are \fn{TerrainSides}
+(\srcfile{core/side\_grid.py}) and \fn{Layers} (\srcfile{readers/roms/\_grid.py}).}
 
 \section{Depth clamping at the surface and the floor}\label{sec:vert-clamp}
 

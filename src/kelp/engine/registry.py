@@ -2012,7 +2012,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     check below, in this order, each refusal before any output.
 
     1. every name a ``str``, every value a mapping or None;
-    2. every name known (a built-in class is imported and checked);
+    2. every name known (a built-in class is imported and checked), and none that the run cannot
+       take whatever its settings (:func:`kelp.engine.capabilities.refuse_unsupported`);
     3. per module, in name order: its config, the canonical config (exactly
        JSON values), its ``for_run`` (:func:`_apply_for_run`: the instance
        every later step reads), its properties (a property written to the trajectory
@@ -2103,6 +2104,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
             listed = ", ".join(known) if known else "none in this version"
             raise ValueError(f"modules: unknown module {name!r}; known modules: {listed}")
         classes[name] = _module_class(name)
+    # a registered module may give another name (capability_name), which step 5 asks for
+    capabilities.refuse_unsupported(facts, [n for n in names if n in BUILTIN_MODULES])
     # 3. each module on its own
     parts: Dict[str, Dict[str, Any]] = {}
     for name in names:

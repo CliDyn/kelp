@@ -89,6 +89,7 @@ _KNOWN_READERS = {"fesomc": (".fesomc", "._fesomc_declare"),
                   "mitgcm": (".mitgcm.reader", ".mitgcm._declare"),
                   "oceananigans": (".oceananigans.reader", ".oceananigans._declare"),
                   "lonlat_centre": (".lonlat_centre.reader", ".lonlat_centre._declare"),
+                  "roms": (".roms.reader", ".roms._declare"),
                   "healpix": (".healpix", "._healpix_declare"), "fesom14": ".fesom14",
                   "cf_latlon": ".cf_latlon"}
 
@@ -392,6 +393,9 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
                     and diff.var_az not in extra["scalar_names"]):
                 extra["scalar_names"].append(diff.var_az)
     if getattr(config.data, "ncinput_eta", ""):
+        if "eta_path" not in inspect.signature(reader.open_dataset).parameters:
+            raise ValueError(f"data.ncinput_eta: the reader of mesh.type {config.mesh.type!r} takes "
+                             "no separate file for the sea surface height; remove the key")
         extra["eta_path"] = config.data.ncinput_eta
     if reads_az and "diffusion" in inspect.signature(reader.open_dataset).parameters:
         # the reader finds the files of the field from it (FESOM2: the
@@ -1427,10 +1431,14 @@ def centred_mean_text(where: str, reader: str, centred: Optional[bool]) -> Optio
     declaration decides.
     """
     from ._declare import declaration
+    remedy = (f"{where}time_stamp: centre and {where}time_window (calendar_year, calendar_month, "
+              f"calendar_day or a length such as '5 d') in place of {where}time_averaging")
     if centred is None:
         declared = declaration(reader)
         if not declared.stamps_centred:
             return None
+        if declared.always_instant:
+            remedy = f"{where}time_averaging: instant"
         why = (f"{declared.time_stamp_hint[0]}. Unless these files are stamped otherwise, the "
                "records are placed half a window early")
     elif centred:
@@ -1439,9 +1447,7 @@ def centred_mean_text(where: str, reader: str, centred: Optional[bool]) -> Optio
     else:
         return None
     return (f"{where}time_averaging is 'mean', which takes each stamp as the END of its averaging "
-            f"window, but {why}. Set {where}time_stamp: centre and {where}time_window "
-            "(calendar_year, calendar_month, calendar_day or a length such as '5 d') in place of "
-            f"{where}time_averaging")
+            f"window, but {why}. Set {remedy}")
 
 
 def _stamps_centred(config, ds) -> Optional[bool]:
@@ -1513,10 +1519,11 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     if averaging not in ("mean", "instant"):
         return []
     out = []
+    from ._declare import declaration
+    declared = declaration(config.mesh.type)
     if assumed:
-        from ._declare import declaration
         mesh_type = config.mesh.type.lower()
-        declared_hint = declaration(config.mesh.type).time_stamp_hint
+        declared_hint = declared.time_stamp_hint
         # the readers whose default is 'mean' point to the stamp options
         stamp_hint = (" If the stamps are not the END of the averaging "
                       "window, set data.time_stamp and data.time_window "
@@ -1556,18 +1563,21 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     elif averaging == "mean" and ds.sizes.get("time", 1) > 1:
         centred = _stamps_centred(config, ds)
         if assumed and centred:
-            from ._declare import declaration
-            if declaration(config.mesh.type).time_averaging_default == "mean":
+            if declared.time_averaging_default == "mean":
                 raise ValueError(
                     f"data.time_averaging is not set, and mesh.type {config.mesh.type} then takes each "
                     "stamp as the END of its averaging window, but the time bounds of the files put it "
                     "at the CENTRE: the records would be placed half a window early. Set "
-                    "data.time_stamp: centre and data.time_window (calendar_month, calendar_day or a "
+                    "data.time_stamp: centre and data.time_window (calendar_year, calendar_month, calendar_day or a "
                     "length such as '5 d')")
         for text in (centred_mean_text("data.", config.mesh.type, centred),
                      missing_mean_text(ds)):
             if text is not None:
                 out.append((text, RuntimeWarning))
+    elif averaging == "mean" and declared.always_instant:
+        out.append((f"data.time_averaging is 'mean', but {declared.time_stamp_hint[0]}. The one record "
+                    "of these files stays at its stamp; several records would be placed half a window "
+                    "early. Set data.time_averaging: instant", RuntimeWarning))
     return out
 
 
@@ -1667,7 +1677,10 @@ def _resolve_start_date(ds, start_date_str: str, file_times: np.ndarray,
     # stamp, in the axis' own calendar (cftime noleap / 360_day / ...: the
     # datetime64 path compared across calendars and raised a TypeError).
     if np.issubdtype(file_datetimes.dtype, np.datetime64):
-        target = np.datetime64(pd.Timestamp(start_date_str))
+        stamp = pd.Timestamp(start_date_str)
+        if stamp.tzinfo is not None:                    # an offset from UTC, as in ...T18:00-07:00
+            stamp = stamp.tz_convert("UTC").tz_localize(None)
+        target = np.datetime64(stamp)
         raw_sec = (file_datetimes - file_datetimes[0]) / np.timedelta64(1, "s")
         target_sec = (target - file_datetimes[0]) / np.timedelta64(1, "s")
     elif file_datetimes.dtype == object:

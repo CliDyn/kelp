@@ -26,7 +26,7 @@ SRC = Path(kelp.__file__).resolve().parents[1]
 UNIFORM = {"enabled": True, "scheme": "uniform", "kh_zonal": 1.0, "kh_meridional": 1.0}
 EM = {"enabled": True, "scheme": "em", "var_kh_zonal": "kh", "var_kh_meridional": "kh"}
 HEAD = "velocities on the cell sides (a C-grid) do not support: "
-DRY = "beaching.use_eta, dry_mask_var and zone_depth (nothing falls dry on fixed levels)"
+DRY = "beaching.use_eta, dry_mask_var and zone_depth (no cell falls dry in these runs)"
 
 
 def _beach(*criteria, **more):
@@ -36,8 +36,8 @@ def _beach(*criteria, **more):
 
 def _criteria(*criteria):
     return (f"beaching.criteria {list(criteria)} (give on_failure, which strands a step that ends "
-            "on land, alone or with coastal_element or stochastic; depth has no meaning on fixed "
-            "levels)")
+            "on land, alone or with coastal_element or stochastic; the criterion depth is "
+            "for cells that fall dry, which these runs do not have)")
 
 
 def _yaml(tmp_path, *, three_d=True, mode=None, data=None, case=None, partial_cells="shrunk",

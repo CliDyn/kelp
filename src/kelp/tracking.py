@@ -65,8 +65,8 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
                       _refuse_discrete_exact_cycle, _snapshot_band, fitting_dt, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
-from .side_checks import (check_layout, ice_shelf_line, particle_ceiling, refuse_run,
-                          refuse_under_ice, sample_rule, unread_sampling_text)
+from .side_checks import (check_layout, ice_shelf_line, long_step_text, particle_ceiling,
+                          refuse_run, refuse_under_ice, sample_rule, unread_sampling_text)
 
 
 # ---------------------------------------------------------------------------
@@ -538,7 +538,7 @@ def _check_uv_vertical_option(option: str, *, fdrift3d: bool, mesh, uv_interp,
             "mode.uv_vertical: 'linear' needs 3-D tracking (mode.Fdrift3D: "
             "true)")
     coord = getattr(mesh, "vertical_coord", "zlevel")
-    if coord not in ("zlevel", "sigma"):
+    if coord not in ("zlevel", "sigma", "terrain"):
         raise ValueError(
             "mode.uv_vertical: 'linear' needs a z-level or sigma mesh, this "
             f"mesh has vertical_coord {coord!r}")
@@ -4084,8 +4084,8 @@ def _run_single_realization(
         from .statistics.base import StepFields as _StatStepFields
 
     def _stat_get(i):
-        # one record for the statistics and for the elevation at the step end: the run's
-        # own reads (prefetch, shared cache); never an eviction
+        # one record for the statistics, for the elevation at the step end and for the
+        # check of the step length: the run's own reads (prefetch, shared cache); never an eviction
         return vel_cache.get(i, reader, ds, mesh, mode, diffusion=diff_cfg,
                              sample_vars=sample_vars)
 
@@ -4310,6 +4310,11 @@ def _run_single_realization(
                                 uv_interp_resolved,
                                 uv_vertical_option=uv_vertical_option,
                                 mesh=mesh)
+        if global_step_i == 0 and realization_id == 0 and mesh.sides is not None:
+            # the record is one of those just read
+            text = long_step_text(mesh, _stat_get(start_time_idx % n_time_total), dt, use_tinterp)
+            if text is not None:
+                warnings.warn(text, UserWarning, stacklevel=2)
 
         # A time-interpolated step that reaches the snapshot ahead to within
         # ``_snap`` ends exactly ON it (_step_clock: the rule, shared with the
@@ -7205,7 +7210,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         seeds = seedcheck.check_seeds(
             mesh, _seed_lon, _seed_lat, _seed_z, three_d=three_d, dmin=config.numerics.Dmin,
             periodic_lon=windows[0], periodic_lat=windows[1],
-            ceiling=particle_ceiling(config.mode, config.modules, mesh))
+            ceiling=particle_ceiling(config.mode, config.modules, mesh),
+            stretch=seedcheck.first_stretch(config, reader, mesh, ds))
         print(seedcheck.seeds_line(seeds, n_pulses))
         for text in seedcheck.seed_warnings(seeds, _seed_lon, _seed_lat, _seed_z):
             warnings.warn(text, UserWarning, stacklevel=2)
@@ -7549,9 +7555,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             }
             if layout is not None:
                 meta["mesh_layout"] = layout
-            if mesh.sides is not None and config.mode.Fdrift3D:
+            metres = getattr(getattr(mesh.sides, "vertical", None), "cell_metres", None)
+            if config.mode.Fdrift3D and metres is not None:
                 # what a metre means in a partial bottom cell
-                meta["partial_cells"] = mesh.sides.vertical.cell_metres
+                meta["partial_cells"] = metres
             if getattr(config.mode, "Fdrift3D", False) and config.numerics.uv_interp != "side":
                 meta["w_interp"] = str(config.numerics.w_interp)
                 # the file-side W convention and the 2026-09-23 reader

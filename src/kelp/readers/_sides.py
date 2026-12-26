@@ -4,7 +4,8 @@ A reader names, for each wet cell, the four points of its raster where the
 speeds through the cell's sides are stored (order W, E, S, N) and the sign that
 turns each stored speed into the cell's own axes.  :func:`compact_sides` makes
 the arrays of :class:`~kelp.core.side_grid.SideGrid` from them, :func:`gather`
-brings a record into the same compact form, :func:`w_from_side_fluxes` gives the
+brings a record into the same compact form, :func:`follow_the_bottom` gives the mesh layers of its
+own thickness in every cell, :func:`w_from_side_fluxes` gives the
 vertical velocity, :func:`az_at_interfaces` the vertical diffusivity down to the
 floor of every cell.  For layers that move with the sea surface :func:`cell_stretch`
 gives the stretch of the cells from the thickness of their layers, :func:`stretch_of_height`
@@ -28,7 +29,9 @@ from typing import Callable, Optional, Sequence, Tuple
 import numpy as np
 import xarray as xr
 
-from ..core.side_grid import E, MovingLayers, N, S, W, SideGrid
+from ..core.mesh import Mesh
+from ..core.side_grid import (E, MovingLayers, N, S, W, SideGrid, TerrainSides,
+                              check_side_grid)
 from ._w_source import no_water_w
 
 
@@ -67,6 +70,33 @@ def compact_sides(point_ids: np.ndarray, signs: np.ndarray, n_ring: int
     cell_side_sign = np.zeros((n_wet + n_ring, 4), dtype=np.int8)
     cell_side_sign[:n_wet] = signs
     return cell_sides, cell_side_sign, used
+
+
+def follow_the_bottom(mesh: Mesh, cell_h: np.ndarray, side_h: np.ndarray) -> None:
+    """Give a mesh with ``sides`` and no levels layers that follow the bottom.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        As built without levels; changed in place: its ``sides`` get the layers, ``sigma`` a nominal
+        axis, ``vertical_coord`` ``"terrain"``, and ``depth`` the deepest floor around each node.
+    cell_h, side_h : np.ndarray, (K, E) and (K, S)
+        The thickness (m) at rest of the layers, the top one first, of all cells and sides
+        (:class:`~kelp.core.side_grid.TerrainSides`).
+
+    Raises
+    ------
+    ValueError
+        :func:`~kelp.core.side_grid.check_side_grid`.
+    """
+    layers = TerrainSides(*(np.ascontiguousarray(h, dtype=np.float64) for h in (cell_h, side_h)))
+    levels = np.where(mesh.sides.cell_levels > 0, layers.n_layers, 0).astype(np.int32)
+    mesh.sides = dataclasses.replace(mesh.sides, cell_levels=levels, vertical=layers)
+    check_side_grid(mesh.sides, mesh.elem_nodes)
+    mesh.sigma, mesh.vertical_coord = layers.nominal, "terrain"
+    wet = slice(mesh.sides.n_wet)
+    mesh.depth = np.zeros(mesh.n_nodes)
+    np.maximum.at(mesh.depth, mesh.elem_nodes[wet], layers.floor(wet, levels[wet])[:, None])
 
 
 def gather(a: np.ndarray, ids: np.ndarray) -> np.ndarray:
@@ -144,7 +174,7 @@ def w_from_side_fluxes(u: np.ndarray, sides: SideGrid) -> np.ndarray:
     for name in ("side_width", "cell_area"):
         if getattr(sides, name).size == 0:
             raise ValueError(f"w from continuity needs the model's {name}")
-    K, n = zl.zw.size - 1, sides.n_wet
+    K, n = zl.n_layers, sides.n_wet
     if u.shape != (K, sides.n_sides):
         raise ValueError(f"u has shape {u.shape}, the sides need {(K, sides.n_sides)}")
     ids, sign = sides.cell_sides[:n], sides.cell_side_sign[:n]
@@ -155,7 +185,7 @@ def w_from_side_fluxes(u: np.ndarray, sides: SideGrid) -> np.ndarray:
     # (speed * width) * thickness; E + N, then - W, then - S; summed from the floor.
     for k in range(K - 1, -1, -1):
         flux = u[k] * sides.side_width
-        flux *= np.where(zl.side_kb == k, zl.side_e3, zl.zw[k + 1] - zl.zw[k])
+        flux *= zl.side_thickness(k)
         out = sign[:, E] * flux[ids[:, E]]
         out += sign[:, N] * flux[ids[:, N]]
         out -= sign[:, W] * flux[ids[:, W]]
@@ -167,10 +197,9 @@ def w_from_side_fluxes(u: np.ndarray, sides: SideGrid) -> np.ndarray:
 
 
 def _depth_at_rest(sides: SideGrid) -> np.ndarray:
-    """The depth (m) of the wet cells at rest: the true thickness of the lowest level, however
-    ``cell_metres`` measures it."""
-    n = sides.n_wet
-    return sides.vertical.zw[sides.cell_levels[:n] - 1] + sides.vertical.cell_bottom_e3[:n]
+    """The depth (m) of the water in the wet cells at rest."""
+    wet = slice(sides.n_wet)
+    return sides.vertical.floor(wet, sides.cell_levels[wet], true=True)
 
 
 def cell_stretch(e3: np.ndarray, sides: SideGrid, record: str) -> Tuple[np.ndarray, np.ndarray]:
@@ -200,7 +229,7 @@ def cell_stretch(e3: np.ndarray, sides: SideGrid, record: str) -> Tuple[np.ndarr
         A wet cell whose thickness is not a number above 0.
     """
     zl, n = sides.vertical, sides.n_wet
-    K, levels = zl.zw.size - 1, sides.cell_levels[:n]
+    K, levels = zl.n_layers, sides.cell_levels[:n]
     if e3.shape != (K, n):
         raise ValueError(f"the thickness of the layers has shape {e3.shape}, the cells need {(K, n)}")
     total = np.zeros(n)
@@ -214,7 +243,7 @@ def cell_stretch(e3: np.ndarray, sides: SideGrid, record: str) -> Tuple[np.ndarr
                          f"in {record}")
     uneven = np.zeros(n)
     for k in range(K):
-        h0 = np.where(k == levels - 1, zl.cell_bottom_e3[:n], zl.zw[k + 1] - zl.zw[k])
+        h0 = zl.thickness(k, slice(n), levels, true=True)
         np.maximum(uneven, np.abs(e3[k] / (J * h0) - 1.0), out=uneven, where=k < levels)
     return stretch, uneven
 
@@ -242,7 +271,7 @@ def stretch_of_height(eta: np.ndarray, sides: SideGrid, head: str, record, mesh)
         A wet cell whose surface is no number above its floor.
     """
     n, J = sides.n_wet, np.ones(sides.cell_levels.size)
-    J[:n] += eta.astype(np.float64) / sides.az_columns[1][:n]
+    J[:n] += eta.astype(np.float64) / _depth_at_rest(sides)
     bad = ~(np.isfinite(J) & (J > 0))
     if bad.any():
         e = int(np.argmax(bad))
@@ -259,7 +288,7 @@ def layers_that_move(stretches: Sequence[np.ndarray], n_records: int, source: st
     (``MovingLayers.side_thickness``); ``said``: the same for the line."""
     least, most = min(float(J.min()) for J in stretches), max(float(J.max()) for J in stretches)
     print(f"  moving layers: J from {least:.5f} to {most:.5f} ({len(stretches)} of {n_records} "
-          f"records), side thickness: {said}")
+          f"records), side thickness: {said}; J = thickness of the layers over that at rest")
     return MovingLayers(source, least, most)
 
 
@@ -294,7 +323,7 @@ def side_stretch(stretch: np.ndarray, sides: SideGrid, rule: str,
     """
     if rule not in SIDE_RULES:
         raise ValueError(f"the side rule must be {' or '.join(map(repr, SIDE_RULES))}, got {rule!r}")
-    zl, K = sides.vertical, sides.vertical.zw.size - 1
+    zl, K = sides.vertical, sides.vertical.n_layers
     a, b = sides.side_cells.T
     alone = b < 0
     b = np.where(alone, a, b)
@@ -305,22 +334,19 @@ def side_stretch(stretch: np.ndarray, sides: SideGrid, rule: str,
     n_a, n_b = sides.cell_levels[a], sides.cell_levels[b]
     n_open = np.where(sides.closed_sides, 0, np.minimum(n_a, n_b))
 
-    def side_h(k):
-        return np.where(zl.side_kb == k, zl.side_e3, zl.zw[k + 1] - zl.zw[k])
-
     out = np.ones((K, sides.n_sides))
     if rule == "column":
         depth, rest = np.append(_depth_at_rest(sides), 0.0), np.zeros(sides.n_sides)
         for k in range(K):
-            np.add(rest, side_h(k), out=rest, where=k < n_open)
+            np.add(rest, zl.side_thickness(k), out=rest, where=k < n_open)
         change = by_a * depth[a] + by_b * depth[b]
         factor = 1.0 + np.divide(change, rest, out=np.zeros_like(rest), where=rest > 0)
         for k in range(K):
             np.copyto(out[k], factor, where=k < n_open)
         return out
     for k in range(K):
-        h = side_h(k)
-        change = sum(by * np.where(k == n - 1, zl.cell_bottom_e3[c], zl.zw[k + 1] - zl.zw[k])
+        h = zl.side_thickness(k)
+        change = sum(by * zl.thickness(k, c, n, true=True)
                      for by, n, c in ((by_a, n_a, a), (by_b, n_b, b)))
         np.add(1.0, np.divide(change, h, out=np.zeros_like(h), where=h > 0), out=out[k], where=k < n_open)
     return out
@@ -346,11 +372,11 @@ def close_surface(w: np.ndarray, sides: SideGrid) -> np.ndarray:
     np.ndarray, (K+1, E) float64
         Exactly 0 at the surface, at and below the floor and in dry cells.
     """
-    n, zw = sides.n_wet, sides.vertical.zw
+    n, zl = sides.n_wet, sides.vertical
     levels, depth, top = sides.cell_levels[:n], _depth_at_rest(sides), w[0, :n]
     out = np.zeros(w.shape)
-    for k in range(zw.size - 1):
-        np.subtract(w[k, :n], (1.0 - zw[k] / depth) * top, out=out[k, :n], where=k < levels)
+    for k in range(zl.n_layers):
+        np.subtract(w[k, :n], (1.0 - zl.top(k, slice(n)) / depth) * top, out=out[k, :n], where=k < levels)
     return out
 
 
@@ -411,7 +437,7 @@ def az_at_interfaces(a: np.ndarray, sides: SideGrid, name: str, record: str) -> 
     ----------
     a : np.ndarray, (K, n_wet) or (K+1, n_wet)
         ``A_z`` (m^2/s) of the wet cells at the tops of the K layers, or at all interfaces
-        ``vertical.zw``.  What it holds at and below the floor is not read; a negative
+        of the layers.  What it holds at and below the floor is not read; a negative
         value above the floor counts as 0.
     sides : SideGrid
         The cells, with ``vertical``.
@@ -429,7 +455,7 @@ def az_at_interfaces(a: np.ndarray, sides: SideGrid, name: str, record: str) -> 
         Another shape; no finite value at an interface above the floor.
     """
     z, floor = sides.az_columns
-    K, n_wet = sides.vertical.zw.size - 1, sides.n_wet
+    K, n_wet = sides.vertical.n_layers, sides.n_wet
     if a.shape not in ((K, n_wet), (K + 1, n_wet)):
         raise ValueError(f"diffusion.var_az={name!r} has shape {a.shape}, the cells need "
                          f"{(K, n_wet)} or {(K + 1, n_wet)}")
@@ -440,10 +466,11 @@ def az_at_interfaces(a: np.ndarray, sides: SideGrid, name: str, record: str) -> 
     if missing.any():
         raise ValueError(f"diffusion.var_az={name!r}: {np.count_nonzero(missing)} wet cells have "
                          f"no value at an interface above their sea floor in {record}")
-    t = sides.vertical.zw[n - 1]
+    z = z.reshape(len(z), -1)[:, :n_wet]                     # one column for all cells, or each its own
+    t = sides.vertical.top(n - 1, np.arange(n_wet))
     lowest = np.maximum(a[n - 1, np.arange(n_wet)].astype(np.float64), 0.0)
-    az = np.zeros((z.size, sides.cell_levels.size))
-    for k in range(z.size):
+    az = np.zeros((len(z), sides.cell_levels.size))
+    for k in range(len(z)):
         az[k, :n_wet] = lowest * ((b - z[k]) / (b - t))      # exactly 0 at the floor
         if k < K:
             np.copyto(az[k, :n_wet], np.maximum(a[k], 0.0), where=k < n)

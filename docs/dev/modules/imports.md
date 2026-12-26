@@ -61,7 +61,7 @@ modules/biofouling.py     ← api (ops, seawater; numpy; imported lazily by engi
 modules/regulated_sinking.py ← api (ops; numpy; imported lazily by engine.registry when modules.regulated_sinking is configured)
 modules/iceberg.py        ← api (ops, seawater; numpy; imported lazily by engine.registry when modules.iceberg is configured)
 resume.py                 ← standalone (lazy: netCDF4, zarr, readers._declare, side_checks, statistics.*, engine.registry via modules_section, effective_track_failure_reason, and column_active_config when modules is non-empty)
-side_checks.py            ← core.side_grid, numerics.ceiling (lazy: readers._declare)
+side_checks.py            ← core.{config,geometry,mesh,side_grid}, numerics.ceiling (lazy: readers._declare)
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
 w_reconstruct_healpix.py  ← geometry (lazy: readers.healpix for healpy); numba optional
@@ -113,6 +113,9 @@ readers/oceananigans/     ← _declare.py: readers._declare; _grid.py: mesh, _ra
 readers/lonlat_centre/    ← _declare.py: readers._declare; _grid.py: geometry, mesh, readers helpers, _lonlat, _raster,
                             _records, _sides (numpy, xarray; lazy: fesom2 rotation helpers, rotation); reader.py: io,
                             mesh, readers helpers, _records, _sides, _w_source, _grid (numpy, xarray)
+readers/roms/             ← _declare.py: readers._declare; _grid.py: mesh, _raster, _records, _sides (numpy, xarray);
+                            reader.py: io, mesh, readers helpers, _records, _sides, _grid (numpy, xarray; lazy: fesom2
+                            rotation helpers, rotation)
 readers/_w_source.py      ← nothing (used by the readers, side_checks, tracking and cli)
 readers/_eddy.py          ← core.config, readers helpers, _w_source (numpy; lazy: core.io, engine.registry, engine.streams);
                             imported only by a run with data.eddy_velocity

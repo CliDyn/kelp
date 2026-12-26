@@ -164,5 +164,5 @@ the surface and the floor. The statistic `w` is then 0.
 test of how much w matters. **When it does not fit:** upwelling, fronts, convection, the deep circulation. There, use output with w, or compute it
 where KELP can ([w_reconstruction.md](../w_reconstruction.md)). In a report say that w was set to zero.
 
-`file` is the opposite statement: w comes from the files. Readers that compute w from the flow (NEMO `cgrid`, MITgcm, Oceananigans) refuse
+`file` is the opposite statement: w comes from the files. Readers that compute w from the flow (NEMO `cgrid`, MITgcm, Oceananigans, ROMS) refuse
 it. A resumed run must have the same `w_source` as the first one.

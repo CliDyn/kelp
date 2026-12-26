@@ -356,18 +356,28 @@ def reflect_depth(z: float, top: float, bot: float) -> float:
 
 
 @njit(cache=True)
-def _az_segment(z_levels: np.ndarray, z: float, node_bottom: float):
-    """The depth ``z`` put into the wet part of a column, ``[z_levels[0],
-    min(node_bottom, z_levels[-1])]``, and the index of the segment between
+def _interface(z_levels, k, node):
+    """The depth of the interface ``k`` of the column ``node``: ``z_levels`` is ``(M,)`` where all
+    columns have the same ones, else ``(M, N)``.  Numba settles which when it compiles."""
+    if z_levels.ndim == 1:
+        return z_levels[k]
+    return z_levels[k, node]
+
+
+@njit(cache=True)
+def _az_segment(z_levels: np.ndarray, node: int, z: float, node_bottom: float):
+    """The depth ``z`` put into the wet part of the column ``node``, from its first interface to
+    ``node_bottom`` or its last one, and the index of the segment between
     two interfaces that holds it (on an interface the segment above it)."""
     last = z_levels.shape[0] - 1
-    bot = node_bottom if node_bottom < z_levels[last] else z_levels[last]
+    end = _interface(z_levels, last, node)
+    bot = node_bottom if node_bottom < end else end
     if z > bot:
         z = bot
-    if z < z_levels[0]:
-        z = z_levels[0]
+    if z < _interface(z_levels, 0, node):
+        z = _interface(z_levels, 0, node)
     k = 0
-    while k < last - 1 and z > z_levels[k + 1]:
+    while k < last - 1 and z > _interface(z_levels, k + 1, node):
         k += 1
     return z, k
 
@@ -414,10 +424,10 @@ def _az_layer(az_field, z_levels, node, k, bot):
     Az is linear in the layer, so ``sqrt(Az)`` is linear in ``s`` and a way ``dz`` in it is
     ``sqrt(2) dz / (sum of sqrt(Az) at its two ends)`` long (infinite where both are 0).
     """
-    z = z_levels[k]
+    z, end = _interface(z_levels, k, node), _interface(z_levels, k + 1, node)
     a = max(az_field[k, node], 0.0)
-    slope = (az_field[k + 1, node] - a) / (z_levels[k + 1] - z)
-    dz = min(z_levels[k + 1], bot) - z
+    slope = (az_field[k + 1, node] - a) / (end - z)
+    dz = min(end, bot) - z
     r1, r2 = math.sqrt(a), math.sqrt(max(a + slope * dz, 0.0))
     return z, slope, r1, _SQRT2 * dz / (r1 + r2) if r1 + r2 > 0.0 else math.inf
 
@@ -436,9 +446,9 @@ def _az_drift(slope, r, h):
 def az_field_kick(z, top, bot, az_field, z_levels, node, h,
                   seed, real_id, particle_i, step_i, sub_step):
     """The depth after one vertical kick of ``h`` seconds (> 0) in a field Az(z), linear between
-    the interfaces ``z_levels``, in the column ``[top, bot]``, ``top`` an interface: the first
-    one, or the base of an ice shelf (nothing is read above it).  A ``top`` at or below the last
-    interface leaves no layer: the depth is ``top``.
+    the interfaces ``z_levels`` (:func:`_interface`), in the column ``[top, bot]``, ``top`` an
+    interface: the first one, or the base of an ice shelf (nothing is read above it).  A ``top``
+    at or below the last interface leaves no layer: the depth is ``top``.
 
     A Metropolis-adjusted Langevin step (Roberts and Tweedie 1996,
     https://doi.org/10.2307/3318418) in the coordinate ``s = ∫dz / sqrt(2 Az)``, in which the
@@ -464,13 +474,13 @@ def az_field_kick(z, top, bot, az_field, z_levels, node, h,
     a constant Az, the uniform number of the acceptance under ``(sub_step << 32) |
     COMP_VERTICAL_ACCEPT``.
     """
-    if bot <= top or z_levels[-1] <= top:
+    if bot <= top or _interface(z_levels, z_levels.shape[0] - 1, node) <= top:
         return top
     if not top <= z <= bot:           # a step may end outside its new column
         z = reflect_depth(z, top, bot)
-    z, own = _az_segment(z_levels, z, bot)
-    if z <= top and z_levels[own + 1] <= top:      # on the base: the water below, not the ice
-        own += 1
+    z, own = _az_segment(z_levels, node, z, bot)
+    if z <= top and _interface(z_levels, own + 1, node) <= top:
+        own += 1                      # on the base: the water below, not the ice
     t, slope, r1, ds = _az_layer(az_field, z_levels, node, own, bot)
     if ds == math.inf:
         return z
@@ -479,11 +489,12 @@ def az_field_kick(z, top, bot, az_field, z_levels, node, h,
     # the ways in s to the two ends of the column, or as far as a kick can come
     reach = AZ_REACH * math.sqrt(h)
     up, first = x, own
-    while up < reach and z_levels[first] > top and az_field[first, node] > 0.0:
+    while (up < reach and _interface(z_levels, first, node) > top
+           and az_field[first, node] > 0.0):
         first -= 1
         up += _az_layer(az_field, z_levels, node, first, bot)[3]
     down, last = ds - x, own
-    while (down < reach and last < z_levels.shape[0] - 2 and z_levels[last + 1] < bot
+    while (down < reach and last < z_levels.shape[0] - 2 and _interface(z_levels, last + 1, node) < bot
            and az_field[last + 1, node] > 0.0):
         last += 1
         down += _az_layer(az_field, z_levels, node, last, bot)[3]

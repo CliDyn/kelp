@@ -2,17 +2,7 @@
 model stamps its records."""
 from __future__ import annotations
 
-from .._declare import MeshOption, ReaderDeclaration
-
-
-def _normalise_yaml(raw: dict) -> dict:
-    """YAML reads an unquoted date as a date; ``mesh.time_origin`` is kept as text."""
-    mesh = raw.get("mesh")
-    origin = mesh.get("time_origin") if isinstance(mesh, dict) else None
-    if hasattr(origin, "isoformat"):
-        return {**raw, "mesh": {**mesh, "time_origin": origin.isoformat()}}
-    return raw
-
+from .._declare import MeshOption, ReaderDeclaration, origin_as_text
 
 DECLARATION = ReaderDeclaration(
     mesh_options=(
@@ -22,7 +12,7 @@ DECLARATION = ReaderDeclaration(
         # the date (ISO text) of second 0 of a model clock without a date
         MeshOption("time_origin", None, record_default=False)),
     velocity_layout=lambda options: "side",
-    normalise_yaml=_normalise_yaml,
+    normalise_yaml=origin_as_text,
     scalar_files=lambda options: True,
     computes_w=lambda options: True,
     time_averaging_default="instant",

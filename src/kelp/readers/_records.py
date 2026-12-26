@@ -22,8 +22,11 @@ from . import SCALARS_HINT, _detect_engine, files_text
 from ._sides import gather, refuse_other_times, refuse_speeds_on_land
 from ._tiles import tile_dim, tiles_first
 
-__all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "join", "open_raw_file",
+__all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "iso_date", "join", "open_raw_file",
            "open_scalars", "side_speeds", "with_dims"]
+
+#: a message lists no more variables of the files than this
+MOST_NAMES = 15
 
 
 def uneven_records(n: int) -> Tuple[int, ...]:
@@ -51,6 +54,16 @@ def files(spec, key: str, head: str) -> List[str]:
 def open_raw_file(path) -> xr.Dataset:
     """One file as it is: only the variables of the run are decoded (:func:`decode`)."""
     return xr.open_dataset(path, engine=_detect_engine(path), decode_cf=False)
+
+
+def iso_date(text, what: str, head: str) -> Optional[str]:
+    """The date ``text`` of the key or attribute ``what`` as ISO text, None for none."""
+    if text is None:
+        return None
+    try:
+        return np.datetime64(str(text), "us").item().isoformat()
+    except (ValueError, AttributeError):
+        raise ValueError(f"{head}: {what} {text!r} is no date; write it as 2024-01-01T00:00:00") from None
 
 
 def is_time(dim, time_dims: Sequence[str]) -> bool:
@@ -91,9 +104,16 @@ def join(raws: Sequence[xr.Dataset], name: str, head: str, time_dims: Sequence[s
     return tiles_first(out)
 
 
-def held(raws: Sequence[xr.Dataset]) -> str:
-    """The variables of the files, for a message."""
-    return ", ".join(dict.fromkeys(str(v) for r in raws for v in r.data_vars))
+def held(raws: Sequence[xr.Dataset], place: Optional[Callable] = None) -> str:
+    """The variables of the files, for a message.  Of more than ``MOST_NAMES`` only the first: those
+    for which ``place(variable)`` is true (they lie where the missing one should), then those with the
+    most dimensions."""
+    found = {str(n): r.variables[n] for r in reversed(raws) for n in r.data_vars}
+    names = list(dict.fromkeys(str(n) for r in raws for n in r.data_vars))
+    if len(names) <= MOST_NAMES:
+        return ", ".join(names)
+    names.sort(key=lambda n: (not (place is not None and place(found[n])), -found[n].ndim))
+    return f"{', '.join(names[:MOST_NAMES])} and {len(names) - MOST_NAMES} more"
 
 
 def holders(paths: Sequence[str], raws: Sequence[xr.Dataset], name: str, head: str,
@@ -158,10 +178,13 @@ def open_scalars(names: Optional[Sequence[str]], main: tuple, own: tuple, u: xr.
                 has, want = (" x ".join(map(str, n)) for n in (da.shape[-len(cells):], cells))
                 raise ValueError(f"{head}: {what} has {has} points, the cells of {u_what} are {want}")
         else:
+            def in_cells(v):
+                return v.shape[-len(cells):] == tuple(cells)
             raise ValueError(f"{head}: the sampled variable {name!r} (mode.sample_vars, "
                              "statistics.variables or a module) is not in the files of "
-                             f"data.ncinput, which hold {held(raws)}"
-                             + (f", nor in those of data.ncinput_scalars, which hold {held(own_raws)}"
+                             f"data.ncinput, which hold {held(raws, in_cells)}"
+                             + (", nor in those of data.ncinput_scalars, which hold "
+                                f"{held(own_raws, in_cells)}"
                                 if own_paths else SCALARS_HINT))
         times = da["time"].values
         refuse_other_times(head, what, times, u_what, u["time"].values, partial(remedy, name, times))

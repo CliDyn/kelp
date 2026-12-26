@@ -32,7 +32,8 @@ class RunFacts:
         ``"side"`` for velocities on the cell sides, whatever the model (the
         reader's declaration), else ``mesh.type``.
     vertical : str
-        ``"2d"``, ``"z_level"`` or ``"sigma"`` (FESOM-C in 3-D).
+        ``"2d"``, ``"z_level"``, ``"sigma"`` (FESOM-C in 3-D) or ``"terrain"`` (layers that
+        follow the bottom, on cell sides).
     integrator : str
         ``numerics.integrator``.
     diffusion : str
@@ -129,13 +130,13 @@ def run_facts(config) -> RunFacts:
     gives ``composition = None`` here; the run refuses it itself, before any
     output.
     """
-    from ..readers._declare import velocity_layout
+    from ..readers._declare import velocity_layout, vertical_form
     if not config.mode.Fdrift3D:
         vertical = "2d"
     elif config.mesh.type == "fesomc":
         vertical = "sigma"
     else:
-        vertical = "z_level"
+        vertical = vertical_form(config.mesh)
     integrator = config.numerics.integrator
     diff_cfg = config.numerics.diffusion
     if getattr(diff_cfg, "enabled", False):
@@ -184,7 +185,8 @@ def _stream_facts(streams) -> Tuple[Tuple[str, str, Tuple[str, ...]], ...]:
 
 @dataclass(frozen=True)
 class CapabilityRow:
-    """One row of the capability matrix; ``"*"`` matches any value."""
+    """One row of the capability matrix; ``"*"`` matches any value.  ``module`` names one module or
+    several, with commas between them."""
     row_id: str
     backend: str
     mesh: str
@@ -199,8 +201,9 @@ class CapabilityRow:
         """Whether every column of the row matches the run and the module."""
         pairs = ((self.backend, facts.backend), (self.mesh, facts.mesh),
                  (self.vertical, facts.vertical), (self.integrator, facts.integrator),
-                 (self.diffusion, facts.diffusion), (self.module, module_name))
-        return all(want == "*" or want == got for want, got in pairs)
+                 (self.diffusion, facts.diffusion))
+        return (all(want == "*" or want == got for want, got in pairs)
+                and (self.module == "*" or module_name in self.module.split(", ")))
 
 
 #: the reason of the rows that allow a module with velocities on the cell sides in 3-D
@@ -213,6 +216,13 @@ _ICEBERG_DIFFUSION = (
 ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
                   "the adaptive RK45 step has no module hooks"),
+    CapabilityRow("side_terrain", "numba", "side", "terrain", "*", "*",
+                  "buoyancy, buoyancy/v3, dvm, biofouling, regulated_sinking, bgc_traits, windage, "
+                  "stokes, oil, sea_ice/two_state", True, _SIDE_3D + ", whose layers follow the bottom"),
+    CapabilityRow("side_terrain_other", "numba", "side", "terrain", "*", "*", "*", False,
+                  "on layers that follow the bottom a 3-D run takes buoyancy without resuspend, dvm, "
+                  "biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: two_state; "
+                  "an iceberg needs means over the water column, which are not there on such layers"),
     CapabilityRow("side_3d_buoyancy", "numba", "side", "z_level", "*", "*",
                   "buoyancy", True, _SIDE_3D),
     CapabilityRow("side_3d_buoyancy_v3", "numba", "side", "z_level", "*", "*",
@@ -322,6 +332,18 @@ def verdict(facts: RunFacts, module_name: str, rows=None) -> CapabilityRow:
             return row
     raise ValueError(f"modules: no capability row matches module {module_name!r} with "
                      f"{facts.describe()}")
+
+
+def refuse_unsupported(facts: RunFacts, module_names: Iterable[str], rows=None) -> None:
+    """Refuse (ValueError) the first module that this run cannot take with any settings, before its
+    settings are read.  A module that has rows for its forms (``"<name>/<form>"``) is left to
+    :func:`check_capabilities` as long as one of them is allowed."""
+    rows = ROWS if rows is None else rows
+    names = {n for row in rows for n in row.module.split(", ")}
+    for name in sorted(module_names):
+        forms = [n for n in names if n.startswith(f"{name}/")]
+        if not any(verdict(facts, n, rows).allowed for n in (name, *forms)):
+            check_capabilities(facts, [name], rows)
 
 
 def check_capabilities(facts: RunFacts, module_names: Iterable[str],

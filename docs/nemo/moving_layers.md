@@ -38,7 +38,8 @@ the physics modules. The sea floor lies at `J * H0`.
 
 - A particle that stays in its layer keeps its share of the column. Its `z` rises and falls with the tide.
 - A seed depth is measured from the surface at the instant of release.
-- KELP counts the seeds below the floor against the floor at rest, and says "still water" there.
+- KELP counts the seeds below the floor with the sea surface of the first record of the run. Where the surface stands low in that
+  record, the warning says how many of them would lie in the water with the layers at rest.
 - A particle that is below the floor at a low surface stays at rest and keeps its share of the column. It does not come back
   into the water by itself. A physics module or a diffusion kick puts it onto the bed.
 
@@ -84,7 +85,7 @@ own code: the namelist and the keys of the run decide.
 ### What KELP prints and warns
 
 ```
-  moving layers: J from 0.52115 to 1.38272 (4 of 72 records), side thickness: layer rule (surface residual 4.0e-06 m/s; column rule 3.5e-05)
+  moving layers: J from 0.52115 to 1.38272 (4 of 72 records), side thickness: layer rule (surface residual 4.0e-06 m/s; column rule 3.5e-05); J = thickness of the layers over that at rest
 ```
 
 The **surface residual** compares the flow through the surface, computed from the sides, with the change of `J` between two
@@ -126,6 +127,7 @@ with `side thickness: files`. With one record, or without a readable time, the r
 - **Rain and evaporation** count as motion of the surface. No particle leaves or enters through it.
 - **Other models.** The Oceananigans reader moves its layers in the same way, from `eta` ([oceananigans.md](../oceananigans.md) §4), and
   the MITgcm reader from `ETAN` when `mesh.moving_layers: rstar` is set ([mitgcm/moving_layers.md](../mitgcm/moving_layers.md) §11).
+  In the ROMS reader they always move with `zeta`, on layers that follow the bottom ([roms/layers.md](../roms/layers.md) §4).
   `lonlat_centre` keeps its layers at rest.
 
 ### Cost

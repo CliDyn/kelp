@@ -57,7 +57,7 @@ def test_the_column_stays_mixed_at_any_step(mixed, tmp_path):
         ran, info = kelp("run", cfg), kelp("info", cfg)
         text = {1: "1 sub-step of 3600 s", 12: "12 sub-steps of 300 s"}[n]
         assert line(ran.out, "Diffusion:").endswith(f" in {text}")
-        assert line(info.out, "A_z kick:") == f"A_z kick: {text} in each step"
+        assert line(info.out, "A_z kick:") == f"A_z kick: {text} in each step, A_z = Av"
         assert not any("A_z" in w for w in ran.warned)
         z, attrs = _z(tmp_path / name / "tracks.nc")
         assert attrs.get("diffusion_az_n_sub", 1) == n
@@ -150,8 +150,8 @@ def test_the_default_and_the_key(mixed, tmp_path):
     assert sub_steps_text(-600.0, 2) == "2 sub-steps of 300 s"
     seeds = _column(5)
     for name, keys, said, kept in (
-            ("field", {}, "A_z kick: 12 sub-steps of 300 s in each step", 300.0),
-            ("set", {"az_dt_sub_max": 60.0}, "A_z kick: 60 sub-steps of 60 s in each step", 60.0),
+            ("field", {}, "A_z kick: 12 sub-steps of 300 s in each step, A_z = Av", 300.0),
+            ("set", {"az_dt_sub_max": 60.0}, "A_z kick: 60 sub-steps of 60 s in each step, A_z = Av", 60.0),
             ("const", {"var_az": None, "az_const": 1e-3}, None, None)):
         cfg = shelf.config(mixed, tmp_path / name, seeds, n_steps=1, numerics=_diffusion(**keys))
         out = kelp("info", cfg).out

@@ -68,7 +68,7 @@ done
 scheduler records as a failed job, so an `afterok` chain stops after the first leg. A queue of
 jobs with one job name and `--dependency=singleton` works the same way (`docs/running.md`).
 
-**The default chain: `kelp run` in resume mode** (`docs/running.md`, "Resumable runs"). Every leg
+**The default chain: `kelp run` in resume mode** (`docs/running/resume.md`). Every leg
 runs the SAME command on the SAME config; the run itself finds its last checkpoint, appends to the
 same trajectory store and continues the same statistics store, so there are no segments to
 concatenate and no `--kind legs` merge. In `chain.sbatch`, in place of the preamble's last line:
