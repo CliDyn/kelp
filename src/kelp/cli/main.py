@@ -243,9 +243,9 @@ def _goes_on(config, resume: bool) -> bool:
         return False                    # the Resume: block says why
 
 
-def _print_seeds(config, reader, mesh, ds, seeds, goes_on: bool) -> None:
+def _print_seeds(config, mesh, seeds, goes_on: bool, stretch=None) -> None:
     """The ``Seeds:`` line of the run (or why the seeds are not compared with the mesh)
-    and, on stderr, the run's warnings about them."""
+    and, on stderr, the run's warnings about them.  ``stretch``: that of the first record."""
     from .. import seedcheck
 
     lon, lat, z = seeds[:3]
@@ -262,7 +262,7 @@ def _print_seeds(config, reader, mesh, ds, seeds, goes_on: bool) -> None:
     check = seedcheck.check_seeds(
         mesh, lon, lat, z, three_d=bool(config.mode.Fdrift3D), dmin=num.Dmin,
         periodic_lon=num.periodic_lon, periodic_lat=num.periodic_lat,
-        stretch=seedcheck.first_stretch(config, reader, mesh, ds))
+        stretch=stretch)
     print(seedcheck.seeds_line(check, n_pulses))
     for text in seedcheck.seed_warnings(check, lon, lat, z):
         print(f"warning: {text}", file=sys.stderr)
@@ -944,7 +944,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     if layout is not None:
         print(f"    mesh layout: {layout}")
     from ..core.config import diffusion_3d_refusal, resolve_composition
-    from ..side_checks import check_layout, refuse_run, unread_sampling_text
+    from ..side_checks import check_layout, long_step_text, refuse_run, unread_sampling_text
     try:
         refuse_run(config, reader, mesh)
         # the diffusion: spatially varying Kh in 3-D, then the scheme, integrator
@@ -1048,9 +1048,14 @@ def _cmd_info(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+        # the first record of the run: for the seeds where the layers move, and for the step
+        first = None
+        if mesh.sides is not None and not goes_on:
+            from ..seedcheck import first_record
+            first = first_record(config, reader, mesh, ds)
         # the seeds against the mesh, as the run counts them
         if seeds is not None:
-            _print_seeds(config, reader, mesh, ds, seeds, goes_on)
+            _print_seeds(config, mesh, seeds, goes_on, getattr(first, "stretch", None))
         # the maximum age and the release pulses as the run resolves them
         # (refused here as the run refuses them)
         try:
@@ -1069,6 +1074,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+        if first is not None:
+            from ..statistics.config import _info_steps
+            dt = _info_steps(config, ds)[1]
+            text = dt and long_step_text(mesh, first, abs(float(dt)),
+                                         bool(config.numerics.temporal_interp))
+            if text:
+                print(f"warning: {text}", file=sys.stderr)
         # the auxiliary streams of the run (only with data.aux_streams), before
         # the modules that read them
         try:

@@ -3,7 +3,8 @@ run and, with velocities on the cell sides (``mesh.sides``), a list of the core.
 
 ``run_tracking``, ``kelp info`` and ``kelp.statistics.FlowSampler`` ask here,
 before any output.  Nothing of the tracking loop or the integrators is
-imported, so ``kelp info`` stays light.
+imported, so ``kelp info`` stays light.  :func:`long_step_text` looks at the first
+record of the run and warns.
 """
 from __future__ import annotations
 
@@ -12,7 +13,13 @@ from typing import Optional
 import numpy as np
 
 from .core.config import NumericsConfig
-from .core.side_grid import SideLayers
+from .core.geometry import great_circle_distance
+from .core.mesh import build_elem_areas
+from .core.side_grid import _CORNERS, SideLayers
+
+#: the share of the cells of a record that a step may cross whole without a warning
+#: (:func:`long_step_text`): a few cells in a strait or near a pole, where few particles go
+LONG_STEP_SHARE = 0.01
 
 
 def sample_rule(config) -> str:
@@ -147,3 +154,63 @@ def check_layout(config, mesh, probed: Optional[str]) -> None:
     if not np.array_equal(mesh.sigma, mesh.sides.vertical.nominal):
         raise ValueError(f"mesh.type {config.mesh.type!r}: mesh.sigma differs from "
                          "sides.vertical.zw; both hold the depths of the layer interfaces")
+
+
+def long_step_text(mesh, vel, dt: float, temporal_interp: bool) -> Optional[str]:
+    """The warning when a step carries particles across more than one cell in more than
+    ``LONG_STEP_SHARE`` of the wet cells, every layer of a cell counted; None otherwise.
+
+    What the strongest flow through one of its four sides brings in ``dt``, over the volume of the
+    cell, is the part of the cell that a particle crosses there in one step, as the step
+    function moves it: speed times ``dt`` over the width of the cell in that direction.
+    A closed side and one without a number (no ice there) have no flow.
+
+    Parameters
+    ----------
+    mesh : Mesh
+        A mesh with ``sides``.
+    vel : VelocityField
+        The first record of the run; without ``w`` that of a 2-D run.
+    dt : float
+        The step (s), positive.
+    temporal_interp : bool
+        ``numerics.temporal_interp``; without it a step is as long as the records are apart.
+    """
+    sides, u = mesh.sides, np.atleast_2d(vel.u)
+    n = sides.n_wet
+    ids, levels = sides.cell_sides[:n].T.astype(np.intp, order="C"), sides.cell_levels[:n]
+    layers = sides.vertical if vel.w is not None else None
+    width = sides.side_width
+    if not width.size:
+        a, b = np.moveaxis(mesh.elem_nodes[:n][:, _CORNERS], -1, 0)
+        width = np.empty(sides.n_sides)
+        width[sides.cell_sides[:n]] = great_circle_distance(
+            mesh.nodes_lon[a], mesh.nodes_lat[a], mesh.nodes_lon[b], mesh.nodes_lat[b])
+    size = (sides.cell_area if sides.cell_area.size else build_elem_areas(mesh))[:n] / dt
+    if vel.stretch is not None:
+        size = size * vel.stretch[:n]
+    crossed = []
+    for k in range(u.shape[0]):
+        flow = np.abs(u[k]) * width
+        if layers is not None:
+            flow *= layers.side_thickness(k)
+        most = np.fmax.reduce(flow.take(ids), initial=0.0)
+        if layers is None:
+            crossed.append(most / size)
+        else:
+            most /= size * layers.thickness(k, slice(n), levels, true=True)
+            crossed.append(most[k < levels])
+    crossed = np.concatenate(crossed)
+    many = int(np.count_nonzero(crossed > 1.0))
+    if many <= LONG_STEP_SHARE * crossed.size:
+        return None
+    rank = crossed.size - 1 - int(LONG_STEP_SHARE * crossed.size)
+    strong = np.partition(crossed, rank)[rank]
+    short, longer = (f"{float(f'{dt / (p * strong):.2g}'):g}" for p in (10, 3))
+    return (f"numerics.dt: {dt:g} s is long for this grid: in {many} of {crossed.size} cells "
+            + ("(every layer counted) " if layers is not None else "")
+            + f"a particle crosses more than one whole cell in a step, up to {crossed.max():.1f} "
+            "cells, by the speeds of the first record. Particles then jump over cells and cut the "
+            f"corners of the coast. With a step of {short} to {longer} s they cross no more than a "
+            f"tenth to a third of a cell in {1.0 - LONG_STEP_SHARE:.0%} of the cells"
+            + ("" if temporal_interp else "; it needs numerics.temporal_interp: true"))

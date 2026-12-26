@@ -60,7 +60,7 @@ modules/biofouling.py     ← api (ops, seawater; numpy; imported lazily by engi
 modules/regulated_sinking.py ← api (ops; numpy; imported lazily by engine.registry when modules.regulated_sinking is configured)
 modules/iceberg.py        ← api (ops, seawater; numpy; imported lazily by engine.registry when modules.iceberg is configured)
 resume.py                 ← standalone (lazy: netCDF4, zarr, readers._declare, side_checks, statistics.*, engine.registry via modules_section, effective_track_failure_reason, and column_active_config when modules is non-empty)
-side_checks.py            ← core.side_grid (lazy: readers._declare)
+side_checks.py            ← core.{config,geometry,mesh,side_grid} (lazy: readers._declare)
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
 w_reconstruct_healpix.py  ← geometry (lazy: readers.healpix for healpy); numba optional

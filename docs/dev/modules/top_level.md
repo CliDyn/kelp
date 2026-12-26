@@ -22,7 +22,8 @@
   allow-list + optional `reader.check_run`, `check_layout` checking agreement of
   declaration, `mesh.sides`, `probe_uv_layout`, and 3-D `mesh.sigma` vs
   `sides.vertical.zw`), shared by `run_tracking`, `kelp info`, and `FlowSampler`
-  without importing `tracking` or `integrators`. Notes: [tracking.md](../tracking.md).
+  without importing `tracking` or `integrators`; `long_step_text`, the warning about a step
+  over whole cells, shared by the run and `kelp info`. Notes: [tracking.md](../tracking.md).
 - **`tracking.py`** — orchestration: `run_tracking` (config → mesh → reader →
   realizations → writer), `run_single_realization`, `track_particles`; the record
   clock, the lazy temporal-interp payload, the beaching, sampling, rotation and

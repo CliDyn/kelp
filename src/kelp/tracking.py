@@ -65,7 +65,8 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
                       _refuse_discrete_exact_cycle, _snapshot_band, fitting_dt, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
-from .side_checks import check_layout, refuse_run, sample_rule, unread_sampling_text
+from .side_checks import (check_layout, long_step_text, refuse_run, sample_rule,
+                          unread_sampling_text)
 
 
 # ---------------------------------------------------------------------------
@@ -4013,8 +4014,8 @@ def _run_single_realization(
         from .statistics.base import StepFields as _StatStepFields
 
     def _stat_get(i):
-        # one record for the statistics and for the elevation at the step end: the run's
-        # own reads (prefetch, shared cache); never an eviction
+        # one record for the statistics, for the elevation at the step end and for the
+        # check of the step length: the run's own reads (prefetch, shared cache); never an eviction
         return vel_cache.get(i, reader, ds, mesh, mode, diffusion=diff_cfg,
                              sample_vars=sample_vars)
 
@@ -4237,6 +4238,11 @@ def _run_single_realization(
                                 uv_interp_resolved,
                                 uv_vertical_option=uv_vertical_option,
                                 mesh=mesh)
+        if global_step_i == 0 and realization_id == 0 and mesh.sides is not None:
+            # the record is one of those just read
+            text = long_step_text(mesh, _stat_get(start_time_idx % n_time_total), dt, use_tinterp)
+            if text is not None:
+                warnings.warn(text, UserWarning, stacklevel=2)
 
         # A time-interpolated step that reaches the snapshot ahead to within
         # ``_snap`` ends exactly ON it (_step_clock: the rule, shared with the

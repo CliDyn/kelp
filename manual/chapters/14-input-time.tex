@@ -217,7 +217,9 @@ A step should carry a particle over less than one mesh cell, and it should be sh
 the currents and the tides that matter. The first limit is the cell width divided by the fastest speed, of which a
 fraction is taken: a cell of $1/6^\circ$ at \ang{40}N is about \SI{14}{\kilo\metre} wide, a current of
 \SI{1}{\metre\per\second} crosses it in \SI{4}{\hour}, and \SI{1}{\hour} is a good start. The test is a second run
-with half the step. Nothing warns of a step that is too long. On a box of $1/6^\circ$ with 3-hourly wind, particles
+with half the step. Where the velocities lie on the cell sides (C-grids), the run and \code{kelp info} warn
+when particles would cross more than one whole cell in a step in more than \SI{1}{\percent} of the cells, by the speeds of the
+first record, and name a better step; on other meshes nothing warns. On a box of $1/6^\circ$ with 3-hourly wind, particles
 lay after 10~days \SI{7}{\kilo\metre} (median) from those of a run at \SI{1}{\hour} when the step was one day, and
 \SI{21}{\kilo\metre} when it was five days; the largest distances were 210 to \SI{250}{\kilo\metre}.
 

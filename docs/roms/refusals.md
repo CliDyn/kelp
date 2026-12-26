@@ -73,4 +73,5 @@ Refused on every C-grid: `rk45`, `temporal_reconstruction` other than `linear`, 
 |---|---|
 | `data.time_averaging is not set ... For these files that is 'instant'` | set `instant` |
 | `data.time_averaging is 'mean', which takes each stamp as the END of its averaging window, but ROMS and CROCO stamp an average at the CENTRE ...` | set `instant` |
+| `numerics.dt: ... s is long for this grid: in ... of ... cells ... a particle crosses more than one whole cell in a step ...` | take a step in the range it names; about a tenth of a cell is good ([time_step.md](time_step.md) §5) |
 | `... seeds lie on land or below the floor of their cell in the first record ...: the sea surface stands lower in that record` | take `h + zeta` of the release as the largest depth ([layers.md](layers.md) §4) |

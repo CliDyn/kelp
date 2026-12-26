@@ -39,10 +39,24 @@ and it should be shorter than the interval of the wind, currents and tides that
 matter. The first limit is the cell width divided by the fastest speed; take a
 fraction of it. A 1/6 degree cell at 40 N is about 14 km wide, a current of 1 m/s
 crosses it in 4 h, so 1 h is a good start. The test is a second run with half the
-step. Nothing warns of a step that is too long: on a 1/6 degree box with 3-hourly
+step. Without it a step that is too long is easy to miss: on a 1/6 degree box with 3-hourly
 wind, after 10 days, particles lay 7 km (median) from those of a run at 1 h when
 the step was 1 day, and 21 km when it was 5 days; the largest distances were 210
 to 250 km.
+
+**The warning about a step over whole cells.** On the C-grid paths (NEMO `nemo_grid: cgrid`, MITgcm,
+Oceananigans, ROMS, `lonlat_centre`), in 2-D and 3-D, `kelp run` and `kelp info` compare the step with the
+speeds of the first record. When a particle would cross more than one cell in a step in more than 1 % of the
+cells (every layer counted), a warning comes:
+
+```text
+numerics.dt: 900 s is long for this grid: in 65675 of 275910 cells (every layer counted) a particle crosses more than one whole cell in a step, up to 4.2 cells, ...  With a step of 33 to 110 s they cross no more than a tenth to a third of a cell in 99% of the cells
+```
+
+The run goes on with your `dt`. Silence does not mean that the step is good: a few fast cells (a strait, small
+cells near a pole) bring no warning, and speeds that come later (a spring tide, a storm) are not seen. Vertical
+motion and the speeds a module adds are not counted. A continued run does not repeat the warning. On other
+meshes nothing warns.
 
 **The layer-crossing warning of settling and swimming particles.** `buoyancy`
 with prescribed speeds, `dvm`, `regulated_sinking` and, with `guard.w_max`,

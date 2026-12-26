@@ -16,7 +16,7 @@ from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import ParticleState, ParticleStatus
 
 __all__ = ["DEPTH_ROUNDING_M", "INFO_MAX_SEEDS", "SeedCheck", "check_seeds",
-           "count_at_rest", "first_stretch", "negative_depth_text", "seed_warnings", "seeds_line", "unchecked_seeds_line"]
+           "count_at_rest", "first_record", "first_stretch", "negative_depth_text", "seed_warnings", "seeds_line", "unchecked_seeds_line"]
 
 #: A release depth above minus this value (m) is the rounding of a surface release.
 DEPTH_ROUNDING_M = 1e-6
@@ -105,17 +105,22 @@ def count_at_rest(mesh: Mesh, state: ParticleState, *, three_d: bool, stretch=No
                                          three_d, stretch)[1]))
 
 
-def first_stretch(config, reader, mesh: Mesh, ds) -> Optional[np.ndarray]:
-    """Moving layers: ``VelocityField.stretch`` in the first record the run uses, from which the
-    seeds take their place among the layers.  None in 2-D, for layers at rest and for a record that
-    cannot be found or read; the run says why when it gets there."""
-    if not config.mode.Fdrift3D or getattr(mesh.sides, "moving", None) is None:
-        return None
+def first_record(config, reader, mesh: Mesh, ds):
+    """The ``VelocityField`` of the first record the run uses, None when it cannot be found or
+    read; the run says why when it gets there."""
     from .readers import start_records
     try:
-        return reader.read_velocities(ds, start_records(config, ds)[0], mesh, config.mode).stretch
+        return reader.read_velocities(ds, start_records(config, ds)[0], mesh, config.mode)
     except ValueError:
         return None
+
+
+def first_stretch(config, reader, mesh: Mesh, ds) -> Optional[np.ndarray]:
+    """Moving layers: ``VelocityField.stretch`` of :func:`first_record`, from which the seeds take
+    their place among the layers.  None in 2-D, for layers at rest and without the record."""
+    if not config.mode.Fdrift3D or getattr(mesh.sides, "moving", None) is None:
+        return None
+    return getattr(first_record(config, reader, mesh, ds), "stretch", None)
 
 
 def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,

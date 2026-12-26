@@ -69,6 +69,9 @@ the tracker was developed privately from 2026-06.
 - For readers: C-grids whose layers follow the bottom, `kelp.core.side_grid.TerrainSides` with
   `kelp.readers._sides.follow_the_bottom` and `ReaderDeclaration.vertical` (`docs/writing_a_cgrid_reader/mesh.md` §2). Water
   particles, constant A_z and fields of it, the horizontal random walk and most physics modules run on them; `mesh.type: roms` makes them.
+- **A warning about a time step over whole cells** on every C-grid (NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`), in 2-D and
+  3-D, from `kelp run` and `kelp info`: when particles would cross more than one cell in a step in more than 1 % of the cells, by the
+  speeds of the first record, it names a better step (`docs/running.md`, "Time step"). `kelp info` reads that record. The tracks do not change.
 
 ### Changed
 

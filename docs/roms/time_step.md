@@ -2,7 +2,7 @@
 
 > **Covers:** the choice of `numerics.dt` with measured errors, why hourly records and not daily means, time and memory of a run.
 > **Index of the guide:** [roms.md](../roms.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/numerics/side_velocity.py:side_step_3d`, `examples/config_roms.yaml`.
+> **Code:** `src/kelp/numerics/side_velocity.py:side_step_3d`, `src/kelp/side_checks.py:long_step_text`, `examples/config_roms.yaml`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 5. Time step and records
@@ -18,7 +18,10 @@
 | 200 m, 99 % of the speeds below 0.4 m/s (Hood Canal) | 60 s |
 | 7 km (a second shelf model) | 300 s |
 
-**KELP does not warn when the step is too long.** Neither `kelp info` nor `kelp run` says that particles cross a whole cell in one step. Check it yourself.
+**KELP warns when the step is far too long.** `kelp info` and `kelp run` look at the first record. When particles cross more than one whole cell in a step in more than 1 % of the cells (every layer counted), a warning
+gives the number of these cells, the largest number of cells crossed, and a step that keeps 99 % of the cells at a tenth to a third ([running.md](../running.md)). It changes nothing in the run.
+In Hood Canal it comes at 900 s with each of the 24 hourly records as the first one (1.1 to 24 % of the cells, up to 4.2 cells in a step); for the strongest tide it names 33 to 110 s. **It is silent at 300 s**, where up to 0.4 % of the cells are crossed whole,
+and at 120 and 60 s, where none is. So no warning does not mean a good step: take the rule above. A run that starts at slack water sees weak currents.
 
 The table shows the distance to tracks of an independent program ([validation.md](validation.md) §10) for 2000 particles in Hood Canal over 23 hours, before a particle met the coast or very thin layers:
 
