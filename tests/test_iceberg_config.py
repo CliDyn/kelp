@@ -708,7 +708,7 @@ def context(mod: Iceberg, *, columns=None, n=3, units="degC", layers=True, dt=HO
         mesh.metadata = {**(mesh.metadata or {}), "sigma_full": np.asarray(levels)}
         mesh.sigma = np.asarray(levels, dtype=np.float64)[:kept]
     config = SimpleNamespace(
-        mode=SimpleNamespace(Fdrift3D=three_d, time_dir=1.0, var_u="u", var_v="v"),
+        modules=None, mode=SimpleNamespace(Fdrift3D=three_d, time_dir=1.0, var_u="u", var_v="v"),
         mesh=SimpleNamespace(type="fesom2"), data=SimpleNamespace(ts_convention="eos80"),
         numerics=SimpleNamespace(integrator="rk2", Dmin=0.1, z0b_min=1e-3,
                                  diffusion=SimpleNamespace(enabled=False, az_const=0.0,

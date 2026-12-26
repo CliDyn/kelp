@@ -119,7 +119,7 @@ def test_preflight_field_lists():
         "release_z", "_statistics_weights", "_field_has_depth", "_primary_depths",
         "statuses", "resuspension", "mesh_cut", "beaching_enabled", "z_levels_full",
         "bed_stepped", "open_edges_known", "_mesh_share", "maps", "_least_stretch",
-        "sigma", "w_interp"]
+        "sigma", "w_interp", "under_ice"]
     assert [f.name for f in dataclasses.fields(StreamFieldInfo)] == [
         "stream", "role", "source_names", "units", "has_depth", "ice_units"]
     assert dataclasses.fields(StreamFieldInfo)[-1].default is None

@@ -143,7 +143,8 @@ def context(module: Oil, *, others=None, units="degC", z0=0.0, release_z=None, m
     n = n if masses is None else len(masses)
     config = SimpleNamespace(
         mode=SimpleNamespace(Fdrift3D=three_d, time_dir=1.0, var_u="u", var_v="v"),
-        mesh=SimpleNamespace(type="fesom2"), data=SimpleNamespace(ts_convention=convention),
+        modules=None, mesh=SimpleNamespace(type="fesom2"),
+        data=SimpleNamespace(ts_convention=convention),
         numerics=SimpleNamespace(integrator="rk2", Dmin=0.1, z0b_min=1e-3,
                                  diffusion=SimpleNamespace(enabled=False, az_const=0.0,
                                                            var_az=None, seed=7)))

@@ -50,10 +50,11 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ..api import Preflight, PreflightContext, RunSubsteps
+from ..api import Boundaries, Outcome, Preflight, PreflightContext, RunSubsteps
 from ..core.config import az_kick_runs, check_az_dt_sub_max
 from ..core.particles import ParticleStatus
 from ..numerics.az_substeps import az_dt_sub_max, az_sub_steps
+from ..side_checks import particle_ceiling
 from .registry import ResolvedModules, column_active
 
 __all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "RESERVED_ATTRIBUTE_PREFIXES", "build_context",
@@ -171,6 +172,9 @@ class ColumnPlan:
     dz_min_stretch : float or None
         Moving layers: the least stretch the answers of ``PreflightContext.dz_min`` hold for;
         None when no module asked, and for layers at rest.
+    tops : bool
+        Particles may be below the base of an ice shelf (``PreflightContext.under_ice``): the
+        column and the post-step driver take the top of each particle's water.
     """
     active: bool
     runs: bool
@@ -189,6 +193,7 @@ class ColumnPlan:
     lock: Optional[Tuple[str, str, Any, Tuple[Any, ...]]] = None
     kick_stretch: bool = False
     dz_min_stretch: Optional[float] = None
+    tops: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +287,9 @@ def dz_min(mesh_kind: str, z_levels, depth, z_lo: float, z_hi: float, *, sigma=N
 _BED_STEPS_TEXT = ("the floor is a staircase of cells: a particle held at the bed moves with the "
                    "bottom current as far as the next higher step and stays in front of it while "
                    "the current points there; the run gives no transport up a slope along the bed")
+#: the line of a module whose particles would leave the water at the sea surface
+_BASE_OF_ICE_TEXT = ("under an ice shelf a particle that reaches the ice stays alive on its base; "
+                     "surface_outcome holds in the open sea")
 
 
 def _dz_min_sides(mesh, z_lo: float, z_hi: float) -> float:
@@ -501,7 +509,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         _mesh_share=mesh_share, sigma=sigma,
         w_interp=str(getattr(numerics, "w_interp", "leastsq")),
         _least_stretch=(float(mesh.sides.moving.least)
-                        if on_sides and mesh.sides.moving is not None else None))
+                        if on_sides and mesh.sides.moving is not None else None),
+        under_ice=particle_ceiling(config.mode, config.modules, mesh) is not None)
 
 
 def _map_texts(maps) -> Mapping[str, str]:
@@ -749,11 +758,19 @@ def _bound(resolved: ResolvedModules, hook: str):
                  if spec.hook == hook)
 
 
-def _render(kernels, hook: str, kind: str, properties=(), *, stretch: bool = False):
+def _under_ice(m):
+    """The module ``m`` with the kernels it has for a run with particles below an ice shelf."""
+    kernels = getattr(m.module, "kernels_under_ice", None)
+    return m if kernels is None else dataclasses.replace(m, kernels=tuple(kernels()))
+
+
+def _render(kernels, hook: str, kind: str, properties=(), *, stretch: bool = False,
+            tops: bool = False):
     """``(source, fingerprint, layout, kernels)`` of a driver: rendered and walked, no file.
     ``properties`` (the run's ``PropertySpec`` objects) give the dtypes of the properties a
     ``post_step``, ``update_state`` or ``post_resolve`` kernel writes; ``stretch`` is
-    ``ColumnPlan.kick_stretch``, for the column driver."""
+    ``ColumnPlan.kick_stretch``, for the column driver, ``tops`` ``ColumnPlan.tops``, for that and
+    the post-step driver."""
     from kelp.backends.numba import hook_drivers
     from kelp.backends.numba.fingerprint import fingerprint_from_walk, walk_for_driver
     layout = hook_drivers.layout_of(kernels, hook, properties=properties)
@@ -765,7 +782,8 @@ def _render(kernels, hook: str, kind: str, properties=(), *, stretch: bool = Fal
               "resolve": hook_drivers.render_resolve_driver,
               "lock": hook_drivers.render_lock_driver,
               "field_lock": hook_drivers.render_field_lock_driver}[kind]
-    source = render(kernels, layout, stretch=True) if stretch else render(kernels, layout)
+    variant = {name: True for name, on in (("stretch", stretch), ("tops", tops)) if on}
+    source = render(kernels, layout, **variant)
     walked = walk_for_driver([k.spec.function for k in kernels], hook_drivers.TEMPLATE_ROOTS[kind])
     return source, fingerprint_from_walk(source, walked), layout, tuple(kernels)
 
@@ -898,6 +916,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     """
     if resolved is None:
         return None
+    if context.under_ice:
+        resolved = dataclasses.replace(resolved, modules=tuple(map(_under_ice, resolved.modules)))
     dt = abs(float(context.dt))
     active = column_active(resolved)
     kick = active and bool(context.az_enabled)
@@ -1080,6 +1100,9 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
             lines.append(f"  {label}{note}")
         if m.capability.mesh == "side" and m.config.get("bed_outcome") == "clamp_alive":
             lines.append(f"  {label}{_BED_STEPS_TEXT}")
+        if (context.under_ice
+                and m.optional.get("boundaries", Boundaries()).surface != Outcome.CLAMP_ALIVE):
+            lines.append(f"  {label}{_BASE_OF_ICE_TEXT}")
     # the per-particle bounds served the lines only: the stored results keep none
     results = {name: _without_particle_bounds(pf) for name, pf in results.items()}
 
@@ -1120,10 +1143,12 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     if any(spec.hook == _INIT for m in resolved.modules for spec in m.kernels):
         init = _render(_bound(resolved, _INIT), _INIT, "init")
     if runs:
-        column = _render(_bound(resolved, _COLUMN), _COLUMN, "column", stretch=kick_stretch)
+        column = _render(_bound(resolved, _COLUMN), _COLUMN, "column", stretch=kick_stretch,
+                         tops=context.under_ice)
     post = None
     if any(spec.hook == _POST for m in resolved.modules for spec in m.kernels):
-        post = _render(_bound(resolved, _POST), _POST, "post", resolved.properties)
+        post = _render(_bound(resolved, _POST), _POST, "post", resolved.properties,
+                       tops=context.under_ice)
     # one velocity_add driver per kernel, in module order
     add = None
     if any(spec.hook == _ADD for m in resolved.modules for spec in m.kernels):
@@ -1154,7 +1179,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         attributes=MappingProxyType(attributes), lines=tuple(lines), init=init, column=column,
         constants=MappingProxyType({k: MappingProxyType(v) for k, v in constants.items()}),
         post=post, add=add, update=update, resolve=resolve, lock=lock, kick_stretch=kick_stretch,
-        dz_min_stretch=context._least_stretch if asked else None)
+        dz_min_stretch=context._least_stretch if asked else None, tops=context.under_ice)
     modules = tuple(dataclasses.replace(m, preflight=results[m.name]) for m in resolved.modules)
     return dataclasses.replace(resolved, modules=modules, plan=plan)
 

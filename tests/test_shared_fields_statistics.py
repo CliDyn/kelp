@@ -359,9 +359,9 @@ def test_configured_followers_map_resident_scalars_without_rereading(tmp_path, m
     original = Fesom2Reader.read_scalar_fields
     calls = []
 
-    def read(ds, index, mesh, names, mode):
+    def read(ds, index, mesh, names, mode, **kwargs):
         calls.append((index, tuple(names)))
-        return original(ds, index, mesh, names, mode)
+        return original(ds, index, mesh, names, mode, **kwargs)
 
     monkeypatch.setattr(Fesom2Reader, "read_scalar_fields", staticmethod(read))
     run_tracking(cfg)

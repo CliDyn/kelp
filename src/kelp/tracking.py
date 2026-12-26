@@ -371,7 +371,7 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
             valid = (nn >= 0) & (mesh.sides is None)
             h_f[valid] = mesh.depth[nn[valid]]
             if use_eta:
-                h_f[valid] = h_f[valid] + vel.eta[nn[valid]]
+                h_f[valid] = h_f[valid] + np.nan_to_num(vel.eta[nn[valid]])
             context = h_f < beach_zone
             if containing is not None and elem_touches is not None:
                 inside = containing >= 0
@@ -1499,15 +1499,18 @@ def _stream_stop_lines(stops, plans, status) -> List[str]:
 
 
 def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, records,
-                         samples, mesh, sample_interp: str, on_family, lock=None, columns=None):
+                         samples, mesh, sample_interp: str, on_family, lock=None, columns=None,
+                         covered=None, below_ice=None):
     """The ``VelocityTerms`` of one step (``engine.velocity_terms``): the active sources
     over the step's stream records (``records``: ``{stream: {index: record}}``), the held
     Stage-2 samples, the properties of ``state`` (after Stage 2) as float64, the stage
     clock from ``t_start``, the step-start age ``(g - max(release step, 0))·dt`` of every
     particle, its real status (``SURFACED`` included), ``on_family``, told the
     family the step function takes, the step's velocity lock ``lock``
-    (``numerics.ice_drift.LockTerms`` or None), and the run's own velocity for the means
-    over a depth (``columns``: ``engine.velocity_terms.ColumnSource`` or None)."""
+    (``numerics.ice_drift.LockTerms`` or None), the run's own velocity for the means
+    over a depth (``columns``: ``engine.velocity_terms.ColumnSource`` or None), and the
+    particles below an ice shelf (``covered``, or None) with the search for the points below
+    it (``below_ice``)."""
     from .engine.column import _release_g
     from .engine.streams import stream_band
     from .engine.velocity_terms import ActiveSource, VelocityTerms
@@ -1525,7 +1528,8 @@ def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, rec
                          status=np.asarray(state.status).astype(np.float64),
                          needs_geo_pos=setup["needs_geo_pos"],
                          angles=getattr(mesh, "rotation_angles", None), on_family=on_family,
-                         lock=lock, stops=setup["stops"], columns=columns)
+                         lock=lock, stops=setup["stops"], columns=columns, covered=covered,
+                         below_ice=below_ice)
 
 
 class _FamilyLog:
@@ -3747,15 +3751,21 @@ def _run_single_realization(
     # put on it.  A run on a mesh without cavities does not come there
     ceiling = particle_ceiling(mode, [m.name for m in getattr(modules, "modules", ())], mesh)
     place_released = None
+    reads_cover = False                 # something of the run differs under the ice
+    below_ice = None
     if ceiling is not None:
         from .engine import ceiling as ice_base
         in_ice = [0, 0, 0]                              # seeds, steps at the face, onto the base
         ever = np.zeros((2, init_state.n_particles), dtype=bool)
 
         def place_released(state, mask):
-            state, n = ice_base.place_released(state, mask, mesh, ceiling)
+            state, n, tops = ice_base.place_released(state, mask, mesh, ceiling)
             in_ice[0] += n
-            return state
+            return state, tops
+        below_ice = functools.partial(ice_base.points_under_ice, mesh, ceiling)
+        reads_cover = bool(stage2_plans or add_drivers) or any(
+            s is not None and "under_ice" in s.driver.layout.particle
+            for s in (update_step, column_step))
     # there the A_z kick of a run without an active column step is taken out of the step function
     # too and made after the rule of the ice, which knows the column the particle ends in
     kick_below_ice = None
@@ -3932,14 +3942,15 @@ def _run_single_realization(
         # a resumed call: the exact origin the restart stores, not the one
         # recomputed from the call's start (bit for bit for any dt)
         t_g0 = float(record_t_g0)
+    _tops = None
     if place_released is not None and start_step_i == 0:
-        state = place_released(state, state.status != ParticleStatus.NOT_RELEASED)
+        state, _tops = place_released(state, state.status != ParticleStatus.NOT_RELEASED)
     if init_step is not None and start_step_i == 0:
         # the start pass of a fresh call: every particle already released
         # (a resumed call has the values of its restart)
         state = init_step.run(state, state.status != ParticleStatus.NOT_RELEASED, g=0,
                               t=t_g0, dt=dt, time_dir=direction, real_id=realization_id,
-                              particle_offset=particle_offset)
+                              particle_offset=particle_offset, tops=_tops)
     release = _release_arrays(state, mesh, t_g0, dt, direction)
     if stats is not None:
         stats.begin(mesh=mesh, state=state, mode=mode, numerics=numerics, t_g0=t_g0,
@@ -4445,6 +4456,8 @@ def _run_single_realization(
             # after the forcing check, the release and the expiry: a run that stops early
             # keeps the values of its last step
             state = state.with_extras(**reset_values(reset_specs, state.n_particles))
+        # under an ice shelf there is no wind, no waves and no light
+        covered = ice_base.under_ice(state, mesh, ceiling) if reads_cover else None
         # Stage 2: the passive samples of the step start (of the auxiliary
         # streams and of the run's own scalars; held over the step,
         # read by update_state, every column sub-step and post_step), then the
@@ -4466,7 +4479,7 @@ def _run_single_realization(
                 step_samples.update(sample_passive(
                     _plan, stream_step_records[_plan.axis.name], mesh, state,
                     _step_start(), stream_band(dt), sample_interp=sample_interp,
-                    vertical_args=_vargs))
+                    vertical_args=_vargs, covered=covered))
         if primary_fields:
             # ``vel`` is the step-start field: its records, its time weight
             from .numerics.stream_sampling import sample_primary
@@ -4492,7 +4505,7 @@ def _run_single_realization(
                 time_dir=direction, samples=step_samples, real_id=realization_id,
                 pid_offset=particle_offset, stretch=getattr(vel, "stretch", None),
                 eta=(None if not _sigma3d else sigma_eta_start
-                     if sigma_eta_start is not None else vel.eta))
+                     if sigma_eta_start is not None else vel.eta), under_ice=covered)
         # Rotated frame: the start position, where the integrators evaluate
         # the recorded u/v — the base point for their un-rotation at record
         # time (copies: cheap, and immune to any in-place update further
@@ -4603,7 +4616,8 @@ def _run_single_realization(
                 terms_setup, state, t_start=_step_start(), g=global_step_i, dt=dt,
                 records=stream_step_records, samples=step_samples, mesh=mesh,
                 sample_interp=sample_interp,
-                on_family=family_log.at(global_step_i), lock=lock_terms, columns=columns)
+                on_family=family_log.at(global_step_i), lock=lock_terms, columns=columns,
+                covered=covered, below_ice=below_ice)
         _step_call = _step_mobile if wrap_mobile else _step_direct
         state = _step_call(
             step_fn, state, vel, mesh, step_len, time_dir, layer=0, **_sig_kw,
@@ -4669,7 +4683,8 @@ def _run_single_realization(
                 recon=recon, step_len=step_len, sigma_eta_start=sigma_eta_start,
                 sigma_eta_end=sigma_eta_end, diff_args=diff_args, t_n=_step_start(),
                 g=global_step_i, time_dir=direction, real_id=realization_id,
-                particle_offset=particle_offset, stretch_end=stretch_end,
+                particle_offset=particle_offset, stretch_end=stretch_end, tops=_tops,
+                under_ice=covered,
                 **({"samples": step_samples} if step_samples is not None else {}))
             module_proposals = (_proposal,)
         state_pre = None
@@ -4783,7 +4798,7 @@ def _run_single_realization(
                 sigma_eta_start=sigma_eta_start, sigma_eta_end=sigma_eta_end,
                 t_n=_step_start(), g=global_step_i, time_dir=direction,
                 real_id=realization_id, particle_offset=particle_offset, ice=ice_in,
-                stretch_end=stretch_end,
+                stretch_end=stretch_end, tops=_tops,
                 **({"samples": step_samples} if step_samples is not None else {}),
                 **({"step_inputs": step_inputs} if step_inputs else {}))
             module_proposals = module_proposals + post_proposals
@@ -5801,15 +5816,16 @@ def _statistics_bracket(bracket, get):
 def _eta_at_nodes(pair, nodes, mask) -> np.ndarray:
     """The surface elevation (m) at the nodes ``nodes`` of the particles of ``mask`` at the
     instant of ``pair`` (:func:`_snapshot_pair`): ``(1 - alpha) eta_a[n] + alpha eta_b[n]``,
-    float64; 0 for the others and where ``nodes`` is -1.  No whole field is blended."""
+    float64; 0 for the others, where ``nodes`` is -1 and where the elevation is missing (a
+    model writes none under an ice shelf).  No whole field is blended."""
     snap_a, snap_b, alpha = pair
     nodes = np.asarray(nodes)
     out = np.zeros(nodes.shape[0], dtype=np.float64)
     on = np.flatnonzero(mask & (nodes >= 0))
     n = nodes[on]
-    a = np.asarray(snap_a.eta)[n].astype(np.float64)
+    a = np.nan_to_num(np.asarray(snap_a.eta)[n].astype(np.float64))
     out[on] = a if snap_b is snap_a else (
-        (1.0 - alpha) * a + alpha * np.asarray(snap_b.eta)[n].astype(np.float64))
+        (1.0 - alpha) * a + alpha * np.nan_to_num(np.asarray(snap_b.eta)[n].astype(np.float64)))
     return out
 
 
@@ -5981,18 +5997,20 @@ def _activate_and_init(state, global_step_i, init_step, t, dt, direction, real_i
     """``activate_released`` of the step, then the init pass of the physics
     modules on the particles it released (``NOT_RELEASED`` before, ``ALIVE``
     after); the same object when nothing is released.  ``place_released(state,
-    mask)``: on a mesh with ice-shelf cavities, before the init pass."""
+    mask)``: on a mesh with ice-shelf cavities, before the init pass; it returns the tops of
+    the water too."""
     before = state.status
     state = activate_released(state, global_step_i)
     if (init_step is not None or place_released is not None) and state.status is not before:
         newly = (before == ParticleStatus.NOT_RELEASED) & (state.status == ParticleStatus.ALIVE)
         if newly.any():
+            tops = None
             if place_released is not None:
-                state = place_released(state, newly)
+                state, tops = place_released(state, newly)
             if init_step is not None:
                 state = init_step.run(state, newly, g=global_step_i, t=t, dt=dt,
                                       time_dir=direction, real_id=real_id,
-                                      particle_offset=particle_offset)
+                                      particle_offset=particle_offset, tops=tops)
     return state
 
 

@@ -250,6 +250,13 @@ class VelocityTerms:
         booked.
     columns : ColumnSource or None
         The means of the run's own velocity over a depth; None: no driver reads one.
+    covered : bool array of length ``P`` or None
+        The particles below the base of an ice shelf at the start of the step: no term moves
+        them and none fails them; None: a run without ice shelves.
+    below_ice : callable or None
+        ``below_ice(lon, lat)``: which points lie below the base of an ice shelf.  Asked where a
+        term failed: a stage below the ice, of a step that began in the open sea, takes no push
+        from a stream that has no value there; None: a run without ice shelves.
     """
     adds: Tuple[Any, ...] = ()
     active: Tuple[ActiveSource, ...] = ()
@@ -267,6 +274,8 @@ class VelocityTerms:
     lock: Optional[Any] = None
     stops: Optional[StreamStops] = None
     columns: Optional[ColumnSource] = None
+    covered: Optional[np.ndarray] = None
+    below_ice: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None
 
     def __post_init__(self):
         object.__setattr__(self, "adds", tuple(self.adds))
@@ -426,7 +435,8 @@ class _CacheRecords:
 
 def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
                    sample_interp: str = "leastsq",
-                   vertical_args: Optional[Mapping[str, Any]] = None
+                   vertical_args: Optional[Mapping[str, Any]] = None,
+                   covered: Optional[np.ndarray] = None
                    ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
     """The Stage-2 samples of the ``passive_step`` fields of one stream at the step start.
 
@@ -453,6 +463,10 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
         of their own).
     state : ParticleState
         The step-start state.
+    covered : bool array of length ``P``, optional
+        The particles below the base of an ice shelf.  What the file has at the surface of the sea
+        does not reach them: a field without a depth is 0 there with its ``ok`` 1, also where the
+        file has no value.  A field on the mesh with a depth is theirs as it is.
 
     Returns
     -------
@@ -475,6 +489,15 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
                          passive_mask(state.status), n,
                          getattr(mesh, "rotation_angles", None),
                          {**(vertical_args or {}), "hold_bed": True})
+    if covered is not None:
+        own_grid = getattr(plan.grid, "mesh", None) is None
+        first = None if own_grid else records[stream_records(float(t_start), src.times,
+                                                             src.band)[0]]
+        for (role, _north), arrays in got.items():
+            if own_grid or np.ndim(first[role]) == 1:
+                for a in arrays[:-1]:
+                    a[covered] = 0.0
+                arrays[-1][covered] = 1.0
     out: Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = {}
     for mid, role, north in fields:
         vals = got[(role, north)]
@@ -706,6 +729,8 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
     # sel = mask & ok, age = age0 + c_k·step_len, u_base = time_dir·U (one pass)
     sel, age, u_base, v_base = stage_inputs(np.ascontiguousarray(mask), ok, age0, has_age0,
                                             c_k * float(step_len), U, V, float(time_dir))
+    if terms.covered is not None:
+        sel = sel & ~_part(terms.covered, sl)       # no wind and no waves below an ice shelf
     if terms.status is None:
         status = np.ones(n, dtype=np.float64)
     else:
@@ -724,6 +749,11 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
                            stage=int(k), c_stage=c_k, lon=lon, lat=lat, z=z, lon_geo=lon_geo,
                            lat_geo=lat_geo, u_base=u_base, v_base=v_base, status=status,
                            fields=fields, properties=properties, consts=consts)
+        if terms.below_ice is not None and f.any():
+            i = np.flatnonzero(f)
+            i = i[terms.below_ice(lon[i], lat[i])]
+            du[i] = dv[i] = 0.0
+            f[i] = 0
         if terms.stops is not None and f.any():
             terms.stops.note(terms, driver.module_id, f, fields, lon, lat, sl)
         if S_u is None:

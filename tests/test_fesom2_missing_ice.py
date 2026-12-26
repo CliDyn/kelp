@@ -31,6 +31,8 @@ END, SIDE = 120.0 * KM, 3.0 * KM
 MESH = {"x_km": (0.0, 120.0)}
 #: the fields whose exact zeros the model writes as missing; a thickness is none of them
 ZEROS = ("a_ice", "m_ice", "uice", "vice")
+#: what the version of the model that does so writes with every variable
+WRITER = {"mesh": "fesom_mesh"}
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -344,7 +346,7 @@ def _sampled(folder, blank, how):
     with xr.open_dataset(folder / "ocean.nc", decode_times=False) as ds:
         ds = ds.load()
     ds["a_ice"] = (("time", "nod2"), np.stack([conc(float(t), strip.x, strip.y)
-                                               for t in ds["time"].values]))
+                                               for t in ds["time"].values]), WRITER)
     ds.to_netcdf(folder / "ocean.nc")
     if blank:
         assert _blank(folder / "ocean.nc") > 100
@@ -393,7 +395,7 @@ def _store(**fields):
     """Two records in memory, NaN everywhere but where ``fields`` say."""
     full = {n: np.broadcast_to(np.asarray(fields.get(n, np.nan), float), (2, N)).copy()
             for n in (*ZEROS, "ssh")}
-    return xr.Dataset({n: (("time", "nod2"), a) for n, a in full.items()},
+    return xr.Dataset({n: (("time", "nod2"), a, WRITER) for n, a in full.items()},
                       coords={"time": ("time", np.array(["2000-01-01", "2000-01-02"],
                                                         dtype="datetime64[ns]"))})
 
@@ -499,9 +501,36 @@ def test_a_field_with_layers_keeps_its_gaps(tmp_path):
 
     Mutant: the rule for every sampled field -> red."""
     mesh = _mesh(tmp_path)
-    ds = xr.Dataset({"temp": (("time", "nz1", "nod2"), np.full((1, 3, N), np.nan))})
+    ds = xr.Dataset({"temp": (("time", "nz1", "nod2"), np.full((1, 3, N), np.nan), WRITER)})
     got = get_reader("fesom2").read_scalar_fields(ds, 0, mesh, ["temp"])["temp"]
     assert got.shape == (N,) and np.isnan(got).all()
+
+
+def test_a_gap_of_another_file_stays_missing(tmp_path):
+    """A sampled field without the mark of the model keeps its gaps: a temperature is not 0 there.
+    The ice of a module needs no mark.
+
+    Mutant: the rule for every file -> red."""
+    mesh = _mesh(tmp_path)
+    ds = _store(ssh=np.where(LON < 0.3, np.nan, 3.0))
+    for name in ds.data_vars:
+        ds[name].attrs.clear()
+    read = get_reader("fesom2").read_scalar_fields
+    np.testing.assert_array_equal(np.isnan(read(ds, 1, mesh, ["ssh"])["ssh"]), LON < 0.3)
+    assert (read(ds, 1, mesh, ["a_ice"], ice_names=("a_ice",))["a_ice"] == 0.0).all()
+
+
+def test_a_record_the_file_does_not_have_stays_missing(tmp_path):
+    """A file with fewer records than the velocities: the records it lacks are no zeros.
+
+    Mutant: the mark kept in the padded field -> red."""
+    from kelp.readers import _align_onto_time_axis
+    mesh = _mesh(tmp_path)
+    ds = _store(ssh=3.0)
+    part = _align_onto_time_axis(ds["ssh"], ds["a_ice"].isel(time=[0]), "a_ice",
+                                 allow_missing=True)
+    got = get_reader("fesom2").read_scalar_fields(xr.Dataset({"a_ice": part}), 1, mesh, ["a_ice"])
+    assert np.isnan(got["a_ice"]).all() and ds["a_ice"].attrs == WRITER
 
 
 def test_kelp_info_with_a_first_record_without_ice(tmp_path):

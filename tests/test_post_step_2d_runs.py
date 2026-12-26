@@ -556,7 +556,7 @@ def _post_step(tmp_path, kernel_spec, props, **kw):
     mesh = _grid_mesh(np.array([4.0, 5.0, 6.0]), np.array([4.0, 5.0, 6.0]))
     mesh.depth[:] = np.arange(mesh.n_nodes, dtype=np.float64) * 10.0 + 5.0
     plan = SimpleNamespace(post=_render((bind_kernel(kernel_spec, 62),), "post_step", "post",
-                                        props))
+                                        props), tops=False)
     post = PostStep(plan, mesh, NumericsConfig(dt=60.0), tmp_path / "gen",
                     constants=np.zeros(0), seeds=(), proposals=(("m", ALIVE_NONE),),
                     two_d=True, **kw)

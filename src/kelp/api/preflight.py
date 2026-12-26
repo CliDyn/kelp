@@ -351,6 +351,9 @@ class PreflightContext:
         The mesh tells its open edges from its coast (velocities on the cell sides).
     maps : mapping of str to str
         ``"<file name>, <variable>"`` of every map of ``data.maps`` (empty without).
+    under_ice : bool
+        Particles of the run may be below the base of an ice shelf: the column there begins at that
+        base, and no wind, waves or light come to it.
 
     :meth:`statistics_weights` gives the settings of ``statistics.weights``.
     Seven methods call what the engine supplied: :meth:`seed_column`
@@ -413,6 +416,7 @@ class PreflightContext:
     _least_stretch: Optional[float] = field(default=None, repr=False)
     sigma: Optional[np.ndarray] = None
     w_interp: str = "leastsq"
+    under_ice: bool = False
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full",

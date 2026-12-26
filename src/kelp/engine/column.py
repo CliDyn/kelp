@@ -96,6 +96,8 @@ _FIELD_PREFIXES = ("field:", "field_ok:")
 _LAYERS = ("layer", "layer_dz")
 #: the update_state input "the particle is at or below the bed" (3-D z-level runs)
 _ON_BED = "on_bed"
+#: the input of the column and the update step that says who is below an ice shelf
+_UNDER_ICE = "under_ice"
 #: the column inputs of the geographic position (the post-step position, un-rotated)
 _GEO = ("lon_geo", "lat_geo")
 #: the post_step ice inputs (from the ``ice`` mapping of PostStep.step): the pure-ice eight,
@@ -256,7 +258,7 @@ def _particle_arrays(names: Sequence[str], state: ParticleState,
     """The float64 arrays of the layout ``names``: positions, the geographic position
     (``geo``), seed columns, the arrays of ``extra`` (``depth_nn``, the pure-ice arrays and
     the step inputs of the post step, ``reason`` and ``layer``/``layer_dz``/``on_bed`` of the
-    update step), the field samples of
+    update step, ``under_ice``), the field samples of
     ``samples`` (``(stream, module_id, role) -> (field, ok)``, the held Stage-2 samples,
     under ``field:<mid>:<role>`` / ``field_ok:<mid>:<role>``) and properties (a float64 copy
     of any dtype).
@@ -283,11 +285,20 @@ def _particle_arrays(names: Sequence[str], state: ParticleState,
             out[name] = geo[name]
         elif extra is not None and name in extra:
             out[name] = extra[name]
+        elif name == _UNDER_ICE:            # a run without an ice shelf
+            out[name] = np.zeros(state.n_particles)
         elif name.startswith(_SEED_COLUMN):
             out[name] = seed_columns[int(name[len(_SEED_COLUMN):])]
         else:
             out[name] = np.ascontiguousarray(state.extras[name], dtype=np.float64)
     return out
+
+
+def _ice_above(under_ice: Optional[np.ndarray]) -> Dict[str, np.ndarray]:
+    """The kernel input ``under_ice`` (0/1) from the particles below an ice shelf; empty in a run
+    without one."""
+    return {} if under_ice is None else {
+        _UNDER_ICE: np.ascontiguousarray(under_ice, dtype=np.float64)}
 
 
 # ---------------------------------------------------------------------------
@@ -359,7 +370,8 @@ class InitStep:
         self._seeds = tuple(seeds)
 
     def run(self, state: ParticleState, mask: np.ndarray, *, g: int, t: float, dt: float,
-            time_dir: float, real_id: int, particle_offset: int) -> ParticleState:
+            time_dir: float, real_id: int, particle_offset: int,
+            tops: Optional[np.ndarray] = None) -> ParticleState:
         """``state`` with each init property written for the particles of ``mask``
         (the other particles keep their values) and, with a kernel that gives the
         initial status, the status, reason and depth of the ``ALIVE`` particles of
@@ -369,6 +381,10 @@ class InitStep:
         The driver writes every output as float64.  An output of an ``int64``
         property is checked for the particles of ``mask`` before it is cast
         (a cast first would cut 2.5 to 2 unseen).
+
+        ``tops`` (a run with particles below the base of an ice shelf) is that base at each
+        particle, 0 in the open sea: a particle that would start at the surface starts ``ALIVE``
+        on the base instead.
 
         Raises
         ------
@@ -399,7 +415,7 @@ class InitStep:
                                                      particle_offset=particle_offset))
         if codes is None:
             return state
-        return self._initial_state(state, mask, *codes)
+        return self._initial_state(state, mask, *codes, tops)
 
     def _cast_int64(self, state: ParticleState, mask: np.ndarray, out: Dict[str, np.ndarray], *,
                     g: int, particle_offset: int) -> Dict[str, np.ndarray]:
@@ -421,10 +437,13 @@ class InitStep:
         return cast
 
     def _initial_state(self, state: ParticleState, mask: np.ndarray, out_status: np.ndarray,
-                       out_reason: np.ndarray) -> ParticleState:
+                       out_reason: np.ndarray, tops: Optional[np.ndarray] = None
+                       ) -> ParticleState:
         """``state`` with the kernel's codes applied to the ``ALIVE`` particles of ``mask``
         (a particle the start pass finds in another status keeps it) and ``z = z_top``
-        where the new status is ``SURFACED``; new arrays, the input's unchanged."""
+        where the new status is ``SURFACED``; under an ice shelf (``tops`` > 0) there is no
+        surface, such a particle, unless it is an iceberg, stays ``ALIVE`` with ``z = tops``.
+        New arrays, the input's unchanged."""
         apply = mask & (np.asarray(state.status) == ParticleStatus.ALIVE)
         if not apply.any():
             return state
@@ -441,10 +460,17 @@ class InitStep:
         reason = (np.zeros(state.n_particles, dtype=np.int8) if state.failure_reason is None
                   else np.array(state.failure_reason, copy=True))
         reason[apply] = out_reason[apply].astype(reason.dtype)
+        below = None
+        if tops is not None:
+            below = (apply & (tops > 0.0) & (status == ParticleStatus.SURFACED)
+                     & (reason != int(StatusReason.ICEBERG)))
+            status[below], reason[below] = ParticleStatus.ALIVE, StatusReason.NONE
         changes = {"status": status, "failure_reason": reason}
         if state.z is not None:
             z = np.array(state.z, dtype=np.float64, copy=True)
             z[apply & (status == ParticleStatus.SURFACED)] = self._z_top
+            if below is not None:
+                z[below] = tops[below]
             changes["z"] = z
         return state.replace(**changes)
 
@@ -556,7 +582,8 @@ class ColumnStep:
                  constants, outcomes, epoch: Optional[Tuple[str, str]] = None) -> None:
         from kelp.backends.numba.hook_drivers import ColumnDriver
         _source, _fp, layout, kernels = plan.column
-        self.driver = ColumnDriver(kernels, layout, folder=folder, stretch=plan.kick_stretch)
+        self.driver = ColumnDriver(kernels, layout, folder=folder, stretch=plan.kick_stretch,
+                                   tops=plan.tops)
         #: the least stretch the sub-steps were chosen for; None: no module asked, or told
         self._least = plan.dz_min_stretch
         #: ``(units, calendar)`` of the solar time argument; None when no term reads it
@@ -608,7 +635,8 @@ class ColumnStep:
     def step(self, state_pre: ParticleState, state: ParticleState, *, vel, vel_next, dt_to_next,
              recon, step_len: float, sigma_eta_start, sigma_eta_end, diff_args, t_n: float,
              g: int, time_dir: float, real_id: int,
-             particle_offset: int, samples=None, stretch_end=None
+             particle_offset: int, samples=None, stretch_end=None,
+             tops: Optional[np.ndarray] = None, under_ice: Optional[np.ndarray] = None
              ) -> Tuple[ParticleState, StatusProposal]:
         """One column step of the post-step ``state``.
 
@@ -617,6 +645,10 @@ class ColumnStep:
         the step-start sample; required when a term reads a field.
         ``stretch_end`` (moving layers) is the stretch of the cells at the
         end of the step: the columns are those of that instant.
+        ``tops`` (needed with ``plan.tops``) is the base of the ice shelf above
+        each particle after the step, 0 in the open sea: its column begins there,
+        and it stays ``ALIVE`` where it reaches it.  ``under_ice`` (0/1) is the
+        input of that name, at the step start.
 
         Returns the state with the new depths (every ``ALIVE`` particle; on
         sigma meshes and with moving layers also every ``SETTLED`` one, put
@@ -660,6 +692,8 @@ class ColumnStep:
             # the bed of each alive particle's column (the nearest node of the
             # post-step state); the driver reads no other entry
             z_bot = _zlevel_bed(self._mesh, state, nn, alive, self._z_top)
+            if tops is not None:
+                z_bot = np.maximum(z_bot, tops)
         z_bot = np.ascontiguousarray(z_bot, dtype=np.float64)
         has_field = bool(kick and az_field is not None)
         if diff_args is not None:
@@ -689,9 +723,10 @@ class ColumnStep:
             top=self._top, bottom=self._bottom,
             consts=self._constants if self._constants.size else None,
             particle=_particle_arrays(self._layout.particle, state, {},
-                                      self._geo_position(state), samples=samples),
+                                      self._geo_position(state), _ice_above(under_ice),
+                                      samples=samples),
             n_j2000=n_j2000,
-            stretch=stretch if has_field or self.driver.takes_stretch else None)
+            stretch=stretch if has_field or self.driver.takes_stretch else None, tops=tops)
         if settled is not None and settled.any():
             z_out[settled] = z_bot[settled]
         return state.replace(z=z_out), StatusProposal(status=status, reason=reason)
@@ -842,7 +877,8 @@ class PostStep:
                  module_of: Optional[Mapping[int, str]] = None, bed=None) -> None:
         from kelp.backends.numba.hook_drivers import PostDriver
         _source, _fp, layout, kernels = plan.post
-        self.driver = PostDriver(kernels, layout, folder=folder, module_of=module_of)
+        self.driver = PostDriver(kernels, layout, folder=folder, module_of=module_of,
+                                 tops=plan.tops)
         self._layout = layout
         self._constants = np.asarray(constants, dtype=np.float64)
         self._seeds = tuple(seeds)
@@ -909,13 +945,14 @@ class PostStep:
                            stretch_end)
 
     def _check(self, k: int, status: np.ndarray, reason: np.ndarray, z: Optional[np.ndarray],
-               z_bot: np.ndarray) -> None:
+               z_bot: np.ndarray, tops: Optional[np.ndarray] = None) -> None:
         """Refuse a pair kernel ``k`` proposed that its module's ``proposals()`` does not list,
         then a fired ``SURFACED`` proposal whose depth is not ``z_top`` (3-D only: a 2-D run
         has no column, its kernels output no depth and the particle stays at z 0), a fired
         (``SETTLED``, ``GROUNDED``) one (aground, but still at the surface) by the same rule,
         or any other fired ``SETTLED`` one whose depth is not the particle's ``z_bot`` (exactly
-        the bound the kernel was given; no depth, ``z`` None or NaN, is refused too)."""
+        the bound the kernel was given; no depth, ``z`` None or NaN, is refused too).
+        ``tops``: the ``z_top`` of each particle in a run below ice shelves."""
         fired = status != NO_CHANGE
         if not fired.any():
             return
@@ -931,7 +968,7 @@ class PostStep:
         depth = np.full(status.shape, np.nan) if z is None else np.asarray(z, dtype=np.float64)
         settled = status == int(ParticleStatus.SETTLED)
         grounded = settled & (reason == int(StatusReason.GROUNDED))
-        z_top = np.full(status.shape, self._z_top)
+        z_top = np.full(status.shape, self._z_top) if tops is None else tops
         surface = "the sea surface z_top"
         bounds = ((status == int(ParticleStatus.SURFACED), "surfaced", "surfaced", z_top,
                    surface, "", "z_top"),
@@ -1023,6 +1060,16 @@ class PostStep:
         md1, year1 = calendar_md(float(t_n) + float(step_len) * float(time_dir), *self._epoch)
         return (md0, md1, float(year1 - year0))
 
+    @staticmethod
+    def _below_the_ice(status, reason, z, tops) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The proposal without what holds at the sea surface only (``SURFACED``, ``GROUNDED``)
+        where the base of an ice shelf is above the particle."""
+        drop = (tops > 0.0) & ((status == int(ParticleStatus.SURFACED))
+                               | ((status == int(ParticleStatus.SETTLED))
+                                  & (reason == int(StatusReason.GROUNDED))))
+        return (np.where(drop, np.int8(NO_CHANGE), status), np.where(drop, np.int8(0), reason),
+                np.where(drop, np.nan, z))
+
     @property
     def ice_names(self) -> Tuple[str, ...]:
         """The ice inputs the kernels read (names of :data:`_ICE`, in layout order)."""
@@ -1037,7 +1084,8 @@ class PostStep:
              vel, vel_next, dt_to_next, recon, step_len: float, sigma_eta_start, sigma_eta_end,
              t_n: float, g: int, time_dir: float, real_id: int, particle_offset: int,
              ice: Optional[Mapping[str, np.ndarray]] = None, samples=None,
-             step_inputs: Optional[Mapping[str, np.ndarray]] = None, stretch_end=None
+             step_inputs: Optional[Mapping[str, np.ndarray]] = None, stretch_end=None,
+             tops: Optional[np.ndarray] = None
              ) -> Tuple[Tuple[StatusProposal, ...], Dict[str, np.ndarray]]:
         """The proposals of the kernels for the post-hook ``state`` (after the periodic fold)
         and the properties they write.
@@ -1052,7 +1100,9 @@ class PostStep:
         a field); ``step_inputs`` maps the names of :attr:`step_names` to
         arrays of length ``P`` (required when a kernel reads one);
         ``stretch_end`` (moving layers) is the stretch of the cells at the end
-        of the step, the instant of ``z_bot``.
+        of the step, the instant of ``z_bot``.  ``tops`` is that of
+        :meth:`ColumnStep.step`: it is the ``z_top`` of the kernels, and a
+        proposal of ``SURFACED`` or ``GROUNDED`` below an ice shelf is dropped.
 
         Returns
         -------
@@ -1077,6 +1127,8 @@ class PostStep:
         z_bot = self._z_bot(state, mask, vel=vel, vel_next=vel_next, dt_to_next=dt_to_next,
                             recon=recon, step_len=step_len, sigma_eta_start=sigma_eta_start,
                             sigma_eta_end=sigma_eta_end, stretch_end=stretch_end)
+        if tops is not None:
+            z_bot = np.maximum(z_bot, tops)
         zeros = np.zeros(n, dtype=np.int8)
 
         def codes(a):
@@ -1095,10 +1147,13 @@ class PostStep:
             consts=self._constants if self._constants.size else None,
             particle=_particle_arrays(self._layout.particle, state, {}, geo, extra,
                                       samples=samples),
-            written=writes or None, calendar=self._calendar(t_n, step_len, time_dir))
+            written=writes or None, calendar=self._calendar(t_n, step_len, time_dir),
+            tops=tops)
         proposals = []
         for k, (status, reason, z) in enumerate(outs):
-            self._check(k, status, reason, z, z_bot)
+            self._check(k, status, reason, z, z_bot, tops)
+            if tops is not None:
+                status, reason, z = self._below_the_ice(status, reason, z, tops)
             proposals.append(StatusProposal(status=status, reason=reason, z_override=z))
         return tuple(proposals), writes
 
@@ -1252,7 +1307,8 @@ class UpdateStep:
     def run(self, state: ParticleState, *, t: float, g: int, dt_abs: float, time_dir: float,
             samples=None, real_id: int, seed: Optional[Tuple[int, ...]] = None,
             pid_offset: int, release_g: Optional[np.ndarray] = None,
-            epoch: Optional[Tuple[str, str]] = None, stretch=None, eta=None
+            epoch: Optional[Tuple[str, str]] = None, stretch=None, eta=None,
+            under_ice: Optional[np.ndarray] = None
             ) -> Tuple[ParticleState, Dict[str, np.ndarray]]:
         """Stage 2 of the step starting at ``t`` (global step ``g``) for the step-start
         ``state``.
@@ -1280,6 +1336,8 @@ class UpdateStep:
         eta : float64 array (N,), optional
             Sigma meshes: the elevation of the surface at the nodes at the start of the step,
             for ``layer`` and ``layer_dz``.
+        under_ice : bool array of length ``P``, optional
+            The input of that name; needed when a kernel reads it.
 
         Returns
         -------
@@ -1293,11 +1351,11 @@ class UpdateStep:
         writes = {name: np.array(state.extras[name], dtype=np.dtype(dtype), copy=True, order="C")
                   for name, dtype in self.driver.written}
         stored = {name: np.zeros(n, dtype=np.uint8) for name in self.driver.stored}
-        extra = {}
+        extra = _ice_above(under_ice)
         if self._layers or self._on_bed:
             mask, nn = self._columns(state)
             if self._layers:
-                extra = self._layer_arrays(state, mask, nn, stretch, eta)
+                extra |= self._layer_arrays(state, mask, nn, stretch, eta)
             if self._on_bed:
                 extra[_ON_BED] = self._bed_array(state, mask, nn, stretch)
         if self._reason:
