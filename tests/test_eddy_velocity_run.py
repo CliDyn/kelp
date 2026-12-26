@@ -590,7 +590,7 @@ def test_under_ice(tmp_path):
                      folder=tmp_path / "eddy")
     one = cavity.build(tmp_path / "one", cavity.FRONT, u=current + part, w=3 * 2.0 ** -14)
     pair = Pair(case.shelf, eddy(path=str(files)), one.shelf)
-    seeds = [[0.9, 60.23, z] for z in (15.0, 40.0, 104.0, 120.0, 250.0)]
+    seeds = [[0.9, 60.23, z] for z in (15.0, 40.0, 115.0, 130.0, 250.0)]
     runs = _agree(pair, tmp_path / "runs", seeds, n_steps=100, mode={"uv_vertical": "linear"})
     ice = [shelf_case.line(run.said, "ice shelf: ") for run in runs if "ice shelf: " in run.said]
     assert len(ice) == 2 and ice[0] == ice[1]

@@ -15,7 +15,7 @@ from tests.test_mitgcm_reader import DATED, _yaml
 
 
 def test_load_run_mesh_hands_over_what_is_asked():
-    config = SimpleNamespace(mesh="mesh", mode="mode", data="data")
+    config = SimpleNamespace(mesh="mesh", mode="mode", data="data", modules=None)
     for load_mesh, got in (
             (lambda mesh_cfg: (mesh_cfg,), ("mesh",)),
             (lambda mesh_cfg, mode_cfg=None: (mesh_cfg, mode_cfg), ("mesh", "mode")),

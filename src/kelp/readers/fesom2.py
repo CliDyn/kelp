@@ -762,11 +762,12 @@ def _warn_of_unknown_ice(u, v, w, mesh, layout: str, ds, timestep: int) -> None:
     Where the mesh has no levels of the ice, an output file with zeros in it is read as resting
     water.  FESOM2 has an exact zero in ``u``, ``v`` in the first layer and in ``w`` below it over
     a whole element, with ``u`` or ``v`` and ``w`` in motion further down, only there: a coast, a
-    node on land and water at rest have no such column.  Asked once per mesh, at its first record;
+    node on land and water at rest have no such column.  Asked once per mesh, at its first record
+    (``mesh.metadata["ice_asked"]``, False after loading);
     one look at the first layer where there is no ice.
     """
     md = getattr(mesh, "metadata", None)
-    if (md is None or "ice_asked" in md or not _knows_no_ice(mesh) or u.ndim != 2
+    if (md is None or md.get("ice_asked", True) or not _knows_no_ice(mesh) or u.ndim != 2
             or w.shape[0] < 3):
         return
     md["ice_asked"] = True
@@ -1041,7 +1042,7 @@ def _load_mesh_nc(nc_path: Path, r_earth: float = 6_367_500.0,
         vertical_coord="zlevel",
         r_earth=r_earth,
         rotation_angles=rotation_angles,
-        metadata={"meshpath": str(nc_path), "source": "netcdf",
+        metadata={"meshpath": str(nc_path), "source": "netcdf", "ice_asked": False,
                   **elem_levels, **node_levels, **cut},
     )
     if elem_areas is not None:
@@ -1194,7 +1195,7 @@ def _load_mesh_zarr(zarr_path: Path, r_earth: float = 6_367_500.0,
         vertical_coord="zlevel",
         r_earth=r_earth,
         rotation_angles=rotation_angles,
-        metadata={"meshpath": str(zarr_path), "source": "zarr",
+        metadata={"meshpath": str(zarr_path), "source": "zarr", "ice_asked": False,
                   **elem_levels, **node_levels, **cut},
     )
     if elem_areas is not None:
@@ -1830,7 +1831,7 @@ class Fesom2Reader:
             vertical_coord="zlevel",
             r_earth=r_earth,
             rotation_angles=rotation_angles,
-            metadata={"meshpath": str(mesh_path)},
+            metadata={"meshpath": str(mesh_path), "ice_asked": False},
         )
         mesh._vec_rot_factors = vec_rot_factors
         # ASCII meshes never carry model areas; spherical-excess is used.

@@ -345,8 +345,7 @@ def test_temporal_interp_linear_elements(tmp_path, uv_interp, mode):
 _NO_BOTTOMS = "the mesh diagnostic has neither nlevels nor zbar_e_bottom"
 _FIX = ("use the run's full fesom.mesh.diag.nc, or re-extract the region "
         "with utils/extract_fesom_region.py, which keeps them")
-_CAVITIES = ("currents on elements are not supported in 3-D on a mesh with "
-             "ice-shelf cavities")
+_CAVITIES = "not supported in 3-D on a mesh with ice-shelf cavities"
 
 
 class _CountingReader:
@@ -443,7 +442,7 @@ def test_cavities_refused(tmp_path):
     with pytest.raises(ValueError) as err:
         _run(cfg)
     msg = str(err.value)
-    assert _CAVITIES in msg and str(env[0]) in msg
+    assert _CAVITIES in msg and str(env[0]) in msg and "currents on elements: use" in msg
     assert not Path(cfg.data.output_path).exists()
     flat = _cfg(_env(tmp_path / "flat", ulevels=np.ones(n_el)))
     ref = _cfg(_env(tmp_path / "ref"))
