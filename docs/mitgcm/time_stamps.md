@@ -1,6 +1,6 @@
 # MITgcm: time stamps
 
-> **Covers:** MITgcm diagnostics average vs snapshot timestamps, `data.time_averaging` and `time_stamp`/`time_window`, thinned means, the record distance of sea ice, files without a calendar, `xmitgcm` iteration numbers, steady flow and single-record runs, and multi-file epochs.
+> **Covers:** MITgcm diagnostics average vs snapshot timestamps, `data.time_averaging` and `time_stamp`/`time_window`, means stamped at the centre (ECCO), thinned means, the record distance of sea ice, files without a calendar, `xmitgcm` iteration numbers, steady flow and single-record runs, and multi-file epochs.
 > **Index of the guide:** [mitgcm.md](../mitgcm.md); the sections keep their numbers over all its pages.
 > **Code:** `src/kelp/readers/mitgcm/reader.py:MitgcmReader`, `src/kelp/readers/mitgcm/_declare.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -19,6 +19,17 @@
   [io_and_time/time_axis.md](../io_and_time/time_axis.md) §3). Use them in place of `data.time_averaging` for
   post-processed datasets stamped at the start or centre of calendar months or
   other intervals.
+- **Means stamped at the centre (ECCO v4).** The files of ECCO v4r4 are written anew after the model run, with the stamp
+  at the **centre** of the month or day and with time bounds. A run without `data.time_averaging` would shift them by half
+  a window; it is refused when the time bounds show this. Give the two keys instead:
+
+  ```yaml
+  data:
+    time_stamp: centre
+    time_window: calendar_month     # daily means: calendar_day
+  ```
+
+  With `time_averaging: mean` set by hand the run goes on with a warning, and every record lies half a window early.
 - **Thinned means.** `mean` takes the averaging length from the distance of the
   records. Where an archive keeps only some of the means, that is too long: with every
   8th 5-day mean the records are 40 d apart and `mean` places each of them 17.5 d
@@ -49,7 +60,8 @@
 - **One record, or a run longer than the files.** Under
   `time.on_exhausted: stop` (the default) a run ends with the forcing, so a file
   with a single record gives no trajectory. To track in a steady flow, or to
-  repeat the records, set `time.on_exhausted: cycle` and `numerics.dt`. A backward
+  repeat the records, set `time.on_exhausted: cycle` and `numerics.dt`. With one record the `Run:` line
+  then ends with `the only record is held for the whole run`. A backward
   run starts from a late record: with `start_time_idx: 0` nothing lies before it.
 - **Multi-file epochs.** Each file of a glob or list is decoded with its own
   epoch and calendar before concatenation; the joined timestamps of every

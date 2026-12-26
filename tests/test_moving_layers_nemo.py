@@ -419,7 +419,7 @@ def test_rules_that_cannot_be_compared(tmp_path, capsys, why):
         ds.to_netcdf(tmp_path / f"E_grid_{g}.nc")
     mesh, _, _ = _quiet(f.data, f.mesh)
     assert mesh.sides.moving.side_thickness == "layer"
-    assert _told(capsys)[0].endswith(f"side thickness: layer rule (not compared with the column rule: {why})")
+    assert f"side thickness: layer rule (not compared with the column rule: {why});" in _told(capsys)[0]
 
 
 # ---------------------------------------------------------------------------

@@ -101,6 +101,12 @@ def _refuse_transport_form(u_name: str, v_name: str, moving_layers: Optional[str
                          "of one kind in mode.var_u and mode.var_v")
 
 
+def _fields(raws: list) -> str:
+    """The fields of the files, without coordinates and bounds, for a message."""
+    return ", ".join(dict.fromkeys(str(n) for r in raws for n, da in r.data_vars.items()
+                                   if da.ndim > 2 and is_time(da.dims[0], TIME_DIMS)))
+
+
 def _height_name(raws: list, given: Optional[str]) -> str:
     """The name of the model's sea surface height in the files."""
     if given and given.upper() in _NOT_ETA:
@@ -114,7 +120,7 @@ def _height_name(raws: list, given: Optional[str]) -> str:
     if not have:
         raise ValueError(f"MITgcm reader: mesh.moving_layers: rstar needs the sea surface height of the "
                          f"model, {given or 'ETAN'}, on the times of U, in the files of data.ncinput or "
-                         f"data.ncinput_scalars, which hold {held(raws)}; {', '.join(_NOT_ETA)} cannot "
+                         f"data.ncinput_scalars, which hold {_fields(raws)}; {', '.join(_NOT_ETA)} cannot "
                          "take its place")
     return have[0]
 
@@ -290,7 +296,9 @@ class MitgcmReader(SideStreams):
         moves = three_d and moving == "rstar"
         if moves:
             name = _height_name(raws + s_raws, getattr(mode_cfg, "var_eta", None))
-            found, source = open_all([name])
+            found, source = open_all([name], remedy=(
+                f". Where U is a mean and {name} a snapshot, give the mean of the snapshots at both ends "
+                "of each averaging window, with the times of U (docs/mitgcm/ecco_v4r4.md)"))
             eta = found[name]
             if "z" in eta.dims:
                 raise ValueError(f"MITgcm reader: {name} has {eta.shape[1]} levels, it is no sea surface "
@@ -300,6 +308,9 @@ class MitgcmReader(SideStreams):
             if name := next((v for n in _ETA for r in raws for v in [find(r, n)] if v), None):
                 print("  moving layers: mesh.moving_layers is not set, the layers are taken at rest; the "
                       f"files hold {name}: set {_WHICH}")
+        elif not three_d and moving == "rstar" and _times_hfac(u_name):
+            print(f"  moving layers: a 2-D run takes {u_name}, {v_name} as they are, J times the speed of the "
+                  f"water (J = 1 + {_ETA[0]} / depth)")
         data = {"u": with_dims(u, _names(u, "y", "xg")), "v": with_dims(v, _names(v, "yg", "x")),
                 **scalars}
 

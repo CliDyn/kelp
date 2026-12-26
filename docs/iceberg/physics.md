@@ -337,9 +337,9 @@ What the bed and elevation are depends on the mesh:
   the containing cell, partial bottom cells included. With a surface-only NEMO mesh file
   that holds a bathymetry variable, the bed is the depth of the nearest node (without a
   bathymetry variable, `grounding: true` is refused). The elevation is 0 m where the layers
-  are at rest (always on MITgcm, which refuses `mode.var_eta`), and `berg_water_depth` then
-  equals the bed depth alone (`kelp info` prints this). In a 3-D NEMO run whose layers move
-  with the sea surface ([nemo/moving_layers.md](../nemo/moving_layers.md)), the elevation is
+  are at rest (on MITgcm unless `mesh.moving_layers: rstar` is set), and `berg_water_depth` then
+  equals the bed depth alone (`kelp info` prints this). In a 3-D run whose layers move
+  with the sea surface (NEMO, Oceananigans, MITgcm: [nemo/moving_layers.md](../nemo/moving_layers.md)), the elevation is
   that of the containing cell at the end of the step, `(J - 1) * H0` with the stretch `J` and
   the depth at rest `H0`.
 

@@ -370,8 +370,9 @@ def test_the_transport_form_at_rest(tmp_path):
         assert got.stretch is None and mesh.sides.moving is None and np.abs(got.u).max() > 0.1
 
 
-def test_a_2d_run(tmp_path, basin):
-    """``rstar`` changes nothing in 2-D and needs no eta there; the transport form is taken."""
+def test_a_2d_run(tmp_path, basin, capsys):
+    """``rstar`` changes nothing in 2-D and needs no eta there; the transport form is taken, and a
+    line says that its speeds hold J."""
     _, grid, data, _ = basin
     save(tmp_path, grid, data.drop_vars("ETAN"))
     plain, moved, mass = (
@@ -379,6 +380,9 @@ def test_a_2d_run(tmp_path, basin):
             {}, RSTAR, {**RSTAR, "mode": {"var_u": "UVELMASS", "var_v": "VVELMASS"}})))
     np.testing.assert_array_equal(plain.u, moved.u)
     assert moved.stretch is None and moved.w is None
+    said = capsys.readouterr().out
+    assert said.count("a 2-D run takes UVELMASS, VVELMASS as they are, J times the speed of the water "
+                      "(J = 1 + ETAN / depth)") == 1
     top = data.UVELMASS.values[0, 0].reshape(-1)
     assert np.isin(mass.u[mass.u != 0], np.r_[top, data.VVELMASS.values[0, 0].reshape(-1)]).all()
 
@@ -418,8 +422,11 @@ REFUSED = {
                    "of one kind in mode.var_u and mode.var_v"]),
     "SSH by name": (lambda d: d.assign(SSH=d.ETAN), {**RSTAR, "mode": {"var_eta": "SSH"}},
                     ["mode.var_eta: SSH is the sea level corrected", "valid: ETAN"]),
-    "SSH alone": (lambda d: d.rename(ETAN="SSH"), RSTAR, ["rstar needs the sea surface height of the model, "
-                                                         "ETAN", "SSH, SSHIBC, SSHNOIBC cannot take its place"]),
+    "SSH alone": (lambda d: d.rename(ETAN="SSH").assign(time_bnds=(("time", "nv"), np.zeros((5, 2))), depth=d.Z),
+                  RSTAR, ["rstar needs the sea surface height of the model, ETAN",
+                          # the fields of the files, neither coordinates nor bounds
+                          "which hold UVEL, VVEL, WVEL, THETA, SALT, SSH, UVELMASS, VVELMASS; SSH, SSHIBC, "
+                          "SSHNOIBC cannot take its place"]),
     "two heights": (lambda d: d.assign(Eta=d.ETAN), RSTAR, ["the files hold ETAN and Eta; set mode.var_eta"]),
     "no surface": (lambda d: d.assign(deep=(("time", "Z", "YC", "XC"), d.THETA.values)),
                    {**RSTAR, "mode": {"var_eta": "deep"}}, ["deep has 4 levels, it is no sea surface height"]),
@@ -446,7 +453,20 @@ def test_eta_at_other_times_is_refused(tmp_path, basin, capsys):
     eta = data[["ETAN"]].isel(time=slice(0, 4))
     eta.assign_coords(time=("time", eta.time.values + 0.5 * HOUR, data.time.attrs)).to_netcdf(tmp_path / "eta.nc")
     _refused(_yaml(tmp_path, [5.45, 0.0, 1.0], three_d=True, data={"ncinput_scalars": "eta.nc"}, **RSTAR),
-             capsys, "eta.nc) has 4 records and UVEL (", "must have the same times")
+             capsys, "eta.nc) has 4 records and UVEL (", "must have the same times",
+             "Where U is a mean and ETAN a snapshot, give the mean of the snapshots at both ends of each "
+             "averaging window, with the times of U")
+
+
+def test_other_times_of_a_sampled_variable_say_nothing_about_snapshots(tmp_path, basin, capsys):
+    _, grid, data, _ = basin
+    save(tmp_path, grid, data.drop_vars("THETA"))
+    data[["THETA"]].isel(time=slice(0, 4)).to_netcdf(tmp_path / "t.nc")
+    path = _yaml(tmp_path, [5.45, 0.0, 1.0], three_d=True, mode={"sample_vars": ["THETA"]},
+                 data={"ncinput_scalars": "t.nc"}, **RSTAR)
+    assert kelp(["info", str(path)]) == 1
+    said = capsys.readouterr().err
+    assert "must have the same times" in said and "snapshot" not in said
 
 
 # ---------------------------------------------------------------------------

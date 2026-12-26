@@ -36,8 +36,8 @@ def _beach(*criteria, **more):
 
 def _criteria(*criteria):
     return (f"beaching.criteria {list(criteria)} (give on_failure, which strands a step that ends "
-            "on land, alone or with coastal_element or stochastic; depth has no meaning on fixed "
-            "levels)")
+            "on land, alone or with coastal_element or stochastic; the criterion depth is "
+            "for cells that fall dry, which these runs do not have)")
 
 
 def _yaml(tmp_path, *, three_d=True, mode=None, data=None, case=None, partial_cells="shrunk",

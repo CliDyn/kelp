@@ -2091,6 +2091,8 @@ def run_lines(config, ds, *, file_times, n_time_total: int, start_idx: int,
         how = f"records at their stamps ({averaging})"
     if epoch is None:
         how += "; seconds from the first " + ("record" if file_times is None else "stamp")
+    if n_time_total == 1 and on_exhausted == "cycle":
+        how += "; the only record is held for the whole run"
     # a step of a time-interpolated RK run that ends near a record ends on it
     tol = (_snapshot_band(dt) if config.numerics.integrator in ("rk2", "rk4", "rk45") else 1e-6)
 

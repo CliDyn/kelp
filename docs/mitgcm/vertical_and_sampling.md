@@ -1,6 +1,6 @@
 # MITgcm: vertical coordinate, output, and sampling
 
-> **Covers:** 3-D z-levels and partial bottom cells at rest, continuity W, free-surface caveat, 3-D mixing, output longitudes, scalar sampling, and equation of state.
+> **Covers:** 3-D z-levels and partial bottom cells, continuity W, what a moving sea surface does, 3-D mixing, output longitudes, scalar sampling, and equation of state.
 > **Index of the guide:** [mitgcm.md](../mitgcm.md); the sections keep their numbers over all its pages.
 > **Code:** `src/kelp/readers/mitgcm/reader.py:MitgcmReader`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `src/kelp/numerics/side_velocity.py:side_step_3d`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -14,18 +14,17 @@
   `shrunk` depth convention (`cell_metres = "shrunk"`). Particles step in the
   fractional level coordinate `s`, exactly as described in [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4.
 - **Vertical velocity W.** W is never read from the files (`data.ncinput_w`,
-  `mode.var_w`, `mode.var_eta`, and `mode.w_positive` other than `auto` are
-  refused). At every 3-D record, the reader computes W from discrete continuity
+  `mode.var_w`, and `mode.w_positive` other than `auto` are refused). At every 3-D record, the reader computes W from discrete continuity
   of the open-side fluxes `U * dyG * drF * hFacW` and `V * dxG * drF * hFacS`
   integrated upward from `W = 0` at each column's floor and divided by `rA`,
   negated to KELP's positive-down convention.
-- **No free-surface motion.** The grid file holds `hFacC`, `hFacW`, and `hFacS`
-  at rest, and the reader does not track a moving free surface
-  (`nonlinFreeSurf > 0` or `select_rStar > 0`). On output from a run with a
-  moving free surface, transports differ from the model's by roughly
-  `eta / drF[0]` (surface-level nonlinear free surface) or `eta / H` (`r*`),
-  and W near the surface carries a small error. Every run's `mesh layout` line
-  records `layer thicknesses at rest`.
+- **Moving sea surface.** The grid file holds `hFacC`, `hFacW`, and `hFacS` at rest. If
+  the model ran with r\* (`select_rStar > 0`), set `mesh.moving_layers: rstar` and give
+  `ETAN`: the layers then stretch with the sea surface as in the model
+  ([moving_layers.md](moving_layers.md) §11). With layers at rest, transports made from
+  `UVEL` and `VVEL` differ from the model's by roughly `eta / H` in such a run, and by
+  `eta / drF[0]` in the top layer of a run with `nonlinFreeSurf > 0` and `select_rStar: 0`,
+  which KELP cannot follow; W near the surface then carries a small error.
 - **u and v inside a layer.** They are constant in a layer by default; `mode.uv_vertical: linear` draws straight
   lines between the centres of the layers ([vertical.md](../vertical.md) §2.1, with the choice between the two).
 - **Levels required.** A 3-D run requires all `K` levels of the grid file; a
@@ -63,6 +62,8 @@ with no horizontal interpolation between cells, and `NaN` on land, below the col
 - Surface diagnostics from `pkg/diagnostics` stored as 4-D arrays with a
   singleton vertical dimension `(T, Zd000001, Y, X)` are accepted when
   `diag_levels` is absent or equals `1`.
+- Components of vectors at the cell centres (wind, stress) come out along the axes of
+  the grid or tile, not east and north ([inputs.md](inputs.md) §2).
 - Variables on cell sides or corners (`UVEL`, `VVEL`), on vertical interfaces
   (`WVEL`), or on a single non-surface level are refused.
 - **Equation of state.** Most MITgcm runs write potential temperature and

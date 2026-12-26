@@ -15,7 +15,7 @@
   blend the two bracketing snapshots per particle, and can differ at roundoff
   from the trajectory writer's whole-field blend. Vertical velocity `w` sampling
   is refused on sigma meshes (where vertical velocity is a dia-sigma flux), in
-  NEMO runs whose layers move with the sea surface (where it is the flux through
+  runs whose layers move with the sea surface (where it is the flux through
   the moving layers) and in 2-D runs.
 - **Fixed depths and the tide.** Where the layers move with the sea surface
   ([nemo/moving_layers.md](../nemo/moving_layers.md)), `z` counts from the moving

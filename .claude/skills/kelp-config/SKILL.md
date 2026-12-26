@@ -51,7 +51,7 @@ This skill is the way to a correct configuration. What a key means, its default 
    `time_averaging: mean` (its timestamps are the window END). MITgcm
    diagnostics averages are end-stamped too (`time_averaging: mean` is the
    default with a warning; use `instant` for state files and snapshots; skill
-   `kelp-mitgcm`); Oceananigans averages too (skill `kelp-oceananigans`). `mesh.type: lonlat_centre`
+   `kelp-mitgcm`), but ECCO v4 stamps its means at the centre (`time_stamp: centre`); Oceananigans averages too (skill `kelp-oceananigans`). `mesh.type: lonlat_centre`
    requires `time_stamp` + `time_window`: a cut-out stamps a daily mean at 00:00, the original file may stamp it
    at 12:00 (skill `kelp-lonlat`). `instant` is for
    true snapshot archives only (FESOM-C); if you cannot prove the file holds
@@ -84,7 +84,7 @@ This skill is the way to a correct configuration. What a key means, its default 
 1. **Interview / inspect.** Establish: model family (FESOM2 → z-levels,
    FESOM 1.4 → `mesh.type: fesom14`, z-levels, u/v/w on the levels — start from
    `examples/config_fesom14_levelwise.yaml`; FESOM-C → sigma; NEMO → skill
-   `kelp-nemo`; MITgcm → `mesh.type: mitgcm`, skill `kelp-mitgcm`;
+   `kelp-nemo`; MITgcm, ECCO v4 included → `mesh.type: mitgcm`, skill `kelp-mitgcm`;
    Oceananigans → skill `kelp-oceananigans`; currents at the cell centres of a lon-lat grid, such as
    Copernicus Marine → `mesh.type: lonlat_centre`, skill `kelp-lonlat`), 2D or 3D, forward or backward, mesh path, velocity
    file(s), particle seed file, run length, output destination. If the data

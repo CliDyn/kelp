@@ -322,10 +322,10 @@ bottom cells and a vertical velocity recomputed from the continuity of the side 
 a fractional level coordinate. The grid may be rotated (\cref{ch:frame}). The user page
 \code{docs/nemo.md} lists the inputs, the refused options and the validation.
 
-\paragraph{MITgcm output.} With \conf{mesh.type: mitgcm} a single-face structured longitude--latitude
-(including rotated or stretched) MITgcm grid becomes a side-velocity quadrilateral mesh
+\paragraph{MITgcm output.} With \conf{mesh.type: mitgcm} a longitude--latitude, rotated or stretched MITgcm grid, or one of several
+tiles, becomes a side-velocity quadrilateral mesh
 (\fn{Mesh.sides}, \conf{uv\_interp: side} set automatically; \cref{sec:mesh-sides}) in two dimensions
-(top level) and three dimensions (fixed z-levels with shrunk partial bottom cells). Cell $(j,i)$ takes
+(top level) and three dimensions (z-levels with shrunk partial bottom cells). Cell $(j,i)$ takes
 its south-west corner from \code{XG}, \code{YG}, its west face $u$ with width \code{dyG} and open
 thickness \code{hFacW}, its south face $v$ with width \code{dxG} and open thickness \code{hFacS}, its
 area from \code{rA} (\code{rAc}), and its reference layers from \code{drF}; one ring of dry land cells
@@ -338,16 +338,24 @@ first against \code{dxG}; regional boxes leave out their last column and row, an
 \code{maskInC} excludes cells on and beyond open boundaries. Without it the first row, and the first column
 of a box, are left out as well: they may be an open boundary of the model, where continuity gives a false
 vertical velocity. The reader validates corner distances against
-\code{dxG} and \code{dyG} (refusing Cartesian grids and index coordinates) and refuses multi-face or
-multi-tile grids (cubed sphere, \code{llc}), single tiles whose size is smaller than \code{Nx} or
+\code{dxG} and \code{dyG} (refusing Cartesian grids and index coordinates) and refuses
+single tiles whose size is smaller than \code{Nx} or
 \code{Ny}, pressure coordinates, ice shelves (partial cells above the lowest open level),
 \conf{mesh.crop\_bbox}, and wet cells touching a pole without \conf{mesh.rotation: fesom2}. Vertical
-velocity is recomputed from the side fluxes with the layer thicknesses at rest (no free-surface motion,
-so $w$ near the surface carries a small error on moving-surface runs); \conf{data.ncinput\_w},
-\conf{mode.var\_w} and mass-weighted velocities (\code{UVELMASS}, \code{VVELMASS}) are refused.
-Validated on three public datasets (a global $4^\circ$ example, an idealised channel converted to
+velocity is recomputed from the side fluxes; \conf{data.ncinput\_w} and \conf{mode.var\_w} are refused. The layers are at rest, or
+stretch with the sea surface with \conf{mesh.moving\_layers: rstar} (\cref{sec:vert-moving}).
+Validated on the ECCO v4r4 state estimate (\cref{ch:validation}) and on three other public datasets (a global $4^\circ$ example, an idealised channel converted to
 degrees and read as open in $x$, and a $1/6^\circ$ tropical Pacific state estimate); \code{docs/mitgcm.md} lists the details
 and refusals.
+
+\emph{Several tiles.} The \code{llc} grids, ECCO v4 among them, and the cubed sphere are stored as tiles along a dimension
+\code{tile} or \code{face}, and neighbouring tiles may be turned against each other. No table of neighbours is needed: two corners are one
+when they lie less than \SI{10}{\metre} apart, and two cells with two common corners are neighbours. The corners come from
+\code{XC\_bnds} and \code{YC\_bnds} of the grid file, or from \code{XG} and \code{YG} of all tiles. A cell stores the speeds of its west and
+south side; its east or north side is the west or south side of another cell, across a turned joint $v$ in place of $u$. In the
+unstructured mesh a joint is an ordinary interior side. The whole Earth needs \conf{mesh.rotation: fesom2}, since a pole is a corner of cells.
+Any subset of the tiles can be used; its rim is an open edge. The layouts that \code{xmitgcm} writes were tested on synthetic files only
+(\srcfile{docs/mitgcm/tiles.md}).
 
 \paragraph{Oceananigans output.} With \conf{mesh.type: oceananigans} the NetCDF output of version 0.96 or later on a
 \code{LatitudeLongitudeGrid} with a sea floor becomes a side-velocity mesh in two and three dimensions. The file holds all
@@ -589,7 +597,7 @@ land (or below the end cell's bed) are rejected (\fn{stopped\_on\_the\_way} in \
 refusals through \fn{check\_run} and its \fn{ReaderDeclaration} (\code{var\_az} and \code{scalar\_files}; for
 example, the NEMO reader refuses three-dimensional T-point runs, mesh files without partial-cell thicknesses,
 and \conf{var\_az} or \conf{data.ncinput\_scalars} on \conf{tpoint}; the MITgcm reader refuses
-\conf{diffusion.var\_az}, \conf{mode.var\_w}, \conf{mode.var\_eta}, \conf{mode.sigma\_layer},
+\conf{diffusion.var\_az}, \conf{mode.var\_w}, \conf{mode.var\_eta} (read with \conf{mesh.moving\_layers: rstar}), \conf{mode.sigma\_layer},
 \conf{mode.sigma\_mean}, \conf{mode.w\_positive}, \conf{data.ncinput\_w} and \conf{mesh.crop\_bbox}).
 \fn{check\_layout} further verifies that the reader declaration, \code{Mesh.sides} and the probed record
 layout agree, and in three dimensions that \code{mesh.sigma} equals \code{sides.vertical.zw};

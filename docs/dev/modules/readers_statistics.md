@@ -138,7 +138,7 @@
 - **`readers/mitgcm/`** — MITgcm (a package: `_declare.py` with `DECLARATION`;
   `_grid.py` with `Grid`, `ReaderData`, `load_grid`, `build_mesh`; `reader.py`
   with `MitgcmReader`; lazy `__init__.py`): longitude-latitude or curvilinear
-  grids of one face or several tiles (`readers/_tiles.py`) with fixed z-levels and partial bottom cells at rest
+  grids of one face or several tiles (`readers/_tiles.py`) with z-levels, at rest or stretched by `r*`, and partial bottom cells
   (mesh via `readers/_raster.py`, files and records via `readers/_records.py`, W
   via `readers/_sides.py`), joined
   `pkg/mnc` NetCDF and `xmitgcm` NetCDF/Zarr, regional boxes and global

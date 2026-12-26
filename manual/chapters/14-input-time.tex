@@ -94,10 +94,12 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     when sampled scalars lie in separate files (the main file wins; horizontal size must match the cell
     centres rather than $u$'s extra column, and timestamps must match $u$; listed under \code{Separate files:}
     in \code{kelp info}). Velocity names \code{UVEL}/\code{U}/\code{uVeltave} and
-    \code{VVEL}/\code{V}/\code{vVeltave} are detected automatically (\code{UVELMASS}/\code{VVELMASS}
-    are refused); cell-centre scalars are read by exact name. All variables of a run must share the
-    times and vertical levels of $u$, and $w$ is recomputed from side fluxes with thicknesses at rest
-    (\conf{data.ncinput\_w} is refused).
+    \code{VVEL}/\code{V}/\code{vVeltave} are detected automatically, else \code{UVELMASS}/\code{VVELMASS},
+    which need \conf{mesh.moving\_layers} (\cref{sec:vert-moving}); with \conf{rstar} the reader also takes \code{ETAN} from
+    \conf{data.ncinput} or \conf{data.ncinput\_scalars}; cell-centre scalars are read by exact name, and components of vectors at the cell
+    centres come out along the axes of the grid or tile, not east and north. All variables of a run must share the
+    times and vertical levels of $u$, and $w$ is recomputed from side fluxes (\conf{data.ncinput\_w} is refused). The way from the
+    published files of ECCO v4r4 to a run stands in \srcfile{docs/mitgcm/ecco\_v4r4.md}.
   \item[Oceananigans] \conf{mesh.meshpath} is one output file with the grid. \conf{data.ncinput} takes a file, a glob or a list of the
     parts and holds \code{u}, \code{v}, \code{eta} and the tracers; \conf{data.ncinput\_v} and \conf{data.ncinput\_scalars} are for
     files of their own. The model counts seconds: the date of second 0 comes from the global attribute \code{start\_date} or from
@@ -254,6 +256,8 @@ same convention. Such means need \conf{data.time\_stamp: centre} and \conf{data.
 \conf{calendar\_month} or \code{"5 d"}) in place of \conf{time\_averaging}; under \conf{mean} every record lies half a
 window early. The run and \code{kelp info} warn of this (\fn{centred\_mean\_text}) where the time bounds of the
 first file show stamps at the centre or, for files without bounds, where the reader declares it, as the NEMO reader does.
+The published means of ECCO v4r4 are stamped at the centre too, although MITgcm itself stamps the end. An MITgcm run without
+\conf{data.time\_averaging} on such files is refused; it needs \conf{time\_stamp: centre} and \conf{time\_window: calendar\_month}.
 
 \paragraph{Stamps that must be stated (currents at cell centres).} The same daily mean of an ocean service is stamped 00:00 in a cut-out and
 may be stamped 12:00 in the original file, and the file does not say which. \conf{mesh.type: lonlat\_centre} therefore refuses a run

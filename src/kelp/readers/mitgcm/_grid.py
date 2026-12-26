@@ -368,7 +368,7 @@ def build_mesh(grid: Grid, name: str, r_earth: Optional[float] = None) -> Mesh:
                    zw=np.r_[0.0, np.cumsum(grid.drf)] if grid.has_levels else None),
         name, "MITgcm grid", columns, r_earth)
     layout = (f"{ny} x {nx} cells (rows x columns), {len(grid.hc)} levels, "
-              f"{EDGES[grid.wrap]}, layer thicknesses at rest; "
+              f"{EDGES[grid.wrap]}, thicknesses of the grid file (at rest); "
               f"{int((water & ~beyond & ~has_cell).sum())} wet cells left out, whose east or north "
               "side is not in the file")
     if not grid.has_mask and beyond.any():
@@ -434,7 +434,7 @@ def _build_tiles(grid: Grid, name: str, r_earth: Optional[float]) -> Mesh:
     layout = (f"{nt} tiles of {ny} x {nx} cells (rows x columns)"
               + (f", {n_blank} of them blank" if n_blank else "")
               + f", {len(grid.hc)} levels, {straight + turned} joints with water, {turned} of them turned, "
-              f"open where wet at the rim of the set, layer thicknesses at rest; "
+              f"open where wet at the rim of the set, thicknesses of the grid file (at rest); "
               f"{int((wet & ~whole).sum())} wet cells left out, whose east or north side, or a corner of "
               "it, is not in the file")
     if not grid.has_mask and (water & ~wet).any():

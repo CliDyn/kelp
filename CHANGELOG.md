@@ -50,6 +50,10 @@ the tracker was developed privately from 2026-06.
   take two runs with other such files for two experiments.
 - **`UVELMASS` and `VVELMASS` as velocities of MITgcm runs**, divided by `hFacW` and `hFacS` of the grid file. They need
   `mesh.moving_layers: rstar` or `off`.
+- **A recipe for ECCO v4r4** from the published files to a run (`docs/mitgcm/ecco_v4r4.md`, `examples/config_ecco_v4r4.yaml`), and the
+  comparison of its tracks with a second program: 0.23 km apart (median) and 1.6 km (90 %) after up to 365 days, before a particle meets a
+  step of the sea floor (`docs/validation_and_performance.md` §3). The tracks are 0.1 % too fast, because KELP counts 111 120 m per
+  degree and the files 111 177.5 m.
 - For readers: a `load_mesh` with the parameters `mode_cfg` or `data_cfg` gets these sections, `ReaderDeclaration.computes_w`,
   and the mesh of a raster in one call, `kelp.readers._raster.build_raster_mesh`
   (`docs/writing_a_cgrid_reader/mesh.md` §1).
@@ -69,6 +73,10 @@ the tracker was developed privately from 2026-06.
   The numbers therefore differ from version 1.5.0; `numerics.sample_interp: nearest` gives the earlier ones.
 - A MITgcm run without `data.time_averaging` is refused when the time bounds of the files put the stamps at the centre of their
   windows (ECCO does; the model itself stamps the end). The message gives the two keys to set. With `time_averaging: mean` set by hand it warns.
+- MITgcm runs say more: other times of `ETAN` than of the velocity are refused with the way out (the mean of the snapshots at both ends of
+  each window), a missing `ETAN` lists the fields of the files only, a 2-D run on `UVELMASS` says that the tracks move with `J` times the speed,
+  and the `mesh layout:` line calls the thicknesses those of the grid file. The `Run:` line of every reader says when the only record is
+  held for the whole run.
 - Clearer messages: particles beyond an open edge are no longer printed as `interpolation_failed` (the flag in the output stays), and the
   refusals of a wrong `data.time_window`, `mesh.type`, `data.ncinput_w` or `data.ncinput_scalars` name the key.
 - A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.

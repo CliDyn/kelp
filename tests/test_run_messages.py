@@ -369,7 +369,12 @@ def test_one_record_is_one_step(tmp_path):
     cycle = shelf.config(one, tmp_path / "c", [[*IN, 0.0]], n_steps=9, numerics={"output_freq": 4},
                          time={"on_exhausted": "cycle"})
     ran = kelp("run", cycle)
-    assert "9 steps; one record" in line(ran.out, "Run:") and "Ended early" not in ran.out
+    held = "; the only record is held for the whole run"
+    assert line(ran.out, "Run:").endswith(f"9 steps; one record, at its stamp (mean){held}")
+    keys = shelf.config(one, tmp_path / "k", [[*IN, 0.0]], n_steps=9, time={"on_exhausted": "cycle"},
+                        data={"time_averaging": None, "time_stamp": "centre", "time_window": "1 d"})
+    assert line(kelp("info", keys).out, "Run:").endswith(f"data.time_stamp and data.time_window{held}")
+    assert "Ended early" not in ran.out
     assert not _about(ran.warned, "wrote no record")
 
 

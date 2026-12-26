@@ -1046,7 +1046,7 @@ def test_what_info_and_the_output_say(tmp_path, regional, capsys):
     layout = _mesh(tmp_path).reader_data.layout
     assert f"mesh layout: {layout}" in said and "5 interfaces" in said
     assert ("10 x 12 cells (rows x columns), 4 levels, all four edges open where wet, "
-            "layer thicknesses at rest") in layout
+            "thicknesses of the grid file (at rest)") in layout
     _track(path)
     attrs = xr.open_zarr(tmp_path / "run.zarr", decode_times=False).attrs
     assert (attrs["uv_interp"], attrs["mesh_type"], attrs["mesh_layout"]) == ("side", "mitgcm", layout)

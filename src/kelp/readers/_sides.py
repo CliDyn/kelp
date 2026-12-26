@@ -118,7 +118,7 @@ def gather(a: np.ndarray, ids: np.ndarray) -> np.ndarray:
 
 
 def refuse_other_times(reader: str, what: str, times: np.ndarray, u_what: str,
-                       want: np.ndarray) -> None:
+                       want: np.ndarray, remedy: str = "") -> None:
     """Refuse a variable whose records are not those of U, which every record index of a run
     means.
 
@@ -128,6 +128,8 @@ def refuse_other_times(reader: str, what: str, times: np.ndarray, u_what: str,
         The head of the message, the variable and U with their files.
     times, want : np.ndarray
         The time coordinate of the variable and that of U.
+    remedy : str
+        What to do about it, at the end of the message.
 
     Raises
     ------
@@ -142,7 +144,7 @@ def refuse_other_times(reader: str, what: str, times: np.ndarray, u_what: str,
     a, b = (x[k] if k < x.size else "missing" for x in (times, want))
     raise ValueError(f"{reader}: {what} has {times.size} records and {u_what} {want.size}; the "
                      f"first difference is record {k}: {a} against {b}. All variables of a run must "
-                     "have the same times")
+                     f"have the same times{remedy}")
 
 
 def w_from_side_fluxes(u: np.ndarray, sides: SideGrid) -> np.ndarray:
