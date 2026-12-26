@@ -516,20 +516,26 @@ def _zlevel_bed(mesh, state: ParticleState, nn: np.ndarray, mask: np.ndarray,
     return bed
 
 
+def _water_at_rest(mesh, state: ParticleState, on: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """The containing cell of the particles ``on`` (indices; 0 outside every cell) and the depth of
+    its water at rest (m; 0 on land and outside every cell).  The true depth, also where the floor
+    of a partial cell is counted lower (``cell_metres`` ``"porous"``)."""
+    from ..core.mesh import find_containing_elements
+    e, ok = find_containing_elements(mesh, state.lon[on], state.lat[on],
+                                     np.asarray(state.nearest_node)[on])
+    e, v = np.where(ok, e, 0), mesh.sides.vertical
+    levels = mesh.sides.cell_levels[e]
+    return e, np.where(ok & (levels > 0), v.zw[levels - 1] + v.cell_bottom_e3[e], 0.0)
+
+
 def cell_elevation(mesh, state: ParticleState, mask: np.ndarray, stretch) -> np.ndarray:
     """The elevation of the sea surface (m) over the particles of ``mask`` that moving layers
     give, ``(J - 1)`` times the depth of the containing cell at rest: with ``depth_nn``, the
     depth at rest, it adds up to the depth of the water now.  0 outside ``mask``, on land and
     outside every cell."""
-    from ..core.mesh import find_containing_elements
     eta = np.zeros(state.n_particles, dtype=np.float64)
-    nn = np.asarray(state.nearest_node)
-    on = np.flatnonzero(mask & (nn >= 0))
-    e, ok = find_containing_elements(mesh, state.lon[on], state.lat[on], nn[on])
-    e, v = np.where(ok, e, 0), mesh.sides.vertical
-    levels = mesh.sides.cell_levels[e]
-    # the true depth: the floor of a porous cell is counted lower
-    rest = np.where(ok & (levels > 0), v.zw[levels - 1] + v.cell_bottom_e3[e], 0.0)
+    on = np.flatnonzero(mask & (np.asarray(state.nearest_node) >= 0))
+    e, rest = _water_at_rest(mesh, state, on)
     eta[on] = (stretch[e] - 1.0) * rest
     return eta
 
@@ -1021,17 +1027,13 @@ class PostStep:
 
     def _mesh_depth(self, state: ParticleState, mask: np.ndarray) -> np.ndarray:
         """The depth of each nearest node, for the particles the kernels run on (0 elsewhere); on a
-        mesh with velocities on the cell sides and levels the floor of the containing cell, at
+        mesh with velocities on the cell sides and levels the depth of the containing cell, at
         rest where the layers move (``eta_nn`` holds the rest, :func:`cell_elevation`)."""
         nn = np.asarray(state.nearest_node)
         depth_nn = np.zeros(state.n_particles, dtype=np.float64)
         on = mask & (nn >= 0)
         if self._mesh.sides is not None and self._mesh.sides.vertical is not None:
-            from ..core.mesh import find_containing_elements
-            from ..numerics.side_velocity import cell_floor
-            floor = cell_floor(self._mesh, *find_containing_elements(
-                self._mesh, state.lon[on], state.lat[on], nn[on]))
-            depth_nn[on] = np.nan_to_num(floor)         # outside every cell: 0
+            depth_nn[on] = _water_at_rest(self._mesh, state, np.flatnonzero(on))[1]
         else:
             depth_nn[on] = self._depth[nn[on]]
         return depth_nn

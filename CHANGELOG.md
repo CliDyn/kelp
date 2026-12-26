@@ -123,6 +123,9 @@ the tracker was developed privately from 2026-06.
   vertical velocity that is exactly zero at the sea surface. A 3-D run stopped at the first such node with
   "velocity 'w' has no value inside the water"; it now reads zero there. A value missing deeper in the water still
   stops the run.
+- **Icebergs on NEMO grids with `mesh.nemo_partial_cells: porous`** ran aground on the floor of the full layer and not
+  on that of the partial cell, so a berg could float over a bed shallower than its draught, and `berg_water_depth` was
+  too large by the missing part of the cell. The depth is now that of the water. The default `shrunk` is unchanged.
 - **Sea ice of FESOM2 output of versions from June 2026** (`docs/sea_ice/data_checks.md` §7): the same fill value stands for
   the exact zeros of the ice, and runs with `sea_ice`, `iceberg` or `oil` in ice left those nodes out. The concentration
   was too high in the elements of the ice edge (that of the ice nodes instead of a fall to 0), and the ice did not slow

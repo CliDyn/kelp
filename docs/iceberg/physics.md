@@ -334,7 +334,8 @@ What the bed and elevation are depends on the mesh:
 - **C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`).** In 3-D, and in 2-D
   whenever the mesh file carries vertical levels (MITgcm grids always have levels; a 3-D
   NEMO `mesh_mask` or `domain_cfg` used in 2-D also has levels), the bed is the floor of
-  the containing cell, partial bottom cells included. With a surface-only NEMO mesh file
+  the containing cell, partial bottom cells included, with either value of
+  `mesh.nemo_partial_cells`. With a surface-only NEMO mesh file
   that holds a bathymetry variable, the bed is the depth of the nearest node (without a
   bathymetry variable, `grounding: true` is refused). The elevation is 0 m where the layers
   are at rest (always on MITgcm, which refuses `mode.var_eta`), and `berg_water_depth` then

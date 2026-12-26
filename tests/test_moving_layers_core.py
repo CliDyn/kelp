@@ -368,3 +368,19 @@ def test_the_elevation_of_the_surface_is_a_share_of_the_true_depth(partial):
     lon, lat = np.array([0.25, 0.25]), np.array([0.15, 0.15])
     state = make_state(lon, lat, [0.0, 0.0]).replace(nearest_node=find_nearest_nodes(mesh, lon, lat))
     np.testing.assert_allclose(cell_elevation(mesh, state, np.array([True, False]), J), [2.4, 0.0], rtol=1e-12)
+
+
+@pytest.mark.parametrize("partial", ["shrunk", "porous"])
+def test_the_depth_a_module_gets_is_the_true_depth(partial):
+    """``depth_nn``, on which an iceberg grounds: 24 m of water, not the floor of the full layer at
+    30 m where the metres of the partial cell are counted on it."""
+    from types import SimpleNamespace
+
+    from kelp.core.particles import make_state
+    from kelp.engine.column import PostStep
+    nlev, e3b = _uneven()
+    mesh = _box(nlev, e3b, partial)[0]
+    lon, lat = np.array([0.25, 0.25]), np.array([0.15, 0.15])
+    state = make_state(lon, lat, [0.0, 0.0]).replace(nearest_node=find_nearest_nodes(mesh, lon, lat))
+    depth = PostStep._mesh_depth(SimpleNamespace(_mesh=mesh), state, np.array([True, False]))
+    np.testing.assert_allclose(depth, [24.0, 0.0], rtol=1e-12)
