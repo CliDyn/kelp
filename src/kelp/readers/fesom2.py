@@ -752,6 +752,13 @@ class IceReadArgs(NamedTuple):
     thickness_var: Optional[str] = None
 
 
+def _zero_is_missing(da) -> bool:
+    """Whether a variable was written by a FESOM2 that puts a fill value for an exact zero: that
+    version (June 2026) names the mesh in the attributes of every variable
+    (``io_meandata.F90``).  In any other file a missing value means that there is no value."""
+    return da.attrs.get("mesh") == "fesom_mesh"
+
+
 def _zero_on_the_sea(a: np.ndarray, mesh, everywhere: bool = False) -> np.ndarray:
     """A surface field ``(N,)`` with zero for its missing values (NaN).
 
@@ -1971,10 +1978,11 @@ class Fesom2Reader:
         dataset's ``nz`` dimension, else an interface field.  ``nz1`` and
         ``nz`` fields are decided by the dimension name either way.
 
-        A missing value (NaN) of a field without a vertical dimension is zero at
-        a node of the open sea (:func:`_zero_on_the_sea`); for a name in
-        ``ice_names`` (concentration, ice volume per area) also under an ice
-        shelf.  Any other name in ``as_read`` keeps its missing values.
+        A missing value (NaN) of a name in ``ice_names`` (concentration, ice
+        volume per area) is zero (:func:`_zero_on_the_sea`).  In any other field
+        without a vertical dimension it is zero at a node of the open sea where
+        the model wrote the field so (:func:`_zero_is_missing`); a name in
+        ``as_read`` keeps its missing values.
         """
         is_3d = mode_cfg is not None and getattr(mode_cfg, "Fdrift3D", False)
         N = mesh.n_nodes
@@ -2032,7 +2040,8 @@ class Fesom2Reader:
                     "(element-based fields are not supported)")
             if layer and ice_above is not None:
                 arr = fill_above(arr, ice_above)
-            if surface and (name in ice_names or name not in as_read):
+            if surface and (name in ice_names or (
+                    name not in as_read and _zero_is_missing(ds[name]))):
                 arr = _zero_on_the_sea(arr, mesh, everywhere=name in ice_names)
             out[name] = arr
         return out
