@@ -13,8 +13,9 @@
 | Module | 3-D | Note |
 |---|---|---|
 | `buoyancy` (a given speed or a settling law) | yes | run on real files, see below |
-| `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits` | yes | tested on synthetic files |
-| `windage`, `stokes`, `oil` | yes | tested on synthetic files; wind and waves come from files on a regular longitude-latitude grid (`reader: cf_latlon`, [aux_streams.md](../aux_streams.md)) |
+| `dvm`, `bgc_traits` | yes | run on real files, see [validation.md](validation.md) §10 |
+| `biofouling`, `regulated_sinking` | yes | tested on synthetic files |
+| `windage`, `oil`, `stokes` | yes | `windage` and `oil` run on real files, `stokes` tested on synthetic files; wind and waves come from files on a regular longitude-latitude grid (`reader: cf_latlon`, [aux_streams.md](../aux_streams.md)) |
 | beaching (`numerics.beaching`, `criteria: [on_failure]`) | yes | `depth`, `use_eta` and `dry_mask_var` are refused: no cell falls dry in a 3-D run |
 | `iceberg` | **no** | it needs means over the water column, which are not there on these layers |
 | `sea_ice` | **no** | the reader gives no stream of the sea ice of the model |
@@ -33,6 +34,13 @@ the top layer, and this differs from cell to cell here. The run is refused witho
   `data.ts_convention` keeps its default `eos80`.
 - The line `modules.buoyancy: ... particle-steps with |w_sink|*dt above 0.5 of the layer` counts steps in very thin layers. They are thin in shallow water (5 cm in Hood Canal at low water).
   In the example below these were 147 of 2.8 million steps, which is no reason to change the time step.
+
+### Wind and light from the files of the model
+
+ROMS can write its wind (`Uwind`, `Vwind`) and short-wave radiation (`swrad`) into the history file. `reader: cf_latlon` takes them where the grid runs along longitudes and
+latitudes; write them to a file of their own with the axes `time`, `lat`, `lon`. On a turned or curved grid put them on a regular grid first, and turn the wind to east and north.
+The model may leave these fields empty on land. A particle beside the coast then has no wind and is stopped (`outside`; the run prints `particles were stopped at a place where the
+stream has no value`). Fill the land with the nearest value over water before the run.
 
 ### Example: silt that settles
 

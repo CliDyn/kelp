@@ -41,6 +41,20 @@ The other three records gave the same: 1 to 3 % of `w`.
   earlier. At rest they followed the bed of the moment through the tide.
 - 4908 particles were followed for 23 hours and then back to the start. Half of the 4900 that did not leave the grid on the way back came within 2 m of their seed, 90 % within 0.56 km, 99 % within 4.5 km.
 
+### Physics modules, beaching, statistics
+
+1000 particles each in Hood Canal over 23 hours, step 60 s, compared with calculations outside KELP. Wind and short-wave radiation are those of the files ([modules.md](modules.md) §7).
+
+| Run | Result |
+|---|---|
+| `dvm` by the sun, day 70 to 90 m, night 5 to 20 m, with `AKs` | the switch comes within 5 minutes (one record) of the sunset and sunrise of the check; 90 minutes later all are in the band at night (within 3 m) and 93 % by day, the others nearly all on a bed that is shallower |
+| `dvm` by a light level in `swrad` | depth of the light level or the bed: median 0.00 m, 98 % within -0.7 to 1.6 m |
+| `bgc_traits`, mortality with temperature | weight at the end within 2e-4 of the sum along the track |
+| `windage`, 3 % | the part of the wind in the first step, 7.9 m, within 0.03 m (median) and 0.42 m (largest) |
+| `oil`, waves from the wind | mass left plus mass evaporated is the mass at the start; share evaporated at the surface 0.178, by hand 0.178 |
+| `windage`, `kh` of 1 m2/s, beaching (`on_failure`) | 741 beached, all in wet cells beside land |
+| `crossings` and `budget` in the same run | equal to the counts from the track of every step |
+
 ### The length of a degree
 
 KELP counts 111 120 m per degree everywhere. `pm` and `pn` of the files belong to the radius with which the grid was made. In Hood Canal the two agree to 0.01 %. A grid made for a sphere of 6371.3 km has degrees of 111 200 m, and
@@ -56,7 +70,7 @@ source of the model. The four forms give the same tracks. The physics modules on
 
 - Real files of CROCO, of the UCLA version and of ROMS-AGRIF.
 - Average files with a tide in the tracks of KELP itself; the cost of means was measured with the second program.
-- On real files: physics modules other than `buoyancy`, `mode.uv_vertical: linear`, beaching, the statistics during a run, horizontal mixing.
+- On real files: `biofouling`, `regulated_sinking`, `stokes`, statistics other than `crossings` and `budget`.
 - Runs longer than a day in Hood Canal, and three days in the second model.
 
 **References**
