@@ -248,5 +248,6 @@ A particle in the open sea above no ice, but inside the box, counts as inside: k
 - **Cost:** with `numerics.elem_search: local` the rule adds one search of the element per step; with `walk` the
   element is known already.
 
-The rules are tested on synthetic meshes. A run on the output of a global FESOM2 mesh with cavities, 27 days with
-about 4000 particles, had none in the ice at its end.
+The rules are tested on synthetic meshes, and on the output of a global FESOM2 mesh with cavities: 27 days with about
+4000 particles, released 20 m below the ice and at the front. At the end none was in the ice, with the current alone, with
+vertical mixing, with a random walk of 50 m2/s and rising at 1 mm/s. Over the last two days none stood still, except 2 % of the rising ones.
