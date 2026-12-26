@@ -10,7 +10,10 @@ edge is cut into ``n = ceil(length_km / max_piece_km)`` equal pieces, linear in
 dlat**2)`` and ``c`` the largest cosine of the latitude along the edge (1 when
 the edge meets the equator, else the cosine of its end nearer the equator), so
 no piece is longer than ``max_piece_km`` by that formula at its own latitude,
-and a zero-length edge (a repeated vertex) gives no piece.  A polyline whose
+and a zero-length edge (a repeated vertex) gives no piece.  An edge goes the
+short way round: :func:`short_way_text` tells it where the longitudes as written
+say otherwise, and a line of one edge round the whole Earth is refused
+(:func:`refuse_whole_turns`).  A polyline whose
 last vertex is its first -- in any longitude branch, within two units in the
 last place of the larger longitude, so ``152.3 ... 512.3`` closes as ``152.3
 ... 152.3`` does -- is closed, and it closes exactly on its first vertex.
@@ -99,7 +102,7 @@ import json
 import math
 import numbers
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -119,7 +122,8 @@ except ImportError:  # pragma: no cover
 
     prange = range
 
-__all__ = ["load_lines", "LineSet", "build_line_set", "Events", "find_crossings",
+__all__ = ["load_lines", "refuse_whole_turns", "short_way_text", "LineSet",
+           "build_line_set", "Events", "find_crossings",
            "find_horizon_crossings", "segment_points"]
 
 #: Kilometres per degree of latitude (the length of an edge when densifying).
@@ -242,6 +246,86 @@ def load_lines(spec: Dict[str, Any]) -> List[Dict[str, Any]]:
                         "segment_ids": _as_ids(line.get("segment_ids"), where)})
         return out
     raise ValueError(f"lines {spec!r}; valid: {{'file': path}} or {{'inline': [...]}}")
+
+
+def _points_text(points) -> str:
+    return ", ".join(f"[{x:.10g}, {y:.10g}]" for x, y in points)
+
+
+def refuse_whole_turns(name: str, coords: np.ndarray) -> None:
+    """Refuse a line of one edge written round the whole Earth: its two ends lie on one meridian.
+
+    That is an edge over a whole number of turns (within the rounding of a longitude typed as
+    ``lon + 360``).  In a longer line it may be the vertex at 180 written once more as -180, as
+    mapping programs do; there :func:`short_way_text` tells it.
+
+    Parameters
+    ----------
+    name : str
+        The line, for the message.
+    coords : np.ndarray, (V, 2)
+
+    Raises
+    ------
+    ValueError
+        With the line, the edge, and how to write a circle of latitude.
+    """
+    if len(coords) != 2:
+        return
+    lon, lat = np.asarray(coords, dtype=np.float64).T
+    d = np.diff(lon)
+    rounding = 2.0 * np.spacing(np.maximum(np.maximum(np.abs(lon[1:]), np.abs(lon[:-1])), 360.0))
+    whole = (np.abs(d) > 180.0) & (np.abs(wrap180(d)) <= rounding)
+    if not whole[0]:
+        return
+    x, y, dy = float(lon[0]), float(lat[0]), float(lat[1] - lat[0])
+    third = math.copysign(120.0, d[0])
+    round_it = [(x + k * third, y + k * dy / 3.0) for k in range(3)] + [(x + 3 * third, y + dy)]
+    raise ValueError(
+        f"line {name!r}: the edge {_points_text([(x, y)])} -> {_points_text([(lon[1], lat[1])])} "
+        "goes round the whole Earth, but an edge is taken the short way between its two vertices, and "
+        "these lie on one meridian; valid: vertices between them, less than 180 degrees apart, as in "
+        f"[{_points_text(round_it)}]")
+
+
+def short_way_text(lines_of: Mapping[str, List[Dict[str, Any]]]) -> Optional[str]:
+    """What to tell about edges that do not go the way their longitudes are written.
+
+    Parameters
+    ----------
+    lines_of : mapping of str to list of dict
+        The polylines (:func:`load_lines`) of each item, by its name; "" where there is none.
+
+    Returns
+    -------
+    str or None
+        How many lines have such an edge, the first one with the way it is taken, and what to
+        write for either meaning; None without one.
+    """
+    n_lines, n_found, first = 0, 0, None
+    for item, polylines in lines_of.items():
+        for line in polylines:
+            n_lines += 1
+            lon, lat = np.asarray(line["coords"], dtype=np.float64).T
+            d = np.diff(lon)
+            way = wrap180(d)
+            other = np.rint((way - d) / 360.0) != 0.0
+            if other.any():
+                n_found += 1
+                if first is None:
+                    first = item, line["name"], lon, lat, way, int(np.argmax(other))
+    if first is None:
+        return None
+    item, name, lon, lat, way, e = first
+    a, b = (float(lon[e]), float(lat[e])), (float(lon[e + 1]), float(lat[e + 1]))
+    middle = float(wrap180(a[0] + 0.5 * way[e]))
+    return (f"{n_found} of {n_lines} section lines have edges whose two longitudes are 180 degrees or more "
+            "apart; such an edge is taken the short way round. The first: "
+            f"line {name!r}{f' of item {item!r}' if item else ''}, {_points_text([a])} -> {_points_text([b])}, "
+            f"is taken over {abs(way[e]):.6g} degrees of longitude, through longitude {middle:.6g}. If the "
+            "other way is meant, put vertices between the two, less than 180 degrees apart; if this way "
+            f"is meant, {_points_text([a])} -> {_points_text([(a[0] + float(way[e]), b[1])])} says so "
+            "without this warning")
 
 
 # ---------------------------------------------------------------------------
@@ -420,7 +504,8 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
     ValueError
         No polyline; a line with fewer than two vertices, non-finite
         coordinates, a latitude outside [-90, 90] or no edge of nonzero
-        length; a duplicate name;
+        length; a line of one edge round the whole Earth (:func:`refuse_whole_turns`); a
+        duplicate name;
         ``segment_ids`` of another length or with a negative id; a depth range
         with ``lo >= hi``; a non-positive ``max_piece_km``; a hash cell outside
         ``(0, 90]``.
@@ -466,6 +551,7 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
             raise ValueError(f"{where} has fewer than two vertices ({nv}); valid: at least two")
         if not np.all(np.isfinite(coords)) or np.any(np.abs(coords[:, 1]) > 90.0):
             raise ValueError(f"{where}: coordinates must be finite with -90 <= lat <= 90")
+        refuse_whole_turns(name, coords)
         ids = line.get("segment_ids")
         if ids is not None:
             ids = np.asarray(ids)

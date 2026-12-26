@@ -41,7 +41,7 @@ _ETA = ("ETAN", "Eta")
 #: sea level corrected for steric change, ice load or air pressure: not the surface of the layers
 _NOT_ETA = ("SSH", "SSHIBC", "SSHNOIBC")
 _WHICH = ("rstar if the model ran with r* (select_rStar above 0: all layers stretch with the sea "
-          "surface), off for any other run")
+          "surface; ECCO v4 did), off for any other run")
 
 
 def _times_hfac(name: str) -> bool:
@@ -291,23 +291,30 @@ class MitgcmReader(SideStreams):
                            # U and V may have one column or row more
                            cells=(() if tile is None else u.shape[-3:-2]) + (u.shape[-2], v.shape[-1]),
                            take=take, head=_HEAD, time_dims=TIME_DIMS, three_d=three_d)
+        def remedy(name, times, always=False):
+            if not always and set(times.tolist()) & set(u["time"].values.tolist()):
+                return ""                           # records are missing
+            return (f". Where U is a mean and {name} a snapshot, give the mean of the snapshots at both ends "
+                    "of each averaging window, with the times of U (docs/mitgcm/ecco_v4r4.md)")
+
         scalars, sources = open_all(
-            scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None))
+            scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None),
+            remedy=remedy)
         moves = three_d and moving == "rstar"
         if moves:
             name = _height_name(raws + s_raws, getattr(mode_cfg, "var_eta", None))
-            found, source = open_all([name], remedy=(
-                f". Where U is a mean and {name} a snapshot, give the mean of the snapshots at both ends "
-                "of each averaging window, with the times of U (docs/mitgcm/ecco_v4r4.md)"))
+            found, source = open_all([name], remedy=partial(remedy, always=True))
             eta = found[name]
             if "z" in eta.dims:
                 raise ValueError(f"MITgcm reader: {name} has {eta.shape[1]} levels, it is no sea surface "
                                  "height; set mode.var_eta")
             scalars, sources = {**scalars, "eta": eta}, {**sources, **source}
-        elif three_d and moving is None:
-            if name := next((v for n in _ETA for r in raws for v in [find(r, n)] if v), None):
-                print("  moving layers: mesh.moving_layers is not set, the layers are taken at rest; the "
-                      f"files hold {name}: set {_WHICH}")
+        elif three_d:
+            if name := next((v for n in _ETA for r in raws + s_raws for v in [find(r, n)] if v), None):
+                print("  moving layers: " + (
+                    "mesh.moving_layers is not set, the layers are taken at rest; the "
+                    f"files hold {name}: set {_WHICH}" if moving is None else
+                    f"mesh.moving_layers is off, so the layers are taken at rest; the files hold {name}"))
         elif not three_d and moving == "rstar" and _times_hfac(u_name):
             print(f"  moving layers: a 2-D run takes {u_name}, {v_name} as they are, J times the speed of the "
                   f"water (J = 1 + {_ETA[0]} / depth)")

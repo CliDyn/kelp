@@ -86,6 +86,6 @@ A 2-D run (`Fdrift2D: true`) uses the top level and needs neither `meshpath` nor
 ## Before the run
 
 `kelp info config.yaml`: read the `mesh layout:` line (levels, wet cells, cells made land, cells cut at the last level), the line `Velocity:` (which
-variable of which file is u, v and w, and the sign of w), the resolved first and last record time, and the line `Seeds:`. Then follow the launch gate of `kelp-run`. Its two
-scripts `w_sign.py` and `record0.py` are not for this mesh: the `standard_name` upward gives the sign of `wo` (read it in `ncdump -h`,
-then write `mode.w_positive: up`), and the sea level is not read.
+variable of which file is u, v and w, and the sign of w), the resolved first and last record time, and the line `Seeds:`. Then follow the launch gate of `kelp-run`. The
+`standard_name` upward gives the sign of `wo` (read it in `ncdump -h`, then write `mode.w_positive: up`); its script `w_sign.py` measures it
+on files that hold the equatorial Pacific. The sea level is not read, so `record0.py` prints the speeds.

@@ -156,9 +156,10 @@ def resolve_mesh_options(mesh_type: str, options: Mapping[str, Any]) -> Dict[str
     Raises
     ------
     ValueError
-        An invalid value; another reader's option off its default; a name no
-        reader declares.
+        An invalid value; another reader's option off its default (of either, the message is
+        about the type where no reader has that name); a name no reader declares.
     """
+    from . import _DECLARATIONS, _KNOWN_READERS, _READERS, no_reader_text
     own = {opt.name: opt for opt in declaration(mesh_type).mesh_options}
     known = declared_options()
     resolved = {name: opt.default for name, opt in own.items()}
@@ -169,6 +170,9 @@ def resolve_mesh_options(mesh_type: str, options: Mapping[str, Any]) -> Dict[str
         opt = own[name] if name in own else known[name][1]
         if value is False and "off" in opt.valid:
             value = "off"       # YAML reads a bare off as False
+        refused = (opt.valid and value not in opt.valid) or (name not in own and value != opt.default)
+        if refused and mesh_type not in {**_KNOWN_READERS, **_READERS, **_DECLARATIONS}:
+            raise ValueError(f"unknown mesh type {mesh_type!r}: {no_reader_text(mesh_type)}")
         if opt.valid and value not in opt.valid:
             raise ValueError(f"mesh.{name} must be {' or '.join(map(repr, opt.valid))}, "
                              f"got {value!r}")

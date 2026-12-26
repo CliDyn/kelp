@@ -193,6 +193,13 @@ def test_what_the_roms_reader_declares():
     assert declaration("roms").normalise_yaml(raw)["mesh"]["time_origin"] == "2020-01-02"
 
 
+@pytest.mark.parametrize("options", [{"moving_layers": "rstar"}, {"nemo_grid": "cgrid"}])
+def test_an_unknown_type_is_named_before_its_options(options):
+    with pytest.raises(ValueError, match="unknown mesh type 'ecco': No reader registered for 'ecco'. "
+                                         "Available: .*mitgcm"):
+        MeshConfig(type="ecco", options=options)
+
+
 def test_an_option_of_one_reader_stays_in_its_records(monkeypatch):
     """Without ``in_every_record`` an option enters the records of its own reader only."""
     from kelp.readers._declare import MeshOption, ReaderDeclaration, record_mesh_section

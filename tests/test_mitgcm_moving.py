@@ -388,10 +388,10 @@ def test_a_2d_run(tmp_path, basin, capsys):
 
 
 def test_what_a_run_says_without_the_key(basin, capsys):
-    """One line where the files hold ``ETAN``; none with the key, in 2-D, or without ``ETAN``."""
+    """One line where the files hold ``ETAN``, with the key ``off`` too; none in 2-D."""
     d, *_ = basin
     line = "  moving layers: mesh.moving_layers is not set, the layers are taken at rest; the files hold ETAN"
-    cases = (({}, True, 1), ({"mesh": {"moving_layers": "off"}}, True, 0), ({}, False, 0))
+    cases = (({}, True, 1), ({}, False, 0))
     for k, (more, three_d, times) in enumerate(cases):
         path = _yaml(d, [[5.45, 0.0, 1.0]], tag=f"said{k}", three_d=three_d, data={"ncinput": "speed.nc"}, **more)
         capsys.readouterr()
@@ -399,6 +399,21 @@ def test_what_a_run_says_without_the_key(basin, capsys):
         assert capsys.readouterr().out.count(line) == times
         _track(path)
         assert capsys.readouterr().out.count(line) == times
+
+
+def test_what_a_run_says_with_layers_at_rest(tmp_path, basin, capsys):
+    """``off`` is told where the files hold ``ETAN``, also those of the scalars."""
+    _, grid, data, _ = basin
+    save(tmp_path, grid, data.drop_vars("ETAN"))
+    data[["ETAN"]].to_netcdf(tmp_path / "eta.nc")
+    line = "  moving layers: mesh.moving_layers is off, so the layers are taken at rest; the files hold ETAN"
+    for tag, extra, times in (("with", {"data": {"ncinput_scalars": "eta.nc"}}, 1), ("without", {}, 0)):
+        path = _yaml(tmp_path, [[5.45, 0.0, 1.0]], tag=tag, three_d=True, mesh={"moving_layers": "off"}, **extra)
+        capsys.readouterr()
+        assert kelp(["info", str(path)]) == 0
+        assert capsys.readouterr().out.count(line) == times
+        _track(path)
+        assert capsys.readouterr().out.count("  moving layers: ") == times
 
 
 def test_the_key_is_part_of_the_record(basin):
@@ -416,7 +431,7 @@ def test_the_key_is_part_of_the_record(basin):
 
 REFUSED = {
     "no key": (lambda d: _only(d, MASS), {}, ["UVELMASS is the velocity times hFac of that moment",
-                                             "set mesh.moving_layers", "select_rStar above 0"]),
+                                             "set mesh.moving_layers", "select_rStar above 0", "ECCO v4"]),
     "two kinds": (None, {**RSTAR, "mode": {"var_u": "UVELMASS"}},
                   ["UVELMASS is the velocity times hFac, VVEL the velocity",
                    "of one kind in mode.var_u and mode.var_v"]),
@@ -458,15 +473,20 @@ def test_eta_at_other_times_is_refused(tmp_path, basin, capsys):
              "averaging window, with the times of U")
 
 
-def test_other_times_of_a_sampled_variable_say_nothing_about_snapshots(tmp_path, basin, capsys):
+@pytest.mark.parametrize("snapshots", [False, True])
+def test_other_times_of_a_sampled_variable(tmp_path, basin, capsys, snapshots):
+    """Snapshots are at none of the times of the means; missing records leave the others."""
     _, grid, data, _ = basin
     save(tmp_path, grid, data.drop_vars("THETA"))
-    data[["THETA"]].isel(time=slice(0, 4)).to_netcdf(tmp_path / "t.nc")
+    theta = data[["THETA"]].isel(time=slice(0, 4))
+    theta.assign_coords(time=("time", theta.time.values + 0.5 * HOUR * snapshots, data.time.attrs)
+                        ).to_netcdf(tmp_path / "t.nc")
     path = _yaml(tmp_path, [5.45, 0.0, 1.0], three_d=True, mode={"sample_vars": ["THETA"]},
                  data={"ncinput_scalars": "t.nc"}, **RSTAR)
     assert kelp(["info", str(path)]) == 1
     said = capsys.readouterr().err
-    assert "must have the same times" in said and "snapshot" not in said
+    assert "must have the same times" in said
+    assert ("Where U is a mean and THETA a snapshot, give the mean of the snapshots" in said) == snapshots
 
 
 # ---------------------------------------------------------------------------

@@ -84,5 +84,5 @@ A complete file: `examples/config_oceananigans.yaml`.
 ## Before the run
 
 `kelp info config.yaml`: read `mesh layout:`, `Velocity:`, `moving layers:`, the time range and `Seeds:`. Then follow the launch gate of `kelp-run`.
-Its two scripts `w_sign.py` and `record0.py` are not for this mesh: w is computed, `mode.w_positive` stays unset, and `eta` is not in the
-place where `record0.py` looks. Whether the model starts from rest, the user knows: then start the particles after the spin-up.
+Its script `w_sign.py` has nothing to check here: w is computed, `mode.w_positive` stays unset. `record0.py` prints the speeds of the first,
+middle and last record. Whether the model starts from rest, the user knows: then start the particles after the spin-up.

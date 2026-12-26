@@ -68,4 +68,4 @@ A complete file with vertical mixing and samples: `examples/config_roms.yaml`.
 ## Before the run
 
 `kelp info config.yaml`: compare `mesh layout:` (open edges, rivers) with the model, read `moving layers:`, `Seeds:`, `Run:` and, with mixing, `A_z kick:`. Then follow the launch gate of `kelp-run`.
-Its two scripts `w_sign.py` and `record0.py` are not for this mesh.
+Its script `w_sign.py` has nothing to check here: w is computed, `mode.w_positive` stays unset. `record0.py` shows whether the first record is a start from rest.
