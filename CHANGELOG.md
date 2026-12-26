@@ -70,12 +70,12 @@ the tracker was developed privately from 2026-06.
   Copernicus Marine (`docs/lonlat_centre.md`, skill `kelp-lonlat`, `examples/config_lonlat_centre.yaml`). 2-D and 3-D, regional
   or around the Earth. The cells are those of the grid, the coast is a wall, the sea floor comes from the static file, w from
   the files. `data.time_stamp` and `data.time_window` are required, because the same daily mean is stamped 00:00 in a cut-out
-  and may be stamped 12:00 in the original file. Tested on synthetic files.
+  and may be stamped 12:00 in the original file. Compared on four products with a program that does not use KELP (`docs/validation_and_performance.md` §3).
 - **`mesh.type: oceananigans`**: NetCDF output of Oceananigans (0.96 or later) on a `LatitudeLongitudeGrid`
   (`docs/oceananigans.md`, skill `kelp-oceananigans`, `examples/config_oceananigans.yaml`). 2-D and 3-D on the C-grid of the
   model, w from the flow through the sides, layers at rest or moving with `eta` (`mesh.moving_layers`), dates from the
   attribute `start_date` or from `mesh.time_origin`, averages without the snapshot of the start and placed by the window that the file declares. Water that crosses an edge
-  taken as a wall stops the run. Tested on synthetic files.
+  taken as a wall stops the run. Compared with the online particles of two model runs (`docs/validation_and_performance.md` §3).
 - **The eddy-induced velocity of FESOM2 (`data.eddy_velocity`)** (`docs/eddy_velocity.md`): a model on a coarse mesh
   computes the effect of the eddies it cannot resolve as an extra velocity (Gent and McWilliams 1990; Ferrari et al.
   2010) and writes it apart from the current, as `bolus_u`, `bolus_v`, `bolus_w`. A 3-D run now adds it to the current, from
