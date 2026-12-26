@@ -55,6 +55,9 @@ The other three records gave the same: 1 to 3 % of `w`.
 | `windage`, `kh` of 1 m2/s, beaching (`on_failure`) | 741 beached, all in wet cells beside land |
 | `crossings` and `budget` in the same run | equal to the counts from the track of every step |
 
+`mode.uv_vertical: linear` against the default `layer`, 400 particles, 10 hours, no mixing: the end points lie 57 m apart (median), 0.56 km (90 %) and 5.1 km (largest), on a way of 1.2 km (median) from the seed. This says how much
+the choice matters, not which one is nearer to the model; that comparison was not made on ROMS files.
+
 ### The length of a degree
 
 KELP counts 111 120 m per degree everywhere. `pm` and `pn` of the files belong to the radius with which the grid was made. In Hood Canal the two agree to 0.01 %. A grid made for a sphere of 6371.3 km has degrees of 111 200 m, and
