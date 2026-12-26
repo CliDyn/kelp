@@ -116,7 +116,8 @@ This skill is the way to a correct configuration. What a key means, its default 
      `leastsq`. Decide from the variable's dimension, never from its name.
    - 3-D with velocities on nodes and `rk2`: set `w_interp: barycentric`; the default takes a slow path without a word.
    - 3-D diffusion: horizontal only `scheme: uniform`; vertical mixing is `diffusion.az_enabled: true` with `az_const`.
-   - `mode.w_positive` is written, with the number that decided it (kelp-run, step 4).
+   - `mode.w_positive` is written, with the number that decided it (kelp-run, step 4); unset where the reader computes w
+     (MITgcm, Oceananigans, NEMO `cgrid`).
    - a pulsed release: `n_steps` covers the last pulse plus the drift after it, computed and asserted
      ([references/release.md](references/release.md)).
    - `start_date` is an instant of the file's time axis, or `temporal_interp: true` is set.

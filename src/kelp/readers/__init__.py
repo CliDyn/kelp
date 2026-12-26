@@ -92,6 +92,14 @@ _KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": (".fesom2", "._fesom2_declare")
                   "cf_latlon": ".cf_latlon"}
 
 
+def no_reader_text(name: str) -> str:
+    """The refusal of a name without a reader."""
+    available = ", ".join(sorted(set(_READERS) | set(_KNOWN_READERS)))
+    return (f"No reader registered for '{name}'. Available: {available}. The module of a "
+            "reader outside the package must be imported before the configuration is read "
+            "(docs/writing_a_cgrid_reader.md)")
+
+
 def get_reader(name: str):
     """Get a registered reader by model name.
 
@@ -116,10 +124,7 @@ def get_reader(name: str):
             row = _KNOWN_READERS[name]
             importlib.import_module(row[0] if isinstance(row, tuple) else row, package=__name__)
     if name not in _READERS:
-        available = ", ".join(sorted(set(_READERS) | set(_KNOWN_READERS)))
-        raise KeyError(f"No reader registered for '{name}'. Available: {available}. The module of a "
-                       "reader outside the package must be imported before the configuration is read "
-                       "(docs/writing_a_cgrid_reader.md)")
+        raise KeyError(no_reader_text(name))
     return _READERS[name]
 
 
@@ -1696,13 +1701,23 @@ def _resolve_start_date(ds, start_date_str: str, file_times: np.ndarray,
             "interpolate towards)", RuntimeWarning, stacklevel=2)
         return idx, file_times[idx]
     if dt_offset < 0 or dt_offset > file_times[-1]:
-        raise ValueError(
-            f"start_date '{start_date_str}' is outside the file time range "
-            f"({file_datetimes[0]} .. {file_datetimes[-1]}); with "
-            "temporal interpolation a start must lie between the first "
-            "stamp and the last record's time (under time_averaging: mean, "
-            "the last window centre) or be the last stamp itself."
-        )
+        head = (f"start_date '{start_date_str}' is outside the file time range "
+                f"({file_datetimes[0]} .. {file_datetimes[-1]})")
+        if TIME_WINDOWS in ds.coords:
+            win = ds.coords[TIME_WINDOWS].values
+            raise ValueError(
+                f"{head}: the records are means and stand at the centre of their averaging windows, "
+                f"so the first half of the first window (from {win[0, 0]}) and the second half of the "
+                f"last one (to {win[-1, 1]}) have a record on one side only; time.on_exhausted: cycle "
+                "does not change that. Give one more file before or after, or a start_date between "
+                f"{file_datetimes[0]} and {file_datetimes[-1]}")
+        if abs(file_times[-1] - raw_sec[-1]) > 1.0:             # moved to the window centres
+            raise ValueError(
+                f"{head}; with temporal interpolation a start must lie between the first "
+                "stamp and the last record's time (under time_averaging: mean, "
+                "the last window centre) or be the last stamp itself.")
+        raise ValueError(f"{head}; with temporal interpolation a start must lie between the first "
+                         "and the last record.")
 
     # start_idx = index of the snapshot just before the target
     idx = int(np.searchsorted(file_times, dt_offset, side="right")) - 1

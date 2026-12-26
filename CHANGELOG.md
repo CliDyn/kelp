@@ -70,6 +70,16 @@ the tracker was developed privately from 2026-06.
   each window), a missing `ETAN` lists the fields of the files only, a 2-D run on `UVELMASS` says that the tracks move with `J` times the speed,
   and the `mesh layout:` line calls the thicknesses those of the grid file. The `Run:` line of every reader says when the only record is
   held for the whole run.
+- **Section lines of `crossings`** (`docs/statistics/places.md` §5.4): the run, `kelp info` and `utils/seed_by_transport.py` warn when an edge of
+  a line is not taken the way its longitudes read. An edge always goes the short way, so `-100 -> 100` crosses 180 and not Greenwich,
+  which counted other particles without a word. A line of one edge round the whole Earth (`-180 -> 180`, `0 -> 360`) is refused with
+  the way to write a circle of latitude; `kelp info` failed on it with an unclear text. The counts have not changed.
+- The scripts `w_sign.py` and `record0.py` of the skill `kelp-run` open the data as a run does, so they work with every reader. `w_sign.py` says
+  so where the reader computes w, and `record0.py` prints the speeds where there is no sea surface height.
+- A `time.start_date` before or after records that are means at the centre of their windows is refused with the reason (half a window at
+  each end has a record on one side only) and the way out. An unknown `mesh.type` is named before the options of the mesh.
+- Messages of MITgcm runs: `mesh.moving_layers: off` is told where the files hold `ETAN`, the message that asks for the key names ECCO v4, and
+  a sampled variable given as snapshots beside means gets the same way out as `ETAN`.
 - Clearer messages: particles beyond an open edge are no longer printed as `interpolation_failed` (the flag in the output stays), and the
   refusals of a wrong `data.time_window`, `mesh.type`, `data.ncinput_w` or `data.ncinput_scalars` name the key.
 - A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.

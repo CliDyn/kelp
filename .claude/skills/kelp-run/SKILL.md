@@ -117,8 +117,8 @@ gate (ask, then wait for an explicit yes) holds for every run.
 
 4. **Verify before the real run** (cheap):
    ```bash
-   python <clone>/.claude/skills/kelp-run/scripts/w_sign.py path/to/config.yaml    # 3-D, new dataset: the SIGN of the file's w — write the number in PLAN.md
-   python <clone>/.claude/skills/kelp-run/scripts/record0.py path/to/config.yaml   # a dataset not used before: ssh zero fraction at records 0 / mid / end; all-zero at 0 = cold start → start after spin-up (skipping one record is not spin-up)
+   python <clone>/.claude/skills/kelp-run/scripts/w_sign.py path/to/config.yaml    # 3-D, new dataset: the SIGN of the file's w — write the number in PLAN.md; not for mesh.type mitgcm, oceananigans and nemo with nemo_grid: cgrid, which compute w (the script says so)
+   python <clone>/.claude/skills/kelp-run/scripts/record0.py path/to/config.yaml   # a dataset not used before: ssh zero fraction at records 0 / mid / end; all-zero at 0 = cold start → start after spin-up (skipping one record is not spin-up); without ssh it prints the speeds
    kelp info config.yaml                 # mesh loads, data opens, time range
    python <clone>/utils/check_grid_hash_cell.py path/to/config.yaml   # OPTIONAL since 2026-09-22: the run picks the cell itself (mesh.grid_hash_cell_rule: occupancy, printed as `grid hash: cell ...`); use it for explicit candidates or to probe the SEED positions
    kelp run config.yaml -v               # then a short n_steps smoke
@@ -132,7 +132,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
    smoke output, also check that `vel_w` exists and is non-zero where finite
    (`np.nanmax(np.abs(...))`; NaN = not ALIVE through the step) and `z` changes. Checklist
    lines for the handback, each with its condition:
-   - [ ] (3-D, a vertical velocity not used before) w sign: mean w = ____ m/s → `w_positive: ____`
+   - [ ] (3-D, a vertical velocity not used before that the reader takes from the files) w sign: mean w = ____ m/s → `w_positive: ____`
    - [ ] (a dataset not used before) record-0 zero fraction = ____ → `start_time_idx: ____`
    The config keeps `w_positive: auto` until the sign is measured — a `____` in config.yaml fails
    `load_config`, and make_seeds.py and w_sign.py read that file.
@@ -143,7 +143,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
    the owner's yes and the handback says why each check was skipped:
    ```bash
    # only the lines whose condition holds
-   grep -Eq '^ *w_positive: *(up|down)' config.yaml || { echo "decide mode.w_positive with w_sign.py first"; exit 1; }   # 3-D, a vertical velocity not used before
+   grep -Eq '^ *w_positive: *(up|down)' config.yaml || { echo "decide mode.w_positive with w_sign.py first"; exit 1; }   # 3-D, a vertical velocity not used before, read from the files (never where w is computed: the key stays unset)
    grep -Eq '^ *w_interp: *(barycentric|nearest)' config.yaml || { echo "3-D node layout + rk2: set numerics.w_interp"; exit 1; }   # 3-D node layout with rk2
    START_IDX=____                                                                                                        # a dataset not used before: from record0.py
    if [[ "$START_IDX" == "____" ]]; then echo "run the record-0 check first"; exit 1; fi

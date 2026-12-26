@@ -3163,16 +3163,20 @@ def _wrap180(x: float) -> float:
     return r - 360.0 * (r > 180.0) + 360.0 * (r <= -180.0)
 
 
-def _line_counts(spec: Mapping[str, Any], max_piece_km: float) -> Tuple[int, int, int]:
+def _line_counts(spec: Mapping[str, Any], max_piece_km: float,
+                 polylines: Optional[List[Dict[str, Any]]] = None) -> Tuple[int, int, int]:
     """``(n_lines, n_segments, n_pieces)`` of a crossings item's lines, without
     building the line set (the densifying rule of ``lines.build_line_set``,
-    ``lines.edge_piece_count``)."""
-    from .lines import edge_piece_count, load_lines
+    ``lines.edge_piece_count``); a line of one edge round the whole Earth is refused as there.
+    ``polylines``: the lines of ``spec`` where they are loaded already."""
+    from .lines import edge_piece_count, load_lines, refuse_whole_turns
 
     n_pieces = n_segments = 0
-    polylines = load_lines(dict(spec))
+    if polylines is None:
+        polylines = load_lines(dict(spec))
     for line in polylines:
         coords = line["coords"]
+        refuse_whole_turns(line["name"], coords)
         nv = len(coords)
         ids = line.get("segment_ids")
         n_segments = max(n_segments, (int(max(ids)) if ids is not None else nv - 2) + 1)
@@ -3206,6 +3210,7 @@ class _InputsMeta:
     field_info: Dict[str, Tuple[Tuple[int, ...], str, int]] = field(default_factory=dict)
     reference_info: Dict[str, Tuple[Tuple[int, ...], int]] = field(default_factory=dict)
     parts: List[Tuple[str, int]] = field(default_factory=list)
+    short_way: Optional[str] = None     # what lines.short_way_text tells about the section lines
 
 
 def _check_grid(spec: GridSpec) -> Any:
@@ -3278,12 +3283,16 @@ def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
         meta.layers[name], meta.n_labels[name], meta.names[name] = layers, n_labels, names
         cells = meta.cells[s.grid][0]
         meta.parts.append((f"labels.{name}", 4 * layers * cells))
-    for it in stats.items:
-        if it.type != "crossings":
-            continue
-        counts = _line_counts(it.options["lines"], float(it.options["max_piece_km"]))
-        meta.lines[it.name] = counts
-        meta.parts.append((f"lines.{it.name}", _PIECE_BYTES * counts[2]))
+    crossings = [it for it in stats.items if it.type == "crossings"]
+    if crossings:
+        from .lines import load_lines, short_way_text
+
+        lines_of = {it.name: load_lines(dict(it.options["lines"])) for it in crossings}
+        for it in crossings:
+            counts = _line_counts(it.options["lines"], float(it.options["max_piece_km"]), lines_of[it.name])
+            meta.lines[it.name] = counts
+            meta.parts.append((f"lines.{it.name}", _PIECE_BYTES * counts[2]))
+        meta.short_way = short_way_text(lines_of)
     if stats.fields or stats.references:
         from .fields import field_shape, reference_shape
         from .grids import DepthBins
@@ -4252,6 +4261,8 @@ def info_lines(config, ds, mesh=None) -> List[str]:
     detail = ", ".join(f"{k} {format_bytes(v)}" for k, v in meta.parts)
     out.append(f"    inputs (from metadata): {format_bytes(inputs)} ({inputs} B)"
                + (f": {detail}" if detail else ""))
+    if meta.short_way is not None:
+        out.append(f"    warning: {meta.short_way}")
     for fname, (fshape, fdtype, fnbytes) in meta.field_info.items():
         dims_str = " x ".join(str(d) for d in fshape)
         exact_b = f" ({fnbytes} B)" if fnbytes >= 2 ** 10 else ""

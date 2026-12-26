@@ -82,6 +82,8 @@ statistics:
         inline:
           - name: s1
             coords: [[-30.0, 60.0], [-10.0, 62.0]]
+          - name: s60                    # a circle of latitude: vertices less than 180 degrees apart
+            coords: [[-180.0, -60.0], [-60.0, -60.0], [60.0, -60.0], [180.0, -60.0]]
     - name: where_after                  # each particle once per age, at the step it reaches it
       type: snapshots
       by: [cell, group]
@@ -130,6 +132,9 @@ statistics:
 - `lonlat` `[start, stop, step]` are cell edges; a file of cell centres goes in
   as `lonlat: {file: path}` (centres −85.000 … 1.000 at 0.025° = edges
   `[-85.0125, 1.0125, 0.025]`).
+- **Section lines:** an edge is taken the short way round, whatever its longitudes read:
+  `[-100, y] -> [100, y]` crosses 180, not Greenwich. The run and `kelp info` warn; put vertices
+  between for the other way. A line of one edge round the whole Earth (`-180 -> 180`) is refused.
 - **3-D only:** `depth` in a `by`, `horizon_crossings`, a line `depth_range`,
   `release_depth` in `cohorts.by`, `w`/`z` in `sums` or `log_properties`, and
   `depth_bins` on a `references` entry (`references.<n>.depth_bins` is required

@@ -19,7 +19,8 @@
 | a linear free surface (the default of the model) | `off` | either |
 | a free surface that changes the thickness of the top layer alone (`nonlinFreeSurf` above 0, `select_rStar: 0`) | `off` | `UVEL`, `VVEL` |
 
-Without the key the layers are at rest and `UVELMASS` is refused. If the files hold `ETAN`, a line says that the key is not set.
+Without the key the layers are at rest and `UVELMASS` is refused. If the files hold `ETAN`, a line says that the layers are at rest
+because the key is not set, or because it is `off`.
 
 A wrong value gives no error. With ECCO v4r4 and `off` in place of `rstar`, a tenth of the particles was more than 9.1 km away
 after up to 365 days in the flow of one month; with `rstar` it was 1.6 km ([validation.md](validation.md) §9).

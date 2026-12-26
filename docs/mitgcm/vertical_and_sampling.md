@@ -13,6 +13,10 @@
   has thickness `hFacW[kb] * drF[kb]` or `hFacS[kb] * drF[kb]`, using the
   `shrunk` depth convention (`cell_metres = "shrunk"`). Particles step in the
   fractional level coordinate `s`, exactly as described in [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4.
+- **Jumps of the depth.** A particle that passes the side of a cell keeps `s`, so its depth in metres jumps where the lowest
+  layers of the two cells differ in thickness. In ECCO v4r4 a sinking grain went 90 m deeper within one record of 6 h, where the
+  sea floor steps down by 72 m; at its sinking speed it would have been 25 m
+  ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4).
 - **Vertical velocity W.** W is never read from the files (`data.ncinput_w`,
   `mode.var_w`, and `mode.w_positive` other than `auto` are refused). At every 3-D record, the reader computes W from discrete continuity
   of the open-side fluxes `U * dyG * drF * hFacW` and `V * dxG * drF * hFacS`

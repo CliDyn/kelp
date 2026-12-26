@@ -130,6 +130,10 @@ the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
   `depth_range` (metres, positive down, `lo < hi`, 3-D runs only) restricts the line to
   crossings at depths in `[lo, hi)`; `segment_ids` (one integer ≥ 0 per vertex) names
   the edge each vertex starts (the `line_segment` dim; default: the edge index).
+  An edge goes the short way round between its vertices; keep them less than 180° of
+  longitude apart. A circle of latitude is
+  `coords: [[-180, y], [-60, y], [60, y], [180, y]]`; as one edge it is refused
+  ([statistics/places.md](../statistics/places.md) §5.4).
 - `max_piece_km` (crossings): lines are cut into pieces of at most this length at
   start; the counts do not depend on it beyond rounding.
 - `per_particle` (crossings): keep per particle and line the number of crossings

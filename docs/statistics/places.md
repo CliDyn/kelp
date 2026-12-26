@@ -175,6 +175,25 @@ starts its edge (`segment_ids`, one per vertex; without them the edge index 0 �
 V−2), which is the `line_segment` dim of the counts; the number of segments is the
 largest id + 1.
 
+**Long edges.** An edge is taken the short way round between its two vertices, so
+`170 → −170` is 20° long and crosses 180. It does the same where the longitudes read
+the other way: `−100 → 100` is taken over the 160° through 180, not over the 200°
+through Greenwich. The run and `kelp info` tell this in one warning, with the first
+such edge. Put vertices less than 180° apart between the two for the other way, or
+write the second longitude beyond 180 (`170 → 190`) to say that the short way is meant.
+
+A line of one edge round the whole Earth (`−180 → 180`, `0 → 360`) has both ends at one
+point and is refused. Inside a longer line such an edge has no length and gives the
+warning only, since files often hold the vertex at 180 twice (`180, −180`), which
+changes nothing. A **circle of latitude** needs vertices between:
+
+```yaml
+lines:
+  inline:
+    - name: s60                  # eastward: direction 0 is northward
+      coords: [[-180, -60], [-60, -60], [60, -60], [180, -60]]
+```
+
 **Sides.** The `+` side of a piece is the left of its direction (the order of the
 line's vertices). A step crosses a piece when its two ends lie on different sides
 of the piece's line **and** the piece's two vertices lie on different sides of the

@@ -424,6 +424,10 @@ def test_a_stop_that_was_asked_for_is_no_early_end(flat, tmp_path):
 CLOCKS = {
     "start_date": ({"time": {"start_date": "2010-02-01T00:00", "start_time_idx": None}},
                    "start_date '2010-02-01T00:00' is outside the file time range"),
+    "start_date of snapshots": (
+        {"time": {"start_date": "2010-02-01T00:00", "start_time_idx": None}, "data": {"time_averaging": "instant"}},
+        "2010-01-09T00:00:00.000000000); with temporal interpolation a start must lie between the first and the "
+        "last record."),
     "discrete dt": ({"numerics": {"temporal_interp": False, "integrator": "euler"}},
                     "numerics.dt = 3600 s differs from the file step 86400 s in discrete mode"),
     "step grid": ({"numerics": {"dt": 5000.0}, "time": {"n_steps": 60}}, "numerics.dt"),
@@ -445,6 +449,26 @@ def test_info_refuses_the_clock_and_the_seeds_of_the_run(flat, tmp_path, case):
     info = kelp("info", cfg)
     head = "data.inicloud: " if case == "seeds" else ""
     assert info.code == 1 and f"error: {head}{exc.value}" in info.err.splitlines()
+
+
+@pytest.mark.parametrize("on_exhausted", ["stop", "cycle"])
+def test_a_start_in_the_first_half_window(flat, tmp_path, on_exhausted):
+    """The records are daily means at noon; the message says what the first half day lacks."""
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]],
+                       time={"start_date": "2010-01-01T00:00", "on_exhausted": on_exhausted},
+                       data={"time_averaging": None, "time_stamp": "end", "time_window": "calendar_day"})
+    doc = yaml.safe_load(cfg.read_text())
+    del doc["time"]["start_time_idx"]
+    cfg.write_text(yaml.safe_dump(doc))
+    with pytest.raises(ValueError) as exc:
+        kelp("run", cfg)
+    text = str(exc.value)
+    assert "time_averaging" not in text
+    for part in ("start_date '2010-01-01T00:00' is outside the file time range (2010-01-01T12:00",
+                 "at the centre of their averaging windows", "the first half of the first window (from 2010-01-01T00:00",
+                 "(to 2010-01-09T00:00", "on_exhausted: cycle does not change that", "one more file before or after"):
+        assert part in text, (part, text)
+    assert f"error: {text}" in kelp("info", cfg).err.splitlines()
 
 
 # ---------------------------------------------------------------------------
@@ -708,3 +732,30 @@ def test_a_mean_after_a_missing_one(tmp_path, missing, warns):
     text, = _about(ran.warned, "placed too early")
     assert "but 2 days lie between the stamps 2010-01-04" in text and "usually 1. Where" in text
     assert info.err.splitlines() == [f"warning: {text}"]
+
+
+@pytest.mark.parametrize("coords, told", [([[179.0, 60.2], [-179.0, 60.2]], True),
+                                          ([[0.55, 60.0], [0.55, 60.4]], False)])
+def test_section_lines_taken_the_short_way(flat, tmp_path, coords, told):
+    items = [{"name": name, "type": "crossings", "by": ["line"],
+              "lines": {"inline": [{"name": "gate", "coords": coords}]}} for name in ("one", "two")]
+    cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], top={"statistics": {"items": items}})
+    ran, info = kelp("run", cfg), kelp("info", cfg)
+    assert ran.code == info.code == 0, info.err
+    texts = _about(ran.warned, "short way")
+    lines = [ln.strip() for ln in info.out.splitlines() if "short way" in ln]
+    assert len(texts) == len(lines) == told
+    if told:
+        assert "2 of 2 section lines" in texts[0] and "line 'gate' of item 'one'" in texts[0]
+        assert [f"statistics: {ln.removeprefix('warning: ')}" for ln in lines] == texts
+
+
+def test_a_section_line_round_the_earth_in_one_edge(flat, tmp_path):
+    items = [{"name": "s60", "type": "crossings", "by": ["line"],
+              "lines": {"inline": [{"name": "ring", "coords": [[-180, -60], [180, -60]]}]}}]
+    cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], top={"statistics": {"items": items}})
+    with pytest.raises(ValueError) as exc:
+        kelp("run", cfg)
+    info = kelp("info", cfg)
+    assert info.code == 1 and info.err.strip() == f"error: statistics: {exc.value}"
+    assert "line 'ring'" in info.err and "[[-180, -60], [-60, -60], [60, -60], [180, -60]]" in info.err

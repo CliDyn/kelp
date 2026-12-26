@@ -99,8 +99,9 @@ moving layers: J from 0.70059 to 1.06379 (6 of 12 records), side thickness: of t
 record times resolved from data.time_stamp=centre, data.time_window=calendar_month; first 2010-01-16T12:00:00, last 2010-12-16T12:00:00
 ```
 
-The twelve months of 2010 carry a run from 16 January 12:00 to 16 December 12:00. To track in the flow of one month alone, give files
-with that month only and set `time.on_exhausted: cycle`; the `Run:` line then says that the only record is held for the whole run.
+The twelve months of 2010 carry a run from 16 January 12:00 to 16 December 12:00 (step 7, "Start and end"). To track in the flow of one
+month alone, give files with that month only and set `time.on_exhausted: cycle`; the `Run:` line then says that the only record is held
+for the whole run.
 
 **Cost.** With 2000 particles, 4 threads and a step of 1 h, 180 days took about 4 minutes. Most of it is spent on blending the global
 fields in time, so more particles add little; sampling `THETA` and `SALT` adds about half. Memory: about 1 GiB, 1.6 GiB with both.
@@ -115,4 +116,13 @@ fields in time, so more particles add little; sampling `THETA` and `SALT` adds a
 - **Eddies.** The model moves its tracers with an additional eddy-induced (bolus) velocity. `UVELMASS` does not contain it, so these
   tracks do not either.
 - **Monthly means** hold no motion shorter than a month.
+- **Start and end.** A monthly mean stands at the middle of its month, and between two of them the flow is interpolated. The first
+  half of January and the second half of December 2010 have a mean on one side only, so a start there is refused, with
+  `time.on_exhausted: cycle` too. Give December 2009 or January 2011 as one more file, for the fluxes and for `ETAN`, or start inside
+  the range. A run that is longer than the records stops on 16 December 12:00; with `cycle` it goes on into January 2010.
+- **2-D and 3-D agree near the surface** because u and v are constant within a layer, and the top layer is 10 m thick. Particles
+  released at 5 m in the North Atlantic were 10 m apart (median) after 30 days, and 0.48 km with `mode.uv_vertical: linear`. The
+  10 m tell about the layer, not about the ocean ([vertical.md](../vertical.md) §2.1).
+- **Depths count from the moving surface.** A settled particle lies still, but its `z` changes with `ETAN`, by up to 2.2 m in 60 days
+  in the Arctic, and differs from the depth on a chart ([moving_layers.md](moving_layers.md) §11).
 - **2-D runs** with `UVELMASS` move with `J` times the surface speed ([moving_layers.md](moving_layers.md) §11).

@@ -712,6 +712,14 @@ def test_section_of_two_lines(tmp_path):
         assert abs(w[k] - expected) <= 1e-9 * expected, (k, w[k], expected)
 
 
+def test_a_section_taken_the_short_way_is_told(tmp_path):
+    tool = _tool()
+    wide = [{"name": "w200", "coords": [[-100.0, 5.0], [100.0, 5.0]]}]
+    job = _job(tmp_path, _case2d(tmp_path), section={"inline": wide})
+    with pytest.warns(UserWarning, match=r"section: 1 of 1 section lines .*line 'w200', .*through longitude 180"):
+        tool.load_job(job, force=True)
+
+
 # ---------------------------------------------------------------------------
 # The bed: each depth cell is clipped to the run's bed
 # ---------------------------------------------------------------------------
