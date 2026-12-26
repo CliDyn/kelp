@@ -9,7 +9,8 @@ on FESOM-C from `examples/config_sediment_fesomc.yaml`.
 3-D and forward, on `fesom2`, `healpix` (`dual`), `nemo` with `nemo_grid: cgrid`, `mitgcm`, `oceananigans`,
 `lonlat_centre`, or `fesomc`. Refused on
 `fesom14`, in 2-D, backward, with `rk45`, with `temporal_reconstruction: pchip`, and on `fesom2`, `healpix` and `fesomc` with another
-`uv_interp` than `barycentric` or `leastsq`. Switch vertical mixing on (`numerics.diffusion.az_enabled: true`):
+`uv_interp` than `barycentric` or `leastsq`. Refused too: a `mode.max_levels` (or an extract) without the lowest layer of
+a wet column, and `waves` with `mesh.nemo_partial_cells: porous`. Switch vertical mixing on (`numerics.diffusion.az_enabled: true`):
 without it a lifted grain sinks straight back (KELP warns).
 
 ## Keys
@@ -22,7 +23,7 @@ modules:
     bed_outcome: to_settled         # required by resuspend
     resuspend:
       critical_stress: 0.12         # N m-2, required; or {source: seed_column, column: 8}
-      rate: 1.0e-3                  # s-1, required: chance per second at twice the critical stress
+      rate: 1.0e-3                  # s-1, required: the rate of leaving the bed at twice the critical stress
       height: 1.0                   # m, required: a lifted grain starts between the bed and this height
       drag_coefficient: 0.0025      # default; better that of the ocean model. On fesomc no default: see roughness
       # roughness: 4.0e-4           # m, fesomc only, in place of drag_coefficient: the roughness length of the bed
@@ -52,7 +53,7 @@ modules:
    `mode.max_levels: null`: the lowest layer is needed. A warning says when that layer is so thick that
    the logarithmic profile behind `roughness` no longer holds; report it.
 3. `kelp info` prints `grains leave the bed where the current of the lowest layer exceeds ... cm/s`. Compare it with the
-   speed near the bed in the data. If the data never reach it, nothing will be lifted.
+   speed near the bed in the data. If the data never reach it, the current alone lifts nothing; waves still can.
 4. `dt`: at most `height / (3 · w_sink)` of the fastest class, so 20 s for sand of 0.2 mm and 180 s for silt of 63 um with
    `height: 1.0`. Longer steps make the time in the water too short. A warning names a step that is short enough; do not
    raise `height` to silence it. In shallow water with thin layers set also `numerics.diffusion.az_dt_sub_max` so that

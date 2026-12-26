@@ -49,7 +49,7 @@ modules:
 
 In settling-law mode, `w_sink` is updated **once per step** at the start of the step (Stage 2, `update_state`), after delayed release and expiry and before horizontal and vertical integration:
 
-- It runs only for particles whose step-start status is `ALIVE`. Particles that are `SURFACED`, `SETTLED`, `RETIRED`, or `BEACHED` keep their last `w_sink` value (for a `SURFACED` or `SETTLED` particle, the value at capture).
+- It runs only for particles whose step-start status is `ALIVE`. Particles that are `SURFACED`, `SETTLED`, `RETIRED`, or `BEACHED` keep their last `w_sink` value (for a `SURFACED` or `SETTLED` particle, the value at capture). With `resuspend` the law also runs for `SETTLED` grains, with the water at the bed, because a lifted grain falls with this speed for the rest of the step; without a usable sample such a grain keeps its last value.
 - Temperature and salinity are sampled once at the particle's step-start position and time from the run's primary dataset (`temp_var`, `salt_var`) using the run's scalar interpolation and time bracket, or taken from `fixed_water`.
 - In-situ water density `rho_w` and kinematic viscosity `nu` are computed at that temperature, salinity, and step-start depth `z`.
 - The chosen law computes the signed velocity `w_sink` (m s⁻¹, **positive down**), which is stored in the `w_sink` property and held constant across all vertical column sub-steps of that outer step. `w_sink` is not re-evaluated inside the sub-steps.

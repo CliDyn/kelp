@@ -21,9 +21,9 @@ the tracker was developed privately from 2026-06.
   critical value (Partheniades 1965), one for the run or one per particle from the seed file;
   `critical_stress_soulsby_whitehouse1997` gives the value for clean silt and sand. The mean time in the water is
   right also where a flight is shorter than a time step, as long as the rests are longer than a few steps; where they
-  are not, the end of the run warns and says by how much. The items `face_transports` and `horizon_crossings` count a
-  lift as a way up, and also the way of a particle at rest whose bed changes its depth with the sea level: on FESOM-C,
-  where a settled particle follows the bed, their counts can therefore differ from those of 1.5.0. Guide:
+  are not, the end of the run warns and says by how much. In such a run the items `crossings`, `face_transports` and
+  `horizon_crossings` count a lift as a way up, and also the way of a particle at rest whose bed changes its depth with
+  the sea level. Runs without `resuspend` count as before. Guide:
   `docs/sediment.md`; examples: `examples/config_sediment.yaml`, `examples/config_sediment_fesomc.yaml`.
 - **Waves in the lift off the bed (`modules.buoyancy.resuspend.waves`)** (`docs/configuration/module_buoyancy.md`
   §8.1): the stress on the bed is that of waves and current together (Soulsby 1995, 1997, 2006), with the wave height

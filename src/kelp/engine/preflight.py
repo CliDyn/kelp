@@ -510,7 +510,9 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         w_interp=str(getattr(numerics, "w_interp", "leastsq")),
         _least_stretch=(float(mesh.sides.moving.least)
                         if on_sides and mesh.sides.moving is not None else None),
-        under_ice=particle_ceiling(config.mode, config.modules, mesh) is not None)
+        under_ice=particle_ceiling(config.mode, config.modules, mesh) is not None,
+        depth_is_water=(not on_sides
+                        or getattr(mesh.sides.vertical, "cell_metres", None) != "porous"))
 
 
 def _map_texts(maps) -> Mapping[str, str]:

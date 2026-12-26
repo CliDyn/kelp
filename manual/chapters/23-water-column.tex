@@ -149,7 +149,8 @@ Setting \conf{modules.\allowbreak buoyancy.law} selects a mutually exclusive set
 (\si{m\,s^{-1}}, positive down) is recomputed once at the start of every step for each \code{ALIVE}
 particle in Stage~2 (\code{update\_state}) from particle geometry, particle density, and local seawater
 $(\rho_w, \nu)$. Particles in \code{SURFACED}, \code{SETTLED}, \code{RETIRED}, or \code{BEACHED} keep
-their last \code{w\_sink}. The computed \code{w\_sink} is held fixed across all sub-steps of the vertical
+their last \code{w\_sink}. With \conf{resuspend} (\cref{sec:mod-buoy-resuspend}) the law also runs for grains at rest,
+with the water at the bed; without a usable sample such a grain keeps its last \code{w\_sink}. The computed \code{w\_sink} is held fixed across all sub-steps of the vertical
 column step and written as a \code{(trajectory, time)} variable wherever the recorded position is finite.
 
 \subsection{Particle geometry and dimensionless groups}\label{sec:col-buoy-geom}

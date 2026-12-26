@@ -1332,7 +1332,7 @@ integrates it in the vertical column step alongside vertical diffusion, applies 
 optionally re-entrains \code{SURFACED} particles or lifts \code{SETTLED} ones off the bed again
 (\cref{sec:mod-buoy-resuspend}). In \emph{settling-law mode} (configured with \conf{law},
 capability key \code{buoyancy/v3}, \fn{reads\_ts\_convention() = True}), it recomputes $w_{\text{sink}}$ once
-per step for \code{ALIVE} particles via \code{update\_state} from nine published drag laws and in-situ seawater
+per step for \code{ALIVE} particles (with \conf{resuspend} also for grains at rest) via \code{update\_state} from nine published drag laws and in-situ seawater
 density and viscosity (\srcfile{api/seawater.py}); that mode is developed in full in
 \cref{sec:col-buoyancy}. Both modes run on 3-D z-level meshes (FESOM2, FESOM~1.4,
 HEALPix, and side-velocity meshes such as NEMO with \conf{mesh.nemo\_grid: cgrid}; \cref{sec:mod-sides}) and
@@ -1500,7 +1500,8 @@ grain and at the start of the step,
   \tau_c = \rho_0\,C_d\,(u_b^2 + v_b^2), \qquad \rho_0 = \SI{1025}{\kilogram\per\cubic\metre},
 \end{equation}
 with $C_d$ = \conf{drag\_coefficient} (default $0.0025$; on sigma layers there is no default). Without waves the stress
-on the grain is $\tau = \tau_c$.
+on the grain is $\tau = \tau_c$. A run on z-levels that does not read the lowest layer of every wet column
+(\conf{mode.max\_levels}, or an extract cut in depth) is refused.
 
 \paragraph{Roughness of the bed on sigma layers.} On a FESOM-C mesh the lowest layer is a fixed share of the depth: its
 middle lies centimetres above the bed in one place and metres above it in another, so one drag coefficient cannot fit the
@@ -1533,11 +1534,12 @@ that one grain leaves the bed:
   z_{\text{new}} &= \max\!\left(z_{\text{bot}} - h_{\text{lift}}\,u_2,\; z_{\text{top}}\right), \label{eq:mod-buoy-lift-z}
 \end{align}
 where $\tau_{\text{cr}}$ = \conf{critical\_stress} (\si{\newton\per\square\metre}, one number or a seed column),
-$r$ = \conf{rate} (\si{\per\second}, the chance per second at twice the critical stress),
+$r$ = \conf{rate} (\si{\per\second}, the rate of leaving the bed at twice the critical stress),
 $h_{\text{lift}}$ = \conf{height} (\si{\metre}), and the grain leaves when $u_1 < P$. The last lift of the step was the
 time $t_1 = -\ln(1-u_1)/\bigl(r\max(\tau/\tau_{\text{cr}}-1,0)\bigr)$ before its end, and the grain has fallen since then, so
 that the new depth is $z_{\text{new}} + w_{\text{sink}}\,t_1$; a grain that is back on the bed by then stays at rest and is not
-counted. A grain drifts in whole steps, and this fall keeps the mean time in the water right where a flight is shorter than
+counted. With \conf{law} this is the speed in the water at the bed at the start of the step: the law is evaluated for
+grains at rest too, without counting these steps in its two counters. A grain drifts in whole steps, and this fall keeps the mean time in the water right where a flight is shorter than
 a step and a rest is many steps long. A grain is never lifted in the step in which it settles, so where rests are short
 the time in the water comes out too short: with a chance $q$ to be lifted in a step at rest by up to about $q/2$ of it.
 The share $q$ of the lifts then comes in the first step at rest; the end of a run gives this share and warns above
@@ -1546,7 +1548,8 @@ near the bed or the surface take a twentieth of $h_{\text{lift}}$, and a sub-ste
 twentieth of the thinnest layer: longer steps leave too many grains at the bed and too few in thin layers at the surface. The pair $(u_1, u_2)$
 is uniform in $[0, 1)$ and comes from stream \code{"resuspend": 2}, keyed as that of \conf{reentrain}, so that
 shards, resumed runs and any number of threads give the same bytes. Under a steady stress the share of grains that has
-not left does not depend on $\dt$. In the record of a lift the three velocity components are NaN; the
+not left the bed even once does not depend on $\dt$; the share recorded at rest, which also holds the grains that fell
+back, does. In the record of a lift the three velocity components are NaN; the
 grain moves from the next step on. \conf{rate} and \conf{height} are free parameters: a study repeats the run with
 other values and reports the spread.
 
@@ -1585,7 +1588,9 @@ Waves and current together give \citep{soulsby1995bed}
 \end{equation}
 This is the largest stress for waves along the current. The angle between them is not read; for waves across the
 current the value is too large by a factor of at most $\sqrt{2}$. Where the height or the period has no value, or the
-period is 0, the current acts alone, and \code{buoyancy\_n\_no\_waves} counts the step.
+period is 0, the current acts alone, and \code{buoyancy\_n\_no\_waves} counts the step. Waves are refused where a
+partial bottom cell is counted on the full thickness of its layer (\conf{mesh.nemo\_partial\_cells: porous}): the
+tracked depth is not the depth of the water there.
 
 \paragraph{Output, warnings and limits.} \code{buoyancy\_n\_lifts} (\code{int32}, one value per particle, kept in
 restarts) counts the lifts. \fn{kelp info} prints the threshold as a current,
@@ -1593,7 +1598,7 @@ $\sqrt{\tau_{\text{cr}}/(\rho_0 C_d)}$ (with \conf{roughness} at the median dept
 $z_b$ there), and with waves the depth below which a wave of \SI{1}{\metre} and
 \SI{5}{\second} alone lifts nothing. The run warns when records of the current or the waves are more than \SI{3}{\hour}
 apart, since daily means lose the peaks of the stress, when \conf{roughness} is above \SI{0.03}{\metre} (a value in millimetres),
-when the field \conf{var\_az} is too small in the first record to hold a grain in the water, on sigma meshes with
+when the field \conf{var\_az} is too small in the first record to hold a grain in the water (not with \conf{law}), on sigma meshes with
 \conf{w\_interp: leastsq}, and when a grain falls further than half of $h_{\text{lift}}$ in one
 step (not with \conf{law}). With \conf{time.max\_age\_days} a grain at rest expires at its age. Waves change only the
 stress on the bed, not the mixing of the water. Grains do not clump, sand that rolls along the bed is not

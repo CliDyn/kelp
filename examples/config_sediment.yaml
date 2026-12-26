@@ -30,7 +30,7 @@ numerics:
   uv_interp: barycentric        # required for node-layout unod/vnod; leastsq for u/v on elements
   w_interp: barycentric
   temporal_interp: true
-  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
+  prefetch_background: 1        # the next record is read while the steps run; one record more of the currents (and of the waves those of the next two steps) in memory, same results
   temporal_reconstruction: linear
   output_freq: 180              # hourly
   checkpoint_freq: 4320         # daily

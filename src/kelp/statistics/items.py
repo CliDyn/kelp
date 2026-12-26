@@ -1331,21 +1331,23 @@ def _log_property_attrs(properties: Sequence[str],
     return out
 
 
-#: The pre-step statuses of an eligible crossing step.
-_CROSSING_PRE: Tuple[int, ...] = MOBILE_STATUSES + (_SETTLED,)
 #: The post-hook statuses of an eligible crossing step: every status but
 #: OUTSIDE (a failed step reverts the position) and NOT_RELEASED.
 _CROSSING_POST: Tuple[int, ...] = (_ALIVE, _BEACHED, _EXPIRED, _SURFACED, _SETTLED, _RETIRED)
 
 
-def _crossing_eligible(view: StepView) -> np.ndarray:
-    """bool ``(P,)``: pre-step status ALIVE, SURFACED or SETTLED, post-hook
+def _crossing_eligible(view: StepView, releases_settled: bool) -> np.ndarray:
+    """bool ``(P,)``: pre-step status mobile (ALIVE or SURFACED,
+    ``MOBILE_STATUSES``), with ``releases_settled`` also SETTLED, post-hook
     status ALIVE, BEACHED, EXPIRED, SURFACED, SETTLED or RETIRED (not
     OUTSIDE), and moved.
 
-    A SETTLED particle moves only where it is lifted off the bed or where the
-    bed under it changes its depth (moving layers); both are vertical, and
-    without them the way up of a grain would be missing beside its fall.
+    ``releases_settled`` (``DeclaredCodes.releases_settled``): a module of the
+    run lets settled particles move again.  Such a particle moves where it is
+    lifted off the bed or where the bed under it changes its depth (sigma or
+    moving layers); both are vertical, and without them the way up of a grain
+    would be missing beside its fall.  In any other run a step begun at rest
+    is no crossing.
 
     A particle released in the step is ALIVE in the pre-step state, at its
     release position.  A particle that expires keeps its position in that
@@ -1353,7 +1355,8 @@ def _crossing_eligible(view: StepView) -> np.ndarray:
     filter: an unmoved particle cannot change a side.  The statuses 6-8
     exist only in a run whose modules declare them.
     """
-    ok = in_set(view.status0, _CROSSING_PRE) & in_set(view.status1, _CROSSING_POST)
+    before = MOBILE_STATUSES + ((_SETTLED,) if releases_settled else ())
+    ok = in_set(view.status0, before) & in_set(view.status1, _CROSSING_POST)
     if ok.any():
         ok &= view.moved
     return ok
@@ -1787,7 +1790,7 @@ class Crossings(_EventItem):
 
     def update(self, view: StepView) -> None:
         ctx = self._ctx
-        ok = _crossing_eligible(view)
+        ok = _crossing_eligible(view, self.releases_settled)
         if not ok.any():
             return
         ls = self._ls
@@ -2014,7 +2017,7 @@ class HorizonCrossings(_EventItem):
 
     def update(self, view: StepView) -> None:
         ctx = self._ctx
-        ok = _crossing_eligible(view)
+        ok = _crossing_eligible(view, self.releases_settled)
         if not ok.any():
             return
         ev = find_horizon_crossings(self._depth, view.lon0, view.lat0, view.z0, view.lon1,

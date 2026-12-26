@@ -223,9 +223,72 @@ def test_bottom_velocity_from_the_elements(tmp_path):
                     mode={"var_u": "u", "var_v": "v"})
 
 
-def test_bottom_velocity_on_a_c_grid(tmp_path):
+def _tells(folder: Path, text: str, cfg: Path) -> None:
+    """The run stops with ``text`` before any output, and ``kelp info`` says the same."""
+    from tests._info_refusal import info_error
+    before = sorted(p.name for p in folder.iterdir())
+    with pytest.raises(ValueError, match=re.escape(text)):
+        _run(cfg)
+    assert text in info_error(cfg)
+    assert sorted(p.name for p in folder.iterdir()) == before
+
+
+@pytest.mark.parametrize("law", [False, True], ids=["w_sink", "law"])
+def test_a_cut_above_the_bed_is_refused(law, tmp_path):
+    """``mode.max_levels`` that leaves out the layer at the bed: speeds of 0.4, 0.4 and, at the bed,
+    0.1 m/s with a threshold between their stresses lift no grain in the whole column; a run that
+    does not read the last layer would lift them with 0.4 m/s, so it stops before any output, and
+    ``kelp info`` with it.  A cut below the last wet layer changes nothing.
+    Mutants: the check dropped -> red (status ALIVE); every ``max_levels`` refused -> red."""
+    section = _section(resuspend=_resuspend(rate=1.0e3))
+    if law:
+        d = {"source": "constant", "value": 63.0e-6}
+        del section["w_sink"]
+        section.update(law="stokes", fixed_water={"temp": 10.0, "salt": 30.0},
+                       particle={"a": d, "b": d, "c": d,
+                                 "rho_p": {"source": "constant", "value": 2650.0}})
+    (tmp_path / "whole").mkdir()
+    case = _channel(tmp_path / "whole", [0.4, 0.4, 0.1])
+    seeds = cm.seed_rows([50.0] * 4)
+    _run(_config(tmp_path / "all", case, seeds, section, steps=3))
+    assert (_records(tmp_path / "all" / "out.nc")["status"] == SETTLED).all()
+    _tells(tmp_path / "cut", "resuspend: needs the velocity of the lowest layer, which "
+           "mode.max_levels cuts off: 25 of 25 wet columns go on below 25 m; valid: "
+           "mode.max_levels: null",
+           _config(tmp_path / "cut", case, seeds, section, steps=3, mode={"max_levels": 3}))
+    (tmp_path / "partial").mkdir()
+    deep = _channel(tmp_path / "partial", [1.0, 0.6, 0.1, 2.0], **_PARTIAL)
+    _run(_config(tmp_path / "kept", deep, cm.seed_rows([40.0] * 4), section, steps=3,
+                 mode={"max_levels": 4}))
+    assert (_records(tmp_path / "kept" / "out.nc")["status"] == SETTLED).all()
+
+
+@pytest.mark.parametrize("cut, bed, refused", [
+    (None, 60.0, False),                                  # the whole mesh: a bed below the table
+    ("a regional extract (healpix_index)", 60.0, False),  # a thick lowest cell
+    ("a regional extract (healpix_index)", 80.0, True)])  # the layers below 50 m are not in the file
+def test_an_extract_without_its_lowest_layers_is_refused(cut, bed, refused, tmp_path):
+    """An extract with fewer layers than its bed is deep: the layer at the bed is in no file.  A
+    lowest cell up to half a layer thicker than its layer is read.
+    Mutants: the check of ``mode.max_levels`` alone -> red; a full mesh refused -> red."""
+    from types import SimpleNamespace
+    m = bu.Buoyancy.parse_config(_section(resuspend=_resuspend()))
+    levels = np.asarray(LEVELS)
+    context = SimpleNamespace(z_levels=levels, z_levels_full=levels, mesh_cut=cut,
+                              depth=np.array([0.0, 20.0, bed]))
+    if refused:
+        with pytest.raises(ValueError, match="which this mesh does not hold .*: 1 of 2 wet "
+                                             "columns go on below 50 m; valid: an extract with all"):
+            m._check_bed_read(context)
+    else:
+        m._check_bed_read(context)
+
+
+@pytest.mark.parametrize("cells", ["shrunk", "porous"])
+def test_bottom_velocity_on_a_c_grid(cells, tmp_path):
     """The same on a C-grid (velocities on the sides of the cells): three wet layers with 0.5,
-    0.4 and 0.2 m/s, the third 4 m thick instead of 10.
+    0.4 and 0.2 m/s, the third 4 m thick instead of 10; also where the depth in that cell is counted
+    on the whole layer (the bed at 30 m, not 24 m).
     Mutant: as above -> red (0.4 m/s)."""
     from tests import test_nemo_cgrid3d as nemo
     shape = (nemo.NY, nemo.NX)
@@ -233,13 +296,14 @@ def test_bottom_velocity_on_a_c_grid(tmp_path):
     u = np.broadcast_to(speed, (nemo.K, *shape)).copy()
     data, mask = nemo._write_case(tmp_path, np.full(shape, 3), np.full(shape, 4.0), u,
                                   np.zeros_like(u))
-    rows = [(4.5 * nemo.D, 2.5 * nemo.D, 24.0, 0.0, 1.0, 0.0, tau) for tau in _brackets(0.2)]
+    bed = {"shrunk": 24.0, "porous": 30.0}[cells]
+    rows = [(4.5 * nemo.D, 2.5 * nemo.D, bed, 0.0, 1.0, 0.0, tau) for tau in _brackets(0.2)]
     (tmp_path / "seeds.dat").write_text("".join(" ".join(map(repr, r)) + "\n" for r in rows))
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump({
         "mode": {"Fdrift2D": False, "Fdrift3D": True},
         "numerics": {"dt": 60, "integrator": "euler", "temporal_interp": True, "output_freq": 1},
-        "mesh": {"type": "nemo", "meshpath": mask, "nemo_grid": "cgrid"},
+        "mesh": {"type": "nemo", "meshpath": mask, "nemo_grid": "cgrid", "nemo_partial_cells": cells},
         "data": {"ncinput": data, "inicloud": str(tmp_path / "seeds.dat"),
                  "time_averaging": "instant", "output_path": str(tmp_path / "out.nc")},
         "time": {"start_time_idx": 0, "n_steps": 2},
@@ -575,6 +639,118 @@ def test_together_with_a_settling_law(tmp_path):
     on = (t["status"][:, :-1] == ALIVE) & (t["status"][:, 1:] == ALIVE)
     fall = np.diff(t["z"], axis=1)[on]
     assert on.any() and (fall > 0.0).all() and np.ptp(fall) < 1e-3 * fall.mean()
+
+
+def _sand(water, **settings) -> dict:
+    """Stokes' law for grains of 50 um: 0.0011 to 0.0025 m/s between 0 and 30 degC."""
+    from tests import test_buoyancy_v3_runs as v3
+    return v3._buoyancy("stokes", _GRAIN, water, bed_outcome="to_settled", **settings)["buoyancy"]
+
+
+_GRAIN = {"a": 5.0e-5, "b": 5.0e-5, "c": 5.0e-5, "rho_p": 2650.0}
+
+
+def _counts(path: Path) -> dict:
+    with xr.open_dataset(path, decode_times=False) as ds:
+        return {k: np.asarray(ds[k]) for k in ("w_sink", "buoyancy_invalid_ts_steps",
+                                               "buoyancy_layer_cross_steps") if k in ds}
+
+
+def test_the_law_follows_the_water_over_a_resting_grain(tmp_path):
+    """Grains settle in water of 0 degC; while they rest it warms to 30 degC within an hour, and
+    their speed is that of the water at the bed at the start of every step.  In the steps after the
+    record without a temperature they keep the last speed.  Only the steps begun in the water are
+    counted.  Without ``resuspend`` a grain at rest keeps the speed of its last step in the water.
+    Mutants: the kernel for ``ALIVE`` alone -> red (0.0011 m/s to the end); the counters of a step
+    at rest -> red; a speed of 0 without a value of the water -> red."""
+    from tests import test_buoyancy_v3_runs as v3
+    steps, dt = 11, 600.0
+    mesh, data = cm.column_files(tmp_path, LEVELS, n_time=3, record_dt=3600.0, scalars={
+        "temp": ([0.0, 30.0, np.nan], "degC"), "salt": ([35.0] * 3, "psu")})
+    got = {}
+    for name, block in (("lift", {"resuspend": _resuspend(1.0e3)}), ("off", {})):
+        section = _sand(v3.FIELDS, guard={"layer_fraction": 0.01}, **block)
+        _run(_config(tmp_path / name, (mesh, data), cm.seed_rows([49.0, 50.0]), section, dt=dt,
+                     steps=steps, time_={"on_exhausted": "stop"}))
+        got[name] = {**_records(tmp_path / name / "out.nc"), **_counts(tmp_path / name / "out.nc")}
+    temp = 5.0 * np.arange(6)
+    warm = np.append(v3._speed("stokes", _GRAIN, temp, 35.0, np.full(6, 50.0)), 0.0)
+    assert warm[5] > 1.9 * warm[0]
+    for name, t in got.items():
+        st, w = t["status"], t["w_sink"]
+        assert (st[:, 2:] == SETTLED).all() and (st[1] == SETTLED).all()
+        last = int(np.argmax(st[0] == SETTLED))           # the step in which it settles
+        want = warm[:6] if name == "lift" else warm[:1].repeat(6)
+        np.testing.assert_allclose(w[1, :6], want, rtol=1e-9, err_msg=name)
+        assert (w[1, 6:] == w[1, 6]).all() and w[1, 6] > 0.0
+        np.testing.assert_array_equal(t["buoyancy_layer_cross_steps"], [last + 1, 1])
+        np.testing.assert_array_equal(t["buoyancy_invalid_ts_steps"], 0)
+
+
+def test_the_kernels_of_a_law_with_resuspend():
+    """With ``resuspend`` the kernel of a law runs for the grains in the water and at rest.  In the
+    water ``settle_<law>_bed`` gives what ``settle_<law>`` gives; at rest the same speed, or the
+    speed it had without a usable temperature and salinity, and both counters as they were.
+    Without ``resuspend`` the kernels are those of a run without the key.
+    Mutants: a counter that moves at rest, or the speed 0 without a sample -> red."""
+    from tests.test_physics_ast import _settle_rows
+    from tests.test_buoyancy_v3_runs import FIELDS, FIXED
+    values = {"rho_p": 2650.0, "powers": 6.0, "l_p": 1e-6, "delta_f": 2.4, "gamma_f": -0.01}
+    for law, names in bu.LAW_PARAMETERS.items():
+        particle = {n: {"source": "constant", "value": 0 if n == "is_fibre" else values.get(n, 1e-4)}
+                    for n in names}
+        for water in (FIELDS, FIXED):
+            raw = {"law": law, **water, "particle": particle, "surface_outcome": "clamp_alive",
+                   "bed_outcome": "to_settled"}
+            off, on = (next(k for k in bu.Buoyancy.parse_config({**raw, **more}).kernels()
+                            if k.hook == "update_state")
+                       for more in ({}, {"resuspend": _resuspend()}))
+            name = f"settle_{law}" + ("" if water is FIELDS else "_fixed")
+            assert (off.function, tuple(off.statuses)) == (getattr(bu, name), ("ALIVE",))
+            assert set(on.statuses) == {"ALIVE", "SETTLED"}
+            if water is FIXED:
+                assert (on.function, on.inputs) == (off.function, off.inputs)
+        plain, bed = getattr(bu, f"settle_{law}"), getattr(bu, f"settle_{law}_bed")
+        n_missing = 0
+        for row in _settle_rows(law, False)[::5]:
+            w, invalid, cross = plain(*row)
+            assert bed(1, 0.25, *row) == (w, invalid, cross)
+            missing = invalid > row[-2]
+            assert bed(7, 0.25, *row) == (0.25 if missing else w, row[-2], row[-1])
+            n_missing += missing
+        assert n_missing > 0, law
+
+
+@pytest.mark.parametrize("water", ["fields", "fixed"])
+def test_a_lift_takes_the_speed_of_the_water_now(water, tmp_path):
+    """400 grains rest while the water warms from 0 to 30 degC: who is lifted, and the depth at the
+    end of the step, follow from the two uniforms and the fall with the speed of the law at the bed
+    in this step.  With ``fixed_water`` that is the speed at the depth of the bed.
+    Mutant: the kernel for ``ALIVE`` alone -> red."""
+    from tests import test_buoyancy_v3_runs as v3
+    n, dt, rate, height = 400, 600.0, 1.0e-3, 1.0
+    mesh, data = cm.column_files(tmp_path, LEVELS, n_time=3, record_dt=600.0, scalars={
+        "temp": ([0.0, 30.0, 30.0], "degC"), "salt": ([35.0] * 3, "psu")})
+    with xr.open_dataset(data, decode_times=False) as ds:
+        ds = ds.load()
+    ds["unod"] = ds["unod"].dims, np.full(ds["unod"].shape, 0.3)
+    ds.to_netcdf(data)
+    fixed = water == "fixed"
+    section = _sand(v3.FIXED if fixed else v3.FIELDS, seed=11,
+                    resuspend=_resuspend(rate=rate, height=height))
+    # with fixed water the last step in the water begins higher up: another pressure
+    _run(_config(tmp_path / "run", (mesh, data), cm.seed_rows([49.5 if fixed else 50.0] * n),
+                 section, dt=dt, steps=2, time_={"on_exhausted": "stop"}))
+    t = _records(tmp_path / "run" / "out.nc")
+    assert (t["status"][:, 0] == SETTLED).all()
+    w = float(v3._speed("stokes", _GRAIN, *((10.0, 35.0) if fixed else (30.0, 35.0)), 50.0))
+    r = rate * (_tau(0.3) / 0.12 - 1.0)
+    u = np.array([ops.rng_uniform_pair(11, 0, i, 1, ops.comp_code(0, 2, 32)) for i in range(n)])
+    z = 50.0 - height * u[:, 1] - w * np.log(1.0 - u[:, 0]) / r
+    lifted = (u[:, 0] < 1.0 - math.exp(-dt * r)) & (z < 50.0)
+    assert 20 < lifted.sum() < n
+    np.testing.assert_array_equal(t["status"][:, 1] == ALIVE, lifted)
+    np.testing.assert_allclose(t["z"][lifted, 1], z[lifted], rtol=0, atol=1e-8)
 
 
 def test_together_with_dvm(tmp_path):

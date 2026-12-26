@@ -35,7 +35,8 @@
   preflight types (`RunSubsteps`, `SubstepGuard`, `OuterGuard`, `Preflight`,
   `PreflightContext` incl. `ts_convention`, `release_z`,
   `statistics_weights()`, `field_units`, `field_has_depth`, `mesh_cut`,
-  `beaching_enabled`, `z_levels_full`, `bed_stepped`, and `mesh_share()`);
+  `beaching_enabled`, `z_levels_full`, `bed_stepped`, `depth_is_water`,
+  and `mesh_share()`);
   imports only the standard library and NumPy. Notes:
   [engine.md](../engine.md).
 - **`api/module.py`** — `Module` (incl. optional `for_run(shape)`, `preflight`,

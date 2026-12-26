@@ -59,7 +59,7 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
 5. **Vertical and 3-D mixing**: `zco`/`zps` only. s-coordinates and ice-shelf
    cavities are refused. Partial cells: `mesh.nemo_partial_cells: shrunk`
    (NEMO <= 4.2) or `porous` (NEMO 5); only the depth in metres differs, and
-   3-D diffusion requires `shrunk` (`porous` with 3-D diffusion is refused).
+   3-D diffusion and the waves of `modules.buoyancy.resuspend` require `shrunk` (refused with `porous`).
    In 3-D, `diffusion.scheme: uniform` with `kh_zonal == kh_meridional` and vertical
    mixing (`diffusion.az_enabled: true` with `az_const` or W-point `var_az`)
    run on `[z_top, bed]` (`bed = floor - 1e-3 m`): kicks into dry cells, across

@@ -150,7 +150,10 @@ def test_breaking_waves(tmp_path):
 
 def test_depth_and_waves_on_a_c_grid(tmp_path):
     """On a C-grid the depth is that of the bed in the cell of the grain: 24 m, where a cell of
-    full thickness would end at 30 m.  Mutant: 1.25 times the depth -> red."""
+    full thickness would end at 30 m.  A mesh that counts the depth in this cell on the whole
+    layer (``porous``) gives no depth of the water: the run and ``kelp info`` stop before any output.
+    Mutants: 1.25 times the depth -> red; the check of the cells dropped -> red (the waves of a
+    depth of 30 m)."""
     from tests import test_nemo_cgrid3d as nemo
     shape = (nemo.NY, nemo.NX)
     u = np.zeros((nemo.K, *shape))
@@ -164,7 +167,7 @@ def test_depth_and_waves_on_a_c_grid(tmp_path):
     (tmp_path / "seeds.dat").write_text("".join(" ".join(map(repr, map(float, r))) + "\n"
                                                 for r in rows))
     path = tmp_path / "config.yaml"
-    path.write_text(yaml.safe_dump({
+    doc = {
         "mode": {"Fdrift2D": False, "Fdrift3D": True},
         "numerics": {"dt": 60, "integrator": "euler", "temporal_interp": True, "output_freq": 1},
         "mesh": {"type": "nemo", "meshpath": mask, "nemo_grid": "cgrid"},
@@ -172,9 +175,17 @@ def test_depth_and_waves_on_a_c_grid(tmp_path):
                  "time_averaging": "instant", "output_path": str(tmp_path / "out.nc")},
         "time": {"start_time_idx": 0, "n_steps": 2},
         "modules": {"buoyancy": base._section(1.0e-6, _block(
-            {"source": "seed_column", "column": 7}, 1.0e4))}}))
+            {"source": "seed_column", "column": 7}, 1.0e4))}}
+    path.write_text(yaml.safe_dump(doc))
     base._run(path)
     base._assert_bracketed(tmp_path / "out.nc")
+    (tmp_path / "porous").mkdir()
+    path = tmp_path / "porous" / "config.yaml"
+    doc["mesh"]["nemo_partial_cells"] = "porous"
+    doc["data"]["output_path"] = str(path.parent / "out.nc")
+    path.write_text(yaml.safe_dump(doc))
+    base._tells(path.parent, "resuspend.waves: needs the depth of the water, but this mesh counts the "
+                "depth in a partial bottom cell on the full thickness of its layer", path)
 
 
 # ---------------------------------------------------------------------------

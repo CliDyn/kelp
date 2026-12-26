@@ -1783,6 +1783,9 @@ RULE3_INPUTS.update((f"kelp.api.seawater.{name}", rows)
                     for name, rows in seawater_reference.sweep_rows().items())
 RULE3_INPUTS.update((f"kelp.modules.buoyancy.settle_{law}{'_fixed' if fixed else ''}",
                      _settle_rows(law, fixed)) for law in _LAW_PARAMETERS for fixed in (False, True))
+RULE3_INPUTS.update((f"kelp.modules.buoyancy.settle_{law}_bed",
+                     [(status, w, *row) for status, w in ((1, 0.0), (7, 1.0e-3))
+                      for row in _settle_rows(law, False)]) for law in _LAW_PARAMETERS)
 
 # The functions check_module must reach from each module's KERNEL_FUNCTIONS.
 CHECKED_FUNCTIONS = {
@@ -2237,6 +2240,10 @@ def _configured_modules():
             out.append((buoyancy, buoyancy.Buoyancy.parse_config(
                 {"law": law, **water, "particle": particle, "surface_outcome": "clamp_alive",
                  "bed_outcome": "to_settled"})))
+            out.append((buoyancy, buoyancy.Buoyancy.parse_config(
+                {"law": law, **water, "particle": particle, "surface_outcome": "clamp_alive",
+                 "bed_outcome": "to_settled", "resuspend": {
+                     "critical_stress": 0.12, "rate": 1.0e-3, "height": 1.0}})))
     for raw in ({}, {"seed_column": 7}, {"draw": True}):
         out.append((_physics_column, _module_column.Sinker.parse_config(raw)))
     for raw in ({}, {"seed_column": None}):

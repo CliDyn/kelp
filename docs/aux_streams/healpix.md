@@ -48,7 +48,9 @@ the rings. Between a pole and the first ring, the value at the pole is the mean 
 of that ring.
 
 - The interpolation is of second order: with half the pixel size, a quarter of the error.
-- The pixels and weights equal those of `healpy.get_interp_weights`. healpy is not needed for a run.
+- The pixels and weights equal those of `healpy.get_interp_weights`, except for a particle exactly on a ring of
+  pixel centres or on the longitude of a centre. There healpy may name other pixels with the weight zero; the
+  value is the same. healpy is not needed for a run.
 - Between two records the values are interpolated linearly in time, as for every stream.
 - **Speed:** store one record per chunk. The whole record is read in every case, so chunks that hold many records are
   unpacked again for each of them. A drift run with hourly wind at `nside` 256 took 13 ms a step with one record per chunk, as
@@ -67,6 +69,8 @@ A wind that blows across a pole therefore keeps its speed and direction there. B
 neighbouring pixels are less than a pixel apart in longitude and the components are averaged as they
 are, so a wind of constant components stays exactly constant. In the caps it does so only to the
 second order of the pixel size, because there constant components are a wind that turns in space.
+The change between the two rules at 41.8° is a small step: a wind of constant components loses there at most 13 % of its
+speed at `nside` 1, less than 5e-5 of it at `nside` 64, and a quarter of that with every doubling of `nside`.
 Within a few rings of a pole such a field is a vortex, whose mean at the pole is no wind: do not test a setup
 there with constant components.
 

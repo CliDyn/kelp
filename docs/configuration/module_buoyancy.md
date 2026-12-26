@@ -55,7 +55,7 @@ behaviour, capabilities, drivers, attributes, and records.
 | `reentrain.depth` | *(for `reentrain`)* | Two-element list or tuple `[d1, d2]` of finite real numbers (m below the surface, positive down; booleans refused) with `0 <= d1 < d2`. |
 | `resuspend` | `null` | Optional mapping with `critical_stress`, `rate`, `height` and `drag_coefficient` or `roughness` (`resuspend: null` means off, equal to omitting the key). Requires `bed_outcome: to_settled`; runs with `w_sink` and with `law`; refused backward and in 2-D. |
 | `resuspend.critical_stress` | *(for `resuspend`)* | Finite real number `> 0` (N m⁻²), or `{source: seed_column, column: <int >= 7>}` for one value per particle. No grain leaves the bed below this stress. |
-| `resuspend.rate` | *(for `resuspend`)* | Finite real number `> 0` (s⁻¹): the chance per second that a grain leaves the bed at twice the critical stress. |
+| `resuspend.rate` | *(for `resuspend`)* | Finite real number `> 0` (s⁻¹): the rate at which grains leave the bed at twice the critical stress. A grain at rest leaves within the time `t` with the chance `1 - exp(-rate · t)`. |
 | `resuspend.height` | *(for `resuspend`)* | Finite real number `> 0` (m): a lifted grain starts at a height drawn evenly in `[0, height]` above the bed. |
 | `resuspend.drag_coefficient` | `0.0025`; no default on sigma meshes | Finite real number `> 0`: `C_d` of the stress `rho · C_d · (u² + v²)` with `rho` = 1025 kg m⁻³. |
 | `resuspend.roughness` | *(sigma meshes only)* | Finite real number `> 0` (m), in place of `drag_coefficient`: the roughness length `z0` of the bed. The stress is `rho · (0.4 · U / ln(1 + z_b/z0))²` with `z_b` half the thickness of the lowest layer at the particle. One of the two keys has to be given on a sigma mesh. |
@@ -163,10 +163,12 @@ modules:
     nodes. When `z_b` there is above 5 m the run warns, because the profile holds for a few metres only.
   - *Probability:* `P = 1 - exp(-|dt| · r)` with `r = rate · max(tau / critical_stress - 1, 0)`, the excess stress of
     Partheniades (1965, J. Hydraul. Div. ASCE 91, 105–139), read as the chance that one grain leaves the bed. Below
-    the critical stress nothing moves; the share that still rests does not depend on `dt`.
+    the critical stress nothing moves. Under a steady stress the share of grains that has not left the bed even once
+    after a given time does not depend on `dt`. The share recorded at rest does: it also holds the grains that fell
+    back within a step or later.
   - *Return:* the grain leaves the bed at the time `-ln(1 - u1)/r` before the end of the step (`u1 < P`), at
     `max(z_bot - height · u2, z_top)`, `u1` and `u2` uniform in `[0, 1)`, and falls with `w_sink` until the end of the
-    step. If it is still above the bed then, it becomes `ALIVE` (`1`) with reason `NONE` (`0`) at this depth; else it
+    step (with `law` the speed in the water at the bed at the start of this step, see below). If it is still above the bed then, it becomes `ALIVE` (`1`) with reason `NONE` (`0`) at this depth; else it
     stays at rest and is not counted. In a strong current a grain leaves the bed several times in one step: the time is
     that of the last lift. A grain drifts in whole steps, and this keeps the mean time in the water right
     where a flight is shorter than a step and a rest is many steps long. Where rests are short the time in the water
@@ -184,7 +186,14 @@ modules:
     `budget`, `counts` and `snapshots` count the status of the moment; `end_record` clears the end of a lifted grain
     and counts it in `resuspensions`.
   - *Threshold as a speed:* `kelp info` and the start of a run print `sqrt(critical_stress / (1025 ·
-    drag_coefficient))` in cm/s, a range for a seed column.
+    drag_coefficient))` in cm/s, a range for a seed column. It holds for the current alone; waves lift in slower water too.
+  - *With `law`:* the law is evaluated at the start of every step for the grains at rest too, with the temperature and
+    the salinity at the bed (or `fixed_water`), so `w_sink` follows the water while a grain rests. Without a usable
+    sample a grain at rest keeps the speed it had. The counters `buoyancy_invalid_ts_steps` and
+    `buoyancy_layer_cross_steps` count only the steps begun in the water.
+  - *The lowest layer must be read:* on a z-level mesh a run is refused when a wet column goes on below the layers it
+    reads (`mode.max_levels`, or an extract that was cut in depth), because the current at the bed is then not known. A
+    cut below the deepest bed is accepted.
   - *Warnings (the run goes on):* records of the velocity more than 3 h apart (peaks of the stress are lost).
   - *Waves (`waves`, optional; `null` or left out: the current alone, as above):* see the next point.
   - *Critical stress of clean silt and sand:* `kelp.modules.buoyancy.critical_stress_soulsby_whitehouse1997(diameter,
@@ -274,8 +283,8 @@ modules:
     - invalid `tau` (boolean, non-real, non-finite, or `<= 0`: `"reentrain.tau: <v>; valid: a finite number of seconds > 0"`);
     - invalid `depth` (not a 2-element list or tuple: `"reentrain.depth: <v>; valid: [d1, d2] in m with 0 <= d1 < d2"`; element boolean, non-real, or non-finite: `"reentrain.depth[<i>]: <v>; valid: a finite number"`; negative or `d1 >= d2`: `"reentrain.depth: [<d1>, <d2>]; valid: [d1, d2] in m with 0 <= d1 < d2"`);
     - `reentrain` with `surface_outcome` other than `to_surfaced` (`"reentrain: needs surface_outcome: to_surfaced; valid: surface_outcome: to_surfaced, or leave reentrain out"`);
-  - `resuspend` without `bed_outcome: to_settled` (`"resuspend: needs bed_outcome: to_settled; valid: bed_outcome: to_settled, or leave resuspend out"`), without `critical_stress`, `rate` or `height`, with an unknown key, or with a value that is not a finite number `> 0`; with both `drag_coefficient` and `roughness` (`"valid: one of the two"`), with neither on a sigma mesh, with `roughness` on any other mesh; on a sigma mesh with a `mode.max_levels` that cuts off the lowest layer; a value of the seed column that is not finite and positive is refused before any output, with the count and the first particle id;
-  - `resuspend.waves` without `stream` or `grain_diameter`, with an unknown key, with another `period_kind` than `tm02` or `tp`, with a diameter (or a value of its seed column) that is not finite and positive, or with a stream that is not in `data.aux_streams` or lacks one of the two roles;
+  - `resuspend` without `bed_outcome: to_settled` (`"resuspend: needs bed_outcome: to_settled; valid: bed_outcome: to_settled, or leave resuspend out"`), without `critical_stress`, `rate` or `height`, with an unknown key, or with a value that is not a finite number `> 0`; with both `drag_coefficient` and `roughness` (`"valid: one of the two"`), with neither on a sigma mesh, with `roughness` on any other mesh; with a `mode.max_levels` that cuts off the lowest layer of a wet column (`"resuspend: needs the velocity of the lowest layer, which mode.max_levels cuts off"`), or on an extract that does not hold it; a value of the seed column that is not finite and positive is refused before any output, with the count and the first particle id;
+  - `resuspend.waves` without `stream` or `grain_diameter`, with an unknown key, with another `period_kind` than `tm02` or `tp`, with a diameter (or a value of its seed column) that is not finite and positive, with a stream that is not in `data.aux_streams` or lacks one of the two roles, or on a mesh that counts the depth in a partial bottom cell on the full layer (`mesh.nemo_partial_cells: porous`), because the depth there is not that of the water;
   - `w_sink.source: per_group` (`"KELP has no release groups; valid: seed_column (one value per seed row), or constant, seed_column, uniform, normal, lognormal"`) or any unknown `w_sink.source`;
   - invalid parameter values or types: booleans, non-real or non-finite numbers, `column` not an integer or `< 7` (`"columns 1-6 are the seed file's own"`), `high < low`, `sd < 0`, `sigma_ln < 0`, `guard.layer_fraction` outside `(0, 1]`, `seed` not an integer or outside `[0, 2**64)`, or an invalid outcome name (such as `to_settled` at the surface or `to_surfaced` at the bed).
 

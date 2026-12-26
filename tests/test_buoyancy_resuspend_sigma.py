@@ -144,6 +144,37 @@ def test_decay_and_rest_under_a_rising_surface(tmp_path):
         assert t["z"][i, k] == pytest.approx(max(bed[i, k] - u2, 0.0), rel=0, abs=1e-6)
 
 
+@pytest.mark.parametrize("lifts", [False, True])
+def test_a_resting_grain_under_a_tide_in_the_crossings(lifts, tmp_path):
+    """Grains rest at 9.9 m and 11.9 m in turn as the surface rises and falls by 2 m.  In a run
+    whose grains may be lifted the way of a grain with its bed through 11 m counts in
+    ``horizon_crossings`` and ``face_transports``, as its lift would; without ``resuspend`` a grain
+    at rest is in no crossing, as in every release before the key existed.
+    Mutant: a step begun at rest counted in every run -> red."""
+    from kelp.statistics.read import open_statistics
+    items = {"grids": {"g": {"lonlat": {"lon": [0.0, 10.0, 10.0], "lat": [-5.0, 5.0, 10.0]}}},
+             "depth_bins": {"layers": [0.0, 11.0, 60.0]},
+             "items": [{"name": "faces", "type": "face_transports", "grid": "g", "by": [],
+                        "faces": ["down"], "vertical": {"depth_bins": "layers"}},
+                       {"name": "horizon", "type": "horizon_crossings", "depth": 11.0,
+                        "by": ["direction"]}]}
+    data = sc.sigma_file(tmp_path / "c.nc", 10.0, [0.0, 0.0, 2.0, 0.0, 2.0], u=[0.3] * 10)
+    section = base._section(1.0e-3, _block(1.0e6) if lifts else None)
+    cfg = sc.sigma_config(tmp_path / "run", data, sc.seed_rows([9.9] * 3), section, steps=4,
+                          output="out.zarr")
+    doc = yaml.safe_load(cfg.read_text())
+    doc["statistics"] = items
+    cfg.write_text(yaml.safe_dump(doc))
+    base._run(cfg)
+    t = base._records(cfg.parent / "out.zarr")
+    assert (t["status"] == SETTLED).all()
+    np.testing.assert_allclose(t["z"][0], [9.9, 11.9, 9.9, 11.9], rtol=0, atol=1e-9)
+    store = open_statistics(str(cfg.parent / "out_stats.zarr"))
+    assert store.items["horizon"]["count"].values.tolist() == ([6, 3] if lifts else [0, 0])
+    down = store.items["faces"]["down"].sum(["lat", "lon"]).values.tolist()
+    assert down == ([0, 3, 0] if lifts else [0, 0, 0])
+
+
 def test_a_dry_column_lifts_nothing(tmp_path):
     """The surface falls below the bed for three records and rises again: at ``H = Dmin`` no grain
     leaves, whatever the current; at 0.6 m the first ones do.  Both ways to the stress.

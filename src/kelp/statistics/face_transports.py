@@ -315,7 +315,7 @@ class FaceTransports(_EventItem):
 
     def update(self, view: StepView) -> None:
         ctx = self._ctx
-        ok = _crossing_eligible(view)
+        ok = _crossing_eligible(view, self.releases_settled)
         if not ok.any():
             return
         ev = self._faces.find(view, ok)

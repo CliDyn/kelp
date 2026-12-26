@@ -48,7 +48,7 @@ critical_stress_soulsby_whitehouse1997(2.0e-4, 2650.0)     # diameter m, density
 
 One number holds for all grains. For one value per grain write `critical_stress: {source: seed_column, column: 8}`.
 
-**Drag coefficient.** The stress of the current is `1025 · drag_coefficient · speed²`, with the speed in the lowest wet layer of the ocean model (also with `mode.uv_vertical: linear`). Take the coefficient of the ocean model when it is known; 0.0025 is a common value and the default. `kelp info` prints the threshold as a current. Compare this number with the currents near the bed in your data before you start a long run: when they never reach it, no grain is ever lifted.
+**Drag coefficient.** The stress of the current is `1025 · drag_coefficient · speed²`, with the speed in the lowest wet layer of the ocean model (also with `mode.uv_vertical: linear`). Take the coefficient of the ocean model when it is known; 0.0025 is a common value and the default. `kelp info` prints the threshold as a current. Compare this number with the currents near the bed in your data before you start a long run: when they never reach it, no grain is ever lifted by the current alone. Waves (§5) lift grains in slower water too, also in still water.
 
 **Roughness, on sigma layers (FESOM-C).** There the lowest layer is a fixed share of the depth: its middle lies 5 cm above the bed in one place and metres above it in another. The same current means a much larger stress close to the bed than high above it, so one drag coefficient cannot fit the whole mesh. Give the roughness length of the bed instead (`resuspend.roughness`, m). KELP then assumes the logarithmic profile of the current above the bed (Soulsby 1997), `stress = 1025 · (0.4 · speed / ln(1 + z_b / roughness))²`, where `z_b` is half the thickness of the lowest layer at the grain, with the water level of the moment. On sigma layers one of the two keys must be given; there is no default. On all other meshes only `drag_coefficient` runs in this version.
 
@@ -70,8 +70,8 @@ One number holds for all grains. For one value per grain write `critical_stress:
 
 Both must be given, and neither can be taken from a table. They are free parameters.
 
-- `rate` (s⁻¹) is the chance per second that a grain leaves the bed at twice the critical stress. The chance grows with the excess stress (Partheniades 1965), and below the critical stress it is zero. With `1.0e-3` and twice the critical stress, 6 % of the resting grains leave in one minute and 97 % in one hour.
-- `height` (m) is how far up a lifted grain can start. The height is drawn evenly between the bed and this value. It stands for the bursts near the bed that the ocean model does not show. Keep it well below the depth of the water: a grain that would start above the surface starts at the surface. With 1 m in 0.8 m of water 18 % of the lifted grains started in the top tenth, with 0.25 m 3 %.
+- `rate` (s⁻¹) is the rate at which grains leave the bed at twice the critical stress: a grain at rest leaves within the time `t` with the chance `1 - exp(-rate · t)`. The rate grows with the excess stress (Partheniades 1965), and below the critical stress it is zero. With `1.0e-3` and twice the critical stress, 6 % of the resting grains leave in one minute and 97 % in one hour.
+- `height` (m) is how far up a lifted grain can start. The height is drawn evenly between the bed and this value. It stands for the bursts near the bed that the ocean model does not show. Keep it well below the depth of the water: a grain that would start above the surface starts at the surface. With 1 m in 0.8 m of water a fifth of the lifted grains starts at the surface itself; with 0.25 m none starts higher than 0.25 m above the bed.
 
 Start with `rate: 1.0e-3` and `height: 1.0`. Then repeat the run with a `rate` ten times smaller and ten times larger, and with a `height` three times smaller and three times larger. Report the spread of the result, and draw only conclusions that hold for all of these runs.
 
@@ -111,7 +111,7 @@ The effect falls fast with depth. Over sand of 0.2 mm (critical stress 0.18 N m�
 ## 7. Reading the result
 
 - `z` is the depth below the surface of the water. On FESOM-C and on output with moving layers (NEMO, Oceananigans) this is the surface of the moment, so the `z` of a grain at rest goes up and down with the tide although the grain does not move. Sampled variables (`mode.sample_vars`) have no value while a grain rests, the water level included: for a fixed height take the water level from the output of the ocean model at the place of the grain and subtract it from `z`.
-- With `var_az`, `kelp info` prints the median and the largest value of the field in the first record, and warns when it is too small to hold a grain in the water.
+- With `var_az`, `kelp info` prints the median and the largest value of the field in the first record, and warns when it is too small to hold a grain in the water (the warning not with `law`, whose speed is not known before the run: compare the printed value with the speed yourself).
 - `status` is 7 (`SETTLED`) for a grain at rest and 1 (`ALIVE`) for one in the water. A lifted grain has status 1 again.
 - `buoyancy_n_lifts` holds how often each grain was lifted. The log gives the sum and the number of grains that were never lifted. When nothing was lifted, compare the printed threshold with the currents, and check the unit of the critical stress (N m⁻²).
 - A grain that falls back within the step in which it left the bed stays at rest and is not counted, so the number of lifts grows when `dt` gets shorter. Compare it only between runs with the same `dt`.
@@ -138,7 +138,7 @@ A grain can settle many times, so `alive_to_settled` counts arrivals, not grains
 - The stock of the bed has no limit, and grains neither bury each other nor protect each other.
 - The sea bed does not change, neither its height nor its roughness. The depth of the water above it changes with the tide only on output with moving layers (NEMO, [nemo/moving_layers.md](nemo/moving_layers.md), and Oceananigans, [oceananigans.md](oceananigans.md)) and on FESOM-C; elsewhere the waves act on the depth at rest, which matters where the tide is a large part of the depth.
 - Next to cells that fall dry the stress is too small, because their zero speed enters the average (§3).
-- Meshes with z-levels (FESOM2, HEALPix with `healpix_geometry: dual`), meshes with the velocity on the cell sides (NEMO with `nemo_grid: cgrid`, MITgcm, Oceananigans, `lonlat_centre`) and sigma layers (FESOM-C) only. FESOM 1.4, 2-D and backward runs are refused, and so are `integrator: rk45`, `temporal_reconstruction: pchip` and, on sigma layers, a `mode.max_levels` that leaves out the lowest layer.
+- Meshes with z-levels (FESOM2, HEALPix with `healpix_geometry: dual`), meshes with the velocity on the cell sides (NEMO with `nemo_grid: cgrid`, MITgcm, Oceananigans, `lonlat_centre`) and sigma layers (FESOM-C) only. FESOM 1.4, 2-D and backward runs are refused, and so are `integrator: rk45`, `temporal_reconstruction: pchip` and a `mode.max_levels` that leaves out the lowest layer of a wet column. Waves are refused with `mesh.nemo_partial_cells: porous`: the depth in a partial cell is then counted on the whole layer and is not the depth of the water.
 
 ## 9. References
 

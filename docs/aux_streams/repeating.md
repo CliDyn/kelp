@@ -27,8 +27,9 @@ There is no key for it. The period is that of the run's records
   ([aux_streams.md](../aux_streams.md) §4). The interval between two passes counts
   as one of the record intervals.
 - **Monthly means of the ocean:** give `data.time_stamp` and `data.time_window: calendar_month`.
-  The period is then the sum of the months; under `time_averaging: mean` it is half a day off,
-  and a stream of the full year repeats with that period.
+  The period is then the sum of the months. Under `time_averaging: mean` the period is taken from the
+  distances between the records and is not exact: 363 days for the twelve means of 2005 stamped at the ends of
+  the months. A stream of the full year then repeats with that period.
 - **The dates of the run go on.** A repeated year of 365 days moves by one day against the
   calendar with every 29 February. Solar time (`dvm` with `rule: solar_switch`) follows the
   dates, a stream follows the ocean.

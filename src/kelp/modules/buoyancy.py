@@ -165,7 +165,10 @@ temperature or salinity (``w_sink`` is 0 there) and the steps with
 ``|w_sink|·|dt| > c_w·Δz`` of the layer the particle was in, where the sample
 of the step start is too coarse for the step (they replace the guards above).
 A law needs a 3-D run; ``w_sink`` and ``reentrain`` are refused with it,
-``resuspend`` is not.
+``resuspend`` is not.  With ``resuspend`` the speed of a grain at rest follows
+the water at the bed in the same way, because a lifted grain falls with it for
+the rest of its step; a step at rest is in neither counter, and without a
+usable sample the grain keeps the speed it had.
 
 This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
@@ -187,16 +190,19 @@ from kelp.api import (BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, 
 from kelp.api.preflight import START_DEPTH_TEXT
 
 __all__ = ["Buoyancy", "KERNEL_FUNCTIONS", "LAWS", "LAW_PARAMETERS", "MODULE_ID", "RHO_WATER",
-           "critical_stress_soulsby_whitehouse1997", "init_w_column",
-           "init_w_constant", "init_w_lognormal", "init_w_normal", "init_w_uniform", "reentrain",
-           "resuspend", "resuspend_sigma", "resuspend_waves", "resuspend_waves_sigma",
-           "settle_cheng1997", "settle_cheng1997_fixed", "settle_cheng2009",
-           "settle_cheng2009_fixed", "settle_dietrich1982", "settle_dietrich1982_fixed",
-           "settle_francalanci2021", "settle_francalanci2021_fixed", "settle_maggi2013",
-           "settle_maggi2013_fixed", "settle_stokes", "settle_stokes_fixed",
-           "settle_waldschlager2019_original", "settle_waldschlager2019_original_fixed",
-           "settle_waldschlager2019_symmetric", "settle_waldschlager2019_symmetric_fixed",
-           "settle_zhiyao2008", "settle_zhiyao2008_fixed", "w_term"]
+           "critical_stress_soulsby_whitehouse1997", "init_w_column", "init_w_constant",
+           "init_w_lognormal", "init_w_normal", "init_w_uniform", "reentrain", "resuspend",
+           "resuspend_sigma", "resuspend_waves", "resuspend_waves_sigma", "settle_cheng1997",
+           "settle_cheng1997_bed", "settle_cheng1997_fixed", "settle_cheng2009",
+           "settle_cheng2009_bed", "settle_cheng2009_fixed", "settle_dietrich1982",
+           "settle_dietrich1982_bed", "settle_dietrich1982_fixed", "settle_francalanci2021",
+           "settle_francalanci2021_bed", "settle_francalanci2021_fixed", "settle_maggi2013",
+           "settle_maggi2013_bed", "settle_maggi2013_fixed", "settle_stokes", "settle_stokes_bed",
+           "settle_stokes_fixed", "settle_waldschlager2019_original",
+           "settle_waldschlager2019_original_bed", "settle_waldschlager2019_original_fixed",
+           "settle_waldschlager2019_symmetric", "settle_waldschlager2019_symmetric_bed",
+           "settle_waldschlager2019_symmetric_fixed", "settle_zhiyao2008", "settle_zhiyao2008_bed",
+           "settle_zhiyao2008_fixed", "w_term"]
 
 #: the module id (kelp.api.ids.BUILTIN_MODULE_IDS["buoyancy"]): the low 16 bits of its draws' codes
 MODULE_ID = 32
@@ -570,6 +576,106 @@ def settle_waldschlager2019_original_fixed(fixed_temp, fixed_salt, z, a, b, c, r
     return seawater.w_waldschlager2019_original(d, c, delta, nu, shape, powers, is_fibre)
 
 
+def _held_at_rest(status, w_before, before_invalid, before_cross, w_sink, n_invalid, n_cross):
+    """The result of a sampled ``settle_<law>`` for a grain that may rest on the bed.
+
+    At rest (``SETTLED``, 7) the two counters of a step in the water stay as they were, and
+    without a usable sample the grain keeps the speed it had; in the water nothing changes.
+    """
+    at_rest = status == 7
+    no_water = at_rest & (n_invalid > before_invalid)
+    return (ops.select(no_water, w_before, w_sink), ops.select(at_rest, before_invalid, n_invalid),
+            ops.select(at_rest, before_cross, n_cross))
+
+
+def settle_stokes_bed(status, w_before, temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a, b, c,
+                      rho_p, teos10, temp_offset, layer_fraction, n_invalid, n_cross):
+    """As :func:`settle_stokes`; at rest as :func:`_held_at_rest`."""
+    w_sink, invalid, cross = settle_stokes(temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a, b, c,
+                                           rho_p, teos10, temp_offset, layer_fraction, n_invalid,
+                                           n_cross)
+    return _held_at_rest(status, w_before, n_invalid, n_cross, w_sink, invalid, cross)
+
+
+def settle_cheng1997_bed(status, w_before, temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a, b, c,
+                         rho_p, teos10, temp_offset, layer_fraction, n_invalid, n_cross):
+    """As :func:`settle_cheng1997`; at rest as :func:`_held_at_rest`."""
+    w_sink, invalid, cross = settle_cheng1997(temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a, b,
+                                              c, rho_p, teos10, temp_offset, layer_fraction,
+                                              n_invalid, n_cross)
+    return _held_at_rest(status, w_before, n_invalid, n_cross, w_sink, invalid, cross)
+
+
+def settle_cheng2009_bed(status, w_before, temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a, b, c,
+                         rho_p, teos10, temp_offset, layer_fraction, n_invalid, n_cross):
+    """As :func:`settle_cheng2009`; at rest as :func:`_held_at_rest`."""
+    w_sink, invalid, cross = settle_cheng2009(temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a, b,
+                                              c, rho_p, teos10, temp_offset, layer_fraction,
+                                              n_invalid, n_cross)
+    return _held_at_rest(status, w_before, n_invalid, n_cross, w_sink, invalid, cross)
+
+
+def settle_zhiyao2008_bed(status, w_before, temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a, b, c,
+                          rho_p, teos10, temp_offset, layer_fraction, n_invalid, n_cross):
+    """As :func:`settle_zhiyao2008`; at rest as :func:`_held_at_rest`."""
+    w_sink, invalid, cross = settle_zhiyao2008(temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a, b,
+                                               c, rho_p, teos10, temp_offset, layer_fraction,
+                                               n_invalid, n_cross)
+    return _held_at_rest(status, w_before, n_invalid, n_cross, w_sink, invalid, cross)
+
+
+def settle_dietrich1982_bed(status, w_before, temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a, b,
+                            c, rho_p, powers, teos10, temp_offset, layer_fraction, n_invalid,
+                            n_cross):
+    """As :func:`settle_dietrich1982`; at rest as :func:`_held_at_rest`."""
+    w_sink, invalid, cross = settle_dietrich1982(temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a,
+                                                 b, c, rho_p, powers, teos10, temp_offset,
+                                                 layer_fraction, n_invalid, n_cross)
+    return _held_at_rest(status, w_before, n_invalid, n_cross, w_sink, invalid, cross)
+
+
+def settle_francalanci2021_bed(status, w_before, temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a,
+                               b, c, rho_p, teos10, temp_offset, layer_fraction, n_invalid,
+                               n_cross):
+    """As :func:`settle_francalanci2021`; at rest as :func:`_held_at_rest`."""
+    w_sink, invalid, cross = settle_francalanci2021(temp, temp_ok, salt, salt_ok, z, dt, layer_dz,
+                                                    a, b, c, rho_p, teos10, temp_offset,
+                                                    layer_fraction, n_invalid, n_cross)
+    return _held_at_rest(status, w_before, n_invalid, n_cross, w_sink, invalid, cross)
+
+
+def settle_maggi2013_bed(status, w_before, temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a, b, c,
+                         rho_p, l_p, delta_f, gamma_f, teos10, temp_offset, layer_fraction,
+                         n_invalid, n_cross):
+    """As :func:`settle_maggi2013`; at rest as :func:`_held_at_rest`."""
+    w_sink, invalid, cross = settle_maggi2013(temp, temp_ok, salt, salt_ok, z, dt, layer_dz, a, b,
+                                              c, rho_p, l_p, delta_f, gamma_f, teos10, temp_offset,
+                                              layer_fraction, n_invalid, n_cross)
+    return _held_at_rest(status, w_before, n_invalid, n_cross, w_sink, invalid, cross)
+
+
+def settle_waldschlager2019_symmetric_bed(status, w_before, temp, temp_ok, salt, salt_ok, z, dt,
+                                          layer_dz, a, b, c, rho_p, is_fibre, powers, teos10,
+                                          temp_offset, layer_fraction, n_invalid, n_cross):
+    """As :func:`settle_waldschlager2019_symmetric`; at rest as :func:`_held_at_rest`."""
+    w_sink, invalid, cross = settle_waldschlager2019_symmetric(temp, temp_ok, salt, salt_ok, z, dt,
+                                                               layer_dz, a, b, c, rho_p, is_fibre,
+                                                               powers, teos10, temp_offset,
+                                                               layer_fraction, n_invalid, n_cross)
+    return _held_at_rest(status, w_before, n_invalid, n_cross, w_sink, invalid, cross)
+
+
+def settle_waldschlager2019_original_bed(status, w_before, temp, temp_ok, salt, salt_ok, z, dt,
+                                         layer_dz, a, b, c, rho_p, is_fibre, powers, teos10,
+                                         temp_offset, layer_fraction, n_invalid, n_cross):
+    """As :func:`settle_waldschlager2019_original`; at rest as :func:`_held_at_rest`."""
+    w_sink, invalid, cross = settle_waldschlager2019_original(temp, temp_ok, salt, salt_ok, z, dt,
+                                                              layer_dz, a, b, c, rho_p, is_fibre,
+                                                              powers, teos10, temp_offset,
+                                                              layer_fraction, n_invalid, n_cross)
+    return _held_at_rest(status, w_before, n_invalid, n_cross, w_sink, invalid, cross)
+
+
 #: every function a KernelSpec of this module may hold
 KERNEL_FUNCTIONS = (init_w_constant, init_w_column, init_w_uniform, init_w_normal,
                     init_w_lognormal, w_term, reentrain, resuspend, resuspend_waves,
@@ -582,7 +688,11 @@ KERNEL_FUNCTIONS = (init_w_constant, init_w_column, init_w_uniform, init_w_norma
                     settle_francalanci2021, settle_francalanci2021_fixed,
                     settle_maggi2013, settle_maggi2013_fixed,
                     settle_waldschlager2019_symmetric, settle_waldschlager2019_symmetric_fixed,
-                    settle_waldschlager2019_original, settle_waldschlager2019_original_fixed)
+                    settle_waldschlager2019_original, settle_waldschlager2019_original_fixed,
+                    settle_stokes_bed, settle_cheng1997_bed, settle_cheng2009_bed,
+                    settle_zhiyao2008_bed, settle_dietrich1982_bed, settle_francalanci2021_bed,
+                    settle_maggi2013_bed, settle_waldschlager2019_symmetric_bed,
+                    settle_waldschlager2019_original_bed)
 
 
 # ---------------------------------------------------------------------------
@@ -708,19 +818,23 @@ LAW_PARAMETERS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
 })
 #: the settling laws of the key ``law``
 LAWS = tuple(LAW_PARAMETERS)
-#: the kernel of each law with sampled water and with ``fixed_water``
-_SETTLE: Mapping[str, Tuple[Callable, Callable]] = MappingProxyType({
-    "stokes": (settle_stokes, settle_stokes_fixed),
-    "cheng1997": (settle_cheng1997, settle_cheng1997_fixed),
-    "cheng2009": (settle_cheng2009, settle_cheng2009_fixed),
-    "zhiyao2008": (settle_zhiyao2008, settle_zhiyao2008_fixed),
-    "dietrich1982": (settle_dietrich1982, settle_dietrich1982_fixed),
-    "francalanci2021": (settle_francalanci2021, settle_francalanci2021_fixed),
-    "maggi2013": (settle_maggi2013, settle_maggi2013_fixed),
+#: the kernel of each law with sampled water, with ``fixed_water``, and with sampled water where
+#: the grains at rest may be lifted (``resuspend``)
+_SETTLE: Mapping[str, Tuple[Callable, Callable, Callable]] = MappingProxyType({
+    "stokes": (settle_stokes, settle_stokes_fixed, settle_stokes_bed),
+    "cheng1997": (settle_cheng1997, settle_cheng1997_fixed, settle_cheng1997_bed),
+    "cheng2009": (settle_cheng2009, settle_cheng2009_fixed, settle_cheng2009_bed),
+    "zhiyao2008": (settle_zhiyao2008, settle_zhiyao2008_fixed, settle_zhiyao2008_bed),
+    "dietrich1982": (settle_dietrich1982, settle_dietrich1982_fixed, settle_dietrich1982_bed),
+    "francalanci2021": (settle_francalanci2021, settle_francalanci2021_fixed,
+                        settle_francalanci2021_bed),
+    "maggi2013": (settle_maggi2013, settle_maggi2013_fixed, settle_maggi2013_bed),
     "waldschlager2019_symmetric": (settle_waldschlager2019_symmetric,
-                                   settle_waldschlager2019_symmetric_fixed),
+                                   settle_waldschlager2019_symmetric_fixed,
+                                   settle_waldschlager2019_symmetric_bed),
     "waldschlager2019_original": (settle_waldschlager2019_original,
-                                  settle_waldschlager2019_original_fixed),
+                                  settle_waldschlager2019_original_fixed,
+                                  settle_waldschlager2019_original_bed),
 })
 _WALDSCHLAGER = "waldschlager2019_"
 #: the sources of a particle parameter
@@ -1433,21 +1547,26 @@ class Buoyancy:
 
     def _settling_kernels(self) -> Tuple[KernelSpec, ...]:
         """An init kernel per parameter of a seed column, the kernel of the law, which sets
-        ``w_sink`` at the start of every step, and the term ``w_sink * time_dir``."""
+        ``w_sink`` at the start of every step (with ``resuspend`` also for the grains at rest,
+        which fall with it when they are lifted), and the term ``w_sink * time_dir``."""
         law = self.settling
         columns = dict(law.columns())
         out = tuple(KernelSpec("init_particles", init_w_column, (f"seed_column_{k}",),
                                (f"buoyancy_{p}",)) for p, k in columns.items())
         params = tuple(f"buoyancy_{p}" if p in columns else f"const.{p}"
                        for p in LAW_PARAMETERS[law.law])
-        sampled, fixed = _SETTLE[law.law]
+        sampled, fixed, bed = _SETTLE[law.law]
+        lifts = self.resuspend is not None
+        statuses = ("ALIVE", "SETTLED") if lifts else ("ALIVE",)
         if self._samples_water():
-            settle = KernelSpec("update_state", sampled, _WATER_INPUTS + params + _COUNT_INPUTS,
-                                ("w_sink", _N_INVALID, _N_CROSS), statuses=("ALIVE",))
+            inputs = _WATER_INPUTS + params + _COUNT_INPUTS
+            settle = KernelSpec("update_state", bed if lifts else sampled,
+                                (("status", "w_sink") if lifts else ()) + inputs,
+                                ("w_sink", _N_INVALID, _N_CROSS), statuses=statuses)
         else:
             settle = KernelSpec("update_state", fixed,
                                 _FIXED_WATER_INPUTS + params + ("const.teos10",), ("w_sink",),
-                                statuses=("ALIVE",))
+                                statuses=statuses)
         return out + (settle, KernelSpec("vertical_velocity", w_term, ("w_sink", "time_dir"),
                                          ("dw",)))
 
@@ -1539,6 +1658,40 @@ class Buoyancy:
                              f"interface (z_levels[0] = 0); the mesh's z_levels[0] is "
                              f"{float(z_levels[0]):g} m; valid: clamp_alive, or a mesh whose "
                              "first interface is 0")
+
+    def _check_bed_read(self, context) -> None:
+        """``resuspend`` needs the velocity of the lowest wet layer: refuses a z-level mesh whose
+        wet columns go on below the layers the run reads (on a sigma mesh :meth:`_bed_share`)."""
+        if self.resuspend is None or context.z_levels is None:
+            return
+        read = np.asarray(context.z_levels, dtype=np.float64)
+        depth = np.asarray(context.depth, dtype=np.float64)
+        wet, end = int(np.count_nonzero(depth > 0.0)), float(read[-1])
+        full = context.z_levels_full
+        if full is not None and len(full) > read.size:
+            below = int(np.count_nonzero(depth > end * (1.0 + 1.0e-6)))
+            why = "which mode.max_levels cuts off"
+            valid = "mode.max_levels: null"
+        elif context.mesh_cut is not None and read.size > 1:
+            # a lowest cell may be thicker than its layer
+            below = int(np.count_nonzero(depth > end + 0.5 * (end - float(read[-2]))))
+            why = f"which this mesh does not hold ({context.mesh_cut})"
+            valid = "an extract with all layers of the model"
+        else:
+            return
+        if below:
+            raise ValueError(f"resuspend: needs the velocity of the lowest layer, {why}: {below} of "
+                             f"{wet} wet columns go on below {end:g} m; valid: {valid}")
+
+    def _check_wave_depth(self, context) -> None:
+        """``resuspend.waves`` needs the depth of the water: refuses a mesh whose depths are not
+        metres of water in a partial bottom cell."""
+        if (self.resuspend is not None and self.resuspend.waves is not None
+                and not context.depth_is_water):
+            raise ValueError("resuspend.waves: needs the depth of the water, but this mesh counts "
+                             "the depth in a partial bottom cell on the full thickness of its layer "
+                             "(cell_metres 'porous'), deeper than the water is; valid: partial cells "
+                             "with their own thickness ('shrunk'), or resuspend without waves")
 
     def _absorbed_note(self, context) -> Tuple[str, ...]:
         """The log line of a run whose vertical diffusion never brings a surfaced particle
@@ -1806,6 +1959,8 @@ class Buoyancy:
         """The checks before any output, the guards and the run constants of the source; with a
         settling law :meth:`_settling_preflight`."""
         self._check_surface(context)
+        self._check_bed_read(context)
+        self._check_wave_depth(context)
         self._warn_no_mixing(context)
         self._warn_bed_plane(context)
         if self.settling is not None:
