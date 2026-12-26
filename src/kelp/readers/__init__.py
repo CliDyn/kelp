@@ -355,9 +355,6 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         ``data.ncinput_scalars`` for a reader that takes no such files;
         ``data.ncinput_u`` for a reader whose ``open_dataset`` has no ``u_path``.
     """
-    eddy = config.data.eddy_velocity
-    if eddy is not None and not hasattr(reader, "open_eddy_velocity"):     # goes with the reader's
-        raise ValueError(f"{eddy.prefix}not available yet")
     scalar_paths = getattr(config.data, "ncinput_scalars", "")
     if scalar_paths:
         from ._declare import declaration
@@ -413,7 +410,7 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     except Exception:
         ds.close()
         raise
-    if eddy is not None:
+    if config.data.eddy_velocity is not None:
         from ._eddy import attach_eddy_velocity
         ds = attach_eddy_velocity(ds, reader, mesh, config)
     return ds
@@ -650,6 +647,11 @@ TIME_WINDOWS = "kelp_time_windows"
 #: the edge dimension of ``TIME_WINDOWS`` (length 2: start, end); private to
 #: KELP, so that a CF ``nv`` dimension of another size never collides with it
 TIME_WINDOW_EDGE = "kelp_time_window_edge"
+
+#: name of the dataset coordinate ``(time,)`` that says between which records of
+#: the eddy-induced velocity each record of the current lies: ``k + a``, NaN
+#: outside them (``data.eddy_velocity``, :mod:`kelp.readers._eddy`)
+EDDY_POSITION = "kelp_eddy_position"
 
 #: mesh types whose reader resolves what time each record represents (the
 #: centre of its averaging window for means, the stamp for snapshots): no

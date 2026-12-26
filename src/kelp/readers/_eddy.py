@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from ..core.config import EddyVelocityConfig
+from . import EDDY_POSITION
 from ._w_source import no_water_w
 
 if TYPE_CHECKING:
@@ -30,8 +31,6 @@ if TYPE_CHECKING:
 
 _HEAD = EddyVelocityConfig.prefix
 
-#: coordinate ``(time,)`` of the dataset of the currents: ``k + a``, NaN outside the records
-EDDY_POSITION = "kelp_eddy_position"
 #: the key of ``ds.attrs`` that holds the :class:`EddySource`
 EDDY_SOURCE_ATTR = "kelp_eddy_source"
 
@@ -246,7 +245,8 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
     ds : xarray.Dataset
         The currents as the run opened them, the record-time options already applied.
     reader : class
-        With ``open_eddy_velocity(spec, paths, mesh, mode_cfg) -> (dataset, SourceVar)`` and
+        With ``open_eddy_velocity(spec, paths, mesh, mode_cfg, currents) -> (dataset, SourceVar)``
+        (``currents``: ``ds``, whose layout decides where the velocity is needed) and
         ``read_eddy_record(ds, index, spec, mesh, mode_cfg, layout, dtype) -> (u, v, w)``.
     mesh : Mesh
     config : AppConfig
@@ -261,19 +261,26 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
     Raises
     ------
     ValueError
-        A refusal of the reader, of the files or of the clock; both datasets are closed first.
+        A refusal of the reader, of the files or of the clock, among them stamps of means with a
+        gap (a yearly file left out); both datasets are closed first.
     """
     from ..core.config import eddy_velocity_paths
-    from ..engine.streams import place_stream
+    from ..engine.streams import check_mean_stamps, place_stream
     from . import extract_time_info, resolved_time_averaging, run_record_axis, time_axis_epoch
 
     spec = config.data.eddy_velocity
     close_currents, eddy = ds._close, None
     try:
         eddy, var = reader.open_eddy_velocity(spec, eddy_velocity_paths(config.data), mesh,
-                                              config.mode)
+                                              config.mode, ds)
         # both clocks count from the first raw record of the currents
         axis = place_stream(spec.name, spec, var, *(time_axis_epoch(ds) or (None, None)))
+        if spec.time_averaging == "mean":
+            # what it returns warns that the middle of two stamps is not that of the month or
+            # year: under two days, nothing for records of this length
+            check_mean_stamps(axis.source_seconds, axis.months, axis.source_labels,
+                              np.arange(axis.seconds.size), name=spec.name,
+                              n_records=axis.seconds.size, where=spec.prefix.removesuffix(": "))
         times, _ = run_record_axis(*extract_time_info(ds), int(ds.sizes["time"]),
                                    time_averaging=resolved_time_averaging(config)[0],
                                    file_dt=config.numerics.file_dt)

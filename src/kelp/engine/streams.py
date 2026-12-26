@@ -681,7 +681,8 @@ def _is_year(d: float, dm: int) -> bool:
 
 
 def check_mean_stamps(seconds: np.ndarray, months: np.ndarray, labels: Sequence[str],
-                      indices: np.ndarray, *, name: str, n_records: int) -> Optional[str]:
+                      indices: np.ndarray, *, name: str, n_records: int,
+                      where: Optional[str] = None) -> Optional[str]:
     """Refuse a mean stream whose source stamps are not regular over ``indices``.
 
     The midpoint shift infers each window from the neighbouring stamps, right
@@ -690,7 +691,8 @@ def check_mean_stamps(seconds: np.ndarray, months: np.ndarray, labels: Sequence[
     28 to 31 days ± 60 s), **calendar year** (+12, 360 to 366 days ± 60 s),
     else **fixed** (every interval within 60 s of the first, which must be
     shorter than 28 days − 60 s; a longer one of neither calendar form is
-    refused).  A one-index range is checked on its adjacent intervals.
+    refused).  A one-index range is checked on its adjacent intervals.  ``where``
+    begins the texts; default ``data.aux_streams.<name>``.
 
     Returns
     -------
@@ -711,6 +713,7 @@ def check_mean_stamps(seconds: np.ndarray, months: np.ndarray, labels: Sequence[
     lo, hi = _interval_span(indices, n_records)
     if hi <= lo:
         return None
+    where = _prefix(name) if where is None else where
     tol = INTERVAL_TOLERANCE_S
     d0, dm0 = float(seconds[lo + 1] - seconds[lo]), int(months[lo + 1] - months[lo])
     if _is_month(d0, dm0):
@@ -729,14 +732,14 @@ def check_mean_stamps(seconds: np.ndarray, months: np.ndarray, labels: Sequence[
                     None: "one fixed interval shorter than 28 days, calendar months or "
                           "calendar years"}[form]
             raise ValueError(
-                f"{_prefix(name)}: time_averaging: mean needs regular record stamps ({what}); "
+                f"{where}: time_averaging: mean needs regular record stamps ({what}); "
                 f"the interval between records {i} and {i + 1} ({labels[i]} .. "
                 f"{labels[i + 1]}) is {_interval_text(d)}, month index +{dm}; declare the "
                 "windows with time_stamp and time_window, which refuses a missing window, or "
                 "give the run only the records on one side of the gap")
     if form in ("month", "year"):
         unit = "calendar_month" if form == "month" else "calendar_year"
-        return (f"{_prefix(name)}: time_averaging: mean places these {form}ly means at the "
+        return (f"{where}: time_averaging: mean places these {form}ly means at the "
                 f"midpoints of their stamps, which are not the centres of the calendar "
                 f"{form}s; time_stamp: end (or start) with time_window: {unit} places each "
                 "record at its window centre")

@@ -2,12 +2,12 @@
 
 The eddy-induced velocity has files, stamps and a cadence of its own (yearly means beside daily
 ones).  Here: the place of its records on the clock of the run, the time they cover, what a run
-outside it is told, and the two records that are kept.  Reading and adding them is the reader's: a
-stub stands in for it.  Only synthetic data.
+outside it is told, and the two records that are kept.  Reading and adding them is the reader's
+(``test_eddy_velocity_fesom2.py``): in most tests here a stub stands in for it.  Only synthetic
+data.
 """
 from __future__ import annotations
 
-import dataclasses
 import sys
 import warnings
 from types import SimpleNamespace
@@ -36,36 +36,6 @@ def every_day(first, n):
     return np.datetime64(first, "ns") + np.arange(n) * np.timedelta64(1, "D")
 
 
-class Files(Fesom2Reader):
-    """The FESOM2 reader with the two functions of the eddy-induced velocity in their simplest
-    form: records as they stand in the files; a read of the current asks for its eddy velocity."""
-    opened: list = []
-
-    @classmethod
-    def open_eddy_velocity(cls, spec, paths, mesh, mode_cfg):
-        from kelp.readers.fesom2 import _stream_files
-        from kelp.readers.streams import combine_source_variables
-        spec = dataclasses.replace(spec, path=tuple(paths))
-        names = [spec.var_u, spec.var_v, spec.var_w]
-        ds, found = combine_source_variables(
-            spec, names, lambda p: xr.open_dataset(p, decode_times=False, chunks={"time": 1}),
-            files=_stream_files(spec, names))
-        return ds, found[0]
-
-    @staticmethod
-    def read_eddy_record(ds, index, spec, mesh, mode_cfg, layout, dtype):
-        from kelp.readers.streams import stream_record
-        return tuple(np.asarray(stream_record(ds, n, index).values, dtype=dtype)
-                     for n in (spec.var_u, spec.var_v, spec.var_w))
-
-    @staticmethod
-    def read_velocities(ds, timestep, mesh, mode_cfg=None, **kw):
-        from kelp.readers._eddy import EDDY_POSITION, eddy_source
-        if EDDY_POSITION in ds.coords:
-            eddy_source(ds).at(ds[EDDY_POSITION].values[timestep], mesh, mode_cfg, "node", float)
-        return Fesom2Reader.read_velocities(ds, timestep, mesh, mode_cfg, **kw)
-
-
 class Memory:
     """A reader whose eddy records are ``values`` (one number each) at ``stamps`` in memory."""
 
@@ -82,7 +52,7 @@ class Memory:
                                 ((1, "bolus_u"), (2, "bolus_v"), (3, "bolus_w"))}, {"time": time})
         self.reads, self.closed = [], []
 
-    def open_eddy_velocity(self, spec, paths, mesh, mode_cfg):
+    def open_eddy_velocity(self, spec, paths, mesh, mode_cfg, currents):
         from kelp.readers.streams import combine_source_variables
         ds, found = combine_source_variables(spec, list(self.file), lambda path: self.file,
                                              files=["memory"])
@@ -188,6 +158,25 @@ def test_clock_by_stamp_and_window():
                  **block)
     assert _positions(ds).tolist() == pytest.approx([0.0, 0.0, 0.5, 1.0, 1.0], abs=1e-12)
     assert eddy_source(ds).covered == (0.0, 730 * DAY)
+
+
+def test_means_with_a_gap_are_refused():
+    """Monthly means without one month, daily means without one day: the middles of their windows
+    are not known.  The same months as snapshots, or by stamp and window up to the gap, go; the
+    regular ones without a word on the middle of a month.
+    Old source: the gap is bridged and the record behind it put half a month early."""
+    months = np.arange("2005-02", "2005-09", dtype="datetime64[M]").astype("datetime64[ns]")
+    for stamps in (np.delete(months, 3), np.delete(every_day("2005-02-01", 7), 3)):
+        reader = Memory(stamps, np.arange(6.0))
+        with pytest.raises(ValueError, match=f"^{HEAD}time_averaging: mean needs regular") as said:
+            _attach(reader, every_day("2005-02-02", 3))
+        assert "between records 2 and 3 " in str(said.value)
+        assert sorted(reader.closed) == ["currents", "eddy"]
+        _attach(Memory(stamps, np.arange(6.0)), every_day("2005-02-02", 3),
+                time_averaging="instant")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _attach(Memory(months, np.arange(7.0)), every_day("2005-02-02", 3))
 
 
 def test_snapshots_cover_from_the_first_to_the_last():
@@ -364,14 +353,6 @@ def shelf(tmp_path_factory):
     return shelf_case.build(tmp_path_factory.mktemp("shelf"))
 
 
-@pytest.fixture
-def files_reader(monkeypatch):
-    """The reader of the runs: FESOM2 with :class:`Files`."""
-    from kelp import readers
-    readers.get_reader("fesom2")
-    monkeypatch.setitem(readers._READERS, "fesom2", Files)
-
-
 def _run_and_info(path):
     """The one refusal of ``kelp run`` and ``kelp info``; no output file."""
     from kelp.cli.main import main
@@ -385,7 +366,7 @@ def _run_and_info(path):
     return str(said.value)
 
 
-def test_outside_is_refused_before_any_output(shelf, tmp_path, files_reader):
+def test_outside_is_refused_before_any_output(shelf, tmp_path):
     """Eight days of currents, two of eddy velocity.  A run of six days and a repeating one are
     refused by run, info and ``FlowSampler`` alike, a run of one day goes.
     Mutants: only the start checked; the repeated records not asked; the call missing in one of
@@ -415,7 +396,7 @@ def test_outside_is_refused_before_any_output(shelf, tmp_path, files_reader):
 
 @pytest.mark.parametrize("numerics", [{}, {"temporal_reconstruction": "pchip"},
                                       {"prefetch_size": 3}], ids=["linear", "pchip", "window"])
-def test_the_record_behind_the_end(shelf, tmp_path, files_reader, numerics):
+def test_the_record_behind_the_end(shelf, tmp_path, numerics):
     """The run ends on 4 January 18:00, the eddy records at midnight: the last steps still ask for
     the current of 5 January, PCHIP for that of 6 January.
     Mutants: no value beyond the cover; one record beyond it."""
@@ -424,7 +405,7 @@ def test_the_record_behind_the_end(shelf, tmp_path, files_reader, numerics):
     assert shelf_case.kelp("run", path).code == 0
 
 
-def test_messages_name_the_block(shelf, tmp_path, files_reader):
+def test_messages_name_the_block(shelf, tmp_path):
     """What the machinery of the streams refuses begins with the name of the block.
     Old source: AttributeError or ``data.aux_streams.eddy_velocity``."""
     empty = tmp_path / "empty"
@@ -438,17 +419,17 @@ def test_messages_name_the_block(shelf, tmp_path, files_reader):
         assert said.startswith(HEAD) and text in said and "data.aux_streams" not in said, said
 
 
-def test_without_the_block_nothing_is_attached(shelf, tmp_path, files_reader, monkeypatch):
+def test_without_the_block_nothing_is_attached(shelf, tmp_path, monkeypatch):
     """A whole run, ``kelp info`` and the sampler without the block: no coordinate, no import.
     Mutant: the import outside the condition in one of the places."""
     from kelp import readers
     from kelp.statistics.velocity import FlowSampler
-    seen = []
+    seen, plain = [], Fesom2Reader.read_velocities
 
     def read(ds, *args, **kw):
         seen.append((set(ds.coords), set(ds.attrs)))
-        return Fesom2Reader.read_velocities(ds, *args, **kw)
-    monkeypatch.setattr(Files, "read_velocities", staticmethod(read))
+        return plain(ds, *args, **kw)
+    monkeypatch.setattr(Fesom2Reader, "read_velocities", staticmethod(read))
     monkeypatch.delitem(sys.modules, "kelp.readers._eddy", raising=False)
     monkeypatch.delattr(readers, "_eddy", raising=False)
     path = shelf_case.config(shelf, tmp_path, SEED, n_steps=2,

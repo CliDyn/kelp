@@ -16,7 +16,8 @@ import xarray as xr
 
 from ..core.config import MeshConfig, ModeConfig
 from ..core.io import VelocityField
-from ..core.mesh import Mesh, _element_edges, build_node_to_elems, build_search
+from ..core.mesh import (Mesh, _element_edges, build_elem_areas, build_node_to_elems,
+                         build_search)
 from ..numerics.ceiling import fill_above
 from . import (
     register,
@@ -29,11 +30,13 @@ from . import (
     _align_onto_time_axis,
     _ELEM_DIM_HINTS,
     check_fesom_frame,
+    EDDY_POSITION,
+    FESOM_FRAME_ATTRS,
 )
 from ._w_source import ZERO_HINT, no_water_w
 
 if TYPE_CHECKING:
-    from .streams import MeshGrid
+    from .streams import MeshGrid, SourceVar
 
 #: Appended to a refused W attachment: the usual cause.
 _W_FILE_HINT = ("A W written by utils/reconstruct_w.py before 2026-10-04 "
@@ -1498,8 +1501,8 @@ def _stream_files(spec, names: Sequence[str]) -> list:
                 raise ValueError(
                     f"{prefix}a FESOM2 stream reads a folder only in the yearly layout "
                     f"<var>.fesom.<YYYY>.nc (or .zarr); {p} holds no such file of "
-                    f"{', '.join(names)}{seen}; name the file or store holding the "
-                    "variables in path")
+                    f"{', '.join(names)}{seen}; name the files (a glob for output "
+                    "split by month) or the store holding the variables in path")
             for n, files in found.items():
                 if not files:
                     raise ValueError(
@@ -1553,6 +1556,129 @@ def _full_interfaces(mesh) -> int:
     ``mode.max_levels``, ``mesh.metadata["sigma_full"]``), else of
     ``mesh.sigma``."""
     return int(_full_table(mesh).size)
+
+
+# ---------------------------------------------------------------------------
+# Eddy-induced velocity (``data.eddy_velocity``)
+#
+# FESOM2 adds it to the current for the transport of heat and salt alone
+# (``oce_ale_tracer.F90``: ``UV = UV + fer_UV``, ``Wvel = Wvel + fer_Wvel``, taken
+# off again afterwards), so ``u``, ``v``, ``unod``, ``vnod``, ``w`` do not hold it.
+# ``io_meandata.F90`` writes ``bolus_u``, ``bolus_v`` on the elements, ``bolus_w``
+# on the nodes, positive up.
+# ---------------------------------------------------------------------------
+
+def _elements_to_nodes(a: np.ndarray, area: np.ndarray, elem_nodes: np.ndarray,
+                       first: Optional[np.ndarray], last: np.ndarray,
+                       n_nodes: int) -> np.ndarray:
+    """A layer field of the elements on the nodes, as the model makes ``unod`` from ``u``.
+
+    ``oce_dyn.F90``, ``compute_vel_nodes``: the sum of ``UV * elem_area`` over the elements
+    around the node divided by that of ``elem_area``, an element left out where ``nlevels - 1 <
+    nz`` or ``nz < ulevels`` (levels from 1).
+
+    Parameters
+    ----------
+    a : ndarray, shape (L, E)
+        The first ``L`` layers, finite.
+    area : ndarray, shape (E,)
+        The same in every layer.
+    elem_nodes : ndarray of int, shape (E, 3)
+    first, last : ndarray of int, shape (E,)
+        The first and the last layer of the water of every element, from 0; ``first`` None: 0.
+    n_nodes : int
+
+    Returns
+    -------
+    ndarray, float64, shape (L, n_nodes)
+        0 at a node without an element in the layer.
+    """
+    out = np.zeros((a.shape[0], n_nodes), dtype=np.float64)
+    for k, row in enumerate(a):
+        wet = last >= k
+        if first is not None:
+            wet &= first <= k
+        weight = np.where(wet, area, 0.0)
+        total, whole = np.zeros(n_nodes), np.zeros(n_nodes)
+        for corner in elem_nodes.T:
+            total += np.bincount(corner, weight * row, n_nodes)
+            whole += np.bincount(corner, weight, n_nodes)
+        np.divide(total, whole, out=out[k], where=whole > 0.0)
+    return out
+
+
+def _turn_factors(mesh, layout: str, axes) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """``(c, s)`` at every node or element: ``u_geo = c*u - s*v``, ``v_geo = s*u + c*v`` turns a
+    vector from the axes of the model's rotated grid (Euler angles ``axes``) to east and north,
+    as ``vector_r2g`` of ``gen_modules_rotate_grid.F90``.  None for geographic axes.
+
+    A mesh with ``mesh.rotation`` holds rotated coordinates: the vector is turned to the axes of
+    that frame and from there to east and north by the factors of the mesh
+    (``mesh._vec_rot_factors``), with which the sum goes back into the frame.  The geographic
+    longitude, unknown at the pole, is not needed again."""
+    if axes is None:
+        return None
+    from ..core.rotation import euler_matrix, unrotate_vectors
+    lon, lat = ((mesh.nodes_lon, mesh.nodes_lat) if layout == "node" else
+                (mesh.elem_center_lon, mesh.elem_center_lat))
+    grid = euler_matrix(*axes)
+    if mesh.rotation_angles is not None:
+        grid = grid @ euler_matrix(*mesh.rotation_angles).T
+    c, s = unrotate_vectors(np.ones(lon.size), np.zeros(lon.size), lon, lat, grid)
+    if mesh.rotation_angles is not None:
+        c_mesh, s_mesh = mesh._vec_rot_factors[layout]
+        c, s = c * c_mesh + s * s_mesh, s * c_mesh - c * s_mesh
+    return c, s
+
+
+def _check_eddy_var(raw, name: str, mesh, prefix: str, path: str, *, interfaces: bool) -> None:
+    """Refuse a variable of the eddy-induced velocity that is not on the mesh of the run: layers
+    on elements or nodes, or (``interfaces``) all interfaces on the nodes."""
+    da, where = raw[name], f"{prefix}{name}: {Path(path).name}"
+    dims = [d for d in da.dims if d != "time"]
+    vert = [d for d in dims if d in _VERT_DIMS]
+    if len(dims) != 2 or len(vert) != 1:
+        raise ValueError(f"{where} holds it on {tuple(da.dims)}; valid: (time, nz1, elem) or "
+                         "(time, nz1, nod2), the vertical part (time, nz, nod2)")
+    try:
+        layout = _classify_layout_meta(da, mesh)
+    except ValueError as exc:
+        raise ValueError(f"{where}: {exc}") from None
+    if interfaces and layout != "node":
+        raise ValueError(f"{where} holds it on the elements; it must be on the nodes")
+    levels = _full_interfaces(mesh) - (not interfaces)
+    across = next(d for d in dims if d not in vert)
+    for dim, need, noun in ((across, mesh.n_nodes if layout == "node" else mesh.n_elements,
+                             f"{layout}s"),
+                            (vert[0], levels, "interfaces" if interfaces else "layers")):
+        if da.sizes[dim] != need:
+            has = noun if dim == across else "entries"
+            raise ValueError(f"{where} has {da.sizes[dim]} {has} on {dim!r}, the mesh of the run "
+                             f"{need}{'' if dim == across else ' ' + noun}; it must be on the "
+                             "mesh of the run, with all its levels")
+
+
+def _eddy_of_record(ds, timestep: int, mesh, mode_cfg, layout: str, dtype, u, u_name: str):
+    """``(u, v, w)`` of the eddy-induced velocity to add to the current of a record: on its layout,
+    geographic, positive down.  None for a dataset without one; the arrays are not to be written
+    to."""
+    if EDDY_POSITION not in ds.coords:
+        return None
+    from ._eddy import eddy_source
+    source, prefix = eddy_source(ds), "data.eddy_velocity: "
+    if source is None:
+        raise ValueError(f"{prefix}{_record_text(ds, timestep)} has a place between its records, "
+                         "but the dataset has lost its files; open it as a run does")
+    position = float(ds[EDDY_POSITION].values[timestep])
+    if np.isnan(position):
+        raise ValueError(f"{prefix}{_record_text(ds, timestep)} lies outside the time its records "
+                         "cover")
+    parts = source.at(position, mesh, mode_cfg, layout, dtype)
+    if parts[0].shape != u.shape:
+        raise ValueError(f"{prefix}the current {u_name!r} has the shape {u.shape}, the "
+                         f"eddy-induced velocity {parts[0].shape}; valid: a current on all layers "
+                         "of the mesh")
+    return parts
 
 
 # ---------------------------------------------------------------------------
@@ -2113,7 +2239,8 @@ class Fesom2Reader:
         Returns
         -------
         VelocityField
-            Missing values of ``u``, ``v`` and ``w`` below the last wet layer
+            With ``data.eddy_velocity`` the current plus the eddy-induced
+            velocity.  Missing values of ``u``, ``v`` and ``w`` below the last wet layer
             are zero (:func:`_zero_in_the_ground`).  In 3-D the layers of
             node currents and scalars in the ice above a cavity hold the value of the
             first wet layer (:func:`kelp.numerics.ceiling.fill_above`).
@@ -2203,6 +2330,12 @@ class Fesom2Reader:
             u = _zero_in_the_ground(u, u_name, mesh, uv_layout, layers_u, ds, timestep)
         if layers_v is not None:
             v = _zero_in_the_ground(v, v_name, mesh, uv_layout, layers_v, ds, timestep)
+        # After the gaps of the current, before the layers in the ice are
+        # filled and before the turn into the frame of the mesh.  New arrays:
+        # both sides may be views.
+        eddy = _eddy_of_record(ds, timestep, mesh, mode_cfg, uv_layout, vd, u, u_name)
+        if eddy is not None:
+            u, v = u + eddy[0], v + eddy[1]
         # Under an ice shelf the layers above the first wet one of a node hold
         # its value: a stage or a member that reads at or above the base of
         # the ice reads water.  w stays: 0 at the base and above it.
@@ -2332,6 +2465,8 @@ class Fesom2Reader:
                 raise ValueError(_missing_w_message(
                     mode_cfg, where=f"the dataset at record {timestep}",
                     present=sorted(str(v) for v in ds.data_vars)))
+            if eddy is not None:
+                w = w + eddy[2]             # both positive down
 
         # Vertical diffusivity Az (TODO 2.2b) — node-based at interfaces,
         # the same (K, N) layout as w; trimmed by max_levels like w and
@@ -2426,6 +2561,173 @@ class Fesom2Reader:
         """
         u_name, _v_name = _resolve_uv_names(ds, mode_cfg)
         return _classify_layout_meta(ds[u_name], mesh)
+
+    # ------------------------------------------------------------------
+    # eddy-induced velocity (readers/_eddy.py)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def open_eddy_velocity(spec, paths: Sequence[str], mesh, mode_cfg,
+                           currents: xr.Dataset) -> Tuple[xr.Dataset, "SourceVar"]:
+        """Open the files of ``data.eddy_velocity`` and check them against the mesh, the current
+        and the axes, before a record is read.
+
+        Parameters
+        ----------
+        spec : EddyVelocityConfig
+        paths : sequence of str
+            As for a stream (:func:`_stream_files`).
+        mesh : Mesh
+        mode_cfg : ModeConfig
+        currents : xarray.Dataset
+            The opened currents; only where u and v are is looked at.
+
+        Returns
+        -------
+        (xarray.Dataset, SourceVar)
+            The three variables, lazy, and their time axis; closing the dataset closes the files.
+
+        Raises
+        ------
+        ValueError
+            Files of another mesh; u and v in two places, or on the nodes under currents on the
+            elements; no ``nlevels`` in the mesh file for the mean at the nodes; ``axes:
+            geographic`` beside a file whose vectors were left on the rotated grid.
+        """
+        import dataclasses
+
+        from .streams import combine_source_variables
+        prefix = _stream_prefix(spec)
+        spec = dataclasses.replace(spec, path=tuple(str(p) for p in paths))
+        names = (spec.var_u, spec.var_v, spec.var_w)
+        opened, not_turned = [], []
+
+        def close() -> None:
+            for raw in opened:
+                raw.close()
+
+        def open_file(path: str) -> xr.Dataset:
+            try:
+                raw = xr.open_dataset(path, engine=_detect_engine(path), decode_times=False)
+            except Exception as exc:  # the backend's own error, any type
+                raise ValueError(f"{prefix}cannot open {path}: {exc}") from exc
+            opened.append(raw)
+            for n in names:
+                if n in raw.data_vars:
+                    _check_eddy_var(raw, n, mesh, prefix, path, interfaces=n == spec.var_w)
+            # The pairs io_meandata.F90 turns back to east and north (io_r2g)
+            # do not name this one, whatever the attribute of the file says.
+            if spec.axes is None and any(n in raw.data_vars for n in names[:2]):
+                back, turned = (raw.attrs.get(k) for k in FESOM_FRAME_ATTRS)
+                if turned and back == 0:
+                    raise ValueError(
+                        f"{prefix}axes: geographic, but {path} says that its vectors are on the "
+                        f"rotated grid of the model ({FESOM_FRAME_ATTRS[0]} = 0); valid: axes: "
+                        "fesom2, or the three angles of the model's namelist")
+                if turned:
+                    not_turned.append(path)
+            return raw.chunk({"time": 1}) if "time" in raw.dims else raw
+
+        try:
+            ds, found = combine_source_variables(spec, names, open_file,
+                                                 files=_stream_files(spec, names))
+            place = _classify_layout_meta(ds[spec.var_u], mesh)
+            other = _classify_layout_meta(ds[spec.var_v], mesh)
+            if place != other:
+                raise ValueError(f"{prefix}{spec.var_u!r} is on the {place}s, {spec.var_v!r} on "
+                                 f"the {other}s; both must be in the same place")
+            current = Fesom2Reader.probe_uv_layout(currents, mode_cfg, mesh)
+            if place == "node" and current == "element":
+                raise ValueError(
+                    f"{prefix}{spec.var_u!r}, {spec.var_v!r} are on the nodes, but the current of "
+                    "the run is on the elements; valid: the eddy-induced velocity on the "
+                    "elements, or a current on the nodes (mode.var_u: unod, mode.var_v: vnod)")
+            if (place == "element" and current == "node"
+                    and mesh.metadata.get("elem_last_layer") is None):
+                raise ValueError(
+                    f"{prefix}{spec.var_u!r}, {spec.var_v!r} are on the elements and the current "
+                    "on the nodes: the mean around a node needs the number of levels of every "
+                    "element, which the mesh file does not have (nlevels); valid: the run's full "
+                    "fesom.mesh.diag.nc")
+        except BaseException:
+            close()
+            raise
+        if not_turned:
+            warnings.warn(
+                f"{prefix}axes: geographic, but the model ran on a rotated grid ({not_turned[0]}: "
+                f"{FESOM_FRAME_ATTRS[1]} is set). FESOM2 turns u and v back to east and north "
+                "before it writes them, but not this pair: use axes: fesom2, or the three angles "
+                "of the model's namelist, unless the files were turned afterwards",
+                RuntimeWarning, stacklevel=2)
+        ds.set_close(close)
+        return ds, found[0]
+
+    @staticmethod
+    def read_eddy_record(ds: xr.Dataset, index: int, spec, mesh, mode_cfg, layout: str,
+                         dtype) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """One record of the eddy-induced velocity in the place, on the axes and in the signs of
+        the current.
+
+        A missing value is 0: FESOM2 writes a fill value for every number below 1e-30, and this
+        velocity is exactly zero at many places inside the water.  From elements to nodes first
+        the mean on the axes as written (:func:`_elements_to_nodes`), then one turn at the node
+        (:func:`_turn_factors`): near the pole the axes differ from one element to the next.
+
+        Parameters
+        ----------
+        ds : xarray.Dataset
+            Of :meth:`open_eddy_velocity`.
+        index : int
+        spec : EddyVelocityConfig
+        mesh : Mesh
+        mode_cfg : ModeConfig or None
+            Only ``max_levels``; ``w_positive`` speaks of the file of the current.
+        layout : str
+            Where the current is: ``"node"`` or ``"element"``.
+        dtype : dtype
+
+        Returns
+        -------
+        (u, v, w) : ndarrays
+            ``(K-1, X)`` and ``(K, N)`` for the ``K`` interfaces of the run; u and v to the east
+            and north, w positive down.
+
+        Raises
+        ------
+        ValueError
+            A variable without any value in the record.
+        """
+        from .streams import source_vars, stream_record
+        keep = int(np.size(mesh.sigma))
+        if getattr(mode_cfg, "max_levels", None) is not None:
+            keep = min(keep, int(mode_cfg.max_levels))
+
+        def read(name: str, n: int):
+            da = _orient_vert_first(stream_record(ds, name, index))
+            a = np.asarray(da[:n].values, dtype=np.float64)
+            gap = np.isnan(a)
+            if gap.all() and np.isnan(da.values).all():     # not only the levels kept
+                raise ValueError(
+                    f"{_stream_prefix(spec)}{name!r} has no value in its record of "
+                    f"{source_vars(ds)[0].source_labels[index]}; the record was not written, or "
+                    "leave the file out")
+            return np.where(gap, 0.0, a), da
+
+        (u, da), (v, _) = read(spec.var_u, keep - 1), read(spec.var_v, keep - 1)
+        if layout == "node" and _classify_layout_meta(da, mesh) == "element":
+            first = mesh.metadata.get("elem_ulevels")
+            u, v = (_elements_to_nodes(a, build_elem_areas(mesh), mesh.elem_nodes,
+                                       None if first is None else first - 1,
+                                       mesh.metadata["elem_last_layer"], mesh.n_nodes)
+                    for a in (u, v))
+        turn = _turn_factors(mesh, layout, spec.axes)
+        if turn is not None:
+            c, s = turn
+            u, v = c * u - s * v, s * u + c * v
+        w, da = read(spec.var_w, keep)
+        # oce_ale.F90, vert_vel_ale: fer_Wvel is positive up, as Wvel
+        w = w * resolve_w_sign(da, None, "up")
+        return tuple(np.ascontiguousarray(a, dtype=dtype) for a in (u, v, w))
 
     # ------------------------------------------------------------------
     # auxiliary streams (readers/streams.py: the stream protocol)

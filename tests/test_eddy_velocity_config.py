@@ -254,13 +254,14 @@ def test_run_and_info_refuse_alike(shelf, tmp_path):
 
 
 def test_run_and_info_warn_alike_and_stop(shelf, tmp_path):
-    """The warning about bodies at the surface, once each; then, while nothing adds the velocity
-    yet, a valid block stops.  Mutants: the warning missing in one of the two; the stop left out."""
+    """The warning about bodies at the surface, once each; then a folder of the currents without
+    the files of the eddy-induced velocity stops both.  Mutant: the warning missing in one of the
+    two."""
     path = _yaml(shelf, tmp_path / "wind", modules=WINDAGE | STOKES, streams=SEA)
     ran = _run_and_info(path)
     assert ran["run"] == ran["info"]
     text, warned = ran["run"]
-    assert text == HEAD + "not available yet"
+    assert text.startswith(HEAD) and "holds no such file of bolus_u, bolus_v, bolus_w" in text
     assert len(warned) == 1 and "modules.windage" in warned[0]
 
 
