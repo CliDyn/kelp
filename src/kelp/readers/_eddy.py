@@ -19,6 +19,7 @@ velocity at a position; the reader adds it.
 from __future__ import annotations
 
 import json
+import re
 import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -243,6 +244,12 @@ def eddy_source(ds) -> Optional[EddySource]:
     return ds.attrs.get(EDDY_SOURCE_ATTR)
 
 
+def _own_keys(text: str) -> str:
+    """A refusal of the shared time code, which names the keys of the currents, with the keys of
+    this block in their place."""
+    return re.sub(r"\bdata\.(?=time_)", f"{_HEAD.removesuffix(': ')}.", text)
+
+
 def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset":
     """Open the eddy-induced velocity beside the currents and place its records.
 
@@ -284,20 +291,26 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
     spec = config.data.eddy_velocity
     close_currents, eddy = ds._close, None
     try:
-        eddy, var = reader.open_eddy_velocity(spec, eddy_velocity_paths(config.data), mesh,
-                                              config.mode, ds)
-        # both clocks count from the first raw record of the currents
-        axis = place_stream(spec.name, spec, var, *(time_axis_epoch(ds) or (None, None)))
-        if spec.time_averaging == "mean":
-            # what it returns warns that the middle of two stamps is not that of the month or
-            # year: under two days, nothing for records of this length
-            check_mean_stamps(axis.source_seconds, axis.months, axis.source_labels,
-                              np.arange(axis.seconds.size), name=spec.name,
-                              n_records=axis.seconds.size, where=spec.prefix.removesuffix(": "))
-            if var.centred and spec.time_offset is None and axis.seconds.size > 1:
-                warnings.warn(centred_mean_text(f"{spec.prefix.removesuffix(': ')}.",
-                                                config.mesh.type, True),
-                              RuntimeWarning, stacklevel=2)
+        try:
+            eddy, var = reader.open_eddy_velocity(spec, eddy_velocity_paths(config.data), mesh,
+                                                  config.mode, ds)
+            # both clocks count from the first raw record of the currents
+            axis = place_stream(spec.name, spec, var, *(time_axis_epoch(ds) or (None, None)))
+            if spec.time_averaging == "mean":
+                # what it returns warns that the middle of two stamps is not that of the month or
+                # year: under two days, nothing for records of this length
+                check_mean_stamps(axis.source_seconds, axis.months, axis.source_labels,
+                                  np.arange(axis.seconds.size), name=spec.name,
+                                  n_records=axis.seconds.size, where=spec.prefix.removesuffix(": "))
+                if var.centred and spec.time_offset is None and axis.seconds.size > 1:
+                    warnings.warn(centred_mean_text(f"{spec.prefix.removesuffix(': ')}.",
+                                                    config.mesh.type, True),
+                                  RuntimeWarning, stacklevel=2)
+        except ValueError as exc:
+            text = _own_keys(str(exc))
+            if text == str(exc):
+                raise
+            raise ValueError(text) from None
         times, _ = run_record_axis(*extract_time_info(ds), int(ds.sizes["time"]),
                                    time_averaging=resolved_time_averaging(config)[0],
                                    file_dt=config.numerics.file_dt)
@@ -339,7 +352,7 @@ def eddy_velocity_line(ds: "xr.Dataset", mesh, mode_cfg) -> str:
     axes = ("axes geographic" if spec.axes is None else
             f"axes [{', '.join(f'{a:g}' for a in spec.axes)}] turned to geographic")
     first, last = (axis.iso(axis.seconds[k]).split("T")[0] for k in (0, -1))
-    records = ("one record, constant" if axis.seconds.size == 1 else
+    records = (f"one record {first}, constant" if axis.seconds.size == 1 else
                f"{axis.seconds.size} records {first} .. {last}")
     u, v, _ = source.at(0.0, mesh, mode_cfg, current, np.float64)
     top, bed = source.reader.water_layers(mesh, current)

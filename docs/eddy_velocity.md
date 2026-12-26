@@ -21,7 +21,9 @@ where the model carried its own heat and salt. With the block `data.eddy_velocit
    [eddy_velocity/axes.md](eddy_velocity/axes.md). A wrong choice gives a wrong direction, mostly without a message.
 4. Look at the time stamps of the files: [eddy_velocity/time.md](eddy_velocity/time.md).
 5. Write the block (§3), run `kelp info config.yaml` and read the line `Eddy velocity:` (§4).
-6. Run the experiment with the block and without it. The difference tells how much the eddy part matters.
+6. Run the experiment with the block and without it. The difference tells how much the eddy part matters; how to
+   compare two runs: [comparing-runs.md](../.claude/skills/kelp-analysis/references/comparing-runs.md) of the skill
+   `kelp-analysis`.
 
 | Question | Where |
 |---|---|
@@ -112,6 +114,16 @@ time:
   n_steps: 240
 ```
 
+The example runs 10 days, which tries out the setup. The eddy part matters over years (§1). For about ten years with
+daily currents, for example: `numerics.dt: 21600.0`, `numerics.output_freq: 40` (a record every 10 days) and
+`time.n_steps: 14600` (3650 days). Check that a particle moves less than one cell in a step of this length. The files
+of the currents and of the eddy part must cover these years.
+
+The currents of this example are stamped at the end of the day. Newer versions of FESOM2 stamp the middle, for the
+currents as well as for the eddy part: see [eddy_velocity/time.md](eddy_velocity/time.md) §1. `mode.uv_vertical`
+([configuration/mode.md](configuration/mode.md)) acts on the sum of both velocities and changes long paths as well:
+use the same value in the run with the block and in the run without it.
+
 `path` is taken from the folder of the configuration, as every path. For the run without the eddy part remove the
 block and give another `output_path`. Without the block a run is the same as before the block existed, byte for byte.
 
@@ -176,7 +188,9 @@ Refused before any output, by `kelp info` with the same words. Every text begins
 `modules.windage`, `modules.stokes` and `modules.oil` run, with a warning: bodies at the surface get a velocity that
 is meant for heat and salt. Remove the block unless this is wanted. Sinking and swimming particles, mortality,
 statistics, backward runs, repeating currents (`time.on_exhausted: cycle`), restarts and shards run as without the
-block.
+block. A backward run needs `mode.time_dir: -1` and a start late in the files: `time.start_time_idx` is by default 0,
+the first record, from which there is nothing to go back to. Give the index of the record to start from (for the last
+record the number of records minus 1) or `time.start_date` ([configuration/time.md](configuration/time.md) §6).
 
 ## 7. How it is computed
 

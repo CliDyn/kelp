@@ -761,9 +761,10 @@ class IceReadArgs(NamedTuple):
 
 
 def _zero_is_missing(da) -> bool:
-    """Whether a variable was written by a FESOM2 that puts a fill value for an exact zero: that
-    version (June 2026) names the mesh in the attributes of every variable
-    (``io_meandata.F90``).  In any other file a missing value means that there is no value."""
+    """Whether a missing value of a variable may stand for an exact zero: FESOM2 wrote it itself
+    and named the mesh in its attributes (``io_meandata.F90``).  Versions from June 2026 on write a
+    fill value for a zero, the newest write the zero again, and all give the attribute.  In a file
+    without it a missing value means that there is no value."""
     return da.attrs.get("mesh") == "fesom_mesh"
 
 
@@ -2607,6 +2608,12 @@ class Fesom2Reader:
             Files of another mesh; u and v in two places, or on the nodes under currents on the
             elements; no ``nlevels`` in the mesh file for the mean at the nodes; ``axes:
             geographic`` beside a file whose vectors were left on the rotated grid.
+
+        Warns
+        -----
+        RuntimeWarning
+            ``axes`` that contradict ``FESOM_force_rotation`` of the files: ``geographic`` where
+            it is set, angles where it is 0.
         """
         import dataclasses
 
@@ -2614,7 +2621,7 @@ class Fesom2Reader:
         prefix = _stream_prefix(spec)
         spec = dataclasses.replace(spec, path=tuple(str(p) for p in paths))
         names = (spec.var_u, spec.var_v, spec.var_w)
-        opened, not_turned = [], []
+        opened, not_turned, not_rotated = [], [], []
 
         def close() -> None:
             for raw in opened:
@@ -2631,14 +2638,17 @@ class Fesom2Reader:
                     _check_eddy_var(raw, n, mesh, prefix, path, interfaces=n == spec.var_w)
             # The pairs io_meandata.F90 turns back to east and north (io_r2g)
             # do not name this one, whatever the attribute of the file says.
-            if spec.axes is None and any(n in raw.data_vars for n in names[:2]):
+            if any(n in raw.data_vars for n in names[:2]):
                 back, turned = (raw.attrs.get(k) for k in FESOM_FRAME_ATTRS)
-                if turned and back == 0:
+                if spec.axes is not None:
+                    if turned == 0:
+                        not_rotated.append(path)
+                elif turned and back == 0:
                     raise ValueError(
                         f"{prefix}axes: geographic, but {path} says that its vectors are on the "
                         f"rotated grid of the model ({FESOM_FRAME_ATTRS[0]} = 0); valid: axes: "
                         "fesom2, or the three angles of the model's namelist")
-                if turned:
+                elif turned:
                     not_turned.append(path)
             return raw.chunk({"time": 1}) if "time" in raw.dims else raw
 
@@ -2673,6 +2683,13 @@ class Fesom2Reader:
                 "before it writes them, but not this pair: use axes: fesom2, or the three angles "
                 "of the model's namelist, unless the files were turned afterwards or written "
                 "through XIOS",
+                RuntimeWarning, stacklevel=2)
+        if not_rotated:
+            warnings.warn(
+                f"{prefix}axes [{', '.join(f'{a:g}' for a in spec.axes)}], but the files say that "
+                f"the model ran without a rotated grid ({not_rotated[0]}: {FESOM_FRAME_ATTRS[1]} "
+                "= 0). Unless the mesh had been rotated before the run, the vectors are already "
+                "east and north: use axes: geographic",
                 RuntimeWarning, stacklevel=2)
         ds.set_close(close)
         return ds, found[0]

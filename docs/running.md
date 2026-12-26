@@ -96,7 +96,9 @@ snapshots requires `temporal_interp: true` (else it raises with that suggestion)
 ## Direction
 
 `mode.time_dir: 1.0` forward, `-1.0` backward. Release times (below) are offsets
-from the run start, so they behave the same in both directions.
+from the run start, so they behave the same in both directions. A backward run starts
+late in the files: set `time.start_time_idx` to the index of that record (the last record: the number of records minus
+1) or give `time.start_date`. With the default 0 there is nothing to go back to.
 
 ## When the file runs out (`time.on_exhausted`)
 

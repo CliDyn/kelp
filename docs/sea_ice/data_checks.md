@@ -70,8 +70,9 @@ For pure ice on FESOM2:
 
 ### Missing values in FESOM2 ice files
 
-Since June 2026 FESOM2 writes a fill value in place of every number below 1e-30, so an exact
-zero of the ice arrives as a missing value; older output holds the zeros. On the
+Versions of FESOM2 from June 2026 on write a fill value in place of every number below 1e-30, so
+there an exact zero of the ice arrives as a missing value; older output holds the zeros, and the
+newest versions write them again. On the
 native mesh (`mesh.type: fesom2`), for pure ice and for an ice stream (`two_state`, `iceberg`,
 `oil`), a missing value is read as follows:
 

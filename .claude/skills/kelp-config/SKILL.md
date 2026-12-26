@@ -48,8 +48,9 @@ This skill is the way to a correct configuration. What a key means, its default 
    `time_stamp: centre` + `time_window` (`calendar_month`, `5 d`); `mean` puts them half a window early. `mesh.type: fesom14` refuses `time_averaging`: its reader
    resolves what time each record represents from the files (time bounds, the raw writer's schedule,
    or `data.time_stamp` + `data.time_window`), so leave it unset there. FESOM2
-   output is time-averaged at EVERY cadence, daily included: write
-   `time_averaging: mean` (its timestamps are the window END). MITgcm
+   output is time-averaged at EVERY cadence, daily included. Older output is stamped at the window END: write
+   `time_averaging: mean`. Output with the variable `time_bounds` and stamps in the middle of the window (newer
+   FESOM2) needs `time_stamp: centre` + `time_window` (`calendar_day`, `calendar_month`) instead. MITgcm
    diagnostics averages are end-stamped too (`time_averaging: mean` is the
    default with a warning; use `instant` for state files and snapshots; skill
    `kelp-mitgcm`); Oceananigans averages too (skill `kelp-oceananigans`). `mesh.type: lonlat_centre`

@@ -444,6 +444,34 @@ def test_axes_against_the_file(tmp_path):
         assert len(warned) == 1 and warned[0].startswith(HEAD) and "axes: fesom2" in warned[0]
 
 
+def test_turned_axes_on_a_model_without_a_rotated_grid(tmp_path):
+    """``axes: fesom2`` beside a file that says the model had no rotated grid warns once, in a run
+    and in ``kelp info``; a mesh rotated before the run is named.
+    Old source: no word."""
+    mesh = _mesh(tmp_path, nlevels=[3, 3])
+    for name, auto in (("a", 0), ("b", 1)):
+        folder = _write(tmp_path / name, mesh, U, attrs=_frame(auto, 0))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _attach(folder, mesh, axes=FESOM2).close()
+        warned = [str(w.message) for w in caught]
+        assert len(warned) == 1 and caught[0].category is RuntimeWarning, warned
+        assert warned[0].startswith(HEAD + "axes [50, 15, -90], but")
+        assert "FESOM_force_rotation = 0" in warned[0] and "axes: geographic" in warned[0]
+        assert "rotated before" in warned[0] and "bolus_u.fesom.2010.nc" in warned[0]
+    shelf = shelf_case.build(tmp_path / "shelf")
+    folder = add_eddy(shelf, 0.1, folder=tmp_path / "eddy")
+    for path in folder.glob("bolus_*.nc"):
+        ds = xr.load_dataset(path, decode_times=False)
+        ds.attrs.update(_frame(0, 0))
+        ds.to_netcdf(path)
+    path = shelf_case.config(shelf, tmp_path / "run", [[0.4, 60.2, 30.0]], n_steps=2,
+                             data={"eddy_velocity": eddy("fesom2", path=str(folder))})
+    info = shelf_case.kelp("info", path)
+    assert info.code == 0
+    assert sum("FESOM_force_rotation = 0" in s for s in info.warned) == 1, info.warned
+
+
 @pytest.mark.parametrize("write, text", [
     ({"skip": 1}, "bolus_u.fesom.2010.nc has 1 elements on 'elem', the mesh of the run 2"),
     ({"place": "nod2", "skip": 1}, "has 3 nodes on 'nod2', the mesh of the run 4"),

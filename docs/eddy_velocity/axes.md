@@ -38,7 +38,7 @@ before it adds it to the current.
 
 ## 3. How a wrong choice shows
 
-With `axes: geographic` KELP reads two attributes of the files:
+KELP reads two attributes of the files. With `axes: geographic`:
 
 - `FESOM_force_rotation` is set, and the vectors of the file are said to be turned back. The run and `kelp info` go on
   with this warning:
@@ -52,8 +52,22 @@ With `axes: geographic` KELP reads two attributes of the files:
 - `FESOM_autorotate_back_to_geo = 0` beside a rotated grid: refused with `axes: geographic, but <file> says that its
   vectors are on the rotated grid of the model`.
 
+With `axes: fesom2` or three angles:
+
+- `FESOM_force_rotation = 0`: the files say that the model ran without a rotated grid. The run and `kelp info` go on
+  with this warning:
+
+  ```
+  data.eddy_velocity: axes [50, 15, -90], but the files say that the model ran without a rotated grid (<file>:
+  FESOM_force_rotation = 0). Unless the mesh had been rotated before the run, the vectors are already east and north:
+  use axes: geographic
+  ```
+
+  If the mesh had been rotated before the run (§1), the angles are right and the warning can be ignored.
+
 **In every other case a wrong choice gives no message.** This holds for files without these attributes, for
-`axes: fesom2` on files that are already on east and north, and for wrong angles. The speeds in the line
+`axes: fesom2` or angles on files of a rotated grid that were turned afterwards or written through XIOS, and for wrong
+angles. The speeds in the line
 `Eddy velocity:` are right in these cases, because a turn keeps the speed.
 
 What happens then: the particles get the eddy part with the right speed in a wrong direction. With the angles 50, 15,

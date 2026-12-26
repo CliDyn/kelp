@@ -1468,10 +1468,14 @@ def parse_eddy_velocity(raw: Any, config_dir: Optional[Path], mesh_type: str
     opts = {k: v for k, v in raw.items() if v is not None}
     if not any(k in opts for k in ("time_averaging", *_STAMP_KEYS)):
         opts["time_averaging"] = "mean"
-    return EddyVelocityConfig(
-        path=_parse_paths(prefix, opts["path"], config_dir) if "path" in opts else (),
-        **names, axes=_parse_axes(prefix, opts.get("axes"), declared.axes),
-        **_parse_clock(prefix, opts))
+    path = _parse_paths(prefix, opts["path"], config_dir) if "path" in opts else ()
+    axes = _parse_axes(prefix, opts.get("axes"), declared.axes)
+    try:
+        clock = _parse_clock(prefix, opts)
+    except ValueError as exc:   # the shared check names the keys of the currents
+        own = prefix.removesuffix(": ")
+        raise ValueError(re.sub(r"\bdata\.(?=time_)", f"{own}.", str(exc))) from None
+    return EddyVelocityConfig(path=path, **names, axes=axes, **clock)
 
 
 def eddy_velocity_paths(data: "DataConfig") -> Tuple[str, ...]:

@@ -35,7 +35,8 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   value mostly gives no message, only a wrong direction. Ask for `namelist.config` (`alphaEuler`, `betaEuler`, `gammaEuler`)
   and whether the files were turned afterwards or written through XIOS (`docs/eddy_velocity/axes.md`). It has time keys of its own;
   the default is means stamped at the end. Stamps at the middle (newer FESOM2, variable `time_bounds`) need
-  `time_stamp: centre` + `time_window`, and nothing warns (`docs/eddy_velocity/time.md`). Refused with `w_source: zero`,
+  `time_stamp: centre` + `time_window`, here and, apart from it, in `data` for the currents; the run warns only when the
+  files have `time_bounds` (`docs/eddy_velocity/time.md`). Refused with `w_source: zero`,
   `modules.iceberg`, `modules.buoyancy.resuspend`.
 - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
   `var_az` on FESOM2 z-levels, on FESOM-C sigma (a variable on nodes and

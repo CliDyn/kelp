@@ -359,7 +359,7 @@ def test_stays_between_stream_lines(tmp_path):
     away = np.abs(_psi(got.lon, got.z) - _psi(seeds[:, :1], seeds[:, 2:])).max(axis=1)
     assert (away < 0.10 * P).all(), away / P
     assert (np.ptp(got.lon, axis=1) > 0.3).all() and (np.ptp(got.z, axis=1) > 80.0).all()
-    assert "one record, constant" in run.said
+    assert "one record 2010-01-05, constant" in run.said
 
 
 # ---------------------------------------------------------------------------
@@ -557,8 +557,8 @@ def test_the_line_of_other_blocks(tmp_path):
     info = shelf_case.kelp("info", _yaml(shelf, tmp_path / "run", block, n_steps=2))
     assert _line(info.out) == (
         "Eddy velocity: added to the current: bolus_u, bolus_v (nodes), bolus_w; axes geographic; "
-        "time_stamp: end, time_window: calendar_month, one record, constant; first record: median "
-        "1.00, largest 4.10 cm/s")
+        "time_stamp: end, time_window: calendar_month, one record 2010-01-16, constant; first record: "
+        "median 1.00, largest 4.10 cm/s")
 
 
 def test_an_empty_first_record_is_refused_alike(tmp_path):

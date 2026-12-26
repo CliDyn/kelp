@@ -6,7 +6,8 @@
 > **Code:** `src/kelp/readers/_eddy.py:record_positions`, `src/kelp/readers/_eddy.py:covered_span`, `src/kelp/readers/_eddy.py:refuse_outside_eddy_records`,
 > `src/kelp/engine/streams.py:check_mean_stamps`.
 
-**Do first:** print the stamps with `ncdump -t -v time <file>` and compare them with the windows of the means. Take
+**Do first:** print the stamps with `ncdump -t -v time <file>` (without `ncdump`:
+`python -c "import xarray as xr; print(xr.open_dataset('<file>').time.values)"`) and compare them with the windows of the means. Take
 the keys from the table in §1, run `kelp info`, and compare the two dates in the line `Eddy velocity:` with the
 middles of the first and the last window.
 
@@ -25,7 +26,20 @@ act on them.
 **Newer versions of FESOM2 stamp the middle of the window** and write the window itself into the variable
 `time_bounds`; older ones stamp the end. When the default meets such files, the run and `kelp info` go on with a
 warning (`the time bounds of the files put it at the CENTRE`), and every record lies half a window too early: set the
-two keys it names. Files without `time_bounds` give no warning. Yearly means of 2009 to 2011 must give `2009-07-02 .. 2011-07-02` in the line
+two keys it names. Files without `time_bounds` give no warning. For yearly means of such a run:
+
+```yaml
+data:
+  time_stamp: centre              # the currents, here daily means: stamped at the middle as well
+  time_window: calendar_day       # these two keys take the place of time_averaging
+  eddy_velocity:
+    path: eddy
+    axes: fesom2
+    time_stamp: centre            # the eddy records
+    time_window: calendar_year
+```
+
+The keys of the currents and those of the block are set apart from each other: check both. Yearly means of 2009 to 2011 must give `2009-07-02 .. 2011-07-02` in the line
 `Eddy velocity:`. With the wrong keys the line says `2009-01-01 .. 2011-01-01`.
 
 ## 2. Between the records
@@ -37,17 +51,20 @@ interval of the eddy records does not have to fit that of the currents.
 With yearly means the seasons are missing, and nothing brings them back.
 
 **One record alone is constant for the whole run.** KELP does not compare its date with the run. So one file with the
-mean of many years can be used, and so can one of the wrong year, without a message.
+mean of many years can be used, and so can one of the wrong year, without a warning. The line `Eddy velocity:` shows
+the date of the record (`one record 2015-12-31, constant`): its stamp with `time_averaging`, the middle of its window
+with `time_stamp` and `time_window`. Compare it with the years of the run.
 
 With `time.on_exhausted: cycle` the eddy part repeats together with the currents: it belongs to the record of the
 current, not to the date of the run.
 
 ## 3. The time the records must cover
 
-Every record of the current that the run reads must lie in the time the eddy records stand for: with means from the
+Every record of the current that the run reaches, from its start to its end, must lie in the time the eddy records stand for: with means from the
 start of the first window to the end of the last. The start of the first window is not in the files, so KELP takes the
 length of the second window and allows up to 4 days more. With values of one instant the time goes from the first to
-the last stamp. With `cycle` all records of the currents must lie in it.
+the last stamp. With `cycle` all records of the currents must lie in it. Without `cycle` the run itself may leave this time by less than one
+interval of the currents; the end record of the eddy part holds there.
 
 A run outside is refused before any output:
 
@@ -79,7 +96,7 @@ data:
 ```
 
 The stamps must then lie exactly on the boundary. Yearly means stamped at 31 December 23:20, one step of 40 minutes
-before the end, need `time_offset: "+40 min"` as well.
+before the end, need `data.eddy_velocity.time_offset: "+40 min"` as well.
 
 **Five-day means** (or any window of a fixed number of days) fit a year of 365 days, but not one of 366. One window is
 then shorter or longer than the others: 1 day when it is cut at the end of the year, 6 days when it runs on to 5

@@ -454,6 +454,24 @@ def test_messages_name_the_block(shelf, tmp_path):
         assert said.startswith(HEAD) and text in said and "data.aux_streams" not in said, said
 
 
+@pytest.mark.parametrize("stamps, block, text", [
+    (("2009-12-31T23:20", "2010-12-31T23:20"), {"time_stamp": "end"}, "does not sit on"),
+    (("2009-01-01", "2010-01-01"), {"time_stamp": "centre"}, "data.eddy_velocity.time_window"),
+    (("2009-01-01", "2010-01-01"), {"time_offset": "+1 fortnight"}, "duration"),
+    (("2009-01-01", "2010-01-01"), {"time_stamp": "end", "time_window": None}, "is not: the"),
+], ids=["off-the-boundary", "centre-on-end-stamps", "offset", "stamp-without-window"])
+def test_a_refusal_about_stamps_names_the_keys_of_the_block(stamps, block, text):
+    """The text of the shared time code, with the keys of this block and not those of the currents.
+    Old source: ``data.time_stamp``, ``data.time_window``, ``data.time_offset``."""
+    reader = Memory(days(*stamps), (1.0, 2.0))
+    with pytest.raises(ValueError) as said:
+        _attach(reader, every_day("2010-01-01", 2), time_averaging=None,
+                **{"time_window": "calendar_year", **block})
+    said = str(said.value)
+    assert said.startswith(HEAD) and text in said, said
+    assert "data.eddy_velocity.time_" in said and "data.time_" not in said, said
+
+
 def test_without_the_block_nothing_is_attached(shelf, tmp_path, monkeypatch):
     """A whole run, ``kelp info`` and the sampler without the block: no coordinate, no import.
     Mutant: the import outside the condition in one of the places."""
