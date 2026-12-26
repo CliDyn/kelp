@@ -689,8 +689,8 @@ def test_capability(tmp_path):
 
     Mutant: a settling law under the capability name ``buoyancy`` -> red (``fixed_water`` passes on
     FESOM-C sigma)."""
-    for kw, row in (({"three_d": False}, "row 'buoyancy_v3_2d': buoyancy with a settling law "
-                                         "needs a 3-D run (mode.Fdrift3D: true)"),
+    for kw, row in (({"three_d": False}, "row 'buoyancy_2d': buoyancy needs a 3-D run "
+                                         "(mode.Fdrift3D: true)"),
                     ({"mesh_type": "fesomc"}, "row 'fesomc_sigma': no other module supports "
                                               "sigma coordinates in this version")):
         with pytest.raises(ValueError) as exc:
@@ -698,8 +698,8 @@ def test_capability(tmp_path):
         assert str(exc.value).endswith(row), str(exc.value)
     with pytest.raises(ValueError) as exc:
         _load(tmp_path, _section(water=FIXED), three_d=False)
-    assert str(exc.value).endswith("row 'buoyancy_v3_2d': buoyancy with a settling law needs a "
-                                   "3-D run (mode.Fdrift3D: true)"), str(exc.value)
+    assert str(exc.value).endswith("row 'buoyancy_2d': buoyancy needs a 3-D run "
+                                   "(mode.Fdrift3D: true)"), str(exc.value)
     with pytest.raises(ValueError) as exc:
         _load(tmp_path, _section(water=FIXED), mesh_type="fesomc")
     assert str(exc.value).endswith("row 'fesomc_sigma': no other module supports sigma "
