@@ -1534,8 +1534,8 @@ def test_a_mean_stream_stamped_at_the_centre_of_its_bounds(tmp_path, capsys, pro
     text = ("data.aux_streams.ocean.time_averaging is 'mean', which takes each stamp as the END "
             "of its averaging window, but the time bounds of the files put it at the CENTRE. The "
             "records are placed half a window early. Set data.aux_streams.ocean.time_stamp: "
-            "centre and data.aux_streams.ocean.time_window (calendar_month, calendar_day or a "
-            "length such as '5 d') in place of data.aux_streams.ocean.time_averaging")
+            "centre and data.aux_streams.ocean.time_window (calendar_year, calendar_month, "
+            "calendar_day or a length such as '5 d') in place of data.aux_streams.ocean.time_averaging")
     assert ("half a window early" in out) is warns and (text in out) is warns
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
