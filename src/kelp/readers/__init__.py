@@ -381,6 +381,9 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
                     and diff.var_az not in extra["scalar_names"]):
                 extra["scalar_names"].append(diff.var_az)
     if getattr(config.data, "ncinput_eta", ""):
+        if "eta_path" not in inspect.signature(reader.open_dataset).parameters:
+            raise ValueError(f"data.ncinput_eta: the reader of mesh.type {config.mesh.type!r} takes "
+                             "no separate file for the sea surface height; remove the key")
         extra["eta_path"] = config.data.ncinput_eta
     if reads_az and "diffusion" in inspect.signature(reader.open_dataset).parameters:
         # the reader finds the files of the field from it (FESOM2: the

@@ -355,6 +355,17 @@ def test_the_diffusion_block_goes_to_a_reader_that_takes_it(monkeypatch):
 
 # -- the engine ---------------------------------------------------------------------------------
 
+@pytest.mark.parametrize("mesh_type", ["fesomc", "roms"])
+def test_a_file_of_the_sea_surface_for_a_reader_that_takes_none(mesh_type):
+    """Refused by its key.  Old source: ``unexpected keyword argument 'eta_path'``."""
+    from types import SimpleNamespace
+    mesh = SimpleNamespace(sigma=np.array([0.0]), sides=None, metadata={})
+    cfg = AppConfig()
+    cfg.mesh.type, cfg.data.ncinput, cfg.data.ncinput_eta = mesh_type, "d.nc", "eta.nc"
+    with pytest.raises(ValueError, match=f"data.ncinput_eta: the reader of mesh.type '{mesh_type}' takes no"):
+        readers._open_run_dataset(readers.get_reader(mesh_type), mesh, cfg)
+
+
 def test_the_engine_reads_the_layout_from_the_declaration():
     from kelp.engine.capabilities import check_capabilities, run_facts
     mesh = MeshConfig(type="nemo", options={"nemo_grid": "cgrid"})
