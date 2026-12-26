@@ -16,6 +16,7 @@ from kelp.cli.main import main as kelp
 from kelp.core.config import load_config
 from kelp.readers import _open_run_dataset, load_run_mesh
 from kelp.readers.mitgcm.reader import MitgcmReader
+from kelp.statistics import FlowSampler
 from kelp.statistics.collection import compat_record, resolve_inputs
 from kelp.statistics.groups import trajectory_key
 from tests._mitgcm_files import DZ, ZW, box, four_quarters, in_tiles, make, save, uniform
@@ -505,8 +506,8 @@ def _monthly(folder, basin, *, at=0.5, records=4, kind=SPEED):
     save(folder, grid, out)
 
 
-def _stamped(folder, tag, **data):
-    return _yaml(folder, [5.45, 0.0, 1.0], tag=tag, three_d=True,
+def _stamped(folder, tag, time=None, **data):
+    return _yaml(folder, [5.45, 0.0, 1.0], tag=tag, three_d=True, **({"time": time} if time else {}),
                  data={"time_averaging": "unset", **data})
 
 
@@ -520,6 +521,9 @@ def test_centred_stamps_without_a_word_are_refused(tmp_path, basin, capsys, kind
         path = _yaml(tmp_path, [5.45, 0.0, 1.0], three_d=True, data={"time_averaging": "unset"}, **RSTAR)
     _refused(path, capsys, "data.time_averaging is not set, and mesh.type mitgcm", "at the CENTRE",
              "Set data.time_stamp: centre and data.time_window (calendar_month")
+    if kind is SPEED:                       # the seeds by transport read the same clock
+        with pytest.raises(ValueError, match="at the CENTRE"):
+            FlowSampler(str(_stamped(tmp_path, "sampler", {"start_date": "2010-02-01"})))
 
 
 def test_centred_stamps_named_by_the_user(tmp_path, basin):
@@ -531,6 +535,8 @@ def test_centred_stamps_named_by_the_user(tmp_path, basin):
         assert not [w for w in told if "time_averaging" in str(w.message)]
         _track(_stamped(tmp_path, "mean", time_averaging="mean"))
     assert len([w for w in told if "half a window early" in str(w.message)]) == 1
+    with pytest.warns(RuntimeWarning, match="half a window early"):
+        FlowSampler(str(_stamped(tmp_path, "sampler", {"start_date": "2010-02-01"}, time_averaging="mean"))).close()
 
 
 def test_stamps_at_the_end_run_as_before(tmp_path, basin):

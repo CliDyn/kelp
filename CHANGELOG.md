@@ -74,6 +74,8 @@ the tracker was developed privately from 2026-06.
   a line is not taken the way its longitudes read. An edge always goes the short way, so `-100 -> 100` crosses 180 and not Greenwich,
   which counted other particles without a word. A line of one edge round the whole Earth (`-180 -> 180`, `0 -> 360`) is refused with
   the way to write a circle of latitude; `kelp info` failed on it with an unclear text. The counts have not changed.
+- `utils/seed_by_transport.py` refuses or warns of means stamped at the centre of their windows as the run does; it had placed the records half
+  a window early and said nothing.
 - The scripts `w_sign.py` and `record0.py` of the skill `kelp-run` open the data as a run does, so they work with every reader. `w_sign.py` says
   so where the reader computes w, and `record0.py` prints the speeds where there is no sea surface height.
 - A `time.start_date` before or after records that are means at the centre of their windows is refused with the reason (half a window at

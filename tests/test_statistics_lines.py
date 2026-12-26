@@ -977,7 +977,6 @@ def test_repeated_vertex_on_another_branch():
 @pytest.mark.parametrize("coords, circle", [
     ([(-180.0, -60.0), (180.0, -60.0)], "[[-180, -60], [-60, -60], [60, -60], [180, -60]]"),
     ([(17.3, 5.0), (377.3, 5.0)], "[[17.3, 5], [137.3, 5], [257.3, 5], [377.3, 5]]"),       # 377.3 - 17.3 is not 360
-    ([(0.0, 5.0), (360.0, 8.0)], "[[0, 5], [120, 6], [240, 7], [360, 8]]"),
 ])
 def test_an_edge_round_the_earth_is_refused(coords, circle):
     """Its two vertices are one point, so it would count nothing; ``kelp info`` counts the
@@ -991,6 +990,16 @@ def test_an_edge_round_the_earth_is_refused(coords, circle):
     text = str(built.value)
     assert text == str(counted.value)
     assert text.startswith("line 'round': the edge [") and circle in text
+
+
+def test_a_piece_of_a_meridian_may_name_it_twice():
+    """The meridian of 180 as -180 at one end: an edge along it, told as any long edge."""
+    line = _line("dateline", [(-180.0, -0.25), (180.0, 0.25)])
+    ev = _cross(_set(line), [(179.99, 0.0, -179.98, 0.0), (-179.98, 0.0, 179.99, 0.0), (10.0, 0.0, 10.03, 0.0)])
+    assert _net(ev, 3).tolist() == _net(_cross(_set(_line("a", [(180.0, -0.25), (180.0, 0.25)])), [
+        (179.99, 0.0, -179.98, 0.0), (-179.98, 0.0, 179.99, 0.0), (10.0, 0.0, 10.03, 0.0)]), 3).tolist()
+    assert np.abs(_net(ev, 3)).tolist() == [1, 1, 0]
+    assert "is taken over 0 degrees of longitude, through longitude 180" in L.short_way_text({"s": [line]})
 
 
 def test_edges_taken_the_short_way_are_told_once():

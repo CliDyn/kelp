@@ -183,7 +183,7 @@ such edge. Put vertices less than 180° apart between the two for the other way,
 write the second longitude beyond 180 (`170 → 190`) to say that the short way is meant.
 
 A line of one edge round the whole Earth (`−180 → 180`, `0 → 360`) has both ends at one
-point and is refused. Inside a longer line such an edge has no length and gives the
+point and is refused. With two latitudes (`[-180, -5] → [180, 5]`) it is a piece of that meridian. Inside a longer line such an edge has no length and gives the
 warning only, since files often hold the vertex at 180 twice (`180, −180`), which
 changes nothing. A **circle of latitude** needs vertices between:
 

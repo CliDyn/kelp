@@ -253,10 +253,10 @@ def _points_text(points) -> str:
 
 
 def refuse_whole_turns(name: str, coords: np.ndarray) -> None:
-    """Refuse a line of one edge written round the whole Earth: its two ends lie on one meridian.
+    """Refuse a line of one edge written round the whole Earth: its two ends are one point.
 
-    That is an edge over a whole number of turns (within the rounding of a longitude typed as
-    ``lon + 360``).  In a longer line it may be the vertex at 180 written once more as -180, as
+    That is an edge along a circle of latitude over a whole number of turns (within the rounding
+    of a longitude typed as ``lon + 360``).  With two latitudes it is a piece of that meridian.  In a longer line it may be the vertex at 180 written once more as -180, as
     mapping programs do; there :func:`short_way_text` tells it.
 
     Parameters
@@ -276,15 +276,14 @@ def refuse_whole_turns(name: str, coords: np.ndarray) -> None:
     d = np.diff(lon)
     rounding = 2.0 * np.spacing(np.maximum(np.maximum(np.abs(lon[1:]), np.abs(lon[:-1])), 360.0))
     whole = (np.abs(d) > 180.0) & (np.abs(wrap180(d)) <= rounding)
-    if not whole[0]:
+    if not whole[0] or lat[0] != lat[1]:
         return
-    x, y, dy = float(lon[0]), float(lat[0]), float(lat[1] - lat[0])
-    third = math.copysign(120.0, d[0])
-    round_it = [(x + k * third, y + k * dy / 3.0) for k in range(3)] + [(x + 3 * third, y + dy)]
+    x, y = float(lon[0]), float(lat[0])
+    round_it = [(x + math.copysign(120.0 * k, d[0]), y) for k in range(4)]
     raise ValueError(
         f"line {name!r}: the edge {_points_text([(x, y)])} -> {_points_text([(lon[1], lat[1])])} "
         "goes round the whole Earth, but an edge is taken the short way between its two vertices, and "
-        "these lie on one meridian; valid: vertices between them, less than 180 degrees apart, as in "
+        "these are one point; valid: vertices between them, less than 180 degrees apart, as in "
         f"[{_points_text(round_it)}]")
 
 
