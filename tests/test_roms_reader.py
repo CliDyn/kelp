@@ -538,6 +538,12 @@ def test_a_box_in_metres_is_refused(tmp_path, capsys):
              change=lambda d: d.rename(lon_rho="x_rho", lat_rho="y_rho"))
 
 
+def test_history_files_without_coordinates_ask_for_the_grid_file(tmp_path, capsys):
+    """As CROCO writes them: neither places nor depths; the text names the way out."""
+    _refused(tmp_path, capsys, "give the grid file of the run as mesh.meshpath", family="croco",
+             change=lambda d: d.drop_vars(["lon_rho", "lat_rho"]))
+
+
 def test_cells_that_fall_dry_are_refused(tmp_path, capsys):
     """Told by the mask in the file; by the options of the model in the next test."""
     _refused(tmp_path, capsys, "cells that can fall dry (WET_DRY)",

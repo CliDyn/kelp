@@ -139,7 +139,8 @@ def _corners(st: _Statics) -> Tuple[np.ndarray, np.ndarray]:
     if not st.holds("lon_rho") and not st.holds("lon_psi"):
         raise ValueError(f"{HEAD}: there is no lon_rho in {st.paths}"
                          + (", only x_rho in metres: such a box has no place on the Earth"
-                            if st.holds("x_rho") else "")
+                            if st.holds("x_rho") else "; give the grid file of the run as mesh.meshpath "
+                            "(history files of CROCO may hold no coordinates)")
                          + "; the reader needs longitudes and latitudes")
     if st.holds("lon_psi") and st.holds("lat_psi"):
         return st.raster("lon_psi"), st.raster("lat_psi")
