@@ -82,6 +82,7 @@ class ReaderData:
     u_ids: np.ndarray           #: the sides of the mesh: all of u, then all of v
     v_ids: np.ndarray
     closed: np.ndarray          #: (S,) bool
+    walls: np.ndarray           #: the closed sides of water
     shape: Tuple[int, int]      #: rows and columns of rho
     n_layers: int               #: 0 in a 2-D run
     rim: Optional[Rim]          #: None in a 2-D run
@@ -143,8 +144,9 @@ def _corners(st: _Statics) -> Tuple[np.ndarray, np.ndarray]:
     if st.holds("lon_psi") and st.holds("lat_psi"):
         return st.raster("lon_psi"), st.raster("lat_psi")
     lon, lat = st.raster("lon_rho"), st.raster("lat_rho")
-    lon = lon[0, 0] + (lon - lon[0, 0] + 180.0) % 360.0 - 180.0        # across the date line
-    return tuple(0.25 * (a[1:, 1:] + a[1:, :-1] + a[:-1, 1:] + a[:-1, :-1]) for a in (lon, lat))
+    lon, lat = (np.stack([a[1:, 1:], a[1:, :-1], a[:-1, 1:], a[:-1, :-1]]) for a in (lon, lat))
+    lon = lon[0] + (lon - lon[0] + 180.0) % 360.0 - 180.0       # each four on one side of the date line
+    return lon.mean(axis=0), lat.mean(axis=0)
 
 
 def _transform(st: _Statics, given: Optional[int]) -> int:
@@ -204,12 +206,8 @@ def _speeds_on_land(raws: List[xr.Dataset], name: str, land: np.ndarray) -> np.n
     """Where the sides ``land (rows, columns)`` have a speed other than 0 at any level, in up to six
     records: rivers.  A closed side has the fill value or 0."""
     out = np.zeros(land.shape, bool)
-    raws = [r for r in raws if name in r.variables]
-    if len(raws) > 1:
-        picked = [(r, 0) for r in raws]
-    else:
-        picked = [(r, k) for r in raws for k in uneven_records(r[name].shape[0])]
-    for raw, k in picked:
+    records = [(r, k) for r in raws if name in r.variables for k in range(r[name].shape[0])]
+    for raw, k in (records[k] for k in uneven_records(len(records)) if records):
         if raw[name].shape[-2:] != land.shape:
             return out                          # refused at the opening
         a = _values(raw.isel({raw[name].dims[0]: slice(k, k + 1)}), name)
@@ -251,7 +249,7 @@ def load_grid(path: str, data_cfg=None, *, three_d: bool, var_u: Optional[str] =
         A history, average or grid file.  What it lacks (a grid file has no layers) is taken from
         the first file of ``data.ncinput``.
     data_cfg : DataConfig, optional
-        ``ncinput`` and ``ncinput_v``: their speeds show the rivers.
+        ``ncinput`` and ``ncinput_v``: their speeds show the rivers, as do those of ``path``.
     three_d : bool
         False: the vertical is not read, and nothing about it is refused.
     var_u, var_v : str, optional
@@ -293,8 +291,9 @@ def load_grid(path: str, data_cfg=None, *, three_d: bool, var_u: Optional[str] =
             both = wet[a] & wet[b]
             if st.holds(f"mask_{c}"):
                 both &= st.raster(f"mask_{c}") > 0.5
-            of_c = [opened[p] for p in paths[c]] or [opened[str(path)]]
-            rivers[c] = _speeds_on_land(of_c, name, ~both & (wet[a] | wet[b]))
+            land = ~both & (wet[a] | wet[b])
+            rivers[c] = np.logical_or.reduce([_speeds_on_land(of, name, land) for of in (
+                [opened[str(path)]], [opened[p] for p in paths[c] if p != str(path)])])
             sides[c] = both | rivers[c]
 
         said = [] if st.holds("mask_rho") else ["no mask_rho: all water"]
@@ -418,8 +417,10 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
         follow_the_bottom(mesh, cell_h, side_h)
         rim = Rim(at, inside, outside, np.where(wet[outside], h[outside], np.inf),
                   0.5 * cell_h[:, inside] / side_h[:, at])
+    closed, of_water = ids.side_levels == 0, np.zeros(ids.side_levels.size, bool)
+    of_water[sides.cell_sides[:sides.n_wet]] = True
     mesh.reader_data = ReaderData(
-        cells=cells, u_ids=u_ids, v_ids=v_ids, closed=ids.side_levels == 0, shape=(ny, nx),
+        cells=cells, u_ids=u_ids, v_ids=v_ids, closed=closed, walls=np.flatnonzero(closed & of_water), shape=(ny, nx),
         n_layers=0 if grid.layers is None else grid.layers.C.size - 1, rim=rim, time_origin=time_origin,
         layout=_layout(grid, outside[wet[outside]], time_origin))
     return mesh

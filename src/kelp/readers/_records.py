@@ -199,7 +199,7 @@ def _flat(rec: xr.DataArray, a: np.ndarray) -> np.ndarray:
 
 def side_speeds(ds: xr.Dataset, timestep: int, u_ids: np.ndarray, v_ids: np.ndarray,
                 crop: Optional[Tuple[int, int]], closed: np.ndarray, *, head: str, three_d: bool,
-                dtype, names: Tuple[str, str], keep_gaps: bool = False) -> np.ndarray:
+                dtype, names: Tuple[str, str], keep_gaps: bool = False, look=None) -> np.ndarray:
     """One record of the speeds ``u`` and ``v`` on the sides of the mesh.
 
     Parameters
@@ -222,6 +222,8 @@ def side_speeds(ds: xr.Dataset, timestep: int, u_ids: np.ndarray, v_ids: np.ndar
     keep_gaps : bool
         The speeds are those of the sea ice: an open side without a number stays NaN, and
         speeds that are not on the U and V points are refused.
+    look : callable, optional
+        Is given the speeds as the files hold them, before the closed sides are set to 0.
 
     Returns
     -------
@@ -248,6 +250,8 @@ def side_speeds(ds: xr.Dataset, timestep: int, u_ids: np.ndarray, v_ids: np.ndar
                              "another run?")
     if keep_gaps:
         refuse_speeds_on_land(out[closed], names)
+    if look is not None:
+        look(out)
     out[closed] = 0.0
     return out
 

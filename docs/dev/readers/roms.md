@@ -26,7 +26,8 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
 
 - A side is open where `mask_u` or `mask_v` is water, without them where both rho points are water.
 - **Rivers** (`_speeds_on_land`): with `LuvSrc` the model lets a river in through a side of land and writes the speed there, although
-  the mask is 0 (`set_masks.F`). A side between water and land with a number other than 0 in one of up to six records is open.
+  the mask is 0 (`set_masks.F`). A side between water and land with a number other than 0 in one of up to six records
+  of all files of `data.ncinput` together, or of `mesh.meshpath`, is open; flow through any other wall is refused in the record that is read (`ReaderData.walls`, `side_speeds(look=)`).
   Behind it stands no land cell, as at every open edge. The first record alone is not enough: a run from rest starts without a flow.
   Rivers from above (`LwSrc`) are in no side speed.
 - A 2-D run (`Fdrift3D: false`) reads nothing about the vertical and refuses nothing about it; `sides.vertical` is None.

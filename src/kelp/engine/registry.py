@@ -2092,7 +2092,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
             listed = ", ".join(known) if known else "none in this version"
             raise ValueError(f"modules: unknown module {name!r}; known modules: {listed}")
         classes[name] = _module_class(name)
-    capabilities.refuse_unsupported(facts, names)
+    # a registered module may give another name (capability_name), which step 5 asks for
+    capabilities.refuse_unsupported(facts, [n for n in names if n in BUILTIN_MODULES])
     # 3. each module on its own
     parts: Dict[str, Dict[str, Any]] = {}
     for name in names:

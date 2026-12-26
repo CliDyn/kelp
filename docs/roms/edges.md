@@ -29,8 +29,9 @@ is out does not come back: its last position is that of the step before. It is n
 
 The model lets a river in either through a side between land and water, or from above into a cell.
 
-- **Through a side** (`LuvSrc`): the files hold a speed there although the mask says land. KELP looks for such sides in up to six records and opens them. A river that starts later than all of these stays closed. The layout
-  line counts the sides. If the model has such rivers and the line says nothing of them, look at the sources in the set-up. A particle that is carried into a river side against its flow, in a backward run for example, ends `outside`.
+- **Through a side** (`LuvSrc`): the files hold a speed there although the mask says land. KELP looks for such sides in up to six records of `data.ncinput` and up to six
+  of `mesh.meshpath`, and opens them. When a record that the run reads shows water through another side of land, the run stops and tells it: give as `mesh.meshpath` a history
+  file in which all rivers flow; one record is enough. The layout line counts the sides. If the model has such rivers and the line says nothing of them, look at the sources in the set-up. A particle that is carried into a river side against its flow, in a backward run for example, ends `outside`.
 - **From above** (`LwSrc`): the river is not in the speeds at the sides. KELP takes its water as motion of the sea surface in that cell, like rain. No particle is pushed by it.
 
 To follow river water, release particles in the first cells of the water in front of the river sides.

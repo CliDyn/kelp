@@ -31,6 +31,7 @@ These are refused in 3-D. In a 2-D run (`mode.Fdrift2D: true`, the top layer) al
 | `mesh.vertical_transform is 1, the files say 2; remove the key` | the key contradicts the files | remove the key |
 | `... cells (... of them in the water) have layers without a thickness above 0, with the transform 1 and hc = ... m` | the wrong transform, or `hc` of another run | correct `mesh.vertical_transform` |
 | `Cs_w and hc is neither a variable nor an attribute of ...` | neither `mesh.meshpath` nor the first data file has the layers | give a history file as `mesh.meshpath` |
+| `water crosses <n> sides of land in the record of ..., rivers (LuvSrc) without a flow in the up to six records ...` | a river that flows only at times: it was dry in every record in which KELP looked for rivers | give as `mesh.meshpath` a history file in which all rivers flow; one record is enough |
 | `s_w (... values) and Cs_w (...) must both rise from -1 at the bottom to 0 at the surface` | a cut or changed vertical axis | take the axis of the model |
 | `u holds 1 of 30 layers; a 3-D run needs all of them` | surface files, or files cut in depth | the full files, or a 2-D run |
 

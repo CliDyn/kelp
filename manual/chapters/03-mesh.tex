@@ -370,7 +370,7 @@ JLD2 files and ice shelves are refused. The page \srcfile{docs/oceananigans.md} 
 \paragraph{ROMS and CROCO output.} With \conf{mesh.type: roms} the NetCDF history or average files of ROMS and CROCO become a side-velocity
 mesh in two and three dimensions. The cells are those around the interior rho points; the outer rows and columns are the boundary of the model.
 The lengths of the sides come from \code{pm} and \code{pn}. A side at the edge of the grid with water behind it is open. A river that enters through a side
-between land and water is found by the speed on that side in up to six records. Layers, depth and the vertical velocity are described in
+between land and water is found by the speed on that side in up to six records; a later flow through another such side stops the run. Layers, depth and the vertical velocity are described in
 \cref{sec:vert-moving}. The files must hold longitudes and latitudes. Runs with cells that fall dry, ice shelves or a moving bed are refused in three
 dimensions. The reader was tried on real output of ROMS (Rutgers); files of CROCO and of the UCLA version were tried as synthetic files only. The
 guide \srcfile{docs/roms.md} leads from the files to a run.

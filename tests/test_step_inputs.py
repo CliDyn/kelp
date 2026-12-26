@@ -362,6 +362,17 @@ def test_lock_thickness_rules(monkeypatch, inputs, kind, fields, message):
     assert str(exc.value) == message
 
 
+def test_a_registered_module_is_matched_by_the_name_it_gives(monkeypatch):
+    """Not refused under its own name before it is asked.  Mutant: the early check on all modules."""
+    module = make_module("local_probe", 91)
+    module.capability_name = lambda self: "dvm"
+    monkeypatch.setattr(registry, "_RUNTIME_MODULES", {})
+    registry.register_module(module)
+    facts = RunFacts(backend="numba", mesh="side", vertical="z_level", integrator="rk4", diffusion="off",
+                     composition=None, time_dir=1.0, uv_interp="side", clock_declared=True, var_uv_set=True)
+    assert registry.resolve_modules({"local_probe": {}}, facts) is not None
+
+
 # ---------------------------------------------------------------------------
 # 4. the facts of the preflight
 # ---------------------------------------------------------------------------

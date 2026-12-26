@@ -129,6 +129,16 @@ def test_corners_across_the_date_line(tmp_path):
     assert set(np.round(mesh.nodes_lon, 6)) <= set(np.round(want, 6))
 
 
+def test_corners_of_a_grid_around_the_earth(tmp_path):
+    """Longitudes 0 to 360 in a file without psi.  Mutant: all of them turned near the first one."""
+    h = np.full((5, 362), 40.0)
+    c = Case(h, np.ones_like(h, int), west=0.0, d=(1.0, 0.1), K=2)
+    zero = [np.zeros((1, *s)) for s in ((2, 5, 361), (2, 4, 362), (5, 362))]
+    make(tmp_path / "a.nc", c, *zero, family="croco", change=lambda d: d.assign(lon_rho=d.lon_rho % 360.0))
+    mesh = load_run_mesh(Reader, _config(tmp_path / "a.nc"))
+    np.testing.assert_allclose(np.unique(np.round(mesh.nodes_lon % 360.0, 6)), np.unique(np.round(c.lon_psi[0] % 360.0, 6)))
+
+
 def test_the_four_families_give_the_same_run(tmp_path):
     """Names, dimensions, variables or attributes, fill value or 0 on land, with and without
     ``Vtransform``: the same mesh and record.  Mutants: a name missing (``sc_w``, attributes);
@@ -231,6 +241,38 @@ def test_a_river_that_begins_after_the_first_record(tmp_path):
     u[0] = v[0] = 0.0
     make(tmp_path / "a.nc", c, u, v, zeta, family="croco")
     assert "rivers: 3 sides" in Reader.mesh_layout(load_run_mesh(Reader, _config(tmp_path / "a.nc")))
+
+
+def test_a_river_that_no_record_looked_at_shows(tmp_path):
+    """Records in one file or in two are looked at alike; water through a wall is refused in the record
+    that is read, and a grid file with a flow opens the wall.  Mutants: record 0 of each of several
+    files; the grid file not looked at; the check left out of ``read_velocities``."""
+    c = _case()
+    u, v, zeta = _fields(c, 9)
+    river_u, river_v = (np.isin(np.arange(a[0].size), [np.ravel_multi_index((k, j, i), a.shape[1:])
+                        for k in range(c.K) for d, j, i in RIVERS if d == name]).reshape(a.shape[1:])
+                        for a, name in ((u, "u"), (v, "v")))
+    def write(folder, flows, *parts):
+        """Water in the rivers in the records ``flows`` alone."""
+        folder.mkdir()
+        a, b = u.copy(), v.copy()
+        for k in set(range(9)) - set(flows):
+            a[k][river_u], b[k][river_v] = 0.0, 0.0
+        for n, at in enumerate(parts):
+            make(folder / f"{n}.nc", c, a[at], b[at], zeta[at], family="croco", times=3600.0 * np.arange(9)[at])
+        return str(folder / "*.nc")
+    cut = write(tmp_path / "cut", [4], slice(0, 3), slice(3, 9))        # 4 = 9 // 2
+    first = tmp_path / "cut" / "0.nc"
+    assert "rivers: 3 sides" in Reader.mesh_layout(load_run_mesh(Reader, _config(first, data=cut)))
+
+    late = write(tmp_path / "late", [6], slice(None))                   # 0, 1, 3, 4, 5, 8 are looked at
+    mesh, ds, mode = _open(tmp_path / "late" / "0.nc")
+    assert "rivers" not in Reader.mesh_layout(mesh)
+    Reader.read_velocities(ds, 5, mesh, mode)
+    with pytest.raises(ValueError, match="3 sides of land in the record of 2020-01-01T06.*LuvSrc.*one record is enough"):
+        Reader.read_velocities(ds, 6, mesh, mode)
+    write(tmp_path / "grid", range(9), slice(6, 7))
+    assert "rivers: 3 sides" in Reader.mesh_layout(load_run_mesh(Reader, _config(tmp_path / "grid" / "0.nc", data=late)))
 
 
 # ---------------------------------------------------------------------------
