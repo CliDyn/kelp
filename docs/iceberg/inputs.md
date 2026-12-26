@@ -279,7 +279,7 @@ fluxes). The 10-m wind comes from a `reader: cf_latlon` stream; sea ice comes fr
 `data.aux_streams` entry using the reader of the run's own mesh (`reader: nemo` or
 `reader: mitgcm`), with normal ice speeds at the U and V points (sea ice from `cf_latlon` and
 cell-centre ice speeds are refused; [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1). Sea-surface
-elevation is 0 m (in a 3-D NEMO run whose layers move with the surface, that of the containing cell), and the bed is the floor of the containing cell on any mesh with levels
+elevation is 0 m (in a 3-D run whose layers move with the surface, that of the containing cell), and the bed is the floor of the containing cell on any mesh with levels
 ([§2.7](physics.md)).
 
 **NEMO (`mesh.nemo_grid: cgrid`)**, 3-D with sea ice from `siu`, `siv`, `siconc`, `sithick`

@@ -1,5 +1,5 @@
-"""What the readers with speeds on the cell sides share: the mesh from a raster of corners
-(``readers/_raster.py``) and the stretch of the sides (``readers/_sides.py``)."""
+"""What the readers with speeds on the cell sides share: the mesh from single cells or a raster
+of corners (``readers/_raster.py``) and the stretch of the sides (``readers/_sides.py``)."""
 import hashlib
 from dataclasses import replace
 
@@ -8,7 +8,7 @@ import pytest
 
 from kelp.core.config import MeshConfig, ModeConfig
 from kelp.core.side_grid import E, N, S, W, SideGrid, ZLevelSides
-from kelp.readers._raster import RasterGrid, build_raster_mesh
+from kelp.readers._raster import QuadGrid, RasterGrid, build_quad_mesh, build_raster_mesh
 from kelp.readers._sides import side_stretch
 from kelp.readers.mitgcm.reader import MitgcmReader
 from tests._mitgcm_files import box, make, save, uniform
@@ -136,6 +136,92 @@ def test_a_raster_without_levels_or_water():
     assert mesh.sides.vertical is None and mesh.sigma.size == 0
     with pytest.raises(ValueError, match="^test grid: no wet cell with its four sides"):
         build_raster_mesh(replace(grid, wet=grid.land & False), "test", "test grid", _columns)
+
+
+# ---------------------------------------------------------------------------
+# cells that lie on no raster
+# ---------------------------------------------------------------------------
+
+def _quad_mesh(lon, lat, quads, points, **changes):
+    """Cells of one layer of 10 m, all wet with open sides unless ``changes`` say otherwise; the
+    side place ``p`` is ``100 + p`` metres wide."""
+    n = len(quads)
+    grid = QuadGrid(lon=np.array(lon, float), lat=np.array(lat, float), quads=np.array(quads),
+                    points=np.array(points), wet=np.ones(n, bool), land=np.zeros(n, bool),
+                    width=100.0 + np.arange(np.max(points) + 1), area=1e4 + np.arange(n),
+                    zw=np.array([0.0, 10.0]), place=lambda cell: f"cell {cell} of the list")
+    grid = replace(grid, **changes)
+
+    def columns(cells, places):
+        of_cells = grid.wet[cells].astype(np.int32)
+        return (of_cells, 10.0 * of_cells), (np.ones(places.size, np.int32), np.full(places.size, 10.0))
+
+    return build_quad_mesh(grid, "test", "test grid", columns)
+
+
+def test_a_corner_of_three_cells():
+    """Three wet cells fill the full turn around node 0, the north side of the first is the west
+    side of the third.  One dry cell is far away, one touches the wet ones with a corner."""
+    turn = np.deg2rad(60.0 * np.arange(6))
+    mesh, ids = _quad_mesh(
+        np.r_[0.0, np.cos(turn), 2.0, 1.5, 1.5, 0.5, 5.0, 6.0, 6.0, 5.0],
+        np.r_[0.0, np.sin(turn), 0.0, 0.85, 1.7, 1.7, 5.0, 5.0, 6.0, 6.0],
+        quads=[[11, 12, 13, 14], [2, 3, 0, 1], [3, 4, 5, 0], [0, 5, 6, 1], [2, 8, 9, 10]],
+        points=[[20, 21, 22, 23], [6, 4, 7, 2], [4, 3, 5, 0], [2, 8, 0, 9], [24, 25, 26, 27]],
+        wet=np.array([0, 1, 1, 1, 0], bool), land=np.array([1, 0, 0, 0, 1], bool))
+    np.testing.assert_array_equal(ids.cells, [1, 2, 3, 4])
+    np.testing.assert_array_equal(ids.used, [0, 2, 3, 4, 5, 6, 7, 8, 9])
+    np.testing.assert_array_equal(ids.side_levels, 1)
+    s = mesh.sides
+    assert s.n_wet == 3 and mesh.nodes_lon.size == 10
+    assert mesh.node_to_elems_count[0] == 3 and set(mesh.node_to_elems[0, :3]) == {0, 1, 2}
+    np.testing.assert_array_equal(s.cell_sides[[0, 0, 1], [E, N, N]], s.cell_sides[[1, 2, 2], [W, W, S]])
+    np.testing.assert_array_equal((s.side_cells >= 0).all(axis=1), np.isin(ids.used, [0, 2, 4]))
+    np.testing.assert_array_equal(s.side_width, 100.0 + ids.used)
+    np.testing.assert_array_equal(s.cell_area, 1e4 + ids.cells)
+
+
+#: two cells side by side, joined at the nodes 1 and 2; the second one is turned
+TWO = dict(lon=[0, 1, 1, 0, 2, 2], lat=[0, 0, 1, 1, 0, 1])
+
+
+def test_east_of_one_cell_is_south_of_the_other():
+    mesh, ids = _quad_mesh(**TWO, quads=[[0, 1, 2, 3], [2, 1, 4, 5]], points=[[0, 1, 2, 3], [4, 5, 1, 6]])
+    s = mesh.sides
+    assert s.cell_sides[0, E] == s.cell_sides[1, S] == 1 and ids.used.size == 7
+    np.testing.assert_array_equal(s.side_cells[1], [0, 1])
+    # what leaves the first cell through the joint enters the second one
+    np.testing.assert_array_equal(s.cell_side_sign[[0, 1], [E, S]], 1)
+
+
+def test_east_of_one_cell_cannot_be_north_of_the_other():
+    """One speed that is positive out of both cells: such a joint needs a sign."""
+    with pytest.raises(ValueError, match="cell 0 side E and cell 1 side N .* same outward sign"):
+        _quad_mesh(**TWO, quads=[[0, 1, 2, 3], [4, 5, 2, 1]], points=[[0, 1, 2, 3], [4, 5, 6, 1]])
+
+
+def test_a_cell_without_a_place():
+    """Three wet cells in a row, no place for the east side of the last one: it is no cell of the
+    mesh and no coast.  The dry cell north of the first one has no place for any side and is coast,
+    the one south of it has no corner in the south-west and is none."""
+    n = -1
+    mesh, ids = _quad_mesh(
+        [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, -1],
+        quads=[[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [4, 5, 9, 8], [n, 10, 1, 0]],
+        points=[[0, 1, 2, 3], [1, 4, 5, 6], [4, n, 7, 8], [n, n, n, n], [9, 10, 11, 2]],
+        wet=np.array([1, 1, 1, 0, 0], bool), land=np.array([0, 0, 1, 1, 1], bool))
+    np.testing.assert_array_equal(ids.cells, [0, 1, 3])
+    np.testing.assert_array_equal(ids.used, np.arange(7))
+    s = mesh.sides
+    assert s.n_wet == 2 and not s.closed_sides[s.cell_sides[1, E]]
+    np.testing.assert_array_equal(s.side_cells[s.cell_sides[1, E]], [1, -1])
+
+
+def test_a_cell_at_a_pole_is_named_by_its_place():
+    with pytest.raises(ValueError, match=r"^test grid: 1 wet cells lie at a pole of the run's frame, "
+                                         "the first one is cell 1 of the list; set mesh.rotation: fesom2"):
+        _quad_mesh([0, 1, 1, 0, 60, 61, 61, 60], [0, 0, 1, 1, 89, 89, 90, 90],
+                   quads=[[0, 1, 2, 3], [4, 5, 6, 7]], points=[[0, 1, 2, 3], [4, 5, 6, 7]])
 
 
 # ---------------------------------------------------------------------------

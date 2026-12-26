@@ -668,7 +668,7 @@ flux, not the rate of the particle's depth.
 (\srcfile{numerics/integrators.py}); the surface at the step boundaries is \fn{\_eta\_at\_time}
 (\srcfile{tracking.py}). Sigma meshes always take the unfused path (\cref{ch:fused}).}
 
-\section{NEMO layers that move with the sea surface}\label{sec:vert-moving}
+\section{Layers that move with the sea surface}\label{sec:vert-moving}
 
 In most NEMO setups the layers of a column become thicker when the sea surface rises and thinner when it falls (the
 $z^*$ coordinate). A three-dimensional run on the exact C-grid (\conf{mesh.nemo\_grid: cgrid}) follows them when the layer
@@ -713,6 +713,16 @@ model output: \srcfile{docs/nemo/moving\_layers.md}, \srcfile{docs/nemo/validati
 \paragraph{Oceananigans.} The same step serves Oceananigans output whose vertical axes are \code{r\_aac} and \code{r\_aaf} and whose files
 hold \code{eta}: $J=1+\eta/H_0$, and a side is stretched by the plain mean of $\eta$ in its two cells over its own depth, the rule of
 that model. Without \code{eta} the layers stay at rest, with a warning (\srcfile{docs/oceananigans.md}, section~4).
+
+\paragraph{MITgcm.} With \conf{mesh.moving\_layers: rstar} the layers of an MITgcm run stretch by $J=1+\eta/H_0$, with $\eta$ from
+\code{ETAN}, as in the $r^*$ coordinate of the model \citep{adcroft2004rescaled}. No file tells how the layers of a run moved, so there is no
+\conf{auto}: the user takes the value from the namelist of the model (\conf{rstar} for \code{select\_rStar} above 0, else \conf{off}). The
+transport form \code{UVELMASS}, \code{VVELMASS} is the speed times the open part of the side at that moment. Divided by the open part at
+rest it gives the transport of the model exactly, for means too, and no rule for the thickness of the sides is needed. The speeds \code{UVEL},
+\code{VVEL} are multiplied by the stretch of the side, the mean of its two cells weighted by their areas; this was tested on
+synthetic files only. In two dimensions the tracks move with $J$ times the speed when \code{UVELMASS} is given. In the ECCO v4r4 state
+estimate $J$ lies between 0.70 and 1.07 in 2010, the small values in shallow cells at high latitudes
+(\srcfile{docs/mitgcm/moving\_layers.md}).
 
 \codeanchor{The decision is \fn{\_decide\_moving\_layers} (\srcfile{readers/nemo/reader.py}); \fn{cell\_stretch},
 \fn{side\_stretch} and \fn{close\_surface} are in \srcfile{readers/\_sides.py}; the step is \fn{side\_step\_3d}

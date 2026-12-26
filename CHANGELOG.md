@@ -89,6 +89,20 @@ the tracker was developed privately from 2026-06.
   MITgcm, Oceananigans, currents at cell centres). The speed of every cell side follows straight lines between the centres of its
   layers, with the thickness of its own partial lowest layer. `docs/vertical/uv_in_depth.md` §2.1 has a comparison with the particles of a model
   and says when to take which. The default `layer` gives the same tracks as before.
+- **MITgcm grids of several tiles** (`mesh.type: mitgcm`, a dimension `tile` or `face`): the llc grids, ECCO v4 among them, and the
+  cubed sphere, as ECCO and xmitgcm write them, whole or some of the tiles. The joints follow from the positions of the corners. A
+  grid that holds a pole needs `mesh.rotation: fesom2`. Cells at the rim of the set whose east or north side is in no file are left
+  out, and the `mesh layout` line counts them.
+- **MITgcm layers that stretch with the sea surface (r\*)** in 3-D runs: `mesh.moving_layers: rstar`, with `ETAN` in the files on the
+  times of the velocity (`mode.var_eta` for another name). The files do not tell which free surface a run of the model had: without the key the
+  layers stay at rest as before, and a line says so where the files hold `ETAN`. With `ETAN` from `data.ncinput_scalars` the statistics
+  take two runs with other such files for two experiments.
+- **`UVELMASS` and `VVELMASS` as velocities of MITgcm runs**, divided by `hFacW` and `hFacS` of the grid file. They need
+  `mesh.moving_layers: rstar` or `off`.
+- **A recipe for ECCO v4r4** from the published files to a run (`docs/mitgcm/ecco_v4r4.md`, `examples/config_ecco_v4r4.yaml`), and the
+  comparison of its tracks with a second program: 0.23 km apart (median) and 1.6 km (90 %) after up to 365 days, before a particle meets a
+  step of the sea floor (`docs/validation_and_performance.md` §3). The tracks are 0.1 % too fast, because KELP counts 111 120 m per
+  degree and the files 111 177.5 m.
 - For readers: a `load_mesh` with the parameters `mode_cfg` or `data_cfg` gets these sections, `ReaderDeclaration.computes_w`,
   and the mesh of a raster in one call, `kelp.readers._raster.build_raster_mesh`
   (`docs/writing_a_cgrid_reader/mesh.md` §1).
@@ -115,6 +129,24 @@ the tracker was developed privately from 2026-06.
   sampled. They took values of neighbours that lie in the ice. 2-D runs and runs of icebergs alone are unchanged.
 - A sea level that is missing in the file counts as 0 in `beaching.use_eta` and in the physics modules, on every mesh
   (`docs/beaching.md` §2). A sampled `ssh` stays missing.
+- A MITgcm run without `data.time_averaging` is refused when the time bounds of the files put the stamps at the centre of their
+  windows (ECCO does; the model itself stamps the end). The message gives the two keys to set. With `time_averaging: mean` set by hand it warns.
+- MITgcm runs say more: other times of `ETAN` than of the velocity are refused with the way out (the mean of the snapshots at both ends of
+  each window), a missing `ETAN` lists the fields of the files only, a 2-D run on `UVELMASS` says that the tracks move with `J` times the speed,
+  and the `mesh layout:` line calls the thicknesses those of the grid file. The `Run:` line of every reader says when the only record is
+  held for the whole run.
+- **Section lines of `crossings`** (`docs/statistics/places.md` §5.4): the run, `kelp info` and `utils/seed_by_transport.py` warn when an edge of
+  a line is not taken the way its longitudes read. An edge always goes the short way, so `-100 -> 100` crosses 180 and not Greenwich,
+  which counted other particles without a word. A line of one edge round the whole Earth (`-180 -> 180`, `0 -> 360`) is refused with
+  the way to write a circle of latitude; `kelp info` failed on it with an unclear text. The counts have not changed.
+- `utils/seed_by_transport.py` refuses or warns of means stamped at the centre of their windows as the run does; it had placed the records half
+  a window early and said nothing.
+- The scripts `w_sign.py` and `record0.py` of the skill `kelp-run` open the data as a run does, so they work with every reader. `w_sign.py` says
+  so where the reader computes w, and `record0.py` prints the speeds where there is no sea surface height.
+- A `time.start_date` before or after records that are means at the centre of their windows is refused with the reason (half a window at
+  each end has a record on one side only) and the way out. An unknown `mesh.type` is named before the options of the mesh.
+- Messages of MITgcm runs: `mesh.moving_layers: off` is told where the files hold `ETAN`, the message that asks for the key names ECCO v4, and
+  a sampled variable given as snapshots beside means gets the same way out as `ETAN`.
 - Clearer messages: particles beyond an open edge are no longer printed as `interpolation_failed` (the flag in the output stays), and the
   refusals of a wrong `data.time_window`, `mesh.type`, `data.ncinput_w` or `data.ncinput_scalars` name the key.
 - A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.

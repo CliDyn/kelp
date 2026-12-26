@@ -51,7 +51,7 @@ from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
 from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, DerivedLabels, build_grid, geographic_positions, input_sha256,
                     label_layer, load_labels)
-from .lines import build_line_set, load_lines
+from .lines import build_line_set, load_lines, short_way_text
 from .quantities import DERIVED_UNITS, resolve_quantities
 from .records import SetRecords, release_columns
 from .store import EVENT_FLUSH_ROWS, EventStream, StatisticsStore
@@ -224,16 +224,19 @@ def resolve_inputs(stats: StatisticsConfig, shared: Any = None) -> ResolvedInput
         provenance[f"labels.{n}"] = {"sha256": sha, "grid": s.grid, "path": path}
     depth_bins = {n: DepthBins(n, e) for n, e in stats.depth_bins.items()}
     age_bins = {n: AgeBins.from_spec(s) for n, s in stats.age_bins.items()}
-    line_sets = {}
+    line_sets, lines_of = {}, {}
     for it in stats.items:
         if it.type != "crossings":
             continue
         spec = it.options["lines"]
-        line_sets[it.name] = build_line_set(load_lines(spec),
+        lines_of[it.name] = load_lines(spec)
+        line_sets[it.name] = build_line_set(lines_of[it.name],
                                             max_piece_km=float(it.options["max_piece_km"]))
         path = spec.get("file")
         sha = input_sha256(path) if path is not None else _json_sha256(spec["inline"])
         provenance[f"lines.{it.name}"] = {"sha256": sha, "grid": None, "path": path}
+    if (text := short_way_text(lines_of)) is not None:
+        warnings.warn(f"statistics: {text}", UserWarning, stacklevel=2)
     fields = {}
     for n, s in stats.fields.items():
         grid = grids[s.grid]
@@ -2001,7 +2004,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       ``temporal_reconstruction``, the rotation angles, the grid-hash cell,
       ``exact_nearest``, ``track_failure_reason`` and the kelp version,
       ``moving_layers`` (where the thickness of the cell sides comes from) only
-      when the layers move, and ``primary_scalars`` (the variables of the
+      when the layers move, ``moving_layers_from`` only when their motion is read from
+      ``data.ncinput_scalars``, and ``primary_scalars`` (the variables of the
       run's own output the modules read once per step) only when there are any;
     - ``data_stat``: ``(name, size, mtime)`` of the mesh path, of every
       set ``data.ncinput*`` path and of every path of each auxiliary stream
@@ -2054,6 +2058,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     primary = primary_scalars_of(config)
     if primary:
         resolved["primary_scalars"] = list(primary)
+    if getattr(getattr(getattr(mesh, "sides", None), "moving", None), "in_scalar_files", False):
+        resolved["moving_layers_from"] = "data.ncinput_scalars"
     provenance = {name: v.get("sha256") for name, v in inputs.provenance.items()}
     record = {"run": _section(run), "resolved": _section(resolved),
               "data_stat": _section(data_stat),

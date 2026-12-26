@@ -183,6 +183,41 @@ method, so they check the code; the last column shows what another method gives.
   What `linear` changes in this test, up to 30 days, stands in [vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1, *Cell sides*.
 - 800 grains that sink 20 m a day settle in the same step as in the numpy program and lie on the floor of the moment, which the tide moves by up to 5.6 m.
 
+### MITgcm on several tiles: ECCO v4r4
+
+The published monthly fluxes of the ECCO Version 4 Release 4 ocean state estimate (llc90, 13 tiles, layers that stretch with the sea surface;
+https://doi.org/10.5281/zenodo.21479854) were tracked with KELP and with a second program that does not use KELP. The second program
+computes the exact path inside each cell from the fluxes through its sides (Blanke and Raynaud, 1997; Döös et al., 2013), while KELP takes
+steps of 1 h with RK4. 2000 particles started at depths of 5 to 2000 m in all oceans, near the turned joints of the tiles, and in the Arctic. The table
+gives the distance between the two tracks at positions 5 days apart.
+
+"Before" and "after" mean before and after a particle first was in a cell with a side lower than the cell itself, that is at a step of the
+sea floor. 8 % of the positions are "after" in the first case and 6 % in the second. "Joint" is a joint of two tiles that are turned against each other.
+
+| Flow | Particles | Positions | Median (km) | 90 % (km) | 99 % (km) | Largest (km) | Depth, median (m) | Depth, 90 % (m) |
+|---|---|---|---|---|---|---|---|---|
+| January 2010, held for 365 days | all oceans, before | 55849 | 0.27 | 1.8 | 7.7 | 94 | 0.02 | 0.13 |
+| | seeds near a joint, before | 40972 | 0.31 | 2.0 | 9.0 | 275 | 0.02 | 0.15 |
+| | north of 70 N, before | 37261 | 0.14 | 0.8 | 3.7 | 71 | 0.02 | 0.32 |
+| | crossed a joint, before | 26363 | 0.53 | 3.2 | 14 | 275 | 0.02 | 0.18 |
+| | **all, before** | 134082 | **0.23** | **1.6** | 7.2 | 275 | 0.02 | 0.17 |
+| | all, after | 11918 | 0.42 | 3.2 | 62 | 1057 | 0.18 | 1.8 |
+| Twelve monthly means, 180 days from 1 February 2010 | all oceans, before | 27995 | 0.16 | 1.1 | 4.1 | 42 | 0.01 | 0.06 |
+| | seeds near a joint, before | 20636 | 0.17 | 1.0 | 4.4 | 125 | 0.01 | 0.07 |
+| | north of 70 N, before | 19373 | 0.08 | 0.4 | 1.3 | 8 | 0.01 | 0.20 |
+| | crossed a joint, before | 9938 | 0.32 | 1.8 | 7.8 | 125 | 0.01 | 0.10 |
+| | **all, before** | 68004 | **0.13** | **0.9** | 3.6 | 125 | 0.01 | 0.09 |
+| | all, after | 3996 | 0.15 | 1.2 | 7.8 | 42 | 0.07 | 0.81 |
+
+- **No particle was lost**, and none stood on land or below the floor. "Crossed a joint" overlaps with the other groups.
+- **Where the difference comes from.** With the geometry of KELP put into the second program, the median falls to 6 m and the 90 % value to 0.06 km
+  (365 days, step of 15 min). Most of the 0.23 km is the length of a degree: KELP counts 111 120 m, the files 111 177.5 m, so the tracks are 0.1 % too fast.
+- **Large distances** belong to places where the flow pulls neighbouring particles apart. The six largest lie in fast tropical currents at 10 to 44 m depth.
+- **The comparison sees errors.** With the layers taken at rest (`mesh.moving_layers: off`) the 90 % value of the first case is 9.1 km instead of 1.6 km. With the sign of
+  the flow reversed at the turned joints, the median of the particles that crossed one is 207 km instead of 0.53 km.
+- **Time step.** The error halves with the step; the table for steps of 30 min to 4 h stands in [mitgcm/ecco_v4r4.md](mitgcm/ecco_v4r4.md) §12.
+- Vertical velocity, temperature, salinity, sinking and the random walk on these files: [mitgcm/validation.md](mitgcm/validation.md) §9.
+
 
 ## 4. Determinism and regression
 

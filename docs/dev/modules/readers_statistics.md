@@ -107,10 +107,15 @@
   auxiliary streams on C-grid meshes). Notes:
   [readers.md](../readers.md); reader guide
   [../writing_a_cgrid_reader.md](../../writing_a_cgrid_reader.md).
-- **`readers/_raster.py`** — `RasterGrid`, `RasterIds`, `build_raster_mesh`: the
-  quadrilateral mesh with its `SideGrid` from a raster of cell corners (wet cells,
-  one ring of land cells). Used by `readers/mitgcm/`, `readers/oceananigans/` and
+- **`readers/_raster.py`** — `QuadGrid`, `QuadIds`, `build_quad_mesh`: the
+  quadrilateral mesh with its `SideGrid` from single cells (wet cells, one ring of
+  land cells); `RasterGrid`, `RasterIds`, `build_raster_mesh`: the same from a raster
+  of cell corners. Used by `readers/mitgcm/`, `readers/oceananigans/` and
   `readers/lonlat_centre/`. Notes:
+  [readers/cgrid.md](../readers/cgrid.md).
+- **`readers/_tiles.py`** — grids stored as several tiles: `corners_from_sw`,
+  `join_corners`, `sides_across`, `without_corner`, `tile_dim`, `tiles_first`. Used by
+  `readers/_records.py` and `readers/mitgcm/`. Notes:
   [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/_records.py`** — files and records of readers with speeds on the cell
   sides: `files`, `open_raw_file`, `is_time`, `decode`, `join`, `held`, `holders`,
@@ -132,8 +137,8 @@
   user page [../nemo.md](../../nemo.md).
 - **`readers/mitgcm/`** — MITgcm (a package: `_declare.py` with `DECLARATION`;
   `_grid.py` with `Grid`, `ReaderData`, `load_grid`, `build_mesh`; `reader.py`
-  with `MitgcmReader`; lazy `__init__.py`): single-face longitude-latitude or
-  curvilinear grids with fixed z-levels and partial bottom cells at rest
+  with `MitgcmReader`; lazy `__init__.py`): longitude-latitude or curvilinear
+  grids of one face or several tiles (`readers/_tiles.py`) with z-levels, at rest or stretched by `r*`, and partial bottom cells
   (mesh via `readers/_raster.py`, files and records via `readers/_records.py`, W
   via `readers/_sides.py`), joined
   `pkg/mnc` NetCDF and `xmitgcm` NetCDF/Zarr, regional boxes and global

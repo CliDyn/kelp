@@ -62,6 +62,7 @@ import math
 import numbers
 import os
 import sys
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -77,7 +78,7 @@ from kelp.core.config import load_config as _load_run_config  # noqa: E402
 from kelp.core.config import resolve_n_steps  # noqa: E402
 from kelp.readers._declare import declaration  # noqa: E402
 from kelp.statistics.config import _parse_inline_lines  # noqa: E402
-from kelp.statistics.lines import build_line_set, load_lines  # noqa: E402
+from kelp.statistics.lines import build_line_set, load_lines, short_way_text  # noqa: E402
 from kelp.statistics.seeding import (DIRECTIONS, seeds_by_transport,  # noqa: E402
                                      write_seed_file)
 
@@ -328,6 +329,8 @@ def load_job(path, *, force: bool = False) -> Job:
         ls = build_line_set(lines, max_piece_km)
     except ValueError as exc:
         raise ValueError(f"section: {exc}") from None
+    if (text := short_way_text({"": lines})) is not None:
+        warnings.warn(f"section: {text}", UserWarning, stacklevel=2)
 
     output = _path(raw["output"], "output", base)
     if output.exists() and not force:

@@ -11,6 +11,7 @@ names its time dimension may have, in any letter case.
 from __future__ import annotations
 
 import glob
+from functools import partial
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
@@ -19,6 +20,7 @@ import xarray as xr
 
 from . import SCALARS_HINT, _detect_engine, files_text
 from ._sides import gather, refuse_other_times, refuse_speeds_on_land
+from ._tiles import tile_dim, tiles_first
 
 __all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "join", "open_raw_file",
            "open_scalars", "side_speeds", "with_dims"]
@@ -70,12 +72,13 @@ def decode(raw: xr.Dataset, name: str, head: str, time_dims: Sequence[str]) -> x
 def join(raws: Sequence[xr.Dataset], name: str, head: str, time_dims: Sequence[str],
          three_d: bool = True) -> xr.DataArray:
     """The variable of all files that hold it, in the order of their times; read by
-    records, in a 2-D run by levels too."""
+    records, in a 2-D run by levels too.  A dimension that counts tiles comes before the rows."""
     parts = sorted((decode(r, name, head, time_dims) for r in raws if name in r.variables),
                    key=lambda d: d["time"].values[0])
+    dims = parts[0][name].dims
+    one = dims[:1 if three_d else -2 if tile_dim(dims) is None else -3]
     if len(parts) == 1:
-        return parts[0][name]
-    one = parts[0][name].dims[:1 if three_d else -2]
+        return tiles_first(parts[0][name], single=one)
     out = xr.concat([p[name].chunk({d: 1 for d in one}) for p in parts], "time", coords="minimal", compat="override",
                     join="override", combine_attrs="override")
     out["time"].encoding = parts[0]["time"].encoding
@@ -85,7 +88,7 @@ def join(raws: Sequence[xr.Dataset], name: str, head: str, time_dims: Sequence[s
         raise ValueError(f"{head}: the times of {name} in {len(parts)} files do not increase: "
                          f"{t[back[0]]} is followed by {t[back[0] + 1]}; name only the files of one "
                          "output stream")
-    return out
+    return tiles_first(out)
 
 
 def held(raws: Sequence[xr.Dataset]) -> str:
@@ -108,8 +111,9 @@ def with_dims(da: xr.DataArray, dims: tuple) -> xr.Variable:
 
 
 def open_scalars(names: Optional[Sequence[str]], main: tuple, own: tuple, u: xr.DataArray,
-                 cells: Tuple[int, int], take: Callable, *, head: str, time_dims: Sequence[str],
-                 three_d: bool) -> Tuple[dict, dict]:
+                 cells: Tuple[int, ...], take: Callable, *, head: str, time_dims: Sequence[str],
+                 three_d: bool, remedy: Callable[[str, np.ndarray], str] = lambda name, times: ""
+                 ) -> Tuple[dict, dict]:
     """The sampled variables of a run, on the times of U.
 
     Parameters
@@ -121,11 +125,15 @@ def open_scalars(names: Optional[Sequence[str]], main: tuple, own: tuple, u: xr.
         (:func:`open_raw_file`).  A variable of the first is taken from there.
     u : xr.DataArray
         U under its name in the files.
-    cells : (int, int)
-        Rows and columns of cells, the size of a variable from files of its own.
+    cells : (int, int) or (int, int, int)
+        Rows and columns of cells, with several tiles their number before; the size of a variable
+        from files of its own.
     take : callable
-        ``take(da, raws)``: the variable with the dimensions ``(time[, z], y, x)``; refuses
+        ``take(da, raws)``: the variable with the dimensions ``(time[, z][, tile], y, x)``; refuses
         one that the reader cannot sample.  ``raws`` are the datasets it was looked for in.
+    remedy : callable
+        The name and the times of a variable -> the end of the message about other times
+        (:func:`refuse_other_times`).
 
     Returns
     -------
@@ -146,18 +154,24 @@ def open_scalars(names: Optional[Sequence[str]], main: tuple, own: tuple, u: xr.
             da = join(found, name, head, time_dims, three_d)
             what = f"{name} ({files_text(sources[name])})"
             u_what = f"{u.name} ({files_text([p for p, _ in holders(paths, raws, u.name, head, time_dims)])})"
-            if da.shape[-2:] != tuple(cells):
-                raise ValueError(f"{head}: {what} has {da.shape[-2]} x {da.shape[-1]} points, the "
-                                 f"cells of {u_what} are {cells[0]} x {cells[1]}")
+            if da.shape[-len(cells):] != tuple(cells):
+                has, want = (" x ".join(map(str, n)) for n in (da.shape[-len(cells):], cells))
+                raise ValueError(f"{head}: {what} has {has} points, the cells of {u_what} are {want}")
         else:
             raise ValueError(f"{head}: the sampled variable {name!r} (mode.sample_vars, "
                              "statistics.variables or a module) is not in the files of "
                              f"data.ncinput, which hold {held(raws)}"
                              + (f", nor in those of data.ncinput_scalars, which hold {held(own_raws)}"
                                 if own_paths else SCALARS_HINT))
-        refuse_other_times(head, what, da["time"].values, u_what, u["time"].values)
+        times = da["time"].values
+        refuse_other_times(head, what, times, u_what, u["time"].values, partial(remedy, name, times))
         variables[name] = take(da, found)
     return variables, sources
+
+
+def _flat(rec: xr.DataArray, a: np.ndarray) -> np.ndarray:
+    """The values ``a`` of one record with all dimensions but the levels ``z`` in one."""
+    return a.reshape(a.shape[:"z" in rec.dims] + (-1,))
 
 
 def side_speeds(ds: xr.Dataset, timestep: int, u_ids: np.ndarray, v_ids: np.ndarray,
@@ -168,10 +182,10 @@ def side_speeds(ds: xr.Dataset, timestep: int, u_ids: np.ndarray, v_ids: np.ndar
     Parameters
     ----------
     ds : xr.Dataset
-        ``u`` and ``v`` with the dimensions ``(time[, z], row, column)``.
+        ``u`` and ``v`` with the dimensions ``(time[, z][, tile], row, column)``.
     timestep : int
     u_ids, v_ids : np.ndarray of int
-        Flat indices of the sides in the raster of U and in that of V.
+        Flat indices of the sides in the raster (the tiles) of U and in that of V.
     crop : (int, int), optional
         Rows and columns of both rasters the indices count; None: all that the files hold.
     closed : np.ndarray of bool, (K, S) in 3-D, else (S,)
@@ -205,7 +219,7 @@ def side_speeds(ds: xr.Dataset, timestep: int, u_ids: np.ndarray, v_ids: np.ndar
         a = rec.values
         if crop is not None:
             a = a[..., :crop[0], :crop[1]]
-        out[part] = gather(a.reshape(a.shape[:-2] + (-1,)), ids)
+        out[part] = gather(_flat(rec, a), ids)
         gaps = int(np.count_nonzero(np.isnan(out[part]) & ~closed[part]))
         if gaps and not keep_gaps:
             raise ValueError(f"{head}: {name.upper()} has no number at {gaps} open sides in "
@@ -221,14 +235,14 @@ def side_speeds(ds: xr.Dataset, timestep: int, u_ids: np.ndarray, v_ids: np.ndar
 
 def cell_scalars(ds: xr.Dataset, timestep: int, cells: np.ndarray, levels: np.ndarray,
                  names: Sequence[str], three_d: bool) -> dict:
-    """One record of variables ``(time[, z], y, x)`` in the cells of the mesh.
+    """One record of variables ``(time[, z][, tile], y, x)`` in the cells of the mesh.
 
     Parameters
     ----------
     ds : xr.Dataset
     timestep : int
     cells : np.ndarray of int, (E,)
-        Flat raster index of each cell.
+        Flat index of each cell in its raster or tiles.
     levels : np.ndarray of int, (E,)
         Wet levels of each cell.
     names : sequence of str
@@ -245,7 +259,7 @@ def cell_scalars(ds: xr.Dataset, timestep: int, cells: np.ndarray, levels: np.nd
         rec = ds[name].isel(time=timestep)
         if "z" in rec.dims and not three_d:
             rec = rec.isel(z=0)
-        a = gather(rec.values.reshape(rec.shape[:-2] + (-1,)), cells).astype(np.float64)
+        a = gather(_flat(rec, rec.values), cells).astype(np.float64)
         land = levels == 0 if a.ndim == 1 else np.arange(a.shape[0])[:, None] >= levels
         out[name] = np.where(land, np.nan, a)
     return out

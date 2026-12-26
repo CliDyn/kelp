@@ -248,7 +248,7 @@ def _pressure(g):
 
 
 REFUSED = {
-    "faces": (lambda g: g.expand_dims(face=2), ["'face'", "several faces"]),
+    "faces": (lambda g: g.expand_dims(face=2), ["XG ('XG',) does not have the dimension 'face'"]),
     "one tile": (lambda g: g.assign_attrs(Nx=24, Ny=10), ["12 x 10 of the 24 x 10", "gluemncbig"]),
     "pascal": (lambda g: g.assign_coords(Z=("Z", g.Z.values, {"units": "Pa"})),
                ["Z is in Pa", "pressure"]),
@@ -1046,7 +1046,7 @@ def test_what_info_and_the_output_say(tmp_path, regional, capsys):
     layout = _mesh(tmp_path).reader_data.layout
     assert f"mesh layout: {layout}" in said and "5 interfaces" in said
     assert ("10 x 12 cells (rows x columns), 4 levels, all four edges open where wet, "
-            "layer thicknesses at rest") in layout
+            "thicknesses of the grid file (at rest)") in layout
     _track(path)
     attrs = xr.open_zarr(tmp_path / "run.zarr", decode_times=False).attrs
     assert (attrs["uv_interp"], attrs["mesh_type"], attrs["mesh_layout"]) == ("side", "mitgcm", layout)

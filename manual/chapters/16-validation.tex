@@ -125,6 +125,15 @@ level points moved half a layer, the sign of $\Wvel$ inverted, the resolved axis
 midpoint shift applied a second time, the depth and time blends in the reversed order, among others ---
 failed the pins named in the test module.
 
+The MITgcm reader on several tiles is compared with a second program on the published monthly fluxes of the ECCO Version~4 Release~4
+state estimate. That program computes the exact path inside each cell from the fluxes through its sides
+\citep{blanke1997kinematics,doos2013tracmass}. In the flow of January 2010, held for 365 days, 2000 particles at depths of
+\SIrange{5}{2000}{\metre} differ by \SI{0.23}{\kilo\metre} (median) and \SI{1.6}{\kilo\metre} (ninetieth percentile), as long as they have
+not met a step of the sea floor. In 180 days in the flow of twelve months the numbers are \SI{0.13}{\kilo\metre} and
+\SI{0.9}{\kilo\metre}. No particle was lost. With the geometry of KELP in both programs and a step of 15 minutes the median is \SI{6}{\metre}. Most of the
+difference comes from the length of a degree, \SI{111120}{\metre} here and \SI{111177.5}{\metre} in the files, which makes the tracks
+\SI{0.1}{\percent} too fast. The full table stands in \srcfile{docs/validation\_and\_performance.md}, section~3.
+
 \begin{figure}[t]
 \centering
 \includegraphics[width=0.72\linewidth]{revtest_roundtrip.png}

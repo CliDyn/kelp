@@ -134,7 +134,7 @@ writes the same values; they are missing only for a run resumed from a checkpoin
 \paragraph{Velocities.} The velocity of a record is the one the integrator evaluated for
 the step that ends at the record, at the step's start position and time (for RK45, at its end); it therefore
 names no coordinates. \code{vel\_w} is the rate of depth change, positive down, and on a sigma mesh the
-dia-sigma flux (\cref{ch:vertical}); where NEMO layers move with the sea surface it is the flow through them
+dia-sigma flux (\cref{ch:vertical}); where the layers move with the sea surface it is the flow through them
 (\cref{sec:vert-moving}). All components have the same sign in forward and
 backward runs (the integrators carry $\tdir$ times the velocity; the record removes the factor). Without physics modules they are
 the velocity of the water. With windage, Stokes drift or an ice velocity, \code{vel\_u} and \code{vel\_v} are the velocity that moved

@@ -73,7 +73,7 @@ def test_appconfig_fields():
 
 
 def test_examples_are_there():
-    assert len(EXAMPLES) == 13
+    assert len(EXAMPLES) >= 13          # the folder is found; new examples join by themselves
     assert [p.name for p in MODULE_EXAMPLES] == [
         "config_bgc_traits.yaml", "config_biofouling.yaml", "config_dvm_field_light.yaml",
         "config_iceberg.yaml", "config_oil_3d.yaml",

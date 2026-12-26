@@ -872,7 +872,9 @@ dev_readers_cgrid:
   - src/kelp/readers/mitgcm/_grid.py:load_grid
   - src/kelp/readers/mitgcm/_grid.py:build_mesh
   - src/kelp/readers/mitgcm/_declare.py
+  - src/kelp/readers/_raster.py:build_quad_mesh
   - src/kelp/readers/_raster.py:build_raster_mesh
+  - src/kelp/readers/_tiles.py
   - src/kelp/readers/_records.py
   - src/kelp/readers/_sides.py:compact_sides
   - src/kelp/readers/_sides.py:gather
@@ -1353,12 +1355,27 @@ mitgcm:
   - src/kelp/readers/mitgcm/_declare.py
   doc: docs/mitgcm.md
   verified_at: a85431d
+mitgcm_ecco_v4r4:
+  code:
+  - examples/config_ecco_v4r4.yaml
+  - src/kelp/readers/mitgcm/reader.py:MitgcmReader
+  doc: docs/mitgcm/ecco_v4r4.md
+  verified_at: ef076090
 mitgcm_inputs:
   code:
   - src/kelp/readers/mitgcm/reader.py:MitgcmReader
   - src/kelp/readers/mitgcm/_grid.py:load_grid
   doc: docs/mitgcm/inputs.md
   verified_at: a85431d
+mitgcm_moving_layers:
+  code:
+  - src/kelp/readers/mitgcm/reader.py:MitgcmReader
+  - src/kelp/readers/mitgcm/_declare.py
+  - src/kelp/readers/_sides.py:stretch_of_height
+  - src/kelp/readers/_sides.py:side_stretch
+  - src/kelp/readers/_sides.py:close_surface
+  doc: docs/mitgcm/moving_layers.md
+  verified_at: ef076090
 mitgcm_refusals:
   code:
   - src/kelp/readers/mitgcm/reader.py:MitgcmReader
@@ -1367,6 +1384,13 @@ mitgcm_refusals:
   - src/kelp/side_checks.py:refuse_run
   doc: docs/mitgcm/refusals.md
   verified_at: a85431d
+mitgcm_tiles:
+  code:
+  - src/kelp/readers/_tiles.py
+  - src/kelp/readers/mitgcm/_grid.py:load_grid
+  - src/kelp/readers/mitgcm/_grid.py:build_mesh
+  doc: docs/mitgcm/tiles.md
+  verified_at: ef076090
 mitgcm_time_stamps:
   code:
   - src/kelp/readers/mitgcm/reader.py:MitgcmReader
@@ -1377,6 +1401,8 @@ mitgcm_validation:
   code:
   - tests/test_mitgcm_reader.py
   - tests/_mitgcm_files.py
+  - tests/test_mitgcm_tiles.py
+  - tests/test_mitgcm_moving.py
   - tests/test_side_iceberg_setup.py
   - tests/_side_iceberg_case.py
   doc: docs/mitgcm/validation.md

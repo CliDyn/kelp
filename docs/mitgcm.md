@@ -5,13 +5,16 @@
 > **Code:** `src/kelp/readers/mitgcm/reader.py:MitgcmReader`, `src/kelp/readers/mitgcm/_grid.py:load_grid`, `src/kelp/readers/mitgcm/_grid.py:build_mesh`, `src/kelp/readers/mitgcm/_declare.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
-**To set up a run:** copy `examples/config_mitgcm.yaml` (or one of the 2-D / 3-D configurations in [mitgcm/inputs.md](mitgcm/inputs.md) §2), point `mesh.meshpath` at a single grid file (NetCDF or Zarr) and `data.ncinput` at joined `mnc` or `xmitgcm` velocity files (`numerics.uv_interp` becomes `side` automatically), set `data.time_averaging` explicitly (`mean` for diagnostics averages, `instant` for state files/snapshots), and check `kelp info config.yaml`.
+**To set up a run:** for ECCO v4r4 follow [mitgcm/ecco_v4r4.md](mitgcm/ecco_v4r4.md). For other output copy `examples/config_mitgcm.yaml` (or one of the 2-D / 3-D configurations in [mitgcm/inputs.md](mitgcm/inputs.md) §2), point `mesh.meshpath` at a single grid file (NetCDF or Zarr) and `data.ncinput` at joined `mnc` or `xmitgcm` velocity files (`numerics.uv_interp` becomes `side` automatically), set `data.time_averaging` explicitly (`mean` for diagnostics averages, `instant` for state files/snapshots; for means stamped at the centre of their window `data.time_stamp` and `data.time_window` instead), and check `kelp info config.yaml`. For a 3-D run find out first how the layers of the model moved ([mitgcm/moving_layers.md](mitgcm/moving_layers.md) §11): no file tells it.
 
 | Question | Page |
 |---|---|
-| `mnc` and `xmitgcm` files, grid variables, merging split grids, preparing files (box crop, `UVELMASS`/`VVELMASS`, metre grids), velocity/scalar files, YAML examples | [mitgcm/inputs.md](mitgcm/inputs.md): §2 |
-| Time stamps (diagnostics averages vs snapshots, `time_stamp`/`time_window`, bare seconds, `xmitgcm` `iter` warning, steady flow, multi-file epochs) | [mitgcm/time_stamps.md](mitgcm/time_stamps.md): §3 |
-| 3-D z-levels, continuity W, free-surface caveat, 3-D mixing, output longitudes, scalar sampling | [mitgcm/vertical_and_sampling.md](mitgcm/vertical_and_sampling.md): §4, §5 |
+| `mnc` and `xmitgcm` files, grid variables, merging split grids, preparing files (box crop, metre grids), velocity/scalar files, YAML examples | [mitgcm/inputs.md](mitgcm/inputs.md): §2 |
+| Grids of several tiles: llc (ECCO v4), cubed sphere; the pole; some tiles alone | [mitgcm/tiles.md](mitgcm/tiles.md): §10 |
+| Layers that stretch with the sea surface (r\*), `mesh.moving_layers`, `ETAN`, `UVELMASS`/`VVELMASS`, what depth means | [mitgcm/moving_layers.md](mitgcm/moving_layers.md): §11 |
+| ECCO v4r4 from the published files to a run | [mitgcm/ecco_v4r4.md](mitgcm/ecco_v4r4.md): §12 |
+| Time stamps (diagnostics averages vs snapshots, means stamped at the centre, `time_stamp`/`time_window`, bare seconds, `xmitgcm` `iter` warning, steady flow, multi-file epochs) | [mitgcm/time_stamps.md](mitgcm/time_stamps.md): §3 |
+| 3-D z-levels, continuity W, 3-D mixing, output longitudes, scalar sampling | [mitgcm/vertical_and_sampling.md](mitgcm/vertical_and_sampling.md): §4, §5 |
 | Physics modules on MITgcm and NEMO C-grids (2-D/3-D table, cell scalars, bed, coast, beaching, sea ice, oil, icebergs) | [cgrid_modules.md](cgrid_modules.md) |
 | Limits, caveats, and all grid, config, data-file, and record refusals | [mitgcm/refusals.md](mitgcm/refusals.md): §7, §8 |
 | Synthetic test suite and checks on real MITgcm output | [mitgcm/validation.md](mitgcm/validation.md): §9 |
@@ -21,8 +24,8 @@ The sections keep their numbers over all pages.
 
 ## 1. What the path does
 
-`mesh.type: mitgcm` reads a structured longitude-latitude, stretched, or rotated
-single-face MITgcm grid as an unstructured mesh of quadrilateral cells with the
+`mesh.type: mitgcm` reads a longitude-latitude, stretched or rotated MITgcm grid,
+or one of several tiles (llc, cubed sphere), as an unstructured mesh of quadrilateral cells with the
 normal velocities U and V on the cell sides (`numerics.uv_interp: side` is set
 automatically from `mesh.type: mitgcm`, with no extra option). Nothing is
 averaged onto cell centres and no vector rotation is needed:
@@ -38,8 +41,11 @@ averaged onto cell centres and no vector rotation is needed:
   ([velocity_interpolation.md](velocity_interpolation.md) §8, [nemo.md](nemo.md) §1). Flow through a closed side is
   zero.
 - **2-D and 3-D.** 2-D runs (`mode.Fdrift2D: true`) track on the top level.
-  3-D runs (`mode.Fdrift3D: true`) track on fixed z-levels with partial bottom
-  cells (`hFacC`, `hFacW`, `hFacS` at rest).
+  3-D runs (`mode.Fdrift3D: true`) track on z-levels with partial bottom cells
+  (`hFacC`, `hFacW`, `hFacS` at rest). With `mesh.moving_layers: rstar` all layers
+  stretch with the sea surface ([mitgcm/moving_layers.md](mitgcm/moving_layers.md) §11).
+- **Several tiles.** The tiles are joined by the positions of their corners, turned ones
+  included. The next point is about grids of one array ([mitgcm/tiles.md](mitgcm/tiles.md) §10).
 - **Regional boxes and global grids.** Periodicity in longitude is recognised
   automatically from the grid file without a configuration key: if the
   great-circle distance from the last corner column to the first matches
@@ -94,7 +100,8 @@ averaged onto cell centres and no vector rotation is needed:
 
 ### Limits in short
 
-- Single-face lon-lat or curvilinear z-coordinate grids only; cubed-sphere / `llc` multi-face grids, unjoined tiles, Cartesian grids, pressure coordinates, ice shelves, `mesh.crop_bbox`, and raw `.data`/`.meta` files are refused.
-- W is computed from continuity with layer thicknesses at rest (`data.ncinput_w`, `mode.var_w`, `UVELMASS`/`VVELMASS` refused); runs with a moving free surface carry a small error near the surface.
+- Grids of one array, or of several tiles in one file with a dimension `tile` or `face`. One file per tile, Cartesian grids, pressure coordinates, ice shelves, `mesh.crop_bbox`, and raw `.data`/`.meta` files are refused.
+- W is computed from continuity (`data.ncinput_w`, `mode.var_w` refused). The layers are at rest, or stretch as r\* does with `mesh.moving_layers: rstar`; a free surface that changes the top layer alone is taken at rest, with a small error near the surface.
+- `UVELMASS`/`VVELMASS` are read once `mesh.moving_layers` is set.
 - 3-D vertical mixing supports constant `diffusion.az_const` only (`diffusion.var_az` is refused).
 - Physics modules follow the shared C-grid rules ([cgrid_modules.md](cgrid_modules.md)). Full limits and refusals: [mitgcm/refusals.md](mitgcm/refusals.md) §7, §8.

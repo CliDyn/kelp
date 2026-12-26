@@ -93,6 +93,14 @@ _KNOWN_READERS = {"fesomc": (".fesomc", "._fesomc_declare"),
                   "cf_latlon": ".cf_latlon"}
 
 
+def no_reader_text(name: str) -> str:
+    """The refusal of a name without a reader."""
+    available = ", ".join(sorted(set(_READERS) | set(_KNOWN_READERS)))
+    return (f"No reader registered for '{name}'. Available: {available}. The module of a "
+            "reader outside the package must be imported before the configuration is read "
+            "(docs/writing_a_cgrid_reader.md)")
+
+
 def get_reader(name: str):
     """Get a registered reader by model name.
 
@@ -117,10 +125,7 @@ def get_reader(name: str):
             row = _KNOWN_READERS[name]
             importlib.import_module(row[0] if isinstance(row, tuple) else row, package=__name__)
     if name not in _READERS:
-        available = ", ".join(sorted(set(_READERS) | set(_KNOWN_READERS)))
-        raise KeyError(f"No reader registered for '{name}'. Available: {available}. The module of a "
-                       "reader outside the package must be imported before the configuration is read "
-                       "(docs/writing_a_cgrid_reader.md)")
+        raise KeyError(no_reader_text(name))
     return _READERS[name]
 
 
@@ -1496,6 +1501,13 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     the means lie at the centre of their windows (:func:`centred_mean_text`), or a mean is missing
     (:func:`missing_mean_text`).  Empty when the reader or the stamp options resolved the record
     times.
+
+    Raises
+    ------
+    ValueError
+        The key is not set, the reader declares ``time_averaging_default="mean"`` (its model
+        stamps means at the END of their windows), and the time bounds of the files put the stamps
+        at the centre: the files were not stamped by the model, and the assumption is wrong.
     """
     averaging, assumed = resolved_time_averaging(config)
     if averaging not in ("mean", "instant"):
@@ -1542,7 +1554,17 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
         out.append((head + "snapshots, taken here as means, half an interval before their stamps. "
                     "Set data.time_averaging: instant", RuntimeWarning))
     elif averaging == "mean" and ds.sizes.get("time", 1) > 1:
-        for text in (centred_mean_text("data.", config.mesh.type, _stamps_centred(config, ds)),
+        centred = _stamps_centred(config, ds)
+        if assumed and centred:
+            from ._declare import declaration
+            if declaration(config.mesh.type).time_averaging_default == "mean":
+                raise ValueError(
+                    f"data.time_averaging is not set, and mesh.type {config.mesh.type} then takes each "
+                    "stamp as the END of its averaging window, but the time bounds of the files put it "
+                    "at the CENTRE: the records would be placed half a window early. Set "
+                    "data.time_stamp: centre and data.time_window (calendar_month, calendar_day or a "
+                    "length such as '5 d')")
+        for text in (centred_mean_text("data.", config.mesh.type, centred),
                      missing_mean_text(ds)):
             if text is not None:
                 out.append((text, RuntimeWarning))
@@ -1710,13 +1732,23 @@ def _resolve_start_date(ds, start_date_str: str, file_times: np.ndarray,
             "interpolate towards)", RuntimeWarning, stacklevel=2)
         return idx, file_times[idx]
     if dt_offset < 0 or dt_offset > file_times[-1]:
-        raise ValueError(
-            f"start_date '{start_date_str}' is outside the file time range "
-            f"({file_datetimes[0]} .. {file_datetimes[-1]}); with "
-            "temporal interpolation a start must lie between the first "
-            "stamp and the last record's time (under time_averaging: mean, "
-            "the last window centre) or be the last stamp itself."
-        )
+        head = (f"start_date '{start_date_str}' is outside the file time range "
+                f"({file_datetimes[0]} .. {file_datetimes[-1]})")
+        if TIME_WINDOWS in ds.coords:
+            win = ds.coords[TIME_WINDOWS].values
+            raise ValueError(
+                f"{head}: the records are means and stand at the centre of their averaging windows, "
+                f"so the first half of the first window (from {win[0, 0]}) and the second half of the "
+                f"last one (to {win[-1, 1]}) have a record on one side only; time.on_exhausted: cycle "
+                "does not change that. Give one more file before or after, or a start_date between "
+                f"{file_datetimes[0]} and {file_datetimes[-1]}")
+        if abs(file_times[-1] - raw_sec[-1]) > 1.0:             # moved to the window centres
+            raise ValueError(
+                f"{head}; with temporal interpolation a start must lie between the first "
+                "stamp and the last record's time (under time_averaging: mean, "
+                "the last window centre) or be the last stamp itself.")
+        raise ValueError(f"{head}; with temporal interpolation a start must lie between the first "
+                         "and the last record.")
 
     # start_idx = index of the snapshot just before the target
     idx = int(np.searchsorted(file_times, dt_offset, side="right")) - 1
@@ -2112,6 +2144,8 @@ def run_lines(config, ds, *, file_times, n_time_total: int, start_idx: int,
         how = f"records at their stamps ({averaging})"
     if epoch is None:
         how += "; seconds from the first " + ("record" if file_times is None else "stamp")
+    if n_time_total == 1 and on_exhausted == "cycle":
+        how += "; the only record is held for the whole run"
     # a step of a time-interpolated RK run that ends near a record ends on it
     tol = (_snapshot_band(dt) if config.numerics.integrator in ("rk2", "rk4", "rk45") else 1e-6)
 

@@ -53,7 +53,7 @@ This skill is the way to a correct configuration. What a key means, its default 
    FESOM2) needs `time_stamp: centre` + `time_window` (`calendar_day`, `calendar_month`) instead. MITgcm
    diagnostics averages are end-stamped too (`time_averaging: mean` is the
    default with a warning; use `instant` for state files and snapshots; skill
-   `kelp-mitgcm`); Oceananigans averages too (skill `kelp-oceananigans`). `mesh.type: lonlat_centre`
+   `kelp-mitgcm`), but ECCO v4 stamps its means at the centre (`time_stamp: centre`); Oceananigans averages too (skill `kelp-oceananigans`). `mesh.type: lonlat_centre`
    requires `time_stamp` + `time_window`: a cut-out stamps a daily mean at 00:00, the original file may stamp it
    at 12:00 (skill `kelp-lonlat`). `instant` is for
    true snapshot archives only (FESOM-C); if you cannot prove the file holds
@@ -86,7 +86,7 @@ This skill is the way to a correct configuration. What a key means, its default 
 1. **Interview / inspect.** Establish: model family (FESOM2 → z-levels,
    FESOM 1.4 → `mesh.type: fesom14`, z-levels, u/v/w on the levels — start from
    `examples/config_fesom14_levelwise.yaml`; FESOM-C → sigma; NEMO → skill
-   `kelp-nemo`; MITgcm → `mesh.type: mitgcm`, skill `kelp-mitgcm`;
+   `kelp-nemo`; MITgcm, ECCO v4 included → `mesh.type: mitgcm`, skill `kelp-mitgcm`;
    Oceananigans → skill `kelp-oceananigans`; currents at the cell centres of a lon-lat grid, such as
    Copernicus Marine → `mesh.type: lonlat_centre`, skill `kelp-lonlat`), 2D or 3D, forward or backward, mesh path, velocity
    file(s), particle seed file, run length, output destination. If the data
@@ -120,7 +120,8 @@ This skill is the way to a correct configuration. What a key means, its default 
    - 3-D with velocities on nodes and `rk2`: set `w_interp: barycentric`; the default takes a slow path without a word,
      and on a mesh with ice-shelf cavities it is refused.
    - 3-D diffusion: horizontal only `scheme: uniform`; vertical mixing is `diffusion.az_enabled: true` with `az_const`.
-   - `mode.w_positive` is written, with the number that decided it (kelp-run, step 4).
+   - `mode.w_positive` is written, with the number that decided it (kelp-run, step 4); unset where the reader computes w
+     (MITgcm, Oceananigans, NEMO `cgrid`).
    - a pulsed release: `n_steps` covers the last pulse plus the drift after it, computed and asserted
      ([references/release.md](references/release.md)).
    - `data.eddy_velocity` (FESOM2, 3-D): never guess `axes`; ask for the namelist of the model run. The block and its rules:

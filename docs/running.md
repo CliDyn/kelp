@@ -114,7 +114,7 @@ timestamp to the window midpoint; `instant` for snapshots. If unset, KELP
 warns and suggests a default by mesh type (FESOM2, HEALPix, and MITgcm → `mean`, FESOM-C, NEMO and Oceananigans → `instant`; for MITgcm state files and snapshots set `instant`, for averages of Oceananigans `mean`). `lonlat_centre` requires `time_stamp` and `time_window` instead.
 Output whose stamps are not the end of the window — a mean stamped at the START of its day or
 month, as stores written from GRIB with the reference time are (`healpix.md` §2), or at the CENTRE
-of its window, as NEMO (XIOS) and CMIP6 means are (`nemo/inputs_and_layouts.md` §3) — needs
+of its window, as NEMO (XIOS), CMIP6 and ECCO v4r4 means are (`nemo/inputs_and_layouts.md` §3, `mitgcm/time_stamps.md` §3) — needs
 `data.time_stamp` + `data.time_window` (e.g. `start` + `calendar_day`, or `centre` + `calendar_month`) in place of
 `time_averaging`, for every mesh type: each record then sits at the centre of its window, and no
 midpoint shift follows (`configuration/data.md` §5, `io_and_time/time_axis.md` §3).
@@ -255,6 +255,7 @@ records lie; `kelp info` prints the same one:
   Run:               2010-01-01 12:00:00 -> 2010-01-08 13:00:00, only 169 of 200 steps: the forcing ends at 2010-01-08 12:00:00 (time.on_exhausted: stop; cycle repeats the records); records at the centres of their windows, half an interval before the stamps (mean)
 ```
 
+With a single record and `time.on_exhausted: cycle` the line ends with `the only record is held for the whole run`.
 With several realizations (`time.num_runs`) there is a line for the first and one for the
 last. A resumed leg (`--resume`) prints the line of the whole run, and `resume: continuing
 from ... at step` where it goes on. For a run with `--temporal-interp` give `kelp info` the

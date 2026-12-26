@@ -38,6 +38,8 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   `time_stamp: centre` + `time_window`, here and, apart from it, in `data` for the currents; the run warns only when the
   files have `time_bounds` (`docs/eddy_velocity/time.md`). Refused with `w_source: zero`,
   `modules.iceberg`, `modules.buoyancy.resuspend`.
+- MITgcm 3-D: `mesh.moving_layers` has no `auto`. Set `rstar` or `off` by the namelist of the model run (skill
+  `kelp-mitgcm`, checklist 4); `rstar` needs `ETAN`, and `UVELMASS`/`VVELMASS` are refused without the key.
 - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
   `var_az` on FESOM2 z-levels, on FESOM-C sigma (a variable on nodes and
   interfaces: the eddy viscosity `snu` or the tracer diffusivity `Kv`, which
@@ -62,7 +64,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   explicitly — the default `leastsq` silently takes the slow unfused path.
 - 3-D file whose vertical velocity has no `positive` attribute: write
   `mode.w_positive` explicitly, with the regional-mean number that decided it in a
-  comment (equatorial upwelling; see `kelp-run` step 4).
+  comment (equatorial upwelling; see `kelp-run` step 4). MITgcm, Oceananigans and NEMO `cgrid` compute w: leave it unset.
 - `mode.uv_vertical: linear` (u/v linear in depth instead of constant per layer): 3-D with `euler`/`rk2`/`rk4`;
   C-grids with levels: no `uv_interp` to set; node u/v need `uv_interp: barycentric`, element u/v `leastsq`/`edge_leastsq`/`barycentric`; FESOM2 element u/v
   need `meshpath` = the `fesom.mesh.diag.nc` FILE (its `nlevels`/`zbar_e_bottom`; a mesh directory loads the
