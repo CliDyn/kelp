@@ -69,8 +69,10 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   ASCII mesh and is refused); `fesom14` refuses `linear` — leave the key unset there (its u/v are always linear on the levels). Assert it in
   `validate.py`; after a run the output attribute `uv_vertical = "linear"` proves it. Rules:
   `docs/configuration.md` (`uv_vertical` row, §10 item 5).
-- FESOM2 mesh with ice-shelf cavities, 3-D: set `w_interp: barycentric` (the default `leastsq` is refused) and take currents on
-  the nodes (`unod`, `vnod`); currents on elements are refused. `kelp info` must print a line `Ice shelves:`; if it does not and
+- FESOM2 mesh with ice-shelf cavities, 3-D: set `w_interp: barycentric` and, when variables with a depth are sampled by the run
+  or read by a module, `sample_interp: barycentric` (the default `leastsq` of both is refused), and take currents on
+  the nodes (`unod`, `vnod`); currents on elements are refused, and KELP has no tool that averages them to the nodes (rule:
+  `docs/vertical/ice_shelves.md` §6.3). To follow water under the shelf set `az_enabled` together with `kh_zonal` / `kh_meridional`. `kelp info` must print a line `Ice shelves:`; if it does not and
   the mesh has cavities, the mesh file lacks `ulevels` / `ulevels_nod2D` and particles would enter the ice: take
   the `fesom.mesh.diag.nc` of the model run. Rules and limits: `docs/vertical/ice_shelves.md` §6.
 - `max_levels` is a RAM lever that inserts an artificial bottom; a depth

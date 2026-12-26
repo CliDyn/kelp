@@ -148,7 +148,8 @@ def test_scalar_just_below_the_ice(tmp_path):
     Old source: NaN at 105 m."""
     c = cavity.build(tmp_path, FRONT, scalars={"temp": -2.0})
     cfg = case.config(c.shelf, tmp_path / "r", [[*UNDER, z] for z in (100.0, 105.0, 124.0)],
-                      n_steps=3, mode={"sample_vars": ["temp"]})
+                      n_steps=3, mode={"sample_vars": ["temp"]},
+                      numerics={"sample_interp": "barycentric"})
     ran = case.kelp("run", cfg)
     assert ran.code == 0, ran.err
     with xr.open_dataset(tmp_path / "r" / "tracks.nc") as ds:
@@ -192,6 +193,95 @@ def test_currents_on_elements_are_refused(tmp_path, uv_vertical):
     _refused(case.config(c.shelf, tmp_path / "r", [[*OPEN, 50.0]], numerics={"uv_interp": "leastsq"},
                          mode={"var_u": "u", "var_v": "v", "uv_vertical": uv_vertical}),
              "currents on elements", "nodes")
+
+
+def test_one_text_names_every_setting(tmp_path):
+    """A configuration with the defaults for currents, w and a sampled temperature: one start of
+    ``kelp info`` names all of them, and the run says the same.
+
+    Old source: only ``w_interp``.  Mutant: a refusal for each at its turn."""
+    c = cavity.build(tmp_path, FRONT, layout="element", scalars={"temp": -2.0})
+    _refused(case.config(c.shelf, tmp_path / "r", [[*OPEN, 50.0]], mode={
+        "var_u": "u", "var_v": "v", "sample_vars": ["temp"]},
+        numerics={"uv_interp": "leastsq", "w_interp": "leastsq"}),
+        "numerics.w_interp 'leastsq'", "numerics.sample_interp 'leastsq'", "temp",
+        "currents on elements", "mode.var_u", "numerics.uv_interp: barycentric")
+    c = cavity.build(tmp_path / "node", FRONT)
+    _refused(case.config(c.shelf, tmp_path / "n", [[*OPEN, 50.0]],
+                         numerics={"uv_interp": "leastsq", "w_interp": "leastsq"}),
+             "numerics.w_interp 'leastsq'", "numerics.uv_interp 'leastsq'")
+
+
+@pytest.mark.parametrize("method", ["leastsq", "idw"])
+def test_scalars_from_nodes_in_the_ice_are_refused(tmp_path, method):
+    """The fit takes the neighbours, and those under the ice hold the water of 100 m at every depth
+    above.  With ``barycentric`` and ``nearest`` a particle at the surface 550 m in front of the ice
+    has the temperature of the surface; a field without a depth goes with every method.
+
+    Old source: the run goes and gives 1.41 (``leastsq``) and 0.27 (``idw``) where 0 is right.
+    Mutant: the names without a depth refused too."""
+    k = np.arange(10.0)
+    c = cavity.build(tmp_path, FRONT, scalars={"temp": k})
+    seeds = [[0.99, 60.21, 2.5]]
+    _refused(case.config(c.shelf, tmp_path / method, seeds, mode={"sample_vars": ["temp", "ssh"]},
+                         numerics={"sample_interp": method}),
+             f"numerics.sample_interp '{method}', with which the run samples temp:")
+    for name, valid in (("temp", "barycentric"), ("temp", "nearest"), ("ssh", method)):
+        ran = case.kelp("run", case.config(c.shelf, tmp_path / (name + valid), seeds, n_steps=2, mode={
+            "sample_vars": [name]}, numerics={"sample_interp": valid}))
+        assert ran.code == 0, ran.err
+        with xr.open_dataset(tmp_path / (name + valid) / "tracks.nc") as ds:
+            np.testing.assert_allclose(ds[name].values, 0.0, atol=1e-12)
+
+
+def test_icebergs_alone_read_the_files_as_they_are(tmp_path):
+    """They never come below the ice: nothing is refused, and the layers in the ice stay as the file
+    has them, zero velocity and no temperature, so that ``leastsq`` beside the front takes no water
+    from below the ice for the sea before it.  With another module beside them the rules hold.
+
+    Old source: filled, and refused.  Mutant: the layers filled for icebergs too."""
+    from kelp.readers import load_run_mesh
+    from kelp.side_checks import refuse_run, refuse_under_ice
+    c = cavity.build(tmp_path, FRONT, u=1.0, scalars={"temp": 3.0})
+    ds = xr.merge([xr.load_dataset(p) for p in sorted(c.shelf.data.glob("*.nc"))])
+    reader = get_reader("fesom2")
+    mode = SimpleNamespace(Fdrift3D=True, sigma_layer=None, var_u="unod", var_v="vnod",
+                           max_levels=None, w_source="file", var_w="w", sample_vars=["temp"])
+    ice = np.arange(10)[:, None] < np.where(EAST, 6, 0)
+    for modules, alone in (({"iceberg": {}}, True), ({"iceberg": {}, "windage": {}}, False),
+                           ({}, False), (None, False)):
+        config = SimpleNamespace(
+            mesh=SimpleNamespace(meshpath=str(c.shelf.mesh), type="fesom2", options=None),
+            modules=modules, mode=mode, data=SimpleNamespace(eddy_velocity=None), statistics=None,
+            numerics=SimpleNamespace(w_interp="leastsq", uv_interp="leastsq",
+                                     sample_interp="leastsq"))
+        mesh = load_run_mesh(reader, config)
+        vel = reader.read_velocities(ds, 0, mesh, mode, sample_vars=["temp"])
+        np.testing.assert_array_equal(vel.u, np.where(ice & alone, 0.0, 1.0))
+        np.testing.assert_array_equal(vel.scalars["temp"], np.where(ice & alone, np.nan, 3.0))
+        if alone:
+            refuse_run(config, reader, mesh)
+            refuse_under_ice(config, mesh, ds, "element")
+        else:
+            with pytest.raises(ValueError, match="ice-shelf cavities"):
+                refuse_under_ice(config, mesh, ds, "element")
+
+
+def test_icebergs_share_no_fields_with_other_particles(tmp_path):
+    """The shared fields of a run of icebergs alone have a name of their own: they hold what the file
+    has in the ice, those of every other run the water below it.
+
+    Mutant: one name for both."""
+    from kelp.core.config import load_config
+    from kelp.tracking import _shared_fields_tag
+    c = cavity.build(tmp_path, FRONT)
+    config = load_config(str(case.config(c.shelf, tmp_path / "r", [[*OPEN, 50.0]],
+                                         numerics={"shared_fields_generation": "g"})))
+    tags = []
+    for modules in (None, {"windage": {}}, {"iceberg": {}}, {"iceberg": {}, "windage": {}}):
+        config.modules = modules
+        tags.append(_shared_fields_tag(config, primary_scalars=("temp",)))
+    assert tags[0] == tags[1] == tags[3] != tags[2]
 
 
 def test_2d_run_is_not_refused(tmp_path):
@@ -263,6 +353,110 @@ def test_run_and_info_say_what_lies_under_ice(tmp_path):
         assert "1 inside the ice, put on its base" in case.line(got.out, "Seeds:")
         assert "ice" not in got.err
     assert not [w for w in ran.warned if "ice" in w]
+
+
+def test_a_seed_in_the_ice_is_counted_once(tmp_path):
+    """One at the surface and one at 50 m inside the ice, one at the surface and one at 50 m in the open
+    sea: each stands in one of the three counts.  With ``mode.max_levels: 5`` no water is kept below
+    the ice and nothing is put on its base.
+
+    Old source: 2 at the surface, 2 under it; with ``max_levels`` 2 put on the base."""
+    c = cavity.build(tmp_path, FRONT)
+    seeds = [[*UNDER, 0.0], [*UNDER, 50.0], [*OPEN, 0.0], [*OPEN, 30.0]]
+    for levels, said in ((None, "2 inside the ice, put on its base, 1 at the surface, 1 under it (30 m)"),
+                         (5, "0 below the bed, 2 at the surface, 2 under it (30 to 50 m)")):
+        told = case.kelp("info", case.config(c.shelf, tmp_path / f"r{levels}", seeds, n_steps=2,
+                                             mode={"max_levels": levels}))
+        assert told.code == 0, told.err
+        assert case.line(told.out, "Seeds:").endswith(said)
+
+
+# ---------------------------------------------------------------------------
+# a mesh file that does not know the ice
+# ---------------------------------------------------------------------------
+
+def _without_levels(c):
+    _drop(c.shelf.mesh, ["ulevels", "ulevels_nod2D"])
+    return c
+
+
+def test_a_gap_of_the_ice_is_not_to_be_filled(tmp_path):
+    """The text names ice shelves and the two variables; a gap that does not begin at the surface,
+    and one on a mesh that has the variables, have nothing to do with the ice.
+
+    Old source: "fill the gap in the file" alone."""
+    c = _without_levels(cavity.build(tmp_path, FRONT))
+    with pytest.raises(ValueError, match="no value inside the water") as told:
+        case.kelp("run", case.config(c.shelf, tmp_path / "r", [[*OPEN, 50.0]]))
+    for part in ("ice shelf, do not fill the gap", "no ulevels and ulevels_nod2D"):
+        assert part in str(told.value)
+    for name, drop, row in (("deep", True, 3), ("known", False, 0)):
+        shelf = case.build(tmp_path / name)
+        if drop:
+            _drop(shelf.mesh, ["ulevels"])
+        path = shelf.data / "unod.fesom.2010.nc"
+        ds = xr.load_dataset(path)
+        ds["unod"][:, row, 40] = np.nan
+        path.unlink()
+        ds.to_netcdf(path, encoding={"time": {"units": "seconds since 2010-01-01"}})
+        with pytest.raises(ValueError, match="no value inside the water") as told:
+            case.kelp("run", case.config(shelf, tmp_path / name / "r", [[*OPEN, 50.0]]))
+        assert "ice shelf" not in str(told.value)
+
+
+@pytest.mark.parametrize("layout", ["node", "element"])
+def test_zeros_in_the_ice_of_a_mesh_without_levels_are_told_once(tmp_path, layout):
+    """The file holds zeros in the ice and the mesh does not say where it is: one warning in the run,
+    which names the two variables.
+
+    Old source: not a word.  Mutant: asked at every record."""
+    c = _without_levels(cavity.build(tmp_path, FRONT, u=0.1, w=1e-5, above=0.0, layout=layout))
+    names = {} if layout == "node" else {"mode": {"var_u": "u", "var_v": "v"},
+                                         "numerics": {"uv_interp": "leastsq"}}
+    ran = case.kelp("run", case.config(c.shelf, tmp_path / "r", [[*OPEN, 50.0]], dt=86400.0 / 4,
+                                       n_steps=12, **names))
+    assert ran.code == 0, ran.err
+    told = [w for w in ran.warned if "ice shelves" in w]
+    assert len(told) == 1 and "ulevels and ulevels_nod2D" in told[0]
+    # every element with ice at all its nodes; on elements: every element with ice
+    n = {"node": 72, "element": 72}[layout]
+    assert told[0].startswith(f"{n} elements ")
+
+
+def test_no_word_of_ice_where_there_is_none(tmp_path):
+    """Columns at rest from top to bottom (land in a store on nodes), a sea at rest at the top with
+    w = 0 everywhere, one node at rest above moving water, and a mesh that has the levels.
+
+    Mutants: the water below not looked at; w not looked at; one node enough."""
+    from kelp.readers.fesom2 import _warn_of_unknown_ice
+    import warnings
+    ds = xr.Dataset(coords={"time": [0]})
+    k, n = 10, 105
+    u, w = np.full((k, n), 0.1), np.full((k + 1, n), 1e-5)
+    land = EAST
+    cases = {}
+    a, b = u.copy(), w.copy()
+    a[:, land], b[:, land] = 0.0, 0.0
+    cases["land"] = a, b
+    a = u.copy()
+    a[:3] = 0.0
+    cases["rest above, no w"] = a, 0.0 * w
+    a, b = u.copy(), w.copy()
+    a[:3, 40], b[1] = 0.0, 0.0
+    cases["one node"] = a, b
+    cases["no current, w alone"] = 0.0 * u, b
+    c = cavity.build(tmp_path, FRONT)
+    known = _mesh(c.shelf.mesh)
+    _without_levels(c)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for a, b in cases.values():
+            _warn_of_unknown_ice(a, 0.0 * a, b, _mesh(c.shelf.mesh), "node", ds, 0)
+        a, b = u.copy(), w.copy()
+        a[:3, land], b[:4, land] = 0.0, 0.0
+        _warn_of_unknown_ice(a, 0.0 * a, b, known, "node", ds, 0)
+        with pytest.raises(RuntimeWarning, match="ice shelves"):        # the same as ice
+            _warn_of_unknown_ice(a, 0.0 * a, b, _mesh(c.shelf.mesh), "node", ds, 0)
 
 
 def test_a_mesh_without_cavities_says_nothing(tmp_path):

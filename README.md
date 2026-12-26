@@ -282,7 +282,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `edge_leastsq_bc` | `freeslip` | `edge_leastsq` coastal ghosts: `freeslip` / `noslip` (inert for other methods) |
 | `elem_search` | `null` (auto) | containing-element search: `local` (per-step scan) or `walk` (search once at release, then cross edges); unset/`null` selects `walk` on C-grid side-velocity meshes (writing `elem_search = "walk"` and `restart_elem`) and `local` on every other mesh, with bit-identical results; choose `walk` on unfused paths and `local` on whole-step fused kernels ([docs/localization.md](docs/localization.md) section 7) |
 | `w_interp` | `leastsq` | 3D W: `nearest` / `leastsq` / `barycentric` / `idw`; on a FESOM2 mesh with ice-shelf cavities only `barycentric` or `nearest` |
-| `sample_interp` | `leastsq` | `sample_vars`: `nearest` / `leastsq` / `barycentric` / `idw`; on C-grids always the containing cell, in 3-D `nearest` = the value of the layer, else linear in depth |
+| `sample_interp` | `leastsq` | `sample_vars`: `nearest` / `leastsq` / `barycentric` / `idw`; on C-grids always the containing cell, in 3-D `nearest` = the value of the layer, else linear in depth; variables with a depth on a FESOM2 mesh with ice-shelf cavities only `barycentric` or `nearest` |
 | `velocity_float32` | `false` | keep u/v/w in float32 to halve snapshot memory / I/O |
 | `output_float32` | `false` | write the trajectory positions, velocities and sampled fields in float32 (half the bytes; rounding up to 0.85 m in longitude, 0.42 m in latitude); time, release and restart stay float64; cannot change between the jobs of a resumed run |
 | `prefetch_size` | `1` | bulk-read N velocity snapshots per disk read (≥ 4 recommended with `pchip`) |

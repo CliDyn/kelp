@@ -771,14 +771,29 @@ Nothing has to be switched on; a two-dimensional run knows no base.
 \paragraph{The rule after a step.} The step function does not know the ice. After it the run compares the end of the step
 with the limit of the element $e$ there:
 \begin{itemize}
-  \item \emph{The face is a wall.} A particle that came from another element and has $\depx < a_e - h_e$ goes back to the
-    longitude and latitude of the start of the step. It keeps its new depth, as far as the water there reaches. The model
-    lets no water through these faces, but the velocity interpolated between the nodes at the front can point into the ice.
-  \item \emph{A step of one layer is followed.} With $a_e - h_e \le \depx < a_e$, or when the particle rose into the ice
-    within its element, it is put on the base, $\depx = a_e$. The base in the model is a stair of whole layers, and water
-    that follows it must be able to go down a stair.
-  \item A particle that floats at the sea surface (\code{SURFACED}) and came under the ice goes back in every case.
+  \item \emph{The front is a wall.} A particle that came from an element $e_0$ without ice into one with $\depx < a_e$ is
+    stopped by the ice, however small the difference is.
+  \item \emph{A step of the base under the ice.} For a particle that came from an element $e_0$ under the ice the height of
+    the step is $a_e - \max(\depx, a_{e_0})$. In a run with a horizontal random walk every step is a wall. In a run without one
+    a step of more than $h_e$ is a wall, and a lower one is followed: the particle is put on the base, $\depx = a_e$. The base
+    in the model is a stair of whole layers, and water that follows it must be able to go down a stair.
+  \item A particle that rose into the ice within its element is put on the base, $\depx = a_e$.
+  \item For a particle that floats at the sea surface (\code{SURFACED}) every element under ice is a wall.
 \end{itemize}
+The model lets no water through these faces, but the velocity interpolated between the nodes at the front can point into
+the ice.
+
+\paragraph{Along the wall.} Let $\boldsymbol{\Delta}$ be the horizontal displacement of the step in metres (longitude times the
+cosine of the latitude, and latitude) and $\mathbf{n}$ the unit normal of the first edge on the straight line behind which the
+base lies below the particle. The particle comes to
+\begin{equation}\label{eq:vert-ice-along}
+  \mathbf{x}_0 + \boldsymbol{\Delta} - (\boldsymbol{\Delta}\cdot\mathbf{n})\,\mathbf{n} .
+\end{equation}
+If this place lies in the ice, outside the mesh or behind land, the particle stays at $\mathbf{x}_0$. In both cases it keeps its new
+depth, as far as the water there reaches. A displacement that is refused, or loses its part across the wall, leaves
+water at rest evenly filled in a horizontal random walk. Putting particles on a deeper base would not, because the walk brings none back
+up; this is why every step is a wall there.
+
 The statuses do not change. A seed inside the ice is put on the base when it is released; the recorded release depth stays
 the one asked for. The vertical $A_z$ kick (\cref{sec:diff-vertical}) is made after the rule and is reflected at $a_e$, so
 that an evenly filled column below the ice stays even. The rule has no sign of time, but a backward run is not the exact
@@ -796,13 +811,16 @@ the ice.
 
 \paragraph{What is needed and what is refused.} The mesh file must hold \code{ulevels} and \code{ulevels\_nod2D}, with
 \code{nlevels} or \code{zbar\_e\_bottom}; one of the first two alone is refused. The methods \conf{leastsq} (the
-default) and \conf{idw} of \conf{numerics.w\_interp} and velocities on the elements are refused before any output, because
-they take values of neighbours that may lie in the ice: set \conf{w\_interp: barycentric} or \conf{nearest} and use the
-velocities on the nodes.
+default) and \conf{idw} of \conf{numerics.w\_interp}, the same of \conf{numerics.sample\_interp} when variables with a depth are
+sampled, and velocities on the elements are refused before any output, because
+they take values of neighbours that may lie in the ice: set \conf{barycentric} or \conf{nearest} and use the
+velocities on the nodes. A run of icebergs alone is not refused, because icebergs never come below the ice.
 
-\codenote{\raggedright A held particle does not slide along the face. Only the two ends of a step are compared, so a step longer than an element can
-jump over a narrow piece of ice. A particle can go down with the base by up to one layer per step. The ice does not
+\codenote{\raggedright In a corner of the front the way along one edge can end in the ice behind the next; the particle then stays
+where the step began, and a steady current can hold it there. Only the two ends of a step are compared, so a step longer than an element can
+jump over a narrow piece of ice. Without a random walk a particle under the ice can go down with the base by up to one layer per step. The ice does not
 melt. Settings, printed lines and all limits: \srcfile{docs/vertical/ice\_shelves.md}, section~6.}
 
-\codeanchor{\fn{keep\_below} and \fn{place\_released} (\srcfile{engine/ceiling.py}), \fn{ceiling\_of} and
+\codeanchor{\fn{keep\_below} and \fn{place\_released} (\srcfile{engine/ceiling.py}), \fn{along\_the\_ice}
+(\srcfile{engine/coast.py}), \fn{ceiling\_of} and
 \fn{fill\_above} (\srcfile{numerics/ceiling.py}), \fn{refuse\_under\_ice} (\srcfile{side\_checks.py}).}

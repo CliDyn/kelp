@@ -448,9 +448,10 @@ def test_night_under_ice_isolume(tmp_path, light):
 def test_a_field_with_a_depth_is_left_under_ice(tmp_path, monkeypatch, deep):
     """Chlorophyll on the nodes of the mesh: with a depth it is that of the water below the ice,
     without one it is what the file has at the surface, 0 there, and not missing where the file
-    has no value.
+    has no value.  With a depth the default ``sample_interp`` is refused: it takes neighbours in the ice.
 
-    Mutants: every field of a stream made 0 where ``covered``; ``ok`` left as it is there."""
+    Old source: not refused.  Mutants: every field of a stream made 0 where ``covered``; ``ok``
+    left as it is there."""
     from kelp.engine import velocity_terms
     lon, sampled = cavity._grid()[0], []
     days = DAY0 + DAY * np.arange(5)
@@ -470,8 +471,15 @@ def test_a_field_with_a_depth_is_left_under_ice(tmp_path, monkeypatch, deep):
                "attenuation": {"kind": "chl", "stream": "green"}}
     _run(cavity.build(tmp_path, FRONT), tmp_path / "r", _seeds(200.0, UNDER, OPEN), n_steps=2,
          modules={"dvm": section}, data={"aux_streams": {"green": sd.stream(
-             tmp_path / "chl.nc", {"chl": "chl"}, reader="fesom2")}})
+             tmp_path / "chl.nc", {"chl": "chl"}, reader="fesom2")}},
+         numerics={"sample_interp": "barycentric" if deep else "leastsq"})
     assert len(sampled) == 2
+    if deep:
+        with pytest.raises(ValueError, match="numerics.sample_interp 'leastsq'.*green.chl"):
+            _run(cavity.build(tmp_path / "far", FRONT), tmp_path / "far" / "r",
+                 _seeds(200.0, UNDER, OPEN), n_steps=2, modules={"dvm": section},
+                 data={"aux_streams": {"green": sd.stream(tmp_path / "chl.nc", {"chl": "chl"},
+                                                          reader="fesom2")}})
     for step in sampled:
         (field, ok), = step.values()
         np.testing.assert_allclose(field, [2.0 if deep else 0.0, 2.0], rtol=1e-12)

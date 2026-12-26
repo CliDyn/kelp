@@ -37,11 +37,11 @@ class SeedCheck(NamedTuple):
     below: int                        #: seeds in the mesh, below that
     first_below: int                  #: index of the first of them (-1: none)
     excess_m: float                   #: the largest depth below it (m)
-    surface: int                      #: seeds at depth 0
+    surface: int                      #: seeds at depth 0, without those of ``in_ice``
     depths: Optional[Tuple[float, float]]    #: shallowest and deepest of the others (m)
     nearest: np.ndarray               #: nearest node of every seed (int32)
     moving: bool = False              #: a 3-D run whose layers move: ``below`` in still water
-    in_ice: int = 0                   #: a 3-D run: seeds in the mesh, above the base of the ice there
+    in_ice: int = 0                   #: a 3-D run: seeds in the mesh that go to the base of the ice
 
 
 def negative_depth_text(z: np.ndarray) -> Optional[str]:
@@ -148,22 +148,24 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
         over = z - (np.maximum(bed, float(dmin)) if sigma else bed)
         hit = inside & (over > BED_TOLERANCE_M) if three_d else np.zeros(z.size, dtype=bool)
     below = np.flatnonzero(hit)
-    in_ice = 0
+    in_ice = np.zeros(z.size, dtype=bool)
     if three_d and ceiling is not None:
         tops, _ = tops_at(mesh, ceiling, lon, lat, nearest, inside, elem=elem)
-        in_ice = int(np.count_nonzero(z < tops))
+        # where mode.max_levels keeps no water below the ice a seed is not put anywhere
+        in_ice = (z < tops) & (ceiling.layer[elem] > 0.0)
+    n_ice = int(np.count_nonzero(in_ice))
     # a 2-D run takes a depth column of either sign (it does not use it)
-    deeper = z[(z if three_d else np.abs(z)) > DEPTH_ROUNDING_M]
+    deeper = z[((z if three_d else np.abs(z)) > DEPTH_ROUNDING_M) & ~in_ice]
     return SeedCheck(
         n=int(z.size), outside=int(out.size), first_outside=int(out[0]) if out.size else -1,
         three_d=bool(three_d), bed=kind, below=int(below.size),
         first_below=int(below[0]) if below.size else -1,
         excess_m=float(over[below].max()) if below.size else 0.0,
-        surface=int(z.size - deeper.size),
+        surface=int(z.size - n_ice - deeper.size),
         depths=(float(deeper.min()), float(deeper.max())) if deeper.size else None,
         nearest=nearest,
         moving=bool(three_d) and getattr(mesh.sides, "moving", None) is not None,
-        in_ice=in_ice)
+        in_ice=n_ice)
 
 
 def _count(n: int, n_pulses: int) -> str:
@@ -184,7 +186,7 @@ def seeds_line(check: SeedCheck, n_pulses: int = 1) -> str:
         text += f", {check.in_ice} inside the ice, put on its base"
     if check.three_d:
         text += f", {check.surface} at the surface"
-        n = check.n - check.surface
+        n = check.n - check.in_ice - check.surface
         if n:
             lo, hi = check.depths
             text += (f", {n} under it ({lo:g} m)" if lo == hi

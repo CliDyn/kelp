@@ -10,11 +10,12 @@ the tracker was developed privately from 2026-06.
 ### Added
 
 - **Particles stay below ice shelves** in 3-D runs on FESOM2 meshes with cavities (`docs/vertical/ice_shelves.md`). The front of a
-  shelf is a wall, the base of the ice is the upper limit of the water, for the current, the vertical mixing and the physics
-  modules. Rising particles stay alive on the base, there is no wind, no wave and no light under the ice, and
+  shelf is a wall along which particles go on, the base of the ice is the upper limit of the water, for the current, the random
+  walks and the physics modules. Rising particles stay alive on the base, there is no wind, no wave and no light under the ice, and
   temperature and salinity next to the base are those of the water. Before, particles entered the ice and stopped there. No key
   is needed; the mesh file must hold `ulevels` and `ulevels_nod2D`. The run and `kelp info` print the ice shelves, and the end of the run
-  counts the particles that the ice stopped.
+  counts the particles that the ice stopped. A run warns when the output has the zeros of ice shelves that the mesh file does
+  not name.
 - For modules: the method `kernels_under_ice()` and the kernel input `under_ice` (`docs/configuration/modules.md` §8).
 - **Grains are lifted off the bed again (`modules.buoyancy.resuspend`)** (`docs/configuration/module_buoyancy.md`
   §8.1): a particle that settled returns to the water where the stress of the current in the lowest layer exceeds a
@@ -110,7 +111,8 @@ the tracker was developed privately from 2026-06.
   The numbers therefore differ from version 1.5.0; `numerics.sample_interp: nearest` gives the earlier ones.
 - **3-D runs with the default `numerics.w_interp` on a FESOM2 mesh with ice-shelf cavities are now refused**, also when all particles are
   far from the ice. Set `w_interp: barycentric` (or `nearest`). `idw` and currents on the elements are refused there too: take the
-  currents on the nodes. The default took values of neighbours that lie in the ice. 2-D runs are unchanged.
+  currents on the nodes. So are `leastsq` (the default) and `idw` of `numerics.sample_interp` when a variable with a depth is
+  sampled. They took values of neighbours that lie in the ice. 2-D runs and runs of icebergs alone are unchanged.
 - A sea level that is missing in the file counts as 0 in `beaching.use_eta` and in the physics modules, on every mesh
   (`docs/beaching.md` §2). A sampled `ssh` stays missing.
 - Clearer messages: particles beyond an open edge are no longer printed as `interpolation_failed` (the flag in the output stays), and the

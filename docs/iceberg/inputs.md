@@ -236,7 +236,8 @@ An iceberg that is released on land or outside the mesh becomes `OUTSIDE`.
 
 **Ice shelves.** A FESOM2 mesh with cavities goes on under the ice shelves. The front of a
 shelf acts on an iceberg as a coast does. An iceberg released under a shelf becomes `OUTSIDE`
-in its first step. On C-grid meshes, both readers refuse grids that carry ice-shelf cavities:
+in its first step. A run of icebergs alone needs none of the settings that other particles need on such a
+mesh ([../vertical/ice_shelves.md](../vertical/ice_shelves.md) §6.3), and takes currents on elements too. On C-grid meshes, both readers refuse grids that carry ice-shelf cavities:
 the NEMO reader refuses with `has ice-shelf cavities (IsfCav / misf > 1 / top_level > 1 /
 isfdraft > 0 at wet columns); they are not supported (levels must start at the surface)`, and
 the MITgcm reader refuses with `has partial cells above the lowest level: ice shelves are not

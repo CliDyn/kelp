@@ -32,9 +32,10 @@ def sample_rule(config) -> str:
 def refuse_run(config, reader, mesh) -> None:
     """Refuse a ``mode.w_source`` the files or the reader contradict, the options
     the step of velocities on the cell sides does not support, what the reader
-    itself does not run (its optional ``check_run(mesh, config)``), then what does
-    not work under an ice shelf (:func:`refuse_under_ice`); with
-    ``data.eddy_velocity`` also what does not go with it.
+    itself does not run (its optional ``check_run(mesh, config)``), then a mesh that
+    gives the ice-shelf cavities by half (:func:`refuse_under_ice` looks at the
+    settings, once the dataset is open); with ``data.eddy_velocity`` also what
+    does not go with it.
 
     Parameters
     ----------
@@ -50,7 +51,8 @@ def refuse_run(config, reader, mesh) -> None:
         Naming every option that is not supported; also by the reader.
     ValueError
         :func:`~kelp.readers._w_source.refuse_w_source`; a 3-D run on a mesh whose ``sides``
-        have no ``vertical``; :func:`refuse_under_ice`; also by the reader;
+        have no ``vertical``; ice-shelf cavities in the levels of the nodes or of the
+        elements only; also by the reader;
         :func:`~kelp.readers._eddy.refuse_eddy_velocity`.
     """
     from .readers._declare import declaration
@@ -69,63 +71,96 @@ def refuse_run(config, reader, mesh) -> None:
             f"mode.Fdrift3D: the mesh that the reader of mesh.type {config.mesh.type!r} built has "
             "no vertical grid (sides.vertical); set mode.Fdrift3D: false or give a mesh file with "
             "the layers")
-    refuse_under_ice(config, mesh)
+    of_nodes, of_elements = _cavities(mesh)
+    if config.mode.Fdrift3D and of_nodes != of_elements and not _icebergs_alone(config.modules):
+        has, lacks = ("nodes", "elements") if of_nodes else ("elements", "nodes")
+        raise ValueError(
+            f"{_mesh_name(mesh)} has ice-shelf cavities by the first wet layer of its {has}, but "
+            f"not by that of its {lacks}: a 3-D run needs a mesh file that gives the first wet "
+            "layer of both nodes and elements (ulevels_nod2D and ulevels, with nlevels or "
+            "zbar_e_bottom)")
 
 
-def refuse_under_ice(config, mesh, probed: Optional[str] = None) -> None:
-    """Refuse what a 3-D run cannot do on a mesh with ice-shelf cavities.
+def _icebergs_alone(modules) -> bool:
+    """Whether icebergs are all that a run tracks: they stop at the front of an ice shelf, so
+    nothing of the run looks below the ice.  ``modules``: names, or None."""
+    return set(modules or ()) == {"iceberg"}
+
+
+def _cavities(mesh):
+    """Whether the levels of the nodes and those of the elements know ice-shelf cavities."""
+    md = getattr(mesh, "metadata", None) or {}
+    return md.get("node_first_layer") is not None, ceiling_of(mesh) is not None
+
+
+def _mesh_name(mesh) -> str:
+    meshpath = (getattr(mesh, "metadata", None) or {}).get("meshpath")
+    return f"mesh {meshpath!r}" if meshpath else "this mesh"
+
+
+def _sampled_with_depth(config, ds, resolved) -> list:
+    """The scalars with a depth that a run takes from its own output with
+    ``numerics.sample_interp``: of ``mode.sample_vars``, ``statistics.variables`` and what its
+    modules (``resolved``) read."""
+    from .readers import _added_read_vars
+    names = [*(config.mode.sample_vars or ()), *_added_read_vars(config),
+             *(() if resolved is None else resolved.primary_scalars)]
+    return [n for n in dict.fromkeys(map(str, names))
+            if n in ds and {"nz1", "nz", "depth", "level"} & set(ds[n].dims)]
+
+
+def refuse_under_ice(config, mesh, ds, probed: Optional[str] = None, resolved=None) -> None:
+    """Refuse the settings that a 3-D run cannot use on a mesh with ice-shelf cavities.
 
     Least squares and the inverse distance take values of neighbours that may lie
-    in the ice; so does every interpolation of currents on elements.
+    in the ice; so does every interpolation of currents on elements.  One text names
+    every setting to change.  A run of icebergs alone is not looked at.
 
     Parameters
     ----------
     config : AppConfig
     mesh : Mesh
+    ds : xr.Dataset
+        The opened output of the model.
     probed : str, optional
         The layout of the currents that the reader's ``probe_uv_layout`` found.
+    resolved : ResolvedModules, optional
+        The physics modules of the run.
 
     Raises
     ------
     ValueError
         ``numerics.w_interp`` ``leastsq`` or ``idw`` in a run that reads a vertical
-        velocity; currents on elements; cavities in the levels of the nodes or of
-        the elements only.
+        velocity; ``numerics.sample_interp`` likewise in one that samples scalars with a depth;
+        currents on elements.
     """
     from .readers._w_source import no_water_w
-    if not config.mode.Fdrift3D:
+    if (not config.mode.Fdrift3D or not any(_cavities(mesh))
+            or _icebergs_alone(config.modules)):
         return
-    md = getattr(mesh, "metadata", None) or {}
-    of_nodes, of_elements = md.get("node_first_layer") is not None, ceiling_of(mesh) is not None
-    if not (of_nodes or of_elements):
-        return
-    meshpath = md.get("meshpath")
-    where = f"mesh {meshpath!r}" if meshpath else "this mesh"
-    if of_nodes != of_elements:
-        has, lacks = ("nodes", "elements") if of_nodes else ("elements", "nodes")
-        raise ValueError(
-            f"{where} has ice-shelf cavities by the first wet layer of its {has}, but not by that "
-            f"of its {lacks}: a 3-D run needs a mesh file that gives the first wet layer of both "
-            "nodes and elements (ulevels_nod2D and ulevels, with nlevels or zbar_e_bottom)")
-    w_interp = config.numerics.w_interp
-    if w_interp in ("leastsq", "idw") and not no_water_w(config.mode):
-        raise ValueError(
-            f"numerics.w_interp {w_interp!r} is not supported in 3-D on a mesh with ice-shelf "
-            f"cavities ({where}): it takes values of neighbours that may lie in the ice; set "
-            "numerics.w_interp: barycentric (or nearest)")
+    num, far = config.numerics, ("leastsq", "idw")
+    bad = []
+    if num.w_interp in far and not no_water_w(config.mode):
+        bad.append(f"numerics.w_interp {num.w_interp!r}: set barycentric (or nearest)")
+    if num.sample_interp in far and (names := _sampled_with_depth(config, ds, resolved)):
+        bad.append(f"numerics.sample_interp {num.sample_interp!r}, with which the run samples "
+                   f"{', '.join(names)}: set barycentric (or nearest)")
     if probed == "element":
+        bad.append("currents on elements: use the currents on nodes (mode.var_u, mode.var_v) with "
+                   "numerics.uv_interp: barycentric")
+    if bad:
+        if probed == "node" and num.uv_interp in ("leastsq", "edge_leastsq"):
+            bad.append(f"numerics.uv_interp {num.uv_interp!r}: currents on nodes need barycentric")
         raise ValueError(
-            "currents on elements are not supported in 3-D on a mesh with ice-shelf cavities "
-            f"({where}): their interpolation takes values of neighbours that may lie in the ice; "
-            "use the currents on nodes (mode.var_u, mode.var_v) with numerics.uv_interp: "
-            "barycentric")
+            f"not supported in 3-D on a mesh with ice-shelf cavities ({_mesh_name(mesh)}), because "
+            "values of neighbours that may lie in the ice would be taken: " + "; ".join(bad))
 
 
 def particle_ceiling(mode, modules, mesh) -> Optional[Ceiling]:
     """The base of the ice that a run keeps its particles below: None in 2-D, on a
     mesh without cavities, and for icebergs alone, which stop at the front.
     ``modules``: the names of the run's physics modules, or None."""
-    if not mode.Fdrift3D or set(modules or ()) == {"iceberg"}:
+    if not mode.Fdrift3D or _icebergs_alone(modules):
         return None
     return ceiling_of(mesh)
 

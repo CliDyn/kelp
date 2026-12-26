@@ -45,7 +45,7 @@ def _seeds():
                             np.linspace(5.0, 390.0, N), np.arange(N) % 2 * 20 * 1800.0])
 
 
-BASE = {"numerics": KICKS, "mode": {"sample_vars": ["temp"]}}
+BASE = {"numerics": {**KICKS, "sample_interp": "barycentric"}, "mode": {"sample_vars": ["temp"]}}
 
 
 @pytest.fixture(scope="module")
@@ -120,7 +120,7 @@ def test_records_read_ahead_and_shared(whole, tmp_path):
     cache = {"shared_fields_dir": str(tmp_path / "cache"), "shared_fields_generation": "one"}
     for name, more in (("ahead", ahead), ("fills", cache), ("takes", cache)):
         t, _ = _run(whole.c, tmp_path / name, _seeds(), STEPS,
-                    **{**BASE, "numerics": {**KICKS, **more}})
+                    **{**BASE, "numerics": {**BASE["numerics"], **more}})
         _same(t, whole.t)
     assert list((tmp_path / "cache").rglob("*"))
 
@@ -366,7 +366,7 @@ def test_one_kick_per_step_below_the_ice(tmp_path):
 
 @pytest.mark.parametrize("integrator", ["rk2", "rk4"])
 def test_wind_missing_behind_the_face(tmp_path, integrator):
-    """A particle that a step leads from the open sea under a base one layer deep, with a wind that
+    """A particle at 6 m that a step leads from the open sea under a base at 5 m, with a wind that
     has no value there: the inner stages below the ice take no wind and it goes on.  Where the wind
     is missing in the open sea it stops, as without the ice.
 
@@ -374,12 +374,12 @@ def test_wind_missing_behind_the_face(tmp_path, integrator):
     c = cavity.build(tmp_path, STEP1, u=0.1)
     wind = _latlon(tmp_path, "wind", "m s-1", lambda lon: (lon > 1.0) | (lon == 0.25), u10=0.0,
                    v10=10.0)
-    seeds = [[0.9985, LAT, 3.0], [0.98, LAT, 3.0], [0.3, LAT, 3.0]]
+    seeds = [[0.9985, LAT, 6.0], [0.98, LAT, 6.0], [0.3, LAT, 6.0]]
     t, text = _run(c, tmp_path / "r", seeds, 20, data={"aux_streams": {"atmos": wind}},
                    modules={"windage": {"stream": "atmos", "wind_factor": 0.03, "depth": 10.0}},
                    numerics={"integrator": integrator})
     np.testing.assert_array_equal(t.status[:2], S.ALIVE)
     assert (t.lon[:2, -1] > 1.03).all()
-    np.testing.assert_array_equal(t.z[:2, -1], 5.0)
+    np.testing.assert_array_equal(t.z[:2, -1], 6.0)
     assert t.status[2, -1] not in (S.ALIVE, S.SURFACED)
     assert "Stream atmos:" in text and "1 of 3 particles were stopped" in " ".join(text.split())

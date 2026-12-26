@@ -1,6 +1,7 @@
-"""Particles below the base of an ice shelf, step by step: the face of the ice is a wall, a step of
-one layer or less is followed, a rising particle rests on the base, seeds in the ice are put on it
-(``kelp.engine.ceiling`` and its place in the step loop).
+"""Particles below the base of an ice shelf, step by step: the face of the ice is a wall, under the
+ice a step of one layer or less is followed, a rising particle rests on the base, seeds in the ice
+are put on it (``kelp.engine.ceiling`` and its place in the step loop).  The way along the wall and
+the wall of a random walk are in ``test_ceiling_wall.py``.
 
 A current of 0.1 m/s moves a particle 180 m in a step of 1800 s, 0.0032 degrees; the elements are
 0.1 degree wide.  60.2 N is a grid line of the mesh, so the seeds lie beside it.
@@ -102,8 +103,8 @@ def _rule(mesh, *args, **kw):
 
 @pytest.mark.parametrize("walk", [False, True], ids=["local", "walk"])
 def test_held_particle_is_back_where_the_step_began(tmp_path, walk):
-    """With the element and the nearest node of that place, although the state before the step knew
-    no node, and at the depth of the end of the step.
+    """Its way goes straight at the wall.  With the element and the nearest node of that place,
+    although the state before the step knew no node, and at the depth of the end of the step.
 
     Mutants: the element of the end kept; the nearest node of the state before taken (-1)."""
     from kelp.engine.ceiling import WALL
@@ -243,36 +244,34 @@ def test_the_face_of_the_ice_is_a_wall(tmp_path, integrator):
     assert _ice_line(text) == f"ice shelf: 3 particles stopped at its face ({held} steps)"
 
 
-def test_less_than_a_layer_above_the_top_is_followed(tmp_path):
-    """60 m is 40 m above the base, less than the first wet layer of 50 m.
+def test_the_front_is_a_wall_for_the_last_layer_too(tmp_path):
+    """60 and 99 m are 40 and 1 m above the base, less than the first wet layer of 50 m; the first
+    layer of a base at 5 m is one layer high.  None goes under.
 
-    Mutant: every step into the ice held."""
-    c = cavity.build(tmp_path, FRONT, u=0.1)
-    t, text = _run(c, tmp_path / "r", _seeds(0.9, [60.0]), 100)
-    _below(t, c)
-    assert t.lon[0, -1] > 1.15
-    np.testing.assert_array_equal(t.z[0], np.where(t.lon[0] > 1.0, 100.0, 60.0))
-    assert _ice_line(text) == "ice shelf: 1 particles came onto its base (1 steps)"
-
-
-def test_a_step_of_one_layer_is_followed(tmp_path):
-    """Mutant: every step into the ice held."""
-    c = cavity.build(tmp_path, STEP1, u=0.1)
-    t, _text = _run(c, tmp_path / "r", _seeds(0.9, [2.0, 0.0]), 100)
-    _below(t, c)
-    assert (t.lon[:, -1] > 1.15).all() and (t.status == S.ALIVE).all()
-    np.testing.assert_array_equal(t.z, np.where(t.lon > 1.0, 5.0, [[2.0], [0.0]]))
+    Old source: all are put on the base behind the front.  Mutant: the element before the step not
+    asked for ice."""
+    for draft, depths in ((FRONT, [60.0, 99.0]), (STEP1, [0.0, 2.0])):
+        c = cavity.build(tmp_path / draft.__name__, draft, u=0.1)
+        t, text = _run(c, tmp_path / draft.__name__ / "r", _seeds(0.9, depths), 100)
+        _below(t, c)
+        assert (t.lon[:, -1] > 0.99).all() and (t.lon <= 1.0).all()
+        assert (t.status == S.ALIVE).all()
+        np.testing.assert_allclose(t.z, np.repeat([depths], t.z.shape[1], axis=0).T, atol=1e-9)
+        assert _ice_line(text).startswith("ice shelf: 2 particles stopped at its face (")
 
 
 def test_a_base_that_falls_step_by_step(tmp_path):
-    """Its steps are one layer high: the particles above it are led down.  Old source: records in
-    the ice."""
+    """Under the ice its steps are one layer high: the particles near it are led down, the one
+    at 250 m passes.
+
+    Old source: records in the ice.  Mutant: every step of the base a wall."""
     c = cavity.build(tmp_path, RAMP, u=0.1)
-    t, _text = _run(c, tmp_path / "r", _seeds(0.9, [15.0, 150.0, 250.0]), 200)
+    t, text = _run(c, tmp_path / "r", _seeds(1.07, [45.0, 150.0, 250.0]), 200)
     _below(t, c)
     assert (t.lon[:, -1] > 1.5).all() and (t.status == S.ALIVE).all()
     np.testing.assert_array_equal(t.z[:, -1], [200.0, 200.0, 250.0])
     assert (np.abs(t.z[2] - 250.0) < 1e-9).all()
+    assert _ice_line(text).startswith("ice shelf: 2 particles came onto its base (")
 
 
 def test_upwelling_stops_on_the_base(tmp_path):
@@ -318,7 +317,7 @@ def test_backward_run(tmp_path):
 @pytest.mark.parametrize("draft", [STEP1, FRONT], ids=["one layer", "several"])
 def test_floating_particles_stop_at_the_ice(tmp_path, draft):
     """A particle that has come up in the open sea floats: it never goes under the ice, not even
-    under a base one layer deep, where water at the surface follows.
+    under a base one layer deep.
 
     Mutant: put on the base."""
     c = cavity.build(tmp_path, draft, u=0.1)

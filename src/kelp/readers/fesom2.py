@@ -18,7 +18,7 @@ from ..core.config import MeshConfig, ModeConfig
 from ..core.io import VelocityField
 from ..core.mesh import (Mesh, _element_edges, build_elem_areas, build_node_to_elems,
                          build_search)
-from ..numerics.ceiling import fill_above
+from ..numerics.ceiling import fill_above, layers_to_fill
 from . import (
     register,
     _detect_engine,
@@ -738,12 +738,57 @@ def _zero_in_the_ground(a: np.ndarray, name: str, mesh, layout: str, layers,
             f"{noun}{'s' if where.size > 1 else ''} in {_record_text(ds, timestep)}, the "
             f"first at {noun} {i}, {level}. Missing values are read as zero in "
             "the ground only; fill the gap in the file, or leave this record out of the run.")
+    if k == int(layers[0]) == 0 and _knows_no_ice(mesh):
+        text += (f" If these {noun}s lie under an ice shelf, do not fill the gap: it is the ice, "
+                 "and the mesh file does not tell where that is, because it has no ulevels and "
+                 "ulevels_nod2D; use the run's full fesom.mesh.diag.nc, which has both.")
     if missing:
         text += (f" The mesh file has no {missing}, so the wet layers of the {noun}s are "
                  "not known exactly: if these values lie below the bed, use the run's full "
                  "fesom.mesh.diag.nc, or extract the region again with "
                  "utils/extract_fesom_region.py.")
     raise ValueError(text)
+
+
+def _knows_no_ice(mesh) -> bool:
+    """Whether the mesh file has neither of the variables that tell where ice shelves are."""
+    md = getattr(mesh, "metadata", None) or {}
+    return md.get("node_first_layer") is None and md.get("elem_ulevels") is None
+
+
+def _warn_of_unknown_ice(u, v, w, mesh, layout: str, ds, timestep: int) -> None:
+    """Warn when a record looks as if there were ice shelves that the mesh file does not name.
+
+    Where the mesh has no levels of the ice, an output file with zeros in it is read as resting
+    water.  FESOM2 has an exact zero in ``u``, ``v`` in the first layer and in ``w`` below it over
+    a whole element, with ``u`` or ``v`` and ``w`` in motion further down, only there: a coast, a
+    node on land and water at rest have no such column.  Asked once per mesh, at its first record;
+    one look at the first layer where there is no ice.
+    """
+    md = getattr(mesh, "metadata", None)
+    if (md is None or "ice_asked" in md or not _knows_no_ice(mesh) or u.ndim != 2
+            or w.shape[0] < 3):
+        return
+    md["ice_asked"] = True
+    nodes = np.asarray(mesh.elem_nodes)
+    still = (u[0] == 0.0) & (v[0] == 0.0)
+    if layout == "node":
+        still = still[nodes].all(axis=1)
+    e = np.flatnonzero(still)
+    e = e[(w[1][nodes[e]] == 0.0).all(axis=1)]
+    if not e.size:
+        return
+    at = nodes[e] if layout == "node" else e[:, None]
+    moving = ((u[1:, at] != 0.0) | (v[1:, at] != 0.0)).any(axis=(0, 2))
+    moving &= (w[2:, nodes[e]] != 0.0).any(axis=(0, 2))
+    if moving.any():
+        warnings.warn(
+            f"{int(moving.sum())} elements have velocities of exactly zero in the first layer above "
+            f"moving water in {_record_text(ds, timestep)}: this looks like the ice of ice shelves, "
+            "but the mesh file does not tell where they are, because it has no ulevels and "
+            "ulevels_nod2D. Particles of this run can enter the ice and stop there. Use the "
+            "fesom.mesh.diag.nc of the model run, which has both variables",
+            RuntimeWarning, stacklevel=2)
 
 
 class IceReadArgs(NamedTuple):
@@ -2126,7 +2171,7 @@ class Fesom2Reader:
         ml = getattr(mode_cfg, "max_levels", None) if mode_cfg is not None else None
         if is_3d and ml is not None and K_t > 0:
             K_t = min(K_t, int(ml))
-        ice_above = (getattr(mesh, "metadata", None) or {}).get("node_first_layer")
+        ice_above = layers_to_fill(mesh)
         out = {}
         vdims = ("nz1", "nz", "depth", "level")
         for name in varnames:
@@ -2354,7 +2399,7 @@ class Fesom2Reader:
         # Under an ice shelf the layers above the first wet one of a node hold
         # its value: a stage or a member that reads at or above the base of
         # the ice reads water.  w stays: 0 at the base and above it.
-        ice_above = (getattr(mesh, "metadata", None) or {}).get("node_first_layer")
+        ice_above = layers_to_fill(mesh)
         if is_3d and uv_layout == "node" and ice_above is not None:
             if layers_u is not None:
                 u = fill_above(u, ice_above)
@@ -2480,6 +2525,7 @@ class Fesom2Reader:
                 raise ValueError(_missing_w_message(
                     mode_cfg, where=f"the dataset at record {timestep}",
                     present=sorted(str(v) for v in ds.data_vars)))
+            _warn_of_unknown_ice(u, v, w, mesh, uv_layout, ds, timestep)
             if eddy is not None:
                 w = w + eddy[2]             # both positive down
 

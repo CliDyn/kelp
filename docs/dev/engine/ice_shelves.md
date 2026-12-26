@@ -5,7 +5,7 @@
 > **Does not cover:** what a user sees ([../../vertical/ice_shelves.md](../../vertical/ice_shelves.md) §6); icebergs at a
 > shelf front ([status_and_loop.md](status_and_loop.md)).
 > **Index:** [engine.md](../engine.md).
-> **Code:** `src/kelp/engine/ceiling.py:keep_below`, `src/kelp/engine/ceiling.py:place_released`, `src/kelp/numerics/ceiling.py:ceiling_of`, `src/kelp/numerics/ceiling.py:fill_above`, `src/kelp/side_checks.py:refuse_under_ice`.
+> **Code:** `src/kelp/engine/ceiling.py:keep_below`, `src/kelp/engine/ceiling.py:place_released`, `src/kelp/engine/coast.py:along_the_ice`, `src/kelp/numerics/ceiling.py:ceiling_of`, `src/kelp/numerics/ceiling.py:fill_above`, `src/kelp/side_checks.py:refuse_under_ice`.
 
 ## Data
 
@@ -20,7 +20,10 @@
   shallowest element around it, so at the front its column is that of the open sea.
 - `fill_above(a, first_layer)` in the FESOM2 reader (`read_velocities`, `read_scalar_fields`): layers of a node above
   its base get the value of its first layer of water, for `u`, `v` and layer scalars on the nodes, in 3-D. Interface
-  fields (`w`, `A_z`) stay as read. The interpolation needs no mask for that reason.
+  fields (`w`, `A_z`) stay as read. The interpolation needs no mask for that reason. The reader asks
+  `layers_to_fill(mesh)`: None without cavities and with `metadata["ice_as_read"]`, which `readers.load_run_mesh` sets
+  for a run of icebergs alone. Those read the file as it is, with zeros and missing values in the ice, so `leastsq` in the
+  open sea beside the front takes nothing from the water below the ice.
 
 ## In the step loop (`tracking.py:run_single_realization`)
 
@@ -33,6 +36,17 @@
    periodic fold and beaching. It returns the state, the top at each particle and what it did (`WALL`, `BASE`). It
    compares the two ends of the step and finds both elements from the positions, so nothing is carried in the state or
    a restart file, and the rule has no sign of time.
+   - `every_step` = the run has a horizontal random walk (`walk_2d` of the loop): every step of the base under the ice is a
+     wall. Refusing a move and keeping its part along the wall leaves water at rest even; putting particles on a deeper
+     base does not, because no kick brings them back up.
+   - The height of the wall is `top1 - max(z, top0)`: the base of the element before the step has already held the
+     particle. A flat base is therefore no wall, however far the particle rose in the step.
+   - `coast.along_the_ice(lon, lat, lon1, lat1, elem, depth, top, ...)` finds the first edge on the straight line with
+     `top > depth` behind it (`_first_edge`, shared with the icebergs), and returns start + the part along that edge, in
+     metres of longitude times `cos(lat)` and latitude. `found` is False where that way meets land or the edge of the
+     mesh. The new place is searched again and must have `top <= depth`; otherwise the start is kept. It does not slide on
+     along a second edge, so a corner can hold a particle.
+   - `WALL` stands for both outcomes, along the wall and held.
 5. **The `A_z` kick** is taken out of the step function on such a mesh (`hand_over_kick`, as for the column step) and
    made after `keep_below` by `_apply_split_az_kick(..., tops=)`, or by the column driver when a column step runs.
    Draw keys are the same. Made before, a kick would be reflected in the column of an element that the wall takes the
@@ -56,8 +70,13 @@
 
 ## Checks before a run
 
-`side_checks.refuse_under_ice(config, mesh, probed)` is called by the run, `kelp info` and `FlowSampler`; `probed` is
-the layout of the currents from the reader's `probe_uv_layout`. `ice_shelf_line` prints the line `Ice shelves:`,
+`side_checks.refuse_run` refuses a mesh with one of the two level variables. `side_checks.refuse_under_ice(config, mesh,
+ds, probed, resolved)` is called later by the run and `kelp info`, with the opened dataset: it collects `w_interp`,
+`sample_interp` (when a sampled variable has a depth: `sample_vars`, `statistics.variables`, `resolved.primary_scalars`),
+currents on elements and `uv_interp` into one text. `probed` is the layout of the currents from the reader's
+`probe_uv_layout`. `engine/preflight.py:_refuse_far_samples` says the same of the fields of streams with a depth, whose
+dimensions are known only there. All of them pass icebergs alone. `readers/fesom2.py:_warn_of_unknown_ice` looks once,
+at the first 3-D record, for the zeros of ice that the mesh file does not name. `ice_shelf_line` prints the line `Ice shelves:`,
 `seedcheck.check_seeds(ceiling=)` counts the seeds in the ice. `statistics/velocity.py:FlowSampler.velocity` gives NaN
 above the top of an element. The older `numerics.vertical_uv.refuse_elem_cavities` still guards the element table of
 depth-linear currents for direct callers.
@@ -67,10 +86,11 @@ depth-linear currents for direct callers.
 - A node takes the highest level of its elements. Under a strip of ice one element wide every `ulevels_nod2D` is 1, so
   the reader sets `node_first_layer` (then 0 everywhere) also when only `ulevels` is above 1: ask `> 0`, not the key.
 - `numerics.elem_search: walk` hands the element of the end of the step to `keep_below`; with `local` it searches once
-  more per step.
+  more per step. The start and the place along the wall are searched only for the particles that end in the ice.
+- `along_the_ice` wraps the longitude only outside [-180, 180): wrapping every value changes the last bits.
 - `modules/biofouling.py` compares with the first level of the mesh, not with `z_top` of the column, to tell a sphere
   that is held.
 
-Tests: `tests/test_ceiling_mesh.py` (data, reader, refusals), `test_ceiling_step.py` (the rule),
+Tests: `tests/test_ceiling_mesh.py` (data, reader, refusals), `test_ceiling_step.py` and `test_ceiling_wall.py` (the rule),
 `test_ceiling_mixing.py`, `test_ceiling_modules.py`, `test_ceiling_runs.py`; the meshes come from
 `tests/_cavity_case.py`.

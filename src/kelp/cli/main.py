@@ -1031,7 +1031,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
             try:
                 probed = probe and probe(ds, config.mode, mesh)
                 check_layout(config, mesh, probed)
-                refuse_under_ice(config, mesh, probed)
+                refuse_under_ice(config, mesh, ds, probed, resolved)
             except ValueError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 1

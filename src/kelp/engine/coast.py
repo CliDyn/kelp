@@ -53,7 +53,7 @@ from ..core.side_grid import E, N, S, W
 
 __all__ = ["OFF_EDGE_M", "WAY_ROUND", "FREE", "COAST", "OPEN", "shelf_elements", "water_neighbors",
            "stopped_on_the_way", "coast_distance", "crossed_land", "left_the_mesh",
-           "slide_along_edge", "hold_at_coast"]
+           "slide_along_edge", "along_the_ice", "hold_at_coast"]
 
 #: a sliding iceberg keeps this distance from the edges, m, so that no number of slides rounds it
 #: out of the mesh; a slide shorter than this is none
@@ -153,18 +153,18 @@ def _ring(e, elem_nodes, verts):
 
 @njit(cache=True)
 def _first_edge(e, x, y, dx, dy, lon0, lat0, c, elem_nodes, nodes_lon, nodes_lat, neighbors,
-                closed, verts, xs, ys):
+                closed, verts, xs, ys, depth):
     """The first edge of the open water that the straight path from ``(x, y)`` by ``(dx, dy)``
-    crosses, followed from element ``e`` on: ``(t, nx, ny, dist, is_open)`` with the share ``t``
+    crosses, followed from element ``e`` on: ``(t, nx, ny, dist, behind)`` with the share ``t``
     of the path up to it (2.0: none is crossed), its unit normal out of the water, the distance
-    of the start from it and whether it is an open edge of the mesh, no coast.  A path through
-    too many elements gives the share 0 and no normal.  ``verts``, ``xs``, ``ys``: room for the
-    vertices of an element.
+    of the start from it and what ``neighbors`` has behind it (an element, -1 or :data:`_OPEN`).
+    A path through too many elements gives the share 0 and no normal.  ``verts``, ``xs``, ``ys``:
+    room for the vertices of an element.
 
     The plane is that of longitude (times ``c``) and latitude, in degrees from ``(lon0, lat0)``,
     where the edges are straight.  The path leaves a convex element through the edge it
-    reaches first; the edge ends the open water when no element, or one of ``closed``, lies
-    behind it."""
+    reaches first; the edge ends the open water when no element lies behind it, or one whose
+    ``closed`` is above ``depth``: a mask with the depth 0, or the tops of the water."""
     for _ in range(_MAX_ELEMENTS):
         nv = _ring(e, elem_nodes, verts)
         for k in range(nv):
@@ -175,7 +175,7 @@ def _first_edge(e, x, y, dx, dy, lon0, lat0, c, elem_nodes, nodes_lon, nodes_lat
             j = (k + 1) % nv
             area += (xs[k] - xs[0]) * (ys[j] - ys[0]) - (xs[j] - xs[0]) * (ys[k] - ys[0])
         turn = 1.0 if area > 0.0 else -1.0
-        best = (2.0, 0.0, 0.0, 0.0, False)
+        best = (2.0, 0.0, 0.0, 0.0, -1)
         out = -1
         for k in range(nv):
             j = (k + 1) % nv
@@ -191,14 +191,14 @@ def _first_edge(e, x, y, dx, dy, lon0, lat0, c, elem_nodes, nodes_lon, nodes_lat
                 continue
             dist = (xs[k] - x) * nx + (ys[k] - y) * ny
             if dist / speed < best[0]:
-                best = (dist / speed, nx, ny, dist, neighbors[e, k] == _OPEN)
+                best = (dist / speed, nx, ny, dist, int(neighbors[e, k]))
                 out = k
         if best[0] > 1.0:
-            return 2.0, 0.0, 0.0, 0.0, False
+            return 2.0, 0.0, 0.0, 0.0, -1
         e = neighbors[e, out]
-        if e < 0 or closed[e]:
+        if e < 0 or closed[e] > depth:
             return best
-    return 0.0, 0.0, 0.0, 0.0, False         # not followed to its end: no way along
+    return 0.0, 0.0, 0.0, 0.0, -1            # not followed to its end: no way along
 
 
 @njit(cache=True)
@@ -275,12 +275,12 @@ def _met(lon0, lat0, lon1, lat1, elem, elem_nodes, nodes_lon, nodes_lat, neighbo
             if elem[i] < 0:
                 continue
             # the share of a line does not depend on the scale of the longitudes: 1
-            t, _, _, _, is_open = _first_edge(
+            t, _, _, _, behind = _first_edge(
                 elem[i], 0.0, 0.0, ((lon1[i] - lon0[i] + 180.0) % 360.0) - 180.0,
                 lat1[i] - lat0[i], lon0[i], lat0[i], 1.0, elem_nodes, nodes_lon, nodes_lat,
-                neighbors, closed, verts, xs, ys)
+                neighbors, closed, verts, xs, ys, 0.0)
             if t <= 1.0:
-                met[i] = OPEN if is_open else COAST
+                met[i] = OPEN if behind == _OPEN else COAST
     return met
 
 
@@ -503,8 +503,9 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
         if not math.isfinite(dx + dy):
             continue
         mesh = (lon[i], lat[i], c, elem_nodes, nodes_lon, nodes_lat, neighbors, closed,
-                *room)
-        t, nx, ny, dist, leaves[i] = _first_edge(elem[i], 0.0, 0.0, dx, dy, *mesh)
+                *room, 0.0)
+        t, nx, ny, dist, behind = _first_edge(elem[i], 0.0, 0.0, dx, dy, *mesh)
+        leaves[i] = behind == _OPEN
         x = y = 0.0
         if t <= 1.0 and not leaves[i]:
             against = dx * nx + dy * ny
@@ -512,7 +513,8 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
             dy -= against * ny
             inward = max(off - dist, 0.0)
             x, y = -inward * nx, -inward * ny
-            t, _, _, dist, leaves[i] = _first_edge(elem[i], x, y, dx, dy, *mesh)
+            t, _, _, dist, behind = _first_edge(elem[i], x, y, dx, dy, *mesh)
+            leaves[i] = behind == _OPEN
             if t <= 1.0:             # the slide ends before the second edge
                 part = t * max(1.0 - off / dist, 0.0) if dist > 0.0 else 0.0
                 dx *= part
@@ -527,6 +529,64 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
         v1[i] = y * METERS_PER_DEG_LAT / seconds
         slid[i] = True
     return lon1, lat1, u1, v1, slid, leaves
+
+
+@njit(cache=True)
+def along_the_ice(lon, lat, lon1, lat1, elem, depth, top, elem_nodes, nodes_lon, nodes_lat,
+                  neighbors):
+    """Where particles come to whose straight way ends at the face of the ice.
+
+    The face is the first edge on the way from ``(lon, lat)`` to ``(lon1, lat1)`` behind which the
+    water begins below the particle.  Of the whole way only the part along that edge is kept,
+    from the start on: the particle keeps its distance from the edge.
+
+    Parameters
+    ----------
+    lon, lat, lon1, lat1 : float64 (n,)
+        The two ends of the step, degrees, in the frame of the mesh.
+    elem : int (n,)
+        The elements of the starts, -1: none.
+    depth : float64 (n,)
+        The depths of the particles, m.
+    top : float64 (E,)
+        The top of the water of every element, m (:class:`kelp.numerics.ceiling.Ceiling`).
+    elem_nodes, nodes_lon, nodes_lat, neighbors : np.ndarray
+        The mesh and :func:`water_neighbors` of it.
+
+    Returns
+    -------
+    lon, lat : float64 (n,)
+        The new places; what lies there is not looked at.
+    found : bool (n,)
+        False, with the start: no such edge before the line comes to the edge of the mesh, or
+        the way along it leads over land.
+    """
+    n = lon.shape[0]
+    to_lon, to_lat, found = lon.copy(), lat.copy(), np.zeros(n, dtype=np.bool_)
+    width = elem_nodes.shape[1]
+    room = np.empty(width, dtype=np.int64), np.empty(width), np.empty(width)
+    for i in range(n):
+        if elem[i] < 0:
+            continue
+        c = max(math.cos(lat[i] * DEG2RAD), 1.0 / METERS_PER_DEG_LAT)
+        dx = (((lon1[i] - lon[i] + 180.0) % 360.0) - 180.0) * c
+        dy = lat1[i] - lat[i]
+        mesh = (lon[i], lat[i], c, elem_nodes, nodes_lon, nodes_lat, neighbors, top, *room)
+        t, nx, ny, _, behind = _first_edge(elem[i], 0.0, 0.0, dx, dy, *mesh, depth[i])
+        if t > 1.0 or behind < 0:
+            continue
+        against = dx * nx + dy * ny
+        dx -= against * nx
+        dy -= against * ny
+        # no element is closed here: only the edge of the mesh ends this way
+        if _first_edge(elem[i], 0.0, 0.0, dx, dy, *mesh, np.inf)[0] <= 1.0:
+            continue
+        x = lon[i] + dx / c
+        # turned only over the date line: a particle that does not move keeps its bits
+        to_lon[i] = x if -180.0 <= x < 180.0 else ((x + 180.0) % 360.0) - 180.0
+        to_lat[i] = lat[i] + dy
+        found[i] = True
+    return to_lon, to_lat, found
 
 
 def hold_at_coast(before: ParticleState, after: ParticleState, status0: np.ndarray,

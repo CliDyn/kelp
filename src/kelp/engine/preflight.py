@@ -766,6 +766,21 @@ def _under_ice(m):
     return m if kernels is None else dataclasses.replace(m, kernels=tuple(kernels()))
 
 
+def _refuse_far_samples(resolved: ResolvedModules, context: PreflightContext) -> None:
+    """Under an ice shelf a field of a stream with a depth, taken with ``numerics.sample_interp``
+    ``leastsq`` or ``idw``, holds water of nodes that lie in the ice there
+    (:func:`kelp.side_checks.refuse_under_ice` says it of the run's own output)."""
+    method = resolved.facts.sample_interp
+    deep = [f"{f.stream}.{f.role}" for f in resolved.stream_fields if f.level != "top"
+            and (info := context.stream_fields.get((f.stream, f.role))) is not None
+            and info.has_depth]
+    if deep and method in ("leastsq", "idw"):
+        raise ValueError(
+            f"numerics.sample_interp {method!r} is not supported in 3-D on a mesh with ice-shelf "
+            f"cavities for a field with a depth (data.aux_streams: {', '.join(deep)}): it takes "
+            "values of neighbours that may lie in the ice; set barycentric (or nearest)")
+
+
 def _render(kernels, hook: str, kind: str, properties=(), *, stretch: bool = False,
             tops: bool = False):
     """``(source, fingerprint, layout, kernels)`` of a driver: rendered and walked, no file.
@@ -919,6 +934,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     if resolved is None:
         return None
     if context.under_ice:
+        _refuse_far_samples(resolved, context)
         resolved = dataclasses.replace(resolved, modules=tuple(map(_under_ice, resolved.modules)))
     dt = abs(float(context.dt))
     active = column_active(resolved)

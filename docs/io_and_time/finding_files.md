@@ -97,7 +97,7 @@ Two newer capabilities extend the directory case:
   or an element a missing `u`, `v` or `w` counts
   as zero, so the two stores give the same run bit for bit. In the ice above a cavity `w` counts as zero too, while
   `u` and `v` on the nodes and variables on the layers take the value of the first layer of water below the ice in a
-  3-D run, whatever the file holds there ([vertical/ice_shelves.md](../vertical/ice_shelves.md) §6). For `w` this starts
+  3-D run (not in one of icebergs alone), whatever the file holds there ([vertical/ice_shelves.md](../vertical/ice_shelves.md) §6). For `w` this starts
   at the bed itself, the lower interface of the last wet layer, and it holds at the
   sea surface too, where `w` is exactly zero at some nodes. The wet layers
   come from the mesh file: `nlevels_nod2D` for node velocities and `w`,

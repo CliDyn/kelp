@@ -34,7 +34,8 @@
 - **`engine/ceiling.py`** — the base of an ice shelf as the upper limit of the particles
   (`place_released`, `keep_below`, `under_ice`, `points_under_ice`), called in
   `tracking.py` on a 3-D mesh with cavities only. Trap: the limit is that of the
-  containing element, not of the nearest node. Notes: [engine/ice_shelves.md](../engine/ice_shelves.md).
+  containing element, not of the nearest node. The way along a wall of ice is
+  `engine/coast.py:along_the_ice`. Notes: [engine/ice_shelves.md](../engine/ice_shelves.md).
 - **`engine/resources.py`** — module resource vocabulary (`SINGLE_WRITER`,
   `MULTI_WRITER`, `RESOURCE_DOCS`, `CORE_PROPERTIES`, `extras.<property>`),
   writer/reader checks (`module_writes`, `check_writers_and_reads`),

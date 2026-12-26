@@ -166,12 +166,16 @@ def load_run_mesh(reader, config):
 
     A ``load_mesh`` whose signature names ``mode_cfg`` or ``data_cfg`` gets ``config.mode`` or
     ``config.data`` by keyword: a mesh may depend on what is read (the wet cells of a layer), or
-    be described by the files of the velocities.
+    be described by the files of the velocities.  In a run of icebergs alone nothing looks below
+    an ice shelf: the mesh says so (:func:`kelp.numerics.ceiling.layers_to_fill`).
     """
     takes = inspect.signature(reader.load_mesh).parameters
     more = {key: getattr(config, section)
             for key, section in (("mode_cfg", "mode"), ("data_cfg", "data")) if key in takes}
-    return reader.load_mesh(config.mesh, **more)
+    mesh = reader.load_mesh(config.mesh, **more)
+    if set(config.modules or ()) == {"iceberg"}:
+        mesh.metadata["ice_as_read"] = True
+    return mesh
 
 
 def set_meshpath(mesh_cfg, holds: str = "") -> str:

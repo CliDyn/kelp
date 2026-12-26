@@ -17,7 +17,7 @@ finds the cavities in the mesh file. Depths stay metres below z = 0, so a partic
 
 ### 6.1 Set up the run
 
-Three settings are needed. They hold for the whole mesh, also when all particles are far from the ice.
+Four settings are needed. They hold for the whole mesh, also when all particles are far from the ice.
 
 ```yaml
 mode:
@@ -31,10 +31,12 @@ numerics:
   integrator: rk2
   uv_interp: barycentric        # needed by currents on the nodes
   w_interp: barycentric         # or nearest; the default leastsq is refused
+  sample_interp: barycentric    # or nearest; needed when variables with a depth are sampled (temp, salt)
   temporal_interp: true
 mesh:
   type: fesom2
   meshpath: path/to/fesom.mesh.diag.nc    # the file, not the folder of the ASCII mesh (6.2)
+  rotation: fesom2              # advised poleward of 60 degrees; the output stays in geographic coordinates
 data:
   ncinput: path/to/fesom2_output          # folder with unod, vnod, w
   inicloud: seeds.dat
@@ -75,21 +77,35 @@ A mesh without both variables, and the folder of an ASCII mesh, look like a mesh
 depends on the output files:
 
 - Files that hold **missing values** in the ice stop the run at its first record with `velocity 'unod' has no value
-  inside the water`. `kelp info` does not read the records and does not see it.
-- Files that hold **zeros** in the ice let the run go on. Particles then enter the ice and stop there, `ALIVE`.
+  inside the water`. The message names the two variables. Do not fill the gap: it is the ice.
+- Files that hold **zeros** in the ice let the run go on. Particles then enter the ice and stop there, `ALIVE`. The run
+  warns once, `... elements have velocities of exactly zero in the first layer above moving water`, when its first record
+  has whole elements where `u`, `v` and `w` are exactly zero at the top and not below. Stop such a run and take the complete
+  mesh file. Small numbers instead of zeros give no warning.
+
+`kelp info` does not read the records and sees neither.
 
 ### 6.3 What is refused
 
-`kelp run` and `kelp info` refuse the same with the same words, before any output exists. Only 3-D runs are refused.
+`kelp run` and `kelp info` refuse the same with the same words, before any output exists. One message names all settings
+of the first three rows that must change; for a field of a stream (`data.aux_streams`) there is a message of its own. Only 3-D runs are refused, and not those of icebergs alone, which never come
+below the ice.
 
 | Setting | Why | Valid |
 |---|---|---|
 | `numerics.w_interp: leastsq` (the default) or `idw` | they take values of neighbours that may lie in the ice | `barycentric` or `nearest`; with `mode.w_source: zero` the key is not used and nothing is refused |
+| `numerics.sample_interp: leastsq` (the default) or `idw`, when the run or one of its modules samples a variable with a depth from the model output or from a stream | the same: a particle at the surface in front of the ice would get the temperature of the water at its base | `barycentric` or `nearest` |
 | currents on elements (`u`, `v`), with either value of `mode.uv_vertical` | the same | `var_u: unod`, `var_v: vnod` with `uv_interp: barycentric` |
 | a mesh file with `ulevels` or `ulevels_nod2D` alone | the base would be known for a part of what is read | the complete mesh diagnostic (6.2) |
 
 `mode.uv_vertical: linear` runs with currents on nodes. Between the base and the centre of the first layer of water
 the current is that of this layer.
+
+**When the model wrote only `u` and `v`.** KELP has no tool that brings them to the nodes. Make files with `unod` and
+`vnod` before the run: in every layer the value of a node is the mean over the triangles around it that hold this layer,
+weighted by their area. A triangle holds the layers from `ulevels` to `nlevels - 1`, counted from 1; leave the others out
+instead of counting them as zero. FESOM2 makes its own `unod` and `vnod` in this way ([eddy_velocity.md](../eddy_velocity.md)
+§7). For the next model run add `unod` and `vnod` to the output list.
 
 ### 6.4 What a particle does at the ice
 
@@ -99,25 +115,37 @@ the step with this limit.
 
 | The particle | What the run does |
 |---|---|
-| came into another element and lies above the base there by **more than the first layer of water** of that element | The face of the ice is a wall. The particle goes back to the longitude and latitude where the step began and keeps its new depth, as far as the water there reaches. |
-| came into another element and lies above the base there by one layer or less | It is put on the base. |
+| came **from open water** into an element where it lies above the base | The face of the ice is a wall, however little the particle lies above the base. |
+| came **from an element under the ice** into another one where it lies above the base | In a run with a horizontal random walk (`numerics.diffusion` with `kh_zonal`, `kh_meridional` or a field of them) this is a wall too. In a run without one it is a wall when the base there is deeper by **more than the first layer of water** of that element; a smaller step is followed, and the particle is put on the base. |
+| floats at the sea surface (`SURFACED`) and came under the ice | Every element under ice is a wall, however thin the ice is. |
 | rose into the base within its element, by its own speed or with the water | It is put on the base. |
-| floats at the sea surface (`SURFACED`) and came under the ice | It goes back as at the wall, however thin the ice is. |
 | was released inside the ice | It is put on the base, also in a later pulse. |
+
+**At a wall** the particle goes along the ice. Of its way in this step it keeps the part parallel to the edge at which it
+met the ice, counted from the place where the step began. So water that flows along a front with a small push into it goes
+on along the front, and debris in an oblique wind drifts along it. When this new place would lie in the ice, outside the
+mesh or behind land, the particle stays where the step began. In both cases it keeps its new depth, as far as the water
+there reaches.
 
 All of them stay in the run: `ALIVE` ones stay `ALIVE`, floating ones stay `SURFACED`.
 
 *Why a wall:* the model lets no water through these faces. But a node at the front belongs also to open elements, its
 current can point into the ice, and the interpolation between the nodes carries particles there. Putting all of them
-on the base would bring surface water down to the base in one step.
+on the base would bring surface water down to the base.
 
-*Why one layer is followed:* the base in the model is a stair of whole layers. Water that flows below a base that gets
-deeper meets a step of one layer in the next element. Held there, many particles would hang on the stair.
+*Why a lower step is followed under the ice:* the base in the model is a stair of whole layers. Water that flows below a
+base that gets deeper meets a step of one layer in the next element. Held there, many particles would hang on the stair.
+A random walk frees them again, and it must not lead anything down a stair: it brings nothing back up, so water would
+gather below the base.
+
+**Horizontal random walk.** Water at rest that fills the sea evenly stays even, at the front, on a base with stairs in both
+directions, and together with vertical mixing. Without vertical mixing a random walk is purely horizontal: a particle keeps
+its depth and never comes under ice whose base lies deeper than the particle. Use `az_enabled` together with `kh_zonal` and `kh_meridional` when
+the question is how much water is exchanged below the front.
 
 **Vertical mixing** (`numerics.diffusion.az_enabled`, a constant or a field) acts between the base and the bed, as it
 does between the surface and the bed in the open sea. The mixing is made after the rule of the table, in the column
-where the particle then is. An evenly filled column below the ice stays even. The horizontal random walk comes before
-the rule, so the wall holds for it too.
+where the particle then is. An evenly filled column below the ice stays even.
 
 ### 6.5 Physics modules, wind, waves and light below the ice
 
@@ -127,6 +155,8 @@ The keys of the modules stay as they are. Below an ice shelf they act so:
   in the open sea only. The run says this once for each module that has such an outcome. A slick of `modules.oil` that
   is released under the ice begins as droplets on the base, and nothing freezes into sea ice there
   (`modules.sea_ice`).
+- **What floats in the open sea does not get under the shelf**, with either value of `surface_outcome` and also where the
+  ice is thin: the front stops it, and it drifts along the front.
 - **There is no wind, there are no waves and there is no light.** `windage` and `stokes` push nothing, `resuspend`
   lifts grains by the current alone (`buoyancy_n_no_waves` counts these steps), and for `dvm` it is night: the animals
   go to the night band, or up to the base where the band is shallower.
@@ -156,9 +186,33 @@ At the end, a run in which the ice did something prints one line. Parts that are
 ```
 
 It counts the seeds that were put on the base, and for the face and for the base the particles and, in brackets, their
-steps. In a run that goes on from a restart file the line ends with `in this call` and counts from there on. If a
-large part of the particles was stopped at the face for many steps, look at them before you interpret how long water
-stays at the front.
+steps. The face stops the motion into the ice: the count holds the particles that went on along it as well as those that
+stayed where the step began. In a run that goes on from a restart file the line ends with `in this call` and counts from
+there on.
+
+**Which particles were in the cavity, and for how long?** No output variable tells whether a particle is under the ice.
+Draw the cavity as a region of the in-run statistics, from the elements with `ulevels` above 1 in the mesh file, and let a
+`regions` item count ([statistics/regions.md](../statistics/regions.md) §6.6). A box serves where the front follows a
+meridian; `polygons` or a label file take any other shape ([statistics/places.md](../statistics/places.md) §5.3):
+
+```yaml
+statistics:
+  grids:
+    g: {lonlat: {lon: [0.0, 4.0, 0.1], lat: [-74.0, -73.6, 0.05]}}    # start, end, width of a cell
+  labels:
+    shelf: {grid: g, boxes: {cavity: [0.0, 2.0, -74.0, -73.6]}}       # west, east, south, north
+  items:
+    - {name: stay, type: regions, labels: shelf, per_particle: true, log: true}
+```
+
+```python
+from kelp.statistics import open_statistics
+from kelp.statistics.analysis import stays
+table = stays(open_statistics("tracks_stats.zarr"), "stay")    # one row per stay
+table["duration_days"], table["censored"]                      # censored: still inside at the end
+```
+
+A particle in the open sea above no ice, but inside the box, counts as inside: keep the edge of the region at the front.
 
 - **Sea level.** Where the file has no `ssh` under the ice (a missing value), KELP counts it as 0 when it needs a
   number: in `numerics.beaching.use_eta` ([beaching.md](../beaching.md) §2) and in the physics modules. An `ssh` that
@@ -170,10 +224,17 @@ stays at the front.
 ### 6.7 Limits
 
 - **The base is as coarse as the model's.** A particle can be put down by up to the thickness of the first layer in
-  one step, and on a base that slopes down it can go down with it step by step. In a synthetic run with a base that
-  falls from 0 to 200 m over half a degree of longitude, a particle released at 3 m in front of it came to 200 m.
-- **At the face the whole horizontal move of the step is undone**, also the part along the face. Water that flows
-  along the ice with a small push into it stands still there; it does not slide.
+  one step, and under a base that slopes down it can go down with it step by step. In front of the ice nothing is put down.
+- **In a corner of the front** the way along one edge can end in the ice behind the next. The particle then stays where the
+  step began, and a steady current can hold it there. This is rare: in synthetic runs of 5 days with a current of 0.1 m/s
+  along fronts with bends and fronts that cut across the triangles, 0 to 0.5 % of the particles stood still at the end, and none
+  with a random walk of 10 m2/s.
+- **Along a ragged front** particles follow every edge of the triangles. In the same runs they came 0 to 4 % less
+  far along the front than the current alone would have carried them, and up to 12 % less when released within a kilometre of it.
+- **On a stair under the ice** without a random walk, a step of more than one layer is a wall. In synthetic
+  runs of 4 days, 0 to 2 % of the particles below the ice stood still at the end where 12 % of the steps were that high,
+  and 1 to 15 % where 34 % were. How many it is depends on the direction of the current: water that flows below a deeper base
+  is held most often.
 - **Only the two ends of a step are compared.** A step longer than an element can jump over a narrow piece of ice.
   Choose `dt` so that the fastest water crosses less than one element in a step.
 - **The inner stages of `rk2` and `rk4`** that fall into the ice read the current of the first layer of water below

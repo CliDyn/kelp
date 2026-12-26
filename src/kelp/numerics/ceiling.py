@@ -6,8 +6,9 @@ of the ice, the upper interface of its first wet layer
 in metres.  A node starts with the shallowest element around it
 (``mesh.metadata["node_first_layer"]``, counted from 0); :func:`fill_above`
 gives the layers above it the value of its first wet layer, so that whatever
-reads a node at or above the base reads water.  Ask :func:`ceiling_of`, never
-the keys: a mesh without cavities may have them too.
+reads a node at or above the base reads water (:func:`layers_to_fill`: not in a
+run of icebergs alone).  Ask :func:`ceiling_of`, never the keys: a mesh without
+cavities may have them too.
 """
 from __future__ import annotations
 
@@ -84,6 +85,16 @@ def tops_at(mesh: Mesh, ceiling: Ceiling, lon: np.ndarray, lat: np.ndarray, near
         i = i[found[i] >= 0]
         tops[i] = ceiling.top[found[i]]
     return tops, found
+
+
+def layers_to_fill(mesh: Mesh) -> Optional[np.ndarray]:
+    """``first_layer`` for :func:`fill_above`, or None where a reader leaves the layers in the ice
+    as the file has them: without cavities, and in a run of icebergs alone
+    (``mesh.metadata["ice_as_read"]``, set by :func:`kelp.readers.load_run_mesh`).  Icebergs stay
+    in the open sea, where an interpolation from node to node would take the filled values for
+    water beside them."""
+    md = getattr(mesh, "metadata", None) or {}
+    return None if md.get("ice_as_read") else md.get("node_first_layer")
 
 
 def fill_above(a: np.ndarray, first_layer: np.ndarray) -> np.ndarray:

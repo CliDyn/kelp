@@ -26,6 +26,8 @@ modules:
     #   rho_p: {source: constant, value: 1380.0}
     #   is_fibre: {source: constant, value: 1}
     surface_outcome: clamp_alive  # required: clamp_alive | to_surfaced (needs z_levels[0] == 0)
+                                  # under an ice shelf (FESOM2 cavities) a rising particle stays ALIVE on the base with
+                                  # either value, and the front stops what floats (docs/vertical/ice_shelves.md §6.4, 6.5)
     bed_outcome: to_settled       # required: clamp_alive | to_settled | to_retired
     # reentrain:                  # optional (null = off); needs surface_outcome: to_surfaced, forward only
     #   tau: 3600.0               # finite s > 0; keep |dt| << tau to limit residence bias

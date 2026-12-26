@@ -63,7 +63,10 @@ even seeds placed at `z = 0` without vertical mixing draw a warning from
 `modules.windage`. For floating objects use a 2-D run, or pair `windage` with
 a rising speed in `modules.buoyancy` (`w_sink` below 0, e.g. `-0.004`, with
 `surface_outcome: to_surfaced` -- or `clamp_alive` without vertical mixing --
-which gives practically the 2-D tracks). In 2-D, `stokes` (`waves`)
+which gives practically the 2-D tracks). On a FESOM2 mesh with ice-shelf
+cavities (3-D) the front of a shelf stops floating particles with either
+value, also where the ice is thin; they drift on along it
+(`docs/vertical/ice_shelves.md` §6.4). In 2-D, `stokes` (`waves`)
 requests only `ust0`/`vst0` (no `hs` or period needed); in 3-D, `hs` and
 `<period_kind>` (`tm01` default; `tm02`/`tp` recorded without conversion)
 are required. Default `on_missing: zero` sets missing `ust0`/`vst0` (coastal

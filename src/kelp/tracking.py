@@ -1772,6 +1772,11 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
         ident["ice_thick"] = str(ice_thick)
     if primary_scalars:
         ident["primary_scalars"] = sorted(set(primary_scalars))
+    # icebergs alone read the layers in the ice of a shelf as the file has them, every other run
+    # reads water there (numerics.ceiling.layers_to_fill)
+    if (config.mesh.type == "fesom2" and config.mode.Fdrift3D
+            and set(config.modules or ()) == {"iceberg"}):
+        ident["ice_as_read"] = 1
     # Identity of what is READ, not just where: a store rewritten at the
     # same path, a changed file set in a data directory, or a new engine
     # must get a fresh namespace (review 2026-09-22, F08).  Stat-based —
@@ -1893,7 +1898,7 @@ def _statistics_variable_bytes(reader, ds, mesh, mode, index, names, shared, *,
 # Time-averaging midpoint shift
 # ---------------------------------------------------------------------------
 
-def _refuse_run_options(config, reader, mesh, ds) -> None:
+def _refuse_run_options(config, reader, mesh, ds, resolved=None) -> None:
     """The refusals of option combinations a run makes before any output
     exists, on the loaded mesh and the opened dataset (metadata only): the
     u/v layout against ``numerics.uv_interp``, spatial Kh on the readers
@@ -1901,14 +1906,14 @@ def _refuse_run_options(config, reader, mesh, ds) -> None:
     and the rk45 limits.  ``run_tracking`` and
     ``kelp.statistics.FlowSampler`` call it, and before it, with the mesh just
     loaded, ``side_checks.refuse_run`` and, with the dataset just opened,
-    ``readers.check_az_source``."""
+    ``readers.check_az_source``.  ``resolved``: the run's ``ResolvedModules``, or None."""
     # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
     # The probe is metadata-only (dims/sizes).  Readers without it keep
     # the step-0 in-loop guard as backstop.
     probe_fn = getattr(reader, "probe_uv_layout", None)
     probed = None if probe_fn is None else probe_fn(ds, config.mode, mesh)
     check_layout(config, mesh, probed)
-    refuse_under_ice(config, mesh, probed)
+    refuse_under_ice(config, mesh, ds, probed, resolved)
     if probed is not None:
         # mode.uv_vertical: linear also refuses element u/v on a mesh
         # without the element bottoms or with ice-shelf cavities here
@@ -3778,10 +3783,11 @@ def _run_single_realization(
     # pure ice and the horizontal kick (that of the 3-D step on cell sides looks itself); then
     # the line of every step is followed (engine.coast).  A run without them does not come there
     coast_line = None
+    walk_2d = diff_cfg.enabled and (
+        diff_cfg.kh_zonal > 0.0 or diff_cfg.kh_meridional > 0.0
+        or bool(diff_cfg.var_kh_zonal or diff_cfg.var_kh_meridional))
     if ((hold or terms_setup is not None or ice_args is not None
-            or (diff_cfg.enabled and not (mesh.sides is not None and mode.Fdrift3D)
-                and (diff_cfg.kh_zonal > 0.0 or diff_cfg.kh_meridional > 0.0
-                     or bool(diff_cfg.var_kh_zonal or diff_cfg.var_kh_meridional))))
+            or (walk_2d and not (mesh.sides is not None and mode.Fdrift3D)))
             and (mesh.sides is None or coast_rule)):
         from .engine import coast
         # under an ice shelf only the icebergs cannot go
@@ -4664,7 +4670,8 @@ def _run_single_realization(
                 # the step left the water, as one that leaves the mesh does
                 ice_args.outside[state.status != _stepped] = 1
         if ceiling is not None:
-            state, _tops, _what = ice_base.keep_below(state_pre, state, mesh, ceiling)
+            state, _tops, _what = ice_base.keep_below(
+                state_pre, state, mesh, ceiling, every_step=walk_2d)
             for _k, _code in enumerate((ice_base.WALL, ice_base.BASE)):
                 _hit = _what == _code
                 in_ice[1 + _k] += int(np.count_nonzero(_hit))
@@ -7320,7 +7327,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
 
     # the option, layout, periodic-window and rk45 refusals, before any
     # output exists (one function with kelp.statistics.sample_velocity)
-    _refuse_run_options(config, reader, mesh, ds)
+    _refuse_run_options(config, reader, mesh, ds, run_modules)
     if config.numerics.uv_interp != "leastsq":
         print(f"  uv_interp:         {config.numerics.uv_interp}")
     if config.numerics.uv_interp == "edge_leastsq":
