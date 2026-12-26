@@ -452,7 +452,7 @@ def test_means_without_bounds_are_stamped_at_the_centre(tmp_path, averaging, war
         "data.time_averaging is 'mean', which takes each stamp as the END of its averaging "
         "window, but NEMO (XIOS) stamps a mean at the CENTRE of its averaging window, which needs "
         "no midpoint shift. Unless these files are stamped otherwise, the records are placed half "
-        "a window early. Set data.time_stamp: centre and data.time_window (calendar_month, "
+        "a window early. Set data.time_stamp: centre and data.time_window (calendar_year, calendar_month, "
         "calendar_day or a length such as '5 d') in place of data.time_averaging"] if warns else [])
 
 
