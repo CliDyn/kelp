@@ -326,7 +326,7 @@ def stream_paths(spec: "AuxStreamConfig") -> List[str]:
     NetCDF, Zarr or reference suffix, sorted).  A path that names nothing is
     refused, and so is a GRIB file (by suffix or by its first four bytes).
     """
-    prefix = f"data.aux_streams.{spec.name}: "
+    prefix = spec.prefix
     out: List[str] = []
     for entry in spec.path:
         text = str(Path(str(entry)).expanduser())
@@ -474,8 +474,8 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
 
     Parameters
     ----------
-    spec : AuxStreamConfig
-        The stream (its name, path and clock).
+    spec : AuxStreamConfig or EddyVelocityConfig
+        The stream (its name, path and clock, and the head of its messages).
     names : sequence of str
         The source variables in role order (each name of each role); the
         first one gives the stream's axis.
@@ -500,9 +500,9 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
     Raises
     ------
     ValueError
-        Every refusal begins with ``data.aux_streams.<name>:``.
+        Every refusal begins with the head of ``spec`` (``data.aux_streams.<name>:``).
     """
-    prefix = f"data.aux_streams.{spec.name}: "
+    prefix = spec.prefix
     names = list(dict.fromkeys(names))
     paths = list(files) if files is not None else stream_paths(spec)
     # 1. header pass
@@ -550,7 +550,7 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
     # 3. one calendar for the whole stream
     every = [d for n in names for d in decoded[n]]
     try:
-        _ta._unify_calendars(every, f"data.aux_streams.{spec.name}", epochs=False)
+        _ta._unify_calendars(every, prefix.removesuffix(": "), epochs=False)
     except ValueError as exc:
         raise ValueError(f"{prefix}{exc}") from None
     # 4. per variable: order, records, grid, concatenation

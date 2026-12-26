@@ -1376,7 +1376,7 @@ def _multifile_open(src, mode_cfg, diffusion=None, extra=()):
 # ---------------------------------------------------------------------------
 
 def _stream_prefix(spec) -> str:
-    return f"data.aux_streams.{spec.name}: "
+    return spec.prefix
 
 
 def _stream_files(spec, names: Sequence[str]) -> list:

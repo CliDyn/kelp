@@ -275,6 +275,12 @@ class FlowSampler:
                                on_exhausted=self._on_exhausted,
                                temporal_interp=self._temporal, dt=dt, cyc=cycle,
                                n_steps=n_steps)
+            if data.eddy_velocity is not None:
+                from ..readers._eddy import refuse_outside_eddy_records
+                refuse_outside_eddy_records(
+                    cfg, ds, start_idx=start_idx, sim_time_start=t_start, file_times=file_times,
+                    n_time_total=n_time, temporal_interp=self._temporal, dt=dt, cyc=cycle,
+                    n_steps=n_steps)
             resolve_max_age_steps(t.max_age_days, dt)
             _release_date_offsets(cfg, ds, temporal_interp=self._temporal,
                                   sim_time_start=t_start, start_idx=start_idx,

@@ -7079,6 +7079,12 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                        file_times=file_times, n_time_total=n_time_total,
                        on_exhausted=on_exhausted, temporal_interp=temporal_interp,
                        dt=dt, cyc=cyc, n_steps=n_steps)
+    if config.data.eddy_velocity is not None:
+        from .readers._eddy import refuse_outside_eddy_records
+        refuse_outside_eddy_records(config, ds, start_idx=start_idx,
+                                    sim_time_start=sim_time_start, file_times=file_times,
+                                    n_time_total=n_time_total, temporal_interp=temporal_interp,
+                                    dt=dt, cyc=cyc, n_steps=n_steps)
 
     direction_str = "forward" if config.mode.time_dir >= 0 else "backward"
     print(f"  Tracking steps:    {n_steps} ({direction_str}), start_idx={start_idx}")

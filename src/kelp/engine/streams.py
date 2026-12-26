@@ -201,8 +201,8 @@ def place_stream(name: str, spec, var, origin: Optional[str],
     ----------
     name : str
         The stream.
-    spec : AuxStreamConfig
-        Its settings (the clock form).
+    spec : AuxStreamConfig or EddyVelocityConfig
+        Its settings (the clock form, the head of the messages).
     var : kelp.readers.streams.SourceVar
         The time axis of the stream (every variable of a stream shares it).
     origin : str or None
@@ -228,7 +228,7 @@ def place_stream(name: str, spec, var, origin: Optional[str],
     from ..readers import _shift_to_midpoints
     from ..readers.fesom14._timeaxis import _after_gregorian_start, _recalendar
 
-    where = _prefix(name)
+    where = spec.prefix.removesuffix(": ")
     if origin is None:
         raise ValueError(f"{where}: {_NO_EPOCH}")
     stream_cal = _canonical(var.calendar)

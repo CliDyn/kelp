@@ -629,8 +629,8 @@ def _run_clock_lines(config, ds) -> list:
     """The ``Run:`` line of the run (:func:`kelp.readers.run_lines`), after the run's own
     refusals of its clock, with the functions the run calls: a ``time.start_date`` off the
     axis, a step unlike the records of a discrete run, a realization that starts outside the
-    records, a time-interpolated RK step grid that misses them.  Empty when the step or the
-    step count is unknown.
+    records, a time-interpolated RK step grid that misses them, records of the current outside
+    those of the eddy-induced velocity.  Empty when the step or the step count is unknown.
 
     Raises
     ------
@@ -659,6 +659,9 @@ def _run_clock_lines(config, ds) -> list:
                  n_time_total=n_time, temporal_interp=temporal_interp, dt=dt, cyc=cyc)
     refuse_realization_starts(config, on_exhausted=on_exhausted, **clock)
     refuse_step_grid_starts(config, on_exhausted=on_exhausted, n_steps=n_clock, **clock)
+    if config.data.eddy_velocity is not None:
+        from ..readers._eddy import refuse_outside_eddy_records
+        refuse_outside_eddy_records(config, ds, n_steps=n_clock, **clock)
     return run_lines(config, ds, n_steps=n_clock, **clock)
 
 

@@ -310,7 +310,9 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     does not resolve
     its record times itself the stamp options are then applied to the
     opened dataset (:func:`apply_time_options`, once: a second call shifts
-    again); a refusal there closes the dataset before it propagates.
+    again); a refusal there closes the dataset before it propagates.  With
+    ``data.eddy_velocity`` its files are then opened too and hung on the
+    dataset (:func:`kelp.readers._eddy.attach_eddy_velocity`).
 
     ``extra_vars`` (a pure-ice run: the concentration,
     ``(primary_mask[1],)``) are opened as the run's own scalars: the FESOM2
@@ -353,8 +355,9 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         ``data.ncinput_scalars`` for a reader that takes no such files;
         ``data.ncinput_u`` for a reader whose ``open_dataset`` has no ``u_path``.
     """
-    if config.data.eddy_velocity is not None:       # goes when the reader adds it
-        raise ValueError(f"{config.data.eddy_velocity.prefix}not available yet")
+    eddy = config.data.eddy_velocity
+    if eddy is not None and not hasattr(reader, "open_eddy_velocity"):     # goes with the reader's
+        raise ValueError(f"{eddy.prefix}not available yet")
     scalar_paths = getattr(config.data, "ncinput_scalars", "")
     if scalar_paths:
         from ._declare import declaration
@@ -406,10 +409,14 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
                              w_path=config.data.ncinput_w or None,
                              mode_cfg=_open_mode(config, extra=in_mode), **extra)
     try:
-        return apply_time_options(ds, config.data, config.mesh.type)
+        ds = apply_time_options(ds, config.data, config.mesh.type)
     except Exception:
         ds.close()
         raise
+    if eddy is not None:
+        from ._eddy import attach_eddy_velocity
+        ds = attach_eddy_velocity(ds, reader, mesh, config)
+    return ds
 
 
 def scalar_sources(ds) -> Dict[str, List[str]]:
