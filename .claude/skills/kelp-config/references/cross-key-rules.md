@@ -22,6 +22,8 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   stays at `auto`; without `e3u`, `e3v` in the files set
   `mesh.nemo_side_thickness` by the NEMO version (skill `kelp-nemo`, point 6).
   `w` in `statistics` items is then refused.
+- MITgcm 3-D: `mesh.moving_layers` has no `auto`. Set `rstar` or `off` by the namelist of the model run (skill
+  `kelp-mitgcm`, checklist 4); `rstar` needs `ETAN`, and `UVELMASS`/`VVELMASS` are refused without the key.
 - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
   `var_az` on FESOM2 z-levels and NEMO `cgrid` 3-D W points, naming the
   `grid_W` file in `data.ncinput_scalars` for NEMO): 3-D only, requires

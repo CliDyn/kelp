@@ -111,7 +111,7 @@ def with_dims(da: xr.DataArray, dims: tuple) -> xr.Variable:
 
 def open_scalars(names: Optional[Sequence[str]], main: tuple, own: tuple, u: xr.DataArray,
                  cells: Tuple[int, ...], take: Callable, *, head: str, time_dims: Sequence[str],
-                 three_d: bool) -> Tuple[dict, dict]:
+                 three_d: bool, remedy: str = "") -> Tuple[dict, dict]:
     """The sampled variables of a run, on the times of U.
 
     Parameters
@@ -129,6 +129,8 @@ def open_scalars(names: Optional[Sequence[str]], main: tuple, own: tuple, u: xr.
     take : callable
         ``take(da, raws)``: the variable with the dimensions ``(time[, z][, tile], y, x)``; refuses
         one that the reader cannot sample.  ``raws`` are the datasets it was looked for in.
+    remedy : str
+        The end of the message about other times (:func:`refuse_other_times`).
 
     Returns
     -------
@@ -158,7 +160,7 @@ def open_scalars(names: Optional[Sequence[str]], main: tuple, own: tuple, u: xr.
                              f"data.ncinput, which hold {held(raws)}"
                              + (f", nor in those of data.ncinput_scalars, which hold {held(own_raws)}"
                                 if own_paths else SCALARS_HINT))
-        refuse_other_times(head, what, da["time"].values, u_what, u["time"].values)
+        refuse_other_times(head, what, da["time"].values, u_what, u["time"].values, remedy)
         variables[name] = take(da, found)
     return variables, sources
 

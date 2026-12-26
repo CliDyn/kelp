@@ -575,8 +575,8 @@ and HEALPix the water depth is the bed at the nearest node plus the sea-surface 
 elevation counts as $\eta = 0$). On C-grid meshes (\conf{mesh.nemo\_grid: cgrid}, \conf{mesh.type: mitgcm}), the bed is
 the floor of the containing cell (partial bottom cells included) in 3-D and in 2-D whenever the mesh file carries
 vertical levels, or the depth of the nearest node on a surface-only mesh file with a bathymetry; with layers at rest the
-sea-surface elevation is $\SI{0}{\metre}$ (MITgcm refuses \conf{mode.var\_eta}), so \code{berg\_water\_depth} equals the
-bed depth alone (\code{kelp info} notes this); with NEMO layers that move with the surface (\cref{sec:vert-moving}) it is
+sea-surface elevation is $\SI{0}{\metre}$ (on MITgcm unless \conf{mesh.moving\_layers: rstar} is set), so \code{berg\_water\_depth} equals the
+bed depth alone (\code{kelp info} notes this); with layers that move with the surface (\cref{sec:vert-moving}) it is
 $(J-1)H_0$ of the containing cell. A NEMO mesh file whose vertical coordinate is partial steps (\code{zps})
 without \code{e3t\_0}, \code{e3u\_0}, and \code{e3v\_0} is refused in 3-D and loads full reference cells in 2-D (logged
 by the reader), making the cell floor too deep; supply those thicknesses before using grounding. A 3-D HEALPix store

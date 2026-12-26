@@ -498,14 +498,15 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   C-grid models map onto an unstructured quadrilateral mesh with `Mesh.sides`
   ([`docs/writing_a_cgrid_reader.md`](docs/writing_a_cgrid_reader.md)). The
   default NEMO T-point path (`nemo_grid: tpoint`) is early 2D work.
-- **MITgcm reader** (`mesh.type: mitgcm`) — single-face longitude-latitude or
-  curvilinear MITgcm output (joined `pkg/mnc` NetCDF or `xmitgcm` NetCDF/Zarr)
-  on its Arakawa C-grid (`uv_interp: side` automatic): 2D (top level) and 3D
-  (fixed z-levels with partial bottom cells at rest, W from continuity),
+- **MITgcm reader** (`mesh.type: mitgcm`) — MITgcm output (joined
+  `pkg/mnc` NetCDF or `xmitgcm` NetCDF/Zarr) on longitude-latitude, curvilinear and
+  tiled grids (llc such as ECCO v4, cubed sphere), on its Arakawa C-grid (`uv_interp: side` automatic): 2D (top level) and 3D
+  (z-levels with partial bottom cells, at rest or stretched with the sea surface
+  as `r*` does, W from continuity),
   regional boxes (with optional `maskInC` open boundaries) and global periodic
   grids detected from the grid file, rotated-frame tracking for polar grids,
-  cell scalar sampling, and the shared C-grid physics modules
-  ([`docs/mitgcm.md`](docs/mitgcm.md), [`docs/cgrid_modules.md`](docs/cgrid_modules.md)).
+  cell scalar sampling, and the shared C-grid physics modules. Compared with
+  independent tracks on ECCO v4r4 ([`docs/mitgcm.md`](docs/mitgcm.md), [`docs/cgrid_modules.md`](docs/cgrid_modules.md)).
 - **Oceananigans reader** (`mesh.type: oceananigans`) — NetCDF output on a
   `LatitudeLongitudeGrid` with a sea floor, 2D and 3D, W from continuity,
   layers at rest or moving with the sea surface, open boundaries, averages and

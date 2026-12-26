@@ -41,18 +41,19 @@ comes from `top_level` / `bottom_level`).
 **MITgcm (`mesh.type: mitgcm`; user page [mitgcm.md](../mitgcm.md))** — no directory scanning.
 `ncinput` (and `ncinput_v` when V lives in separate files) accepts a NetCDF file
 or Zarr store, a glob pattern, or a list of paths and globs (`ncinput_scalars` the
-same, for separate scalar files; `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused). Only the
+same, for separate scalar files and for `ETAN`; `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused). Only the
 variables the run uses (U, V, and any requested cell-centre scalars) are decoded
 and joined along time per variable, ordered by each file's first timestamp (each
 file decoded with its own epoch and calendar; non-increasing timestamps are
 refused; split files are chunked one record at a time, and one level at a time
 in 2-D). Unrequested variables and unrelated files matched by a glob are
 ignored. U and V resolve by `mode.var_u` / `mode.var_v` or auto-detect
-`UVEL`/`U`/`uVeltave` and `VVEL`/`V`/`vVeltave` (`UVELMASS`/`VVELMASS` are
-refused). All variables of a run must share U's exact time axis and vertical
+`UVEL`/`U`/`uVeltave` and `VVEL`/`V`/`vVeltave`, else `UVELMASS`/`VVELMASS`, which need
+`mesh.moving_layers`. With `mesh.moving_layers: rstar` a 3-D run also reads `ETAN` (`mode.var_eta`). All variables of a run must share U's exact time axis and vertical
 levels. `mesh.meshpath` is one NetCDF file or Zarr store holding `XG`, `YG`,
 `hFacC`, `hFacW`, `hFacS`, `dxG`, `dyG`, `drF`, and `rA` (or `rAc`), which may
 be the velocity file itself; see [mitgcm/inputs.md](../mitgcm/inputs.md) §2 for merging split grid files.
+Grids of several tiles have a dimension `tile` or `face` in every file ([mitgcm/tiles.md](../mitgcm/tiles.md) §10).
 
 **Oceananigans (`mesh.type: oceananigans`; user page [oceananigans.md](../oceananigans.md))** — no directory scanning.
 `ncinput`, `ncinput_v` and `ncinput_scalars` take a file, a glob, or a list; the parts of split output are joined

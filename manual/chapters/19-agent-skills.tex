@@ -84,9 +84,9 @@ from the self-contained single-node benchmark \\
 NEMO run is refused, opens the wrong variable or loses particles at the edge & the input checklist
 (\code{mesh\_mask} or \code{domain\_cfg}, variable names, halos, folds, crops, partial cells) and a
 minimal configuration \\
-\code{kelp-mitgcm} & MITgcm output is to be tracked (joined \code{mnc}, \code{xmitgcm} NetCDF/Zarr,
+\code{kelp-mitgcm} & MITgcm output is to be tracked (ECCO v4 and other tiled grids, joined \code{mnc}, \code{xmitgcm} NetCDF/Zarr,
 or raw \code{.data}/\code{.meta}), or a MITgcm run is refused, opens the wrong variable or warns on time &
-the input checklist, single grid-file merge snippet, \code{xmitgcm} conversion, variable names, time
+the input checklist, single grid-file merge snippet, \code{xmitgcm} conversion, variable names, moving layers, time
 stamps and a minimal configuration \\
 \code{kelp-oceananigans} & Oceananigans output is to be written for or tracked by the engine, or such a run is refused or warns &
 the lines for the output writer, the input checklist, a minimal configuration and the traps (moving layers without \code{eta}, dates,

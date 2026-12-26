@@ -15,7 +15,7 @@ have no `coordinates` attribute. `vel_u` and
 `vel_v` are east and north components in m/s, un-rotated to geographic on a
 rotated mesh. `vel_w` is the depth rate in m/s, positive down; on a sigma mesh
 it is the dia-sigma flux, positive down, not the rate of `z`
-([vertical.md](../vertical.md) §3). Where the layers of NEMO or Oceananigans move with the sea surface
+([vertical.md](../vertical.md) §3). Where the layers of NEMO, Oceananigans or MITgcm move with the sea surface
 it is likewise the flow through the moving layers: 0 for water that only rises
 and falls with the tide, although its `z` changes. The `long_name` names only the
 sigma case; the attribute `moving_layers = "yes"` tells the other one
@@ -159,9 +159,9 @@ beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`,
 `sample_interp` (`linear in depth` or `cell and layer value`) in 3-D runs on C-grids with `mode.sample_vars`,
 `w_source` (`zero` or `file`) when `mode.w_source` is set,
 and `ice_*` data-decision attributes for pure sea-ice runs — `sea_ice/output.md` §8)
-only when the option is on. A 3-D NEMO or Oceananigans run whose layers move with the sea surface
+only when the option is on. A 3-D NEMO, Oceananigans or MITgcm run whose layers move with the sea surface
 writes `moving_layers = "yes"` and `side_thickness` (`files`, `layer` or `column`:
-where the thickness of the cell sides came from; Oceananigans always `column`); a run with layers at rest writes
+where the thickness of the cell sides came from; Oceananigans always `column`, MITgcm `files` for `UVELMASS` and `column` for `UVEL`); a run with layers at rest writes
 neither. A pulsed release writes `n_pulses` (when above 1),
 a run with `time.max_age_days` writes `max_age_days` (float, days) and
 `max_age_steps` (int, the resolved number of steps), and a run with

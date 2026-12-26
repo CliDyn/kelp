@@ -658,7 +658,7 @@ interpolation is undefined) that is a pure function of the sampled point and ins
   \item \emph{Vertical velocity ($\Wvel$).} Evaluated with \conf{numerics.w\_interp} in flow sense, in
     \si{m\,s^{-1}} positive downward (the sign of the trajectory output). Refused at start in two-dimensional
     runs, on sigma meshes, where the model's vertical velocity is the dia-sigma flux rather than $\dd\depx/\dd t$, and
-    where NEMO layers move with the sea surface (\cref{sec:vert-moving}), where it is the flux through the moving layers.
+    where the layers move with the sea surface (\cref{sec:vert-moving}), where it is the flux through the moving layers.
   \item \emph{Side-velocity meshes (\code{Mesh.sides}, e.g.\ NEMO with \conf{mesh.nemo\_grid: cgrid}).} In two
     dimensions, $u$ and $v$ call the surface flux interpolator (\fn{interp\_side\_velocity}). In three
     dimensions, because that registry function reads only the surface sides, the sampler instead runs the first

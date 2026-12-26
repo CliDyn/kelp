@@ -72,8 +72,16 @@ integrator, and diffusion scheme) using the capability table below. The table
 is generated from `kelp.engine.capabilities.ROWS` by `render_markdown()` and
 pinned against the code by `tests/test_engine_capabilities.py::test_docs_table_is_rendered`;
 rows are evaluated from top to bottom and the first matching row decides.
-Whether the layers of a NEMO run move with the sea surface
-(`nemo/moving_layers.md`) changes none of these answers.
+Whether the layers of a NEMO, Oceananigans or MITgcm run move with the sea surface
+(`nemo/moving_layers.md`, `mitgcm/moving_layers.md`) changes none of these answers.
+
+**MITgcm grids of several tiles** (`mitgcm/tiles.md`) are meshes of the kind `side` too, so the table holds for them. What has been run there:
+
+| On several tiles | Modules |
+|---|---|
+| synthetic files, equal to the run on one array | `windage`, `stokes`, `sea_ice` (`pure`, `two_state`), `iceberg`, `oil`, `buoyancy` (a law with temperature and salinity); also the random walk, beaching and the in-run statistics |
+| real files (ECCO v4r4) | `buoyancy` (constant speed), and the random walk |
+| not run | `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits` |
 
 One option of the run has a rule of its own, which the table does not show: `mode.uv_vertical: linear` is refused
 together with every module that adds a velocity (`windage`, `stokes`, `oil`, `iceberg`, `sea_ice` with `mode: two_state`), on
