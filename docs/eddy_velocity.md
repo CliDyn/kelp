@@ -214,8 +214,11 @@ velocities, agreed with the model's own velocity at the nodes.
 
 **Memory and time.** Two eddy records stay in memory: `2 · (2·layers + interfaces) · nodes · 8` bytes with currents on
 the nodes, about 290 MB for 127 000 nodes and 47 layers, half of it with `numerics.velocity_float32: true`. With
-`numerics.shared_fields_dir` every process that prepares a record holds its own two. The mean and the turn are made once
-for each eddy record, a fraction of a second on such a mesh. Each record of the current then costs one more sum of two fields.
+`numerics.shared_fields_dir` every process that prepares a record holds its own two. Reading an eddy
+record, its mean and its turn are done once for each eddy record. Measured on such a mesh (CORE2 size, 8 threads): 1.4 s for an
+eddy record, half of it reading, beside 0.7 s for a record of the current; 0.7 GB more memory at the peak. A run of 8 days on
+daily records of both took 26 s in place of 13 s. With monthly eddy records and daily currents that makes about 7 % more
+time for reading, and one sum of two fields for each record of the current.
 
 ## 8. References
 
