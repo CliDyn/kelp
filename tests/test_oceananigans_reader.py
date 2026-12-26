@@ -500,7 +500,8 @@ def test_the_window_of_the_file_places_the_means(tmp_path, capsys, days, window,
     assert "too early" not in said.err + "".join(str(w.message) for w in told)
     run, = (x for x in said.out.splitlines() if x.startswith("  Run:"))
     assert f"{first[:10]} {first[11:]}:00:00 -> " in run
-    assert run.endswith("one record, at the centre of its window (mean)" if len(days) == 2 else
+    assert run.endswith("one record, at the centre of its window (mean); the only record is held "
+                        "for the whole run" if len(days) == 2 else
                         "records at the centres of their windows, half a window before the stamps (mean)")
     with xr.open_dataset(tmp_path / "run.nc") as ds:
         assert ds["time"].values[0] == np.datetime64(first) + np.timedelta64(600, "s")
