@@ -49,7 +49,7 @@ from .core.release import (activate_released, expire_aged, expired_hidden,
 from .engine.status import IGNORE_PROPOSALS, declared_codes, resolve_state
 from .numerics.vertical_uv import (check_depth_linear_record,
                                    refuse_elem_cavities)
-from .readers import (get_reader, extract_time_info, time_axis_epoch,
+from .readers import (EDDY_POSITION, get_reader, extract_time_info, time_axis_epoch,
                       NO_EPOCH_NOTE, _added_read_vars, _apply_max_levels, _open_mode,
                       _describe_record_times, _open_run_dataset, check_az_source,
                       _prepare_dataset, _record_time_mode,
@@ -768,7 +768,8 @@ def _hdf5_free(ds, *more) -> bool:
     step loop need not wait for it.  Anything not recognised (a dask graph,
     another backend, an object that is no xarray dataset) counts as HDF5.
     The run passes its primary dataset and the dataset of every auxiliary
-    stream: the helper reads them all, so all must be free.
+    stream and of the eddy-induced velocity: the helper reads them all, so all
+    must be free.
     """
     if more:
         return all(_hdf5_free(d) for d in (ds,) + tuple(more))
@@ -3572,9 +3573,14 @@ def _run_single_realization(
     # a NetCDF file written by the loop (a trajectory record, a checkpoint)
     # waits for the helper's reads only when an input is read through
     # NetCDF / HDF5 (not thread-safe); Zarr inputs never wait.  The helper
-    # reads the streams too: every store must be HDF5-free
+    # reads the streams and the eddy-induced velocity too: every store must be
+    # HDF5-free
+    _eddy_ds = ()
+    if EDDY_POSITION in getattr(ds, "coords", ()):
+        from .readers._eddy import eddy_source
+        _eddy_ds = (eddy_source(ds).ds,)
     _settle_writes = vel_cache._background and not _hdf5_free(
-        ds, *(sc.ds for sc in stream_caches))
+        ds, *(sc.ds for sc in stream_caches), *_eddy_ds)
     _writes_netcdf = (writer is not None and _settle_writes
                       and not str(getattr(writer, "path", "")).endswith(".zarr"))
     if requested_ahead:
@@ -6879,6 +6885,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     _prepare_dataset(reader, mesh, ds, config.mode, ice=primary_mask is not None)
     if (v_line := velocity_line(reader, ds, config)) is not None:
         print(v_line)
+    if config.data.eddy_velocity is not None:
+        from .readers._eddy import eddy_velocity_line
+        print(eddy_velocity_line(ds, mesh, config.mode))
     if (text := exchanged_uv_text(reader, ds, config)) is not None:
         warnings.warn(text, RuntimeWarning, stacklevel=2)
     # the source of the vertical kick, before any preflight (one function with
@@ -7572,6 +7581,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             if stream_plans:
                 from .engine.streams import stream_attributes
                 meta.update(stream_attributes(stream_plans))
+            if config.data.eddy_velocity is not None:
+                from .readers._eddy import eddy_velocity_attributes
+                meta.update(eddy_velocity_attributes(ds))
 
             # the maximum age and the release dates ONLY when set (runs
             # without them carry no new attributes); max_age_steps is set by

@@ -12,9 +12,14 @@ weight ``a`` of ``k + 1``, linear between the middles of the windows.  Before th
 after the last one the end record holds.  The coordinate stays with its record in a window of
 records in memory, in a repeating and in a backward run.  :meth:`EddySource.at` returns the
 velocity at a position; the reader adds it.
+
+**What is told.**  :func:`eddy_velocity_line` for the run and ``kelp info``,
+:func:`eddy_velocity_attributes` for the trajectories.
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -303,6 +308,55 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
 
     out.set_close(close)            # after assign_coords, which drops the hook
     return out
+
+
+def eddy_velocity_line(ds: "xr.Dataset", mesh, mode_cfg) -> str:
+    """One line for the run and ``kelp info``: the variables and their place, the axes, the records
+    and the speed in the first of them, over all layers in the water, in the place and on the axes
+    in which it is added.
+
+    Raises
+    ------
+    ValueError
+        The first record has no value.
+    """
+    source = eddy_source(ds)
+    spec, axis = source.spec, source.axis
+    place, current = (source.reader.probe_uv_layout(d, names, mesh)
+                      for d, names in ((source.ds, spec), (ds, mode_cfg)))
+    axes = ("axes geographic" if spec.axes is None else
+            f"axes [{', '.join(f'{a:g}' for a in spec.axes)}] turned to geographic")
+    first, last = (axis.iso(axis.seconds[k]).split("T")[0] for k in (0, -1))
+    records = ("one record, constant" if axis.seconds.size == 1 else
+               f"{axis.seconds.size} records {first} .. {last}")
+    u, v, _ = source.at(0.0, mesh, mode_cfg, current, np.float64)
+    top, bed = source.reader.water_layers(mesh, current)
+    layer = np.arange(u.shape[0])[:, None]
+    water = np.ones(u.shape, dtype=bool)
+    if top is not None:
+        water &= layer >= top
+    if bed is not None:
+        water &= layer <= bed
+    speed = 100.0 * np.hypot(u, v)[water]
+    return (f"  {'Eddy velocity:':<19}added to the current: {spec.var_u}, {spec.var_v} ({place}s"
+            f"{'' if place == current else f', mean to the {current}s'}), {spec.var_w}; {axes}; "
+            f"{axis.clock_text}, {records}; first record: median {np.median(speed):#.3g}, "
+            f"largest {speed.max():#.3g} cm/s")
+
+
+def eddy_velocity_attributes(ds: "xr.Dataset") -> Dict[str, str]:
+    """The global attributes of the trajectories, as those of a stream
+    (:func:`kelp.engine.streams.stream_attributes`): ``eddy_velocity``, the settings as canonical
+    JSON with each entry of ``path`` reduced to its file name, so that shards and resumed legs with
+    their files in another folder agree, and ``eddy_velocity_time``, ``"<clock>; <first> ..
+    <last>; <interval>"``."""
+    from ..engine.streams import _intervals_text
+    source = eddy_source(ds)
+    axis, settings = source.axis, source.spec.canonical()
+    settings["path"] = [Path(p).name for p in settings["path"]]
+    return {"eddy_velocity": json.dumps(settings, sort_keys=True, separators=(",", ":")),
+            "eddy_velocity_time": f"{axis.clock_text}; {axis.iso(axis.seconds[0])} .. "
+                                  f"{axis.iso(axis.seconds[-1])}; {_intervals_text(axis)}"}
 
 
 def refuse_outside_eddy_records(config, ds, *, start_idx: int, sim_time_start: Optional[float],

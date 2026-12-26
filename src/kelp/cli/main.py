@@ -1016,6 +1016,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
         from ..readers._velocities import exchanged_uv_text, velocity_line
         if (v_line := velocity_line(reader, ds, config)) is not None:
             print(v_line)
+        if config.data.eddy_velocity is not None:
+            from ..readers._eddy import eddy_velocity_line
+            try:
+                print(eddy_velocity_line(ds, mesh, config.mode))
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
         if (text := exchanged_uv_text(reader, ds, config)) is not None:
             print(f"warning: {text}", file=sys.stderr)
         if (mesh.sides is not None or config.numerics.uv_interp == "side"

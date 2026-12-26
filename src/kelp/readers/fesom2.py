@@ -2663,6 +2663,12 @@ class Fesom2Reader:
         return ds, found[0]
 
     @staticmethod
+    def water_layers(mesh, layout: str) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        """The first and the last layer in the water of every node or element, from 0
+        (:func:`_wet_layers`); None: from the first layer, or not known."""
+        return _wet_layers(mesh, layout)[:2]
+
+    @staticmethod
     def read_eddy_record(ds: xr.Dataset, index: int, spec, mesh, mode_cfg, layout: str,
                          dtype) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """One record of the eddy-induced velocity in the place, on the axes and in the signs of
