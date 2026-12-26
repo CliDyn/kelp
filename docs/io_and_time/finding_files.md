@@ -92,7 +92,7 @@ Two newer capabilities extend the directory case:
   each element's bed and last wet layer in `mesh.metadata` — what
   `mode.uv_vertical: linear` needs on element u/v ([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1).
 - **Missing values below the bed are fine.** FESOM2 writes zeros below the last
-  wet layer, since 2026 a fill value (in place of every number below 1e-30), and so
+  wet layer, in versions of 2026 a fill value (in place of every number below 1e-30), and so
   do many stores made from its output; a fill value is read as NaN. KELP reads both the same way: below the last wet layer of a node
   or an element (and in the ice above a cavity) a missing `u`, `v` or `w` counts
   as zero, so the two stores give the same run bit for bit. For `w` this starts

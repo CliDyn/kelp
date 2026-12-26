@@ -1420,7 +1420,7 @@ def centred_mean_text(where: str, reader: str, centred: Optional[bool]) -> Optio
         return None
     return (f"{where}time_averaging is 'mean', which takes each stamp as the END of its averaging "
             f"window, but {why}. Set {where}time_stamp: centre and {where}time_window "
-            "(calendar_month, calendar_day or a length such as '5 d') in place of "
+            "(calendar_year, calendar_month, calendar_day or a length such as '5 d') in place of "
             f"{where}time_averaging")
 
 

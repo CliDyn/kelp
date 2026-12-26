@@ -171,12 +171,47 @@ def test_means_with_a_gap_are_refused():
         with pytest.raises(ValueError, match=f"^{HEAD}time_averaging: mean needs regular") as said:
             _attach(reader, every_day("2005-02-02", 3))
         assert "between records 2 and 3 " in str(said.value)
+        # the windows of a fixed length would refuse the gap too: not named as a way out
+        assert ("time_window" in str(said.value)) == (stamps[1] - stamps[0] > np.timedelta64(9, "D"))
         assert sorted(reader.closed) == ["currents", "eddy"]
         _attach(Memory(stamps, np.arange(6.0)), every_day("2005-02-02", 3),
                 time_averaging="instant")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _attach(Memory(months, np.arange(7.0)), every_day("2005-02-02", 3))
+
+
+def _bounded(stamps, edges) -> Memory:
+    """Yearly means with ``time_bounds``, as the model writes them since late 2026."""
+    reader = Memory(stamps, OF_YEARS)
+    units = reader.file["time"].attrs["units"]
+    reader.file = reader.file.assign_coords(time_bounds=(("time", "nv"), np.stack(
+        [cftime.date2num([cftime.datetime(y + k, 1, 1) for y in edges], units, "standard")
+         for k in (0, 1)], axis=1).astype(float)))
+    reader.file["time"].attrs["bounds"] = "time_bounds"
+    return reader
+
+
+def test_stamps_at_the_middle_of_the_window():
+    """The time bounds of the files say that the stamps are the middles: the default clock, which
+    takes them as ends, warns; with the keys the text names the records lie right, without a word.
+    Stamps at the ends with the same bounds: no word.
+    Old source: half a year early without a warning."""
+    from kelp.readers._eddy import eddy_source
+    middles, years = days("2010-07-02T12", "2011-07-02T12", "2012-07-02"), (2010, 2011, 2012)
+    currents = every_day("2011-06-01", 3)
+    with pytest.warns(RuntimeWarning, match="put it at the CENTRE") as said:
+        early = _attach(_bounded(middles, years), currents)
+    assert "Set data.eddy_velocity.time_stamp: centre and data.eddy_velocity.time_window" in str(
+        said[0].message)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        right = _attach(_bounded(middles, years), currents, time_stamp="centre",
+                        time_window="calendar_year")
+        ends = _attach(_bounded(YEARS, years), currents)
+    assert _positions(right) == pytest.approx(_positions(ends), abs=1e-12)
+    assert np.all(_positions(early) > _positions(right) + 0.4)
+    assert eddy_source(right).covered[1] - eddy_source(right).covered[0] == 1096 * DAY
 
 
 def test_snapshots_cover_from_the_first_to_the_last():

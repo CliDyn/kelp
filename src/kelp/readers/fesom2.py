@@ -682,7 +682,7 @@ def _zero_in_the_ground(a: np.ndarray, name: str, mesh, layout: str, layers,
 
     Many stores mark the ground below the last wet layer (and the ice above
     a cavity) with a fill value, which arrives here as NaN, and so does
-    FESOM2 since 2026 (``io_meandata.F90``: every number below 1e-30);
+    FESOM2 versions of 2026 (``io_meandata.F90``: every number below 1e-30);
     before, it wrote zeros there.  Both give the same field.  A missing
     value inside the water is refused.
 
@@ -765,7 +765,7 @@ def _zero_is_missing(da) -> bool:
 def _zero_on_the_sea(a: np.ndarray, mesh, everywhere: bool = False) -> np.ndarray:
     """A surface field ``(N,)`` with zero for its missing values (NaN).
 
-    Every surface node is water, and FESOM2 since 2026 writes a fill value for
+    Every surface node is water, and FESOM2 of mid-2026 writes a fill value for
     every number below 1e-30 (``io_meandata.F90``): what is missing is an exact
     zero, as the concentration in open water.  Under an ice shelf the value stays
     missing (``ssh`` has no number there), except with ``everywhere``: there is no
@@ -2666,7 +2666,8 @@ class Fesom2Reader:
                 f"{prefix}axes: geographic, but the model ran on a rotated grid ({not_turned[0]}: "
                 f"{FESOM_FRAME_ATTRS[1]} is set). FESOM2 turns u and v back to east and north "
                 "before it writes them, but not this pair: use axes: fesom2, or the three angles "
-                "of the model's namelist, unless the files were turned afterwards",
+                "of the model's namelist, unless the files were turned afterwards or written "
+                "through XIOS",
                 RuntimeWarning, stacklevel=2)
         ds.set_close(close)
         return ds, found[0]
@@ -2683,7 +2684,7 @@ class Fesom2Reader:
         """One record of the eddy-induced velocity in the place, on the axes and in the signs of
         the current.
 
-        A missing value is 0: FESOM2 writes a fill value for every number below 1e-30, and this
+        A missing value is 0: FESOM2 of mid-2026 writes a fill value for every number below 1e-30, and this
         velocity is exactly zero at many places inside the water.  From elements to nodes first
         the mean on the axes as written (:func:`_elements_to_nodes`), then one turn at the node
         (:func:`_turn_factors`): near the pole the axes differ from one element to the next.

@@ -46,7 +46,7 @@ With `axes: geographic` KELP reads two attributes of the files:
   ```
   data.eddy_velocity: axes: geographic, but the model ran on a rotated grid (<file>: FESOM_force_rotation is set).
   FESOM2 turns u and v back to east and north before it writes them, but not this pair: use axes: fesom2, or the
-  three angles of the model's namelist, unless the files were turned afterwards
+  three angles of the model's namelist, unless the files were turned afterwards or written through XIOS
   ```
 
 - `FESOM_autorotate_back_to_geo = 0` beside a rotated grid: refused with `axes: geographic, but <file> says that its

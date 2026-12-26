@@ -23,8 +23,9 @@ act on them.
 | values of one instant | `time_averaging: instant` |
 
 **Newer versions of FESOM2 stamp the middle of the window** and write the window itself into the variable
-`time_bounds`; older ones stamp the end. KELP does not warn when the default meets stamps at the middle: every record
-then lies half a window too early. Yearly means of 2009 to 2011 must give `2009-07-02 .. 2011-07-02` in the line
+`time_bounds`; older ones stamp the end. When the default meets such files, the run and `kelp info` go on with a
+warning (`the time bounds of the files put it at the CENTRE`), and every record lies half a window too early: set the
+two keys it names. Files without `time_bounds` give no warning. Yearly means of 2009 to 2011 must give `2009-07-02 .. 2011-07-02` in the line
 `Eddy velocity:`. With the wrong keys the line says `2009-01-01 .. 2011-01-01`.
 
 ## 2. Between the records
@@ -86,7 +87,7 @@ January. Such files are refused:
 
 - with `time_averaging: mean`: `needs regular record stamps ... the interval between records 72 and 73
   (2008-12-31T00:00:00 .. 2009-01-01T00:00:00) is 1 day`;
-- with `time_stamp: end` and `time_window: 5 d` as well, although the first text names these keys: `records overlap`
+- with `time_stamp: end` and `time_window: 5 d` as well: `records overlap`
   for the short window, `gap between` for the long one.
 
 What helps:

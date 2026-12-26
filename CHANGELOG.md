@@ -109,11 +109,11 @@ the tracker was developed privately from 2026-06.
 
 ### Fixed
 
-- FESOM2 output of 2026 and later: the model writes a fill value in place of every number below 1e-30, also for a
+- FESOM2 output of versions from 2026: the model writes a fill value in place of every number below 1e-30, also for a
   vertical velocity that is exactly zero at the sea surface. A 3-D run stopped at the first such node with
   "velocity 'w' has no value inside the water"; it now reads zero there. A value missing deeper in the water still
   stops the run.
-- **Sea ice of FESOM2 output written since June 2026** (`docs/sea_ice/data_checks.md` §7): the same fill value stands for
+- **Sea ice of FESOM2 output of versions from June 2026** (`docs/sea_ice/data_checks.md` §7): the same fill value stands for
   the exact zeros of the ice, and runs with `sea_ice`, `iceberg` or `oil` in ice left those nodes out. The concentration
   was too high in the elements of the ice edge (that of the ice nodes instead of a fall to 0), and the ice did not slow
   down towards the coast and the front of an ice shelf, nor at a node on the way from a record with ice to one with less

@@ -19,6 +19,7 @@ velocity at a position; the reader adds it.
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
@@ -268,10 +269,17 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
     ValueError
         A refusal of the reader, of the files or of the clock, among them stamps of means with a
         gap (a yearly file left out); both datasets are closed first.
+
+    Warns
+    -----
+    RuntimeWarning
+        ``time_averaging: mean`` on files whose time bounds put the stamps at the middle of their
+        windows (FESOM2 since late 2026): every record would lie half a window early.
     """
     from ..core.config import eddy_velocity_paths
     from ..engine.streams import check_mean_stamps, place_stream
-    from . import extract_time_info, resolved_time_averaging, run_record_axis, time_axis_epoch
+    from . import (centred_mean_text, extract_time_info, resolved_time_averaging,
+                   run_record_axis, time_axis_epoch)
 
     spec = config.data.eddy_velocity
     close_currents, eddy = ds._close, None
@@ -286,6 +294,10 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
             check_mean_stamps(axis.source_seconds, axis.months, axis.source_labels,
                               np.arange(axis.seconds.size), name=spec.name,
                               n_records=axis.seconds.size, where=spec.prefix.removesuffix(": "))
+            if var.centred and spec.time_offset is None and axis.seconds.size > 1:
+                warnings.warn(centred_mean_text(f"{spec.prefix.removesuffix(': ')}.",
+                                                config.mesh.type, True),
+                              RuntimeWarning, stacklevel=2)
         times, _ = run_record_axis(*extract_time_info(ds), int(ds.sizes["time"]),
                                    time_averaging=resolved_time_averaging(config)[0],
                                    file_dt=config.numerics.file_dt)

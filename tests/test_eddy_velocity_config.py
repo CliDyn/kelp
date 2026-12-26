@@ -109,11 +109,11 @@ def test_every_key(shelf, tmp_path):
     """A list of paths, other names, geographic axes, the clock by stamp and window; an empty key
     ``eddy_velocity:`` is no block."""
     got = _load(shelf, tmp_path / "a", {
-        "path": ["/x/a.nc", "/x/b.nc"], "var_u": "ue", "var_v": "ve", "var_w": "we",
+        "path": ["/a.nc", "/b.nc"], "var_u": "ue", "var_v": "ve", "var_w": "we",
         "axes": "geographic", "time_stamp": "start", "time_window": "calendar_year",
         "time_offset": "-30 min"}).data.eddy_velocity
     assert got.canonical() == {
-        "path": ["/x/a.nc", "/x/b.nc"], "var_u": "ue", "var_v": "ve", "var_w": "we",
+        "path": ["/a.nc", "/b.nc"], "var_u": "ue", "var_v": "ve", "var_w": "we",
         "axes": "geographic", "time_averaging": None, "time_stamp": "start",
         "time_window": "calendar_year", "time_offset": "-30 min"}
     assert _load(shelf, tmp_path / "b", None,
@@ -163,8 +163,8 @@ def test_relative_path(shelf, tmp_path, monkeypatch):
     elsewhere = tmp_path / "else" / "where"
     elsewhere.mkdir(parents=True)
     monkeypatch.chdir(elsewhere)
-    config = _load(shelf, tmp_path / "run", {**FESOM2, "path": ["../x", "/abs/y_*.nc"]})
-    assert config.data.eddy_velocity.path == (str(tmp_path / "x"), "/abs/y_*.nc")
+    config = _load(shelf, tmp_path / "run", {**FESOM2, "path": ["../x", "/y_*.nc"]})
+    assert config.data.eddy_velocity.path == (str(tmp_path / "x"), "/y_*.nc")
     in_code = AppConfig(mesh=MeshConfig(type="fesom2"),
                         data=DataConfig(eddy_velocity={**FESOM2, "path": "../x"}))
     assert in_code.data.eddy_velocity.path == ("../x",)

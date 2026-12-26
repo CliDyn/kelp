@@ -734,9 +734,13 @@ def check_mean_stamps(seconds: np.ndarray, months: np.ndarray, labels: Sequence[
             raise ValueError(
                 f"{where}: time_averaging: mean needs regular record stamps ({what}); "
                 f"the interval between records {i} and {i + 1} ({labels[i]} .. "
-                f"{labels[i + 1]}) is {_interval_text(d)}, month index +{dm}; declare the "
-                "windows with time_stamp and time_window, which refuses a missing window, or "
-                "give the run only the records on one side of the gap")
+                f"{labels[i + 1]}) is {_interval_text(d)}, month index +{dm}; valid: only the "
+                "records on one side of this interval" + (
+                    # windows of a fixed length refuse this interval too
+                    ", or time_averaging: instant, which takes each record at its stamp"
+                    if form == "fixed" else
+                    ", or the windows declared with time_stamp and time_window, which refuses a "
+                    "missing window"))
     if form in ("month", "year"):
         unit = "calendar_month" if form == "month" else "calendar_year"
         return (f"{where}: time_averaging: mean places these {form}ly means at the "
