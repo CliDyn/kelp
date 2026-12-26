@@ -869,13 +869,16 @@ _ICE_WITH_SPEED = 0.01
 def _ice_speed(u, v, conc, scale: float, mesh):
     """The speed of the ice with zero for the values missing (NaN) at the nodes of
     :func:`_ice_rest_nodes` and where the record has less ice than the model moves (``conc *
-    scale`` below :data:`_ICE_WITH_SPEED`, whatever the floor of the run); anywhere else a missing
-    value stays missing and the masked interpolation leaves the node out.  ``u`` and ``v`` are not
-    written to."""
+    scale`` below :data:`_ICE_WITH_SPEED`, whatever the floor of the run), and for one of ``u``,
+    ``v`` missing beside a value of the other, if the record holds that component at all.  Where both are missing at
+    any other node they stay missing and the masked interpolation leaves the node out.  ``u`` and
+    ``v`` are not written to."""
     if not (_has_nan(u) or _has_nan(v)):
         return u, v
     rest = _ice_rest_nodes(mesh) | (conc * scale < _ICE_WITH_SPEED)
-    return tuple(np.where(rest & np.isnan(a), a.dtype.type(0.0), a) for a in (u, v))
+    there = np.isfinite(u), np.isfinite(v)
+    return tuple(np.where((rest | (other & own.any())) & ~own, a.dtype.type(0.0), a)
+                 for a, own, other in ((u, *there), (v, *there[::-1])))
 
 
 def _refuse_ice_without_speed(u, v, conc, ice: IceReadArgs, names, mesh, ds,
@@ -2445,6 +2448,8 @@ class Fesom2Reader:
                 eta = np.asarray(
                     ds[key].isel(time=timestep).values, dtype=np.float64
                 )
+                if _zero_is_missing(ds[key]):       # before two records are mixed in time
+                    eta = _zero_on_the_sea(eta, mesh)
                 break
 
         # W velocity (3D mode only)
@@ -2660,7 +2665,8 @@ class Fesom2Reader:
         -----
         RuntimeWarning
             ``axes`` that contradict ``FESOM_force_rotation`` of the files: ``geographic`` where
-            it is set, angles where it is 0.
+            it is set, angles where it is 0.  A mean at the nodes on a mesh cut out of a larger
+            one: at the nodes of the cut it lacks the elements that were left out.
         """
         import dataclasses
 
@@ -2723,6 +2729,14 @@ class Fesom2Reader:
         except BaseException:
             close()
             raise
+        if place == "element" and current == "node" and mesh.metadata.get("mesh_cut"):
+            warnings.warn(
+                f"{prefix}{spec.var_u!r}, {spec.var_v!r} are averaged from the elements to the "
+                f"nodes, and the mesh is cut out of a larger one ({mesh.metadata['mesh_cut']}): "
+                "at the nodes on the cut the mean lacks the elements outside, so in the outermost "
+                "row of elements this velocity differs from that of the full mesh. Cut the region "
+                "at least one element larger than the particles need",
+                RuntimeWarning, stacklevel=2)
         if not_turned:
             warnings.warn(
                 f"{prefix}axes: geographic, but the model ran on a rotated grid ({not_turned[0]}: "

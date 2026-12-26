@@ -171,6 +171,25 @@ def test_mean_by_area_over_the_elements_with_the_layer(tmp_path):
     assert got.uv_layout == "node"
 
 
+def test_the_mean_on_a_cut_mesh_warns(tmp_path):
+    """The mean at the nodes of a mesh cut out of a larger one lacks elements: one warning.  Not
+    for the full mesh, and not where nothing is averaged.
+    Mutants: no warning; a warning for every eddy velocity on such a mesh."""
+    mesh = _mesh(tmp_path, nlevels=[3, 3], nlevels_nod2D=[3, 3, 3, 3])
+    folder = _write(tmp_path / "e", mesh, U)
+
+    def told(currents=None):
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            _attach(folder, mesh, currents).close()
+        return [str(w.message) for w in said if "cut out of a larger one" in str(w.message)]
+
+    assert told() == []
+    mesh.metadata["mesh_cut"] = "a regional extract (subset_tool)"
+    assert len(told()) == 1 and "outermost row" in told()[0]
+    assert told(_currents(mesh, layout="element")) == []
+
+
 def test_missing_inside_the_water_is_zero(tmp_path):
     """The model writes a fill value for every number below 1e-30: such an element counts with a
     velocity of 0 and its full area, (1*8 + 3*0) / 4 = 2.

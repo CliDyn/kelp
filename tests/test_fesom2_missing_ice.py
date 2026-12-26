@@ -454,6 +454,37 @@ def test_the_speed_of_thin_ice(scale, tmp_path):
     _read_pure(mesh, _store(a_ice=0.005 / scale), floor=0.001, scale=scale)
 
 
+def test_one_component_of_the_speed_missing(tmp_path):
+    """Missing beside a value of the other component: 0.  Not where the record holds nothing of
+    that component: it was not written.
+
+    Mutants: a node without one component left out; without the look at the whole record -> red."""
+    mesh = _mesh(tmp_path)
+    u, v = np.where(COAST, np.nan, 0.1), np.where(COAST, np.nan, -0.2)
+    no_u, no_v, none = np.flatnonzero(~COAST)[[2, 5, 8]]
+    u[[no_u, none]], v[[no_v, none]] = np.nan, np.nan
+    vel = _read_pure(mesh, _store(a_ice=0.8, uice=u, vice=v))
+    assert (vel.u[no_u], vel.v[no_u], vel.u[no_v], vel.v[no_v]) == (0.0, -0.2, 0.1, 0.0)
+    assert np.flatnonzero(np.isnan(vel.u) | np.isnan(vel.v)).tolist() == [none]
+    from kelp.readers.fesom2 import _ice_speed
+    got = _ice_speed(u, np.full(N, np.nan), np.full(N, 0.8), 1.0, mesh)[1]
+    np.testing.assert_array_equal(np.isnan(got), ~COAST)
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["fesom2", "another file"])
+def test_the_sea_level_of_the_velocity_record(marked, tmp_path):
+    """The sea level read with the velocity: a missing value of FESOM2 is 0 before two records are
+    mixed in time; in a file without its mark it stays missing.
+
+    Mutant: the array as stored -> red."""
+    mesh = _mesh(tmp_path)
+    ds = _store(a_ice=0.8, uice=0.1, vice=0.1, ssh=np.where(LON < 0.3, np.nan, 3.0))
+    if not marked:
+        ds["ssh"].attrs.clear()
+    np.testing.assert_array_equal(_read_pure(mesh, ds).eta,
+                                  np.where(LON < 0.3, 0.0 if marked else np.nan, 3.0))
+
+
 def test_a_speed_missing_everywhere_under_ice_is_refused(tmp_path):
     """Ice without a speed at any node off the coast: the read stops and names the variables, the
     record and the count.  A record without ice is read.

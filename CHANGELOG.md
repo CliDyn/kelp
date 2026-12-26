@@ -129,6 +129,10 @@ the tracker was developed privately from 2026-06.
   sampled. They took values of neighbours that lie in the ice. 2-D runs and runs of icebergs alone are unchanged.
 - A sea level that is missing in the file counts as 0 in `beaching.use_eta` and in the physics modules, on every mesh
   (`docs/beaching.md` §2). A sampled `ssh` stays missing.
+  In FESOM2 output that writes a fill value for a zero this 0 now enters the interpolation in time; it had removed the
+  sea level of the neighbouring record too.
+- FESOM2 output of sea ice that writes a fill value for a zero: where one component of the ice speed is missing beside a
+  value of the other it is 0 (`docs/sea_ice/data_checks.md` §7). The ice had been taken as absent there.
 - A MITgcm run without `data.time_averaging` is refused when the time bounds of the files put the stamps at the centre of their
   windows (ECCO does; the model itself stamps the end). The message gives the two keys to set. With `time_averaging: mean` set by hand it warns.
 - MITgcm runs say more: other times of `ETAN` than of the velocity are refused with the way out (the mean of the snapshots at both ends of

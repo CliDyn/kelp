@@ -182,7 +182,7 @@ Refused before any output, by `kelp info` with the same words. Every text begins
 | `modules.iceberg` | an iceberg does not follow this velocity |
 | `modules.buoyancy.resuspend` | the bed feels the current alone, but its stress is computed from the velocity of the run |
 | `bolus_u`, `bolus_v` on the nodes, currents on the triangles | use `unod`, `vnod` as currents |
-| a record in which a variable has no value at all | the record was not written |
+| a record in which a variable has no value at all | the record was not written; where the velocity is really zero everywhere (the first record of an idealized run), start at the next record |
 | a run outside the time of the records, a gap between them | [eddy_velocity/time.md](eddy_velocity/time.md) |
 
 `modules.windage`, `modules.stokes` and `modules.oil` run, with a warning: bodies at the surface get a velocity that
@@ -201,7 +201,9 @@ For each record of the current:
 2. A missing value counts as 0. Some versions of FESOM2 write a fill value where the number is zero, and this velocity
    is exactly zero at many places inside the water. A gap in the current itself is still refused.
 3. With currents on the nodes, `bolus_u` and `bolus_v` become the mean of the triangles around the node that have the
-   layer, weighted by their area. FESOM2 makes `unod`, `vnod` from `u`, `v` in the same way.
+   layer, weighted by their area. FESOM2 makes `unod`, `vnod` from `u`, `v` in the same way. On a mesh cut out of a
+   larger one the nodes on the cut have lost the triangles outside, so this velocity is wrong in the outermost row of
+   triangles; the run warns. Cut the region at least one triangle larger than the particles need.
 4. The mean is turned once to east and north. This order matters near the pole, where the axes differ from one
    triangle to the next.
 5. The result is added to the current, before anything else is done with it. So every integrator and every

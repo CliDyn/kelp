@@ -81,7 +81,8 @@ native mesh (`mesh.type: fesom2`), for pure ice and for an ice stream (`two_stat
 | concentration, ice volume per area (`a_ice`, `m_ice`; `conc_var`, `volume_var`, roles `conc`, `volume`) | 0 at every node: no ice in the averaging window |
 | ice speed (`uice`, `vice`) at a node of the coast (an edge of the mesh) or of an element under an ice shelf, those of its front included | 0: the model holds the ice at rest there |
 | ice speed where the concentration of the same record is below 1 % | 0: the model sets it so, whatever `conc_floor` is |
-| ice speed at any other node | stays missing; the masked interpolation leaves the node out |
+| one component of the ice speed beside a value of the other | 0: the node has a speed, and this part of it is zero |
+| both components at any other node | stay missing; the masked interpolation leaves the node out |
 | ice thickness (`thickness_var`, role `thickness`) | stays missing: without ice there is no thickness |
 
 So the concentration falls to 0 across the elements of the ice edge, and the ice slows down
