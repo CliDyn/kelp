@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import math
 import os
+import warnings
 from typing import Any, Optional, Tuple
 
 import numpy as np
@@ -86,7 +87,8 @@ from ..core.mesh import (apply_grid_hash_cell_rule, find_containing_elements,
 from ..core.particles import make_state
 from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
                        _resolve_start_date, _shift_to_midpoints, _time_option_kwargs,
-                       check_az_source, default_time_averaging, exact_cycle, extract_time_info,
+                       averaging_warnings, check_az_source, default_time_averaging, exact_cycle,
+                       extract_time_info,
                        get_reader, load_run_mesh, refuse_stream_only)
 # The private names below are this module's contract with tracking.py (and the
 # integrators): the seed rotation and the periodic fold of a run's release; its
@@ -245,6 +247,8 @@ class FlowSampler:
             _prepare_dataset(reader, mesh, ds, mode)
             check_az_source(cfg, reader, mesh, ds)
             # 3. the record times
+            for text, category in averaging_warnings(cfg, ds):
+                warnings.warn(text, category, stacklevel=2)
             n_time = int(ds.sizes["time"])
             file_times, file_dt = extract_time_info(ds)
             if file_times is None:
