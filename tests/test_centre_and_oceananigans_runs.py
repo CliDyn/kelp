@@ -444,3 +444,15 @@ def test_the_bed_feels_the_lowest_layer(tmp_path, kind, uv_vertical):
         with xr.open_zarr(tmp_path / f"{tag}.zarr", decode_times=False) as ds:
             lifts.append(np.asarray(ds["buoyancy_n_lifts"]))
     assert (lifts[0] > 0).all() and (lifts[1] == 0).all()
+
+
+def test_files_of_one_name_are_told_apart(tmp_path, capsys):
+    """u and v from files of the same name in two folders: the line of the run names the folders.
+    Mutant: the names compared without them."""
+    lon_f, lat_f = _faces(5.0, 50.0, 4, 3, 0.1)
+    for folder in ("east", "north"):
+        _files("lonlat_centre", tmp_path / folder, lon_f, lat_f, np.full((3, 4), 60.0), _even(0.1), _even(0.1))
+    cfg = _cfg("lonlat_centre", tmp_path, [[5.2, 50.15, 0.0]], three_d=False,
+               data={"ncinput": "east/cur.nc", "ncinput_v": "north/cur.nc"})
+    assert kelp(["info", str(cfg)]) == 0
+    assert "Velocity:          u = uo (east/cur.nc), v = vo (north/cur.nc)\n" in capsys.readouterr().out

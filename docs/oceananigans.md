@@ -118,14 +118,14 @@ configuration has `mesh.time_origin: "2024-01-01T00:00:00"`. Without either the 
 **Snapshots** (`TimeInterval`, `IterationInterval`) are stamped with their own time: `data.time_averaging: instant`.
 
 **Means** (`AveragedTimeInterval`) are stamped at the **end** of their window: `data.time_averaging: mean`. KELP then moves each
-record to the middle of its window. Two things are special:
+record to the middle of its window, by the length of the window that the file declares (`time_averaging_window`). So a single mean,
+means over one day written every five days, and means with a missing record between them all lie where they belong; between two
+records the speeds are interpolated in time, however far apart they are. One thing is special:
 
 - **The first record is no mean.** The writer puts a snapshot of the start there. The reader leaves it out and prints
   `means over 1 day, stamped at the end; the first record (...) is left out`. The index 0 of `time.start_time_idx` is then the first
   mean. When you give only a later part of split output, its first record is a good mean but is left out all the same: give all
   parts.
-- **A window shorter than the interval**, for example means over one day written every five days. `mean` would take the whole interval as
-  the window. The run warns and prints the three keys that place such means correctly (`data.time_stamp`, `data.time_window`, `data.time_offset`).
 
 `time_averaging: instant` on a file of means only warns. The tracks are then half a window late, 12 hours for daily means.
 
@@ -166,6 +166,7 @@ All messages begin with `Oceananigans reader:` unless the table shows another be
 | `the file holds only the snapshot of the start, no mean` | a file of means after a very short run | give a longer run |
 | `... lies on the sides or corners of the cells; only variables at the cell centres can be sampled` | a sampled variable such as a vorticity or a flux | average it to the centres in the model |
 | `the levels of the velocities begin at ... m, those of mesh.meshpath at ... m: files of another grid, or not the top level, which a 2-D run uses` | a cut at some depth, or another run | give the top level, or the right file |
+| `water crosses the edge of the grid at ... in the record of ..., but the speeds there are 0 in mesh.meshpath, a wall, ...` | the file says nowhere which edge is open; no water crossed this one in the records of `mesh.meshpath` that were looked at (up to six). Checked at the start in six records, then in every record that is read | give as `mesh.meshpath` a file in which water crosses this edge; one record is enough, for example cut from the same output |
 | `... files of another grid` | `mesh.meshpath` and `data.ncinput` are not of one run | give files of one run |
 | `the sea surface is no number above the floor in ... cells of the record of ...` | `eta` reaches the floor, or the model blew up | look at the record; `moving_layers: off` hides the problem |
 | `mesh.type 'oceananigans' runs support the constant az_const only` | `diffusion.var_az` is set | use `az_const` |
@@ -175,8 +176,6 @@ All messages begin with `Oceananigans reader:` unless the table shows another be
 | Message | Meaning | What to do |
 |---|---|---|
 | `the layers of the model move with the sea surface (r axes), but the files hold no eta: ...` | §4 | write `eta`; in the deep ocean the error is small |
-| `the speeds are 0 at the edge of the grid in mesh.meshpath, a wall, but not in data.ncinput: ... They stay walls` | the grid file is from a time without flow at the open boundary | give as `mesh.meshpath` a file in which water crosses it |
-| `the means are over ..., one every ...` | §5 | set the three keys that the message names |
 | `cell_methods of ... are 'time: mean' ...` | `data.time_averaging: instant` on a file of means | `mean` (§5) |
 
 ## 7. Why single tracks differ from the model's own particles

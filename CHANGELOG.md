@@ -73,7 +73,8 @@ the tracker was developed privately from 2026-06.
 - **`mesh.type: oceananigans`**: NetCDF output of Oceananigans (0.96 or later) on a `LatitudeLongitudeGrid`
   (`docs/oceananigans.md`, skill `kelp-oceananigans`, `examples/config_oceananigans.yaml`). 2-D and 3-D on the C-grid of the
   model, w from the flow through the sides, layers at rest or moving with `eta` (`mesh.moving_layers`), dates from the
-  attribute `start_date` or from `mesh.time_origin`, averages without the snapshot of the start. Tested on synthetic files.
+  attribute `start_date` or from `mesh.time_origin`, averages without the snapshot of the start and placed by the window that the file declares. Water that crosses an edge
+  taken as a wall stops the run. Tested on synthetic files.
 - **The eddy-induced velocity of FESOM2 (`data.eddy_velocity`)** (`docs/eddy_velocity.md`): a model on a coarse mesh
   computes the effect of the eddies it cannot resolve as an extra velocity (Gent and McWilliams 1990; Ferrari et al.
   2010) and writes it apart from the current, as `bolus_u`, `bolus_v`, `bolus_w`. A 3-D run now adds it to the current, from

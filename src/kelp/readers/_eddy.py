@@ -278,7 +278,7 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
     """
     from ..core.config import eddy_velocity_paths
     from ..engine.streams import check_mean_stamps, place_stream
-    from . import (centred_mean_text, extract_time_info, resolved_time_averaging,
+    from . import (centred_mean_text, declared_window, extract_time_info, resolved_time_averaging,
                    run_record_axis, time_axis_epoch)
 
     spec = config.data.eddy_velocity
@@ -300,7 +300,7 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
                               RuntimeWarning, stacklevel=2)
         times, _ = run_record_axis(*extract_time_info(ds), int(ds.sizes["time"]),
                                    time_averaging=resolved_time_averaging(config)[0],
-                                   file_dt=config.numerics.file_dt)
+                                   file_dt=config.numerics.file_dt, window=declared_window(ds))
         source = EddySource(spec, eddy, axis, covered_span(axis, var, spec.time_averaging), reader)
         out = ds.assign_coords({EDDY_POSITION: (
             "time", record_positions(axis.seconds, source.covered, times))})

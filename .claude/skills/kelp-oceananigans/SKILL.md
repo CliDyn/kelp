@@ -64,10 +64,10 @@ A complete file: `examples/config_oceananigans.yaml`.
   again with `eta`. It is searched in `data.ncinput` only.
 - **Averages are stamped at the end of their window**: `data.time_averaging: mean`. The first record of such a file is a snapshot of the start, not a mean;
   the reader leaves it out and says so. Give all parts of split output, else the first good mean of the later part is left out.
-- **Averages shorter than the interval between them** (one day every five days): do not use `mean`; set the three keys that the warning names.
+- **Averages shorter than the interval between them** (one day every five days): `mean` is right for them too; the file declares its window.
 - **Wall or open boundary?** The file does not say. A side is open when water crosses it in one of up to six records of `mesh.meshpath`.
-  Read `walls:` and `open:` in the `mesh layout:` line and compare them with the model setup. A file from a time without flow makes walls: give another
-  file as `mesh.meshpath`.
+  Read `walls:` and `open:` in the `mesh layout:` line and compare them with the model setup. A file from a time without flow makes walls, and
+  a run is refused at the first record in which water crosses one: give as `mesh.meshpath` a file with that flow; one record is enough.
 - **No dates**: `time.start_date`, `data.time_stamp` and forcing from other files need `start_date` or `mesh.time_origin`.
 - **Depth** is counted from the moving surface when the layers move.
 - **Sampled `T` and `S` are those of the cell of the particle**, in 3-D linear in depth between the centres of its layers, not interpolated from cell to cell.

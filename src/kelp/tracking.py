@@ -57,7 +57,7 @@ from .readers import (EDDY_POSITION, get_reader, extract_time_info, time_axis_ep
                       load_run_mesh, open_water_kwargs, refuse_stream_only)
 from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
                       _resolve_start_date, averaging_warnings, default_time_averaging,
-                      resolved_time_averaging, run_auto_dt, run_record_axis)
+                      declared_window, resolved_time_averaging, run_auto_dt, run_record_axis)
 # the start of each realization on the forcing clock: shared with the
 # preflight of the physics modules and `kelp info`
 from .readers import _index_to_sim_time, _realization_starts, refuse_realization_starts
@@ -6965,9 +6965,11 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     raw_times = file_times
     file_times, file_dt = run_record_axis(raw_times, file_dt_detected, n_time_total,
                                           time_averaging=time_avg,
-                                          file_dt=config.numerics.file_dt)
-    if time_avg == "mean" and raw_times is not None and len(raw_times) > 1:
-        shift_s = float(raw_times[1] - file_times[1])
+                                          file_dt=config.numerics.file_dt,
+                                          window=declared_window(ds))
+    if (time_avg == "mean" and raw_times is not None
+            and (len(raw_times) > 1 or declared_window(ds) is not None)):
+        shift_s = float(raw_times[-1] - file_times[-1])
         if verbose:
             print(f"  Time averaging:    mean → shifted to window midpoints "
                   f"(~{shift_s / 86400:.1f} d back)")

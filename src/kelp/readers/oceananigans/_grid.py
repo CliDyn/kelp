@@ -69,8 +69,9 @@ class ReaderData:
     has_levels: bool
     moves: bool                 #: the layers of a 3-D run are to move
     time_origin: Optional[str]  #: ``mesh.time_origin``
-    walls: dict                 #: edge -> rows or columns of the outer sides of water taken as walls
-    window: Tuple[Optional[float], Optional[float]]     #: averaging window and interval of means (s)
+    #: edge -> the outer sides of water taken as walls: their places in ``side_levels``, and in the
+    #: rows or columns of the files
+    walls: dict
     layout: str
 
 
@@ -149,7 +150,8 @@ def _refuse_open_ends(lon_f, lon_c, lat_f, lat_c) -> None:
 
 def outer_flow(u, v, wrap: bool) -> dict:
     """Edge -> bool per row or column: whether water passes the outermost side of the grid, at any
-    level in one of up to six uneven records of ``u`` and ``v`` ``(time[, z], y, x)``."""
+    level in one of up to six uneven records of ``u`` and ``v`` ``(time[, z], y, x)``.  A record
+    that is not looked at is checked when it is read (:func:`refuse_flow_through_walls`)."""
     out = {}
     for da, axis, edges in ((u, -1, EDGES[:2]), (v, -2, EDGES[2:])):
         if axis == -1 and wrap:
@@ -160,6 +162,17 @@ def outer_flow(u, v, wrap: bool) -> dict:
             out[edge] = np.any([(np.nan_to_num(line[k].values) != 0).reshape(-1, line.shape[-1]).any(0)
                                 for k in uneven_records(n)], axis=0)
     return out
+
+
+def refuse_flow_through_walls(flow: dict, when) -> None:
+    """Refuse the record of the time ``when`` where water crosses sides that were taken as walls;
+    ``flow``: edge -> how many (:data:`ReaderData.walls`)."""
+    if any(flow.values()):
+        raise ValueError(f"{HEAD}: water crosses the edge of the grid at "
+                         + ", ".join(f"{e} {k} sides" for e, k in flow.items() if k)
+                         + f" in the record of {when}, but the speeds there are 0 in mesh.meshpath, a "
+                         "wall, in the records looked at. Give as mesh.meshpath a file in which water "
+                         "crosses this edge; one record is enough")
 
 
 def load_grid(path, var_u: Optional[str] = None, var_v: Optional[str] = None,
@@ -361,7 +374,7 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
     walls, count = {}, {}
     for edge, (at, along) in outer.items():
         closed = ids.side_levels[at + first[edge]] == 0
-        walls[edge] = along[at[closed]] - (1 if edge in EDGES[:2] else west)
+        walls[edge] = (at[closed] + first[edge], along[at[closed]] - (1 if edge in EDGES[:2] else west))
         count[edge] = (int(closed.sum()), at.size)
     moves = grid.moves and moving_layers == "auto"
     mesh.reader_data = ReaderData(
@@ -370,6 +383,6 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
         side_levels=ids.side_levels,
         axes={"xg": grid.lon_f, "yg": grid.lat_f, "x": grid.lon_c, "y": grid.lat_c},
         depth_c=grid.depth_c, has_levels=grid.zw is not None, moves=moves, time_origin=time_origin,
-        walls=walls, window=means(grid.attrs),
+        walls=walls,
         layout=_layout(grid, count, moves, time_origin))
     return mesh

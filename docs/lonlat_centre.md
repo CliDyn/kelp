@@ -178,7 +178,11 @@ centres of the layers. Which one to take: [vertical/uv_in_depth.md](vertical/uv_
 In 3-D the vertical velocity `w` is read from the files: from `data.ncinput`, or from `data.ncinput_w`. Positive is up, unless the
 file or `mode.w_positive` says otherwise.
 
-- Between two levels `w` is linear in depth. The levels of `w` may differ from those of the currents.
+- `w` is taken at the interfaces between the layers of the currents, from the levels of the file by straight lines, and is linear in
+  depth between the interfaces. The levels of `w` may differ from those of the currents, but structure finer than the layers is lost.
+- Files that hold `w` on the levels of the currents, as the products of Copernicus Marine do, are smoothed a little by this: at a level the
+  run has about a quarter of each neighbour's `w` and half of its own. In three records of daily means each, the vertical speed of the run differed from straight lines
+  through the file by 3 % (Gulf of Lions, 141 levels) and 7 % (Baltic Sea, 27 levels) of its root mean square, and was 1 % and 3 % weaker.
 - `w` is exactly 0 at the surface and at the floor. From the last level with a number above the floor it falls to 0 at the floor.
 - `w` is not computed from the currents. The averaging to the cell centres has destroyed the balance that this needs.
 
