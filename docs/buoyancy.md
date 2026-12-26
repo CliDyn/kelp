@@ -232,7 +232,7 @@ If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary,
   - Settling laws require a **3-D run** (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, FESOM-C, HEALPix, NEMO C-grid with `mesh.nemo_grid: cgrid`, MITgcm, Oceananigans, ROMS or `lonlat_centre`, `cgrid_modules.md`) with Euler, RK2, or RK4 (`rk45` is refused). On a C-grid mesh, prescribed-speed `w_sink` runs use capability row `side_3d_buoyancy` and settling-law runs use `side_3d_buoyancy_v3`; on ROMS both use `side_terrain`.
   - With sampled `temp_var`/`salt_var`, `numerics.temporal_reconstruction: pchip` and `mesh.healpix_geometry: pixel` are also refused (primary passive-scalar rules); with `fixed_water`, no primary scalar is sampled, so PCHIP and HEALPix pixel geometry are accepted.
   - On FESOM-C sigma meshes (capability row `buoyancy_v3_sigma`) the water is taken at the depth of the particle below the moving surface. Between two records each record is read at this depth in the column of its own surface, and the two values are blended in time. FESOM-C writes the unit `grad C`, which is accepted.
-  - 2-D runs are refused, with sampled water or `fixed_water` alike (capability row `buoyancy_v3_2d`). The capability rows come before the check of the `layer_dz` that the sampled-water settling kernel reads.
+  - 2-D runs are refused, with sampled water or `fixed_water` alike (capability row `buoyancy_2d`). The capability rows come before the check of the `layer_dz` that the sampled-water settling kernel reads.
 
 ---
 
