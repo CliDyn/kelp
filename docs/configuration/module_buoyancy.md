@@ -48,7 +48,7 @@ behaviour, capabilities, drivers, attributes, and records.
 | `w_sink.low`, `w_sink.high` | *(for `uniform`)* | Finite real numbers with `high >= low`. Draws `low + (high - low) · u`, `u ∈ [0, 1)`. |
 | `w_sink.mean`, `w_sink.sd` | *(for `normal`)* | Finite real numbers with `sd >= 0`. Draws `mean + sd · ξ`, `ξ ~ N(0, 1)`. |
 | `w_sink.median`, `w_sink.sigma_ln` | *(for `lognormal`)* | Finite real numbers with `sigma_ln >= 0`. Draws `median · exp(sigma_ln · ξ)`, keeping the sign of `median` (a negative `median` yields rising particles). |
-| `surface_outcome` | *(required)* | `clamp_alive` or `to_surfaced`. |
+| `surface_outcome` | *(required)* | `clamp_alive` or `to_surfaced`. Under an ice shelf always `clamp_alive`, on the base of the ice ([ice_shelves.md](../vertical/ice_shelves.md) §6.5). |
 | `bed_outcome` | *(required)* | `clamp_alive`, `to_settled`, or `to_retired`. |
 | `reentrain` | `null` | Optional mapping with `tau` and `depth` (`reentrain: null` means off, equal to omitting the key). Requires `surface_outcome: to_surfaced`; refused in backward runs. |
 | `reentrain.tau` | *(for `reentrain`)* | Finite real number `> 0` (s; booleans refused). Mean re-entrainment timescale `τ`. |

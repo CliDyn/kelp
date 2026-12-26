@@ -33,9 +33,9 @@ the same column the sigma step placed it in ([w.md](w.md) §3).
 
 Dead particles pass through both clamps unchanged.
 
-**Ice shelves.** On a FESOM2 mesh with ice-shelf cavities particles are not kept below the ice: they can enter it and
-stop there, still `ALIVE`, and rising ones go through it to the sea surface. A 3-D run and `kelp info` warn. Tracks
-elsewhere are not affected.
+**Ice shelves.** On a FESOM2 mesh with ice-shelf cavities the water below a shelf begins at the base of the ice. The clamp
+above does not know it: a rule of its own runs after the step and keeps the particles below the ice
+([ice_shelves.md](ice_shelves.md) §6).
 
 ## 5. What is called when
 
@@ -51,6 +51,8 @@ vertical pipeline around the horizontal update. Every stage dispatches on
 3. **Advance the depth** — `z += W·dt` (the integrator's vertical update; see
    `time_integration.md`).
 4. **Clamp the depth** — `clamp_depth` (z-level) or `clamp_depth_sigma` (sigma).
+5. **Keep below the ice** — only on a mesh with ice-shelf cavities, once at the end of the step, not at the inner stages
+   ([ice_shelves.md](ice_shelves.md) §6.4). The vertical mixing comes after it there.
 
 A depth-linear horizontal velocity ([uv_in_depth.md](uv_in_depth.md) §2.1) skips step 1 for `u`/`v`: each
 stage hands its depth (on a sigma mesh its sigma fraction) to the interpolator

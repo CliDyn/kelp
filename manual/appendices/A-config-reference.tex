@@ -75,7 +75,7 @@ output\_float32 & bool & \code{false} & Write the trajectory record variables (\
 uv\_interp & str & \code{leastsq} & \code{leastsq} (element centres), \code{edge\_leastsq} (containing element and edge neighbours), \code{barycentric} (vertex blend; required for node velocities) (\cref{ch:hvel}), or \code{side} (flux scheme on quadrilateral cell sides; set automatically for \conf{mesh.nemo\_grid: cgrid}, \conf{mesh.type: mitgcm}, \code{oceananigans} and \code{lonlat\_centre}; \cref{sec:mesh-sides}). \\
 edge\_leastsq\_bc & str & \code{freeslip} & Wall ghost of \code{edge\_leastsq}: \code{freeslip} or \code{noslip}. \\
 elem\_search & str & \code{null} (auto) & Containing element: \code{local} (search each step) or \code{walk} (track across edges; \cref{sec:loc-walk}). Unset/\code{null} selects \code{walk} on C-grid side-velocity meshes and \code{local} elsewhere. \\
-w\_interp & str & \code{leastsq} & 3-D vertical-velocity horizontal combine: \code{nearest}/\code{leastsq}/\code{barycentric}/\code{idw}. \\
+w\_interp & str & \code{leastsq} & 3-D vertical-velocity horizontal combine: \code{nearest}/\code{leastsq}/\code{barycentric}/\code{idw}. On a FESOM2 mesh with ice-shelf cavities the default and \code{idw} are refused in 3-D (\cref{sec:vert-ice-shelf}). \\
 sample\_interp & str & \code{leastsq} & Horizontal method for sampled scalars (same options). On side-velocity meshes nothing is interpolated between cells; in 3-D \code{nearest} is the value of the layer, every other name linear in depth (\cref{sec:samp-modules}). \\
 Dmin & float (m) & \code{0.5} & Minimum water-column thickness (sigma meshes only; \cref{sec:vert-clamp}). \\
 z0b\_min & float (m) & \code{0.1} & Bottom clamp offset (sigma meshes only). \\

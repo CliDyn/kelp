@@ -546,7 +546,7 @@ Two sources are selected per run:
 
 | mesh | column |
 |---|---|
-| z-level (node/element) | `[z_levels[0], depth[nearest node]]` (as `clamp_depth`) |
+| z-level (node/element) | `[z_levels[0], depth[nearest node]]` (as `clamp_depth`); from the base of an ice shelf (`vertical/ice_shelves.md` §6.4) |
 | z-level (side-velocity, 3-D) | `[z_levels[0], bed]` of the containing wet cell, where `bed = floor - 1e-3 m` (`BED_GAP`; with moving layers the floor `J * H0` at the end of the step); `A_z` is zero at `floor`; surfaced particles (`DiffusionStepArgs.surfaced`) skip the vertical kick (`nemo/vertical_and_mixing.md` §4b) |
 | sigma | `[0, H_p - z0b_min]`, `H_p = max(depth + eta, Dmin)` interpolated at the particle like `w` with the end-of-step surface (as `clamp_depth_sigma(H_particle=)`); the nearest node's column when called without the step's column |
 

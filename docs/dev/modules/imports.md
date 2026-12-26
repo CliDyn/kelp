@@ -36,11 +36,12 @@ backends/numba/hook_drivers.py ← api, backends.numba.{driver_gen,fingerprint},
 backends/numba/rk_driver.py ← numerics.{integrators,interpolate,vertical} (lazy: numerics.side_velocity inside generic_step; numpy, numba; named exceptions of the backends boundary; imported only by numerics.integrators._run_generic)
 engine/status.py          ← particles
 engine/coast.py           ← core.geometry, core.mesh, core.particles
+engine/ceiling.py         ← core.mesh, core.particles, numerics.ceiling
 engine/resources.py       ← standalone
 engine/capabilities.py    ← core.config (resolve_composition; lazy: readers._declare)
 engine/solar_time.py      ← standalone (numpy; lazy: cftime)
 engine/registry.py        ← api, core.properties, core.particles, engine.resources, engine.capabilities, engine.status, engine.primary_ice (CLOCK_REFUSAL)
-engine/preflight.py       ← api, engine.registry (lazy: engine.capabilities, engine.maps, engine.solar_time, core.release, numerics.side_velocity, readers.{fesom2,healpix,fesom14.reader} in primary_depths, backends.numba.{driver_gen,fingerprint,hook_drivers})
+engine/preflight.py       ← api, engine.registry, side_checks (lazy: engine.capabilities, engine.maps, engine.solar_time, core.release, numerics.side_velocity, readers.{fesom2,healpix,fesom14.reader} in primary_depths, backends.numba.{driver_gen,fingerprint,hook_drivers})
 engine/column.py          ← api, core.particles, engine.preflight, engine.status (lazy: engine.solar_time, core.rotation, core.mesh, numerics.{integrators,side_velocity}, backends.numba.{driver_gen,hook_drivers})
 engine/maps.py            ← core.geometry, readers.maps (numpy; lazy: core.rotation, numerics.map_sampling)
 engine/primary_ice.py     ← standalone (numpy; lazy: cftime, core.geometry, core.mesh, engine.preflight, numerics.ice_drift, readers, readers.fesom2, readers.healpix)
@@ -60,12 +61,13 @@ modules/biofouling.py     ← api (ops, seawater; numpy; imported lazily by engi
 modules/regulated_sinking.py ← api (ops; numpy; imported lazily by engine.registry when modules.regulated_sinking is configured)
 modules/iceberg.py        ← api (ops, seawater; numpy; imported lazily by engine.registry when modules.iceberg is configured)
 resume.py                 ← standalone (lazy: netCDF4, zarr, readers._declare, side_checks, statistics.*, engine.registry via modules_section, effective_track_failure_reason, and column_active_config when modules is non-empty)
-side_checks.py            ← core.side_grid (lazy: readers._declare)
+side_checks.py            ← core.side_grid, numerics.ceiling (lazy: readers._declare)
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
 w_reconstruct_healpix.py  ← geometry (lazy: readers.healpix for healpy); numba optional
 numerics/temporal_reconstruct.py ← io
 numerics/vertical_uv.py   ← io, mesh
+numerics/ceiling.py       ← core.mesh
 numerics/column_mean.py   ← core.mesh, numerics.{ice_drift,integrators,interpolate,sampling,side_velocity}
 numerics/interpolate.py   ← geometry, io, mesh, particles, side_velocity, temporal_reconstruct, vertical_uv
 numerics/vertical.py      ← mesh, temporal_reconstruct
@@ -92,7 +94,7 @@ readers/_lonlat.py        ← readers helpers (numpy, xarray; lazy: fsspec for k
 readers/maps.py           ← core.config, engine.units, readers._lonlat (numpy, xarray)
 readers/streams.py        ← readers.fesom14._timeaxis (numpy, xarray)
 readers/cf_latlon.py      ← readers helpers, readers._lonlat, readers.streams (numpy, xarray)
-readers/fesom2.py, fesomc.py ← config, io, mesh, readers helpers (fesom2 lazy: rotation, readers.streams, numerics.sampling)
+readers/fesom2.py, fesomc.py ← config, io, mesh, readers helpers (fesom2: numerics.ceiling; lazy: rotation, readers.streams, numerics.sampling)
 readers/fesom14/          ← reader.py: io, mesh, rotation, readers helpers, fesom2 (mesh helpers), _ascii_mesh,
                             _layout, _polygons (geometry; scipy), _timeaxis (cftime)
 readers/healpix.py        ← geometry, mesh, readers helpers (lazy: io, rotation, Kh name helpers,
@@ -117,13 +119,13 @@ readers/_fesom2_declare.py ← core.rotation (the angles of `axes: fesom2`), rea
 tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
                             diffusion, integrators, vertical_uv, readers, side_checks (lazy: writers, shared_fields,
                             beaching, sampling, temporal_reconstruct, rotation, readers.{_declare,fesom2},
-                            engine.{registry,preflight,column,maps,primary_ice}, resume, __version__)
+                            engine.{registry,preflight,column,maps,primary_ice,ceiling}, resume, __version__)
 statistics/collection.py  ← statistics.*, resume (run_sections, modules_section → lazy engine.registry when modules is non-empty)
 statistics/fields.py      ← numerics.bilinear, statistics.{config,grids} (numpy, numba optional)
 statistics/items.py       ← particles, engine.status, statistics.*
-statistics/velocity.py    ← tracking, readers, integrators, side_checks, statistics.sampler (lazy: engine.registry when modules is non-empty)
+statistics/velocity.py    ← tracking, readers, integrators, numerics.ceiling, side_checks, statistics.sampler (lazy: engine.registry when modules is non-empty)
 visualization/*           ← core.geometry, core.mesh, core.particles (lazy: rotation)
-cli/main.py               ← __version__ (lazy per subcommand: run → config, tracking; info → config, mesh, readers, side_checks, resume, engine.{registry,preflight,maps,primary_cadence,primary_ice})
+cli/main.py               ← __version__ (lazy per subcommand: run → config, tracking; info → config, mesh, readers, side_checks, resume, numerics.ceiling, engine.{registry,preflight,maps,primary_cadence,primary_ice})
 ```
 
 `interpolate.py` re-exports `VelocityField` from `core.io` (some tests import it

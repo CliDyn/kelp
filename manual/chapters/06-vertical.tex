@@ -15,7 +15,8 @@ is
   \depx_{n+1} = \depx_n + \Wvel\,\dt ,
 \end{equation}
 which deepens a particle wherever the flow is downwelling; on a sigma mesh the step advances the
-particle's fraction of the water column instead (\cref{sec:vert-sigma-step}).
+particle's fraction of the water column instead (\cref{sec:vert-sigma-step}). The last section treats particles under an
+ice shelf (\cref{sec:vert-ice-shelf}).
 
 \section{The sign of the vertical velocity}\label{sec:vert-wsign}
 
@@ -479,8 +480,8 @@ layout's row --- node layout takes \conf{barycentric} only, element layout \conf
 on the levels (FESOM~1.4); for element-layout data on a z-level mesh without element bottoms (a mesh
 diagnostic with neither \code{nlevels} nor \code{zbar\_e\_bottom}, an ASCII mesh directory, or a region
 extracted before the extraction tool kept them, \cref{sec:mesh-elem-bottoms}); and for element-layout data
-on a mesh with ice-shelf cavities (\code{ulevels}${}>1$ anywhere). Ice-shelf cavities are not supported in
-the code yet and are planned. Every one of these refusals comes before the output file exists: the value of
+on a mesh with ice-shelf cavities (\code{ulevels}${}>1$ anywhere), where every three-dimensional run needs
+velocities on the nodes (\cref{sec:vert-ice-shelf}). Every one of these refusals comes before the output file exists: the value of
 the key and the two-dimensional case when the configuration is loaded; the mesh type, the interpolator and
 the reader right after the mesh is loaded; the layout and the element bottoms at the metadata-only probe
 that precedes the writer (\cref{sec:hvel-leastsq}).
@@ -728,10 +729,8 @@ $[\,0,\ \max(H_p-z_{0b},\,0)\,]$, with $H_p$ the end-of-step column at the parti
 step, so in a passive run a particle that reaches the floor is not removed but tracks along it, in contrast to
 a particle that leaves the horizontal domain, which is flagged and removed (\cref{ch:lifecycle}).
 
-\paragraph{Ice shelves.} On a FESOM2 mesh with ice-shelf cavities the upper limit remains the sea surface: particles are
-not kept below the ice. They can enter it and stop there, still \code{ALIVE}, and a rising particle goes through it to
-the surface. A three-dimensional run and \code{kelp info} warn on such a mesh; particles that do not come under the ice
-are not affected.
+On a FESOM2 mesh with ice-shelf cavities the clamp does not know the ice; a rule of its own follows it
+(\cref{sec:vert-ice-shelf}).
 
 \paragraph{Vertical motion from physics modules.} When a three-dimensional run configures physics modules that
 write a vertical velocity or a vertical boundary outcome (\code{velocity.vertical}, \code{boundary.surface} or
@@ -758,3 +757,52 @@ rather than at $(1-\sigma_0)H$, so it coincides with the top interface only when
 invoked by \fn{\_clamp\_z} (\srcfile{numerics/integrators.py}); the defaults
 $D_{\min}=\SI{0.5}{\metre}$, $z_{0b}=\SI{0.1}{\metre}$ are set in \srcfile{core/config.py}. The vertical column
 step is \fn{ColumnStep} (\srcfile{engine/column.py}).}
+
+\section{Under an ice shelf}\label{sec:vert-ice-shelf}
+
+On a FESOM2 mesh with ice-shelf cavities the water of an element $e$ begins at the base of the ice,
+\begin{equation}\label{eq:vert-ice-top}
+  a_e = z_{\code{ulevels}_e-1}, \qquad h_e = z_{\code{ulevels}_e} - a_e ,
+\end{equation}
+with $h_e$ the thickness of its first layer of water. A three-dimensional run keeps its particles below $a_e$ of the element that
+contains them. The base at the nearest node is not used, because a node begins at the shallowest element around it.
+Nothing has to be switched on; a two-dimensional run knows no base.
+
+\paragraph{The rule after a step.} The step function does not know the ice. After it the run compares the end of the step
+with the limit of the element $e$ there:
+\begin{itemize}
+  \item \emph{The face is a wall.} A particle that came from another element and has $\depx < a_e - h_e$ goes back to the
+    longitude and latitude of the start of the step. It keeps its new depth, as far as the water there reaches. The model
+    lets no water through these faces, but the velocity interpolated between the nodes at the front can point into the ice.
+  \item \emph{A step of one layer is followed.} With $a_e - h_e \le \depx < a_e$, or when the particle rose into the ice
+    within its element, it is put on the base, $\depx = a_e$. The base in the model is a stair of whole layers, and water
+    that follows it must be able to go down a stair.
+  \item A particle that floats at the sea surface (\code{SURFACED}) and came under the ice goes back in every case.
+\end{itemize}
+The statuses do not change. A seed inside the ice is put on the base when it is released; the recorded release depth stays
+the one asked for. The vertical $A_z$ kick (\cref{sec:diff-vertical}) is made after the rule and is reflected at $a_e$, so
+that an evenly filled column below the ice stays even. The rule has no sign of time, but a backward run is not the exact
+reverse of a forward run where the ice held a particle.
+
+\paragraph{Water values beside the ice.} The layers of a node above its base hold the value of its first layer of water, for $u$, $v$ and
+for variables on the layers. Inner stages of the integrators and samples just below the ice therefore read water.
+Interface fields such as $\Wvel$ stay as the file has them.
+
+\paragraph{Modules, wind, waves and light.} The column of a physics module begins at $a_e$. A particle that reaches the
+ice stays \code{ALIVE} on it, whatever \conf{surface\_outcome} says. Below the ice there is no wind, there are no waves and it is
+night for \conf{dvm}; every field of an auxiliary stream without a depth counts as 0. This is decided at the start of the step: at the inner
+stages of the one step that crosses the face the wind and the waves of the file still act, if the file has values under
+the ice.
+
+\paragraph{What is needed and what is refused.} The mesh file must hold \code{ulevels} and \code{ulevels\_nod2D}, with
+\code{nlevels} or \code{zbar\_e\_bottom}; one of the first two alone is refused. The methods \conf{leastsq} (the
+default) and \conf{idw} of \conf{numerics.w\_interp} and velocities on the elements are refused before any output, because
+they take values of neighbours that may lie in the ice: set \conf{w\_interp: barycentric} or \conf{nearest} and use the
+velocities on the nodes.
+
+\codenote{\raggedright A held particle does not slide along the face. Only the two ends of a step are compared, so a step longer than an element can
+jump over a narrow piece of ice. A particle can go down with the base by up to one layer per step. The ice does not
+melt. Settings, printed lines and all limits: \srcfile{docs/vertical/ice\_shelves.md}, section~6.}
+
+\codeanchor{\fn{keep\_below} and \fn{place\_released} (\srcfile{engine/ceiling.py}), \fn{ceiling\_of} and
+\fn{fill\_above} (\srcfile{numerics/ceiling.py}), \fn{refuse\_under\_ice} (\srcfile{side\_checks.py}).}

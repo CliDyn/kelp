@@ -22,6 +22,9 @@ Depth `d >= 0` is the particle's depth below the sea surface in metres:
 `z` is the depth below the sea surface on every KELP mesh, so the mesh's
 first vertical level (`z_levels[0]`) is **never** subtracted.
 
+Under an ice shelf (3-D runs on a FESOM2 mesh with cavities) wind and waves are 0
+([ice_shelves.md](../vertical/ice_shelves.md) §6.5).
+
 ### 1.1 Windage (`modules.windage`)
 
 From a balance of air and water drag (Wagner et al. 2022, Eq. 6), the added

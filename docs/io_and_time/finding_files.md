@@ -94,8 +94,10 @@ Two newer capabilities extend the directory case:
 - **Missing values below the bed are fine.** FESOM2 writes zeros below the last
   wet layer, in versions of 2026 a fill value (in place of every number below 1e-30), and so
   do many stores made from its output; a fill value is read as NaN. KELP reads both the same way: below the last wet layer of a node
-  or an element (and in the ice above a cavity) a missing `u`, `v` or `w` counts
-  as zero, so the two stores give the same run bit for bit. For `w` this starts
+  or an element a missing `u`, `v` or `w` counts
+  as zero, so the two stores give the same run bit for bit. In the ice above a cavity `w` counts as zero too, while
+  `u` and `v` on the nodes and variables on the layers take the value of the first layer of water below the ice in a
+  3-D run, whatever the file holds there ([vertical/ice_shelves.md](../vertical/ice_shelves.md) §6). For `w` this starts
   at the bed itself, the lower interface of the last wet layer, and it holds at the
   sea surface too, where `w` is exactly zero at some nodes. The wet layers
   come from the mesh file: `nlevels_nod2D` for node velocities and `w`,

@@ -54,7 +54,7 @@ modules:
 | `bgc_stream` | — | `null` | Name of a `data.aux_streams` entry (cannot be `"primary"`) providing role `din`. |
 | `din_units` | — | `null` | `mmol_m3` (`1`) or `mol_m3` (`1e3`). Recognised attributes: `mmol/m3`, `mmol m-3`, `mol/m3`, `mol m-3`. |
 | `guard` | `{layer_fraction: 0.5}` | `{layer_fraction: 0.5}` | Mapping with `layer_fraction` in `(0, 1]` (`w_max` is refused: the bound is `max(\|w_min\|, \|w_max\|)`). |
-| `surface_outcome` | — | *(required)* | `clamp_alive` only (`to_surfaced` is refused). |
+| `surface_outcome` | — | *(required)* | `clamp_alive` only (`to_surfaced` is refused). Under an ice shelf a rising cell is held on the base of the ice ([ice_shelves.md](../vertical/ice_shelves.md) §6.5). |
 | `bed_outcome` | — | *(required)* | `clamp_alive`, `to_settled`, or `to_retired`. |
 | `max_bgc_interval_s` | s | `432000.0` | Finite `> 0`. The run warns where DIN records are further apart (plus `60 s`, on the unshifted source stamps; [regulated_sinking.md](../regulated_sinking.md) §4). |
 

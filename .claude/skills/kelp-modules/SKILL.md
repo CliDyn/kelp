@@ -75,5 +75,8 @@ None runs with `integrator: rk45`. The table that decides is in `docs/capabiliti
    input (`*_invalid_*_steps`, `*_missing_steps`, `berg_n_no_*`): they must be small, else the result
    rests on gaps in the forcing.
 
+Under an ice shelf (3-D on a FESOM2 mesh with cavities) a rising particle stays `ALIVE` on the base of the ice whatever `surface_outcome`
+says, wind and waves are 0 and it is night: `docs/vertical/ice_shelves.md` §6.5.
+
 An unknown module, an unknown key or a key of another variant is refused at load, unlike in the core
 sections. All keys with defaults: `docs/configuration/modules.md` §8.

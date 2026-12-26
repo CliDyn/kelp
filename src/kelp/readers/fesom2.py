@@ -551,7 +551,8 @@ def _node_level_metadata(get_var, n_levels: int, n_nodes: int) -> dict:
         ``{"node_last_layer": int32 (N,)}`` (0-based).  Empty when the file
         has no such variable, or one that is not a level ``2..K`` at every
         node (the sampler then takes the layer from the bed depth).  With
-        cavities also ``"node_first_layer"``, int32 ``(N,)`` (0-based).
+        cavities, in the nodes or in the elements (``ulevels``), also
+        ``"node_first_layer"``, int32 ``(N,)`` (0-based).
     """
     if n_levels < 2:
         return {}
@@ -560,7 +561,11 @@ def _node_level_metadata(get_var, n_levels: int, n_nodes: int) -> dict:
     if last is not None:
         meta["node_last_layer"] = last - np.int32(2)
     first = _level_column(get_var, "ulevels_nod2D", n_nodes, 1, n_levels)
-    if first is not None and (first > 1).any():
+    # a node takes the highest level of its elements: under a strip of ice one element wide
+    # every node starts at the surface, and only the elements tell of the cavity
+    ice = get_var("ulevels")
+    if first is not None and ((first > 1).any() or (
+            ice is not None and np.ma.any(np.ma.asarray(ice) > 1))):
         meta["node_first_layer"] = first - np.int32(1)
     return meta
 

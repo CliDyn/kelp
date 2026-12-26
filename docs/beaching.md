@@ -106,7 +106,9 @@ sits over the bottom right now. Two details matter:
 - **The sea-surface height `eta` comes only from the per-time-step velocity
   payload, never from the mesh.** Each step brings a fresh `eta`, so the column
   height rises and falls with the tide. A particle can be afloat one step and
-  stranded the next purely because the water dropped beneath it.
+  stranded the next purely because the water dropped beneath it. Where the file has
+  no elevation, for example under an ice shelf, it counts as 0
+  (`vertical/ice_shelves.md` §6.6).
 
 The four criteria (on meshes with velocities on the cell sides, such as NEMO
 `cgrid` and MITgcm, fixed levels replace drying depths and closed sides mark

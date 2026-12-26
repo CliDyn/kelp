@@ -35,6 +35,9 @@ diagnostic `dvm_phase` (`write_phase: true`, `solar_switch` only), written to
 trajectory output and never to restarts. Sharded, resumed, and multi-threaded
 runs reproduce the uncut run bit for bit.
 
+- **Under an ice shelf it is night:** there is no light in the water below the ice, whatever the sun or a light field says. The
+  animals go to the night band (`solar_switch`; `dvm_phase` is 0) or up to `z_min` (`isolume`), and stop at the base of the
+  ice where it is deeper. `fixed_band` keeps its band. [ice_shelves.md](../vertical/ice_shelves.md) §6.5.
 - **The three rules (`rule`):**
   - `solar_switch` (default): targets `day_band` while the sun's elevation `h`
     satisfies `sin h > sin h_c`, and `night_band` otherwise. A deeper

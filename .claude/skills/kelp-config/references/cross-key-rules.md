@@ -68,8 +68,10 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   ASCII mesh and is refused); `fesom14` refuses `linear` — leave the key unset there (its u/v are always linear on the levels). Assert it in
   `validate.py`; after a run the output attribute `uv_vertical = "linear"` proves it. Rules:
   `docs/configuration.md` (`uv_vertical` row, §10 item 5).
-- The warning `... lie under an ice shelf` (FESOM2 mesh with cavities, 3-D): nothing holds particles below the ice.
-  Leave out the tracks that come under it, and tell the owner (`docs/vertical/bounds.md` §4).
+- FESOM2 mesh with ice-shelf cavities, 3-D: set `w_interp: barycentric` (the default `leastsq` is refused) and take currents on
+  the nodes (`unod`, `vnod`); currents on elements are refused. `kelp info` must print a line `Ice shelves:`; if it does not and
+  the mesh has cavities, the mesh file lacks `ulevels` / `ulevels_nod2D` and particles would enter the ice: take
+  the `fesom.mesh.diag.nc` of the model run. Rules and limits: `docs/vertical/ice_shelves.md` §6.
 - `max_levels` is a RAM lever that inserts an artificial bottom; a depth
   study keeps it `null` (full column).
 - Multi-year exact layout works for `.zarr` stores too (the tail must be

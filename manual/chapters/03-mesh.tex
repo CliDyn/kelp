@@ -171,6 +171,7 @@ File variable & \fn{Mesh} member & Conversion / convention \\
 \code{nod\_in\_elem2D} (+ count) & \code{node\_to\_elems} & one-based $\rightarrow$ zero-based; rebuilt if degenerate (\cref{sec:mesh-nodeelem}); required in a diagnostics file \\
 \code{zbar\_e\_bottom}, \code{nlevels} & element bottoms (metadata) & each element's bed and last whole layer, when present (\cref{sec:mesh-elem-bottoms}) \\
 \code{ulevels}             & element first levels (metadata) & above 1 under an ice-shelf cavity \\
+\code{ulevels\_nod2D}      & node first layers (metadata) & kept when above 1 anywhere; one-based $\rightarrow$ zero-based \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -233,8 +234,9 @@ the loader prints one line saying whether the bottoms came from the file. A mesh
 variable --- an ASCII mesh directory, a diagnostic that lacks them, a Zarr store without a level table, or
 a region extracted before the extraction tool kept them --- declares no bottoms, and
 \conf{mode.uv\_vertical: linear} on its element velocities is refused before the output file exists;
-\code{ulevels} alone declares nothing. A mesh with \code{ulevels}${}>1$ anywhere is refused for the
-same option: ice-shelf cavities are not supported in the code yet and are planned. The region-extraction
+\code{ulevels} alone declares nothing. A mesh with \code{ulevels}${}>1$ anywhere has ice-shelf cavities: a
+three-dimensional run keeps its particles below the ice and needs velocities on the nodes
+(\cref{sec:vert-ice-shelf}). The region-extraction
 tool \code{utils/extract\_fesom\_region.py} writes \code{nlevels}, \code{ulevels} and
 \code{zbar\_e\_bottom} of the kept elements, and \code{nlevels\_nod2D} and \code{ulevels\_nod2D} of the kept nodes, whenever the
 source has them, with the values and signs of the source; a subset written before it did so must be

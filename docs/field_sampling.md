@@ -72,6 +72,10 @@ is the number of vertical *interfaces* (the layer boundaries), so there are
   by the statistics keep this rule; the scalars a physics module reads do not
   (below).
 
+  Under an ice shelf (FESOM2, 3-D) the layers of a node above its base hold the value of its
+  first layer of water, so a sample just below the ice is one of the water
+  (`vertical/ice_shelves.md` §6.6).
+
 - **`(K, N)` — interface field.** One value per *interface* per node, located at
   the layer boundaries — the same vertical layout as the vertical velocity `W`.
   This case is delegated to the existing `W` interface-interpolation machinery

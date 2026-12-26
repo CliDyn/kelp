@@ -1393,7 +1393,7 @@ Both \conf{surface\_outcome} and \conf{bed\_outcome} are mandatory (\cref{tab:mo
 \cref{fig:mod-buoyancy-outcomes}). \conf{clamp\_alive} realizes the no-flux boundary condition ($j_{\text{tot}}
 = 0$), whereas \conf{to\_surfaced}, \conf{to\_settled}, and \conf{to\_retired} realize the no-diffusive-flux
 condition ($j_{\text{tot}} = w C$; \citealp{north2006random,nordam2019numerical,nordam2023comparison}).
-Preflight refuses \conf{to\_surfaced} whenever $z_{\text{levels}}[0] \ne 0$. Without \conf{reentrain},
+Preflight refuses \conf{to\_surfaced} whenever $z_{\text{levels}}[0] \ne 0$. Under an ice shelf a rising particle stays \code{ALIVE} on the base of the ice with either value (\cref{sec:vert-ice-shelf}). Without \conf{reentrain},
 \conf{to\_surfaced} holds a particle at the surface for good and vertical diffusion acts on it no more, which
 the run log states; \conf{clamp\_alive} gives the exchange with the water below, a layer of depth $A_z/|w|$.
 In backward runs, \fn{backward\_policy()} returns \code{ALLOW} only when both outcomes are \conf{clamp\_alive}

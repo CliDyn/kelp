@@ -26,7 +26,9 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     \conf{unod} does not pull in fields that merely share a prefix. A directory in any other layout is
     assembled from the first matching file per velocity component and the other readable files on the mesh's
     dimensions. Below the last wet layer FESOM2 writes zeros, and many stores made from its output hold a fill
-    value there; both are read as zero velocity and give the same run. The wet layers of the nodes and elements
+    value there; both are read as zero velocity and give the same run. In the ice above a cavity a three-dimensional
+    run gives $u$, $v$ and layer variables on the nodes the value of the first layer of water, whatever the file holds
+    (\cref{sec:vert-ice-shelf}). The wet layers of the nodes and elements
     come from the mesh file (\code{nlevels\_nod2D}, \code{nlevels} or \code{zbar\_e\_bottom}; under ice
     shelves also \code{ulevels\_nod2D} and \code{ulevels}), or, for the nodes, from the elements around them or
     the bed depth when the file has no node levels. A value of $u$, $v$ or $\Wvel$ missing inside the water is never replaced: the run stops at

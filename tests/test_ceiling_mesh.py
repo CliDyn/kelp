@@ -224,6 +224,23 @@ def test_both_level_variables_are_needed(tmp_path, name):
              "nodes and elements")
 
 
+def test_ice_over_one_row_of_elements(tmp_path):
+    """No node has all its elements under the ice, so every ``ulevels_nod2D`` is 1.  The file has
+    both variables: the run goes, and its particle stops at the face.
+
+    Old source: refused, the file lacks the levels of the nodes."""
+    c = cavity.build(tmp_path, lambda x: np.where((x > 1.0) & (x < 1.1), 100.0, 0.0), u=0.1)
+    mesh = _mesh(c.shelf.mesh)
+    assert (c.top > 0).any() and not mesh.metadata["node_first_layer"].any()
+    got = case.kelp("run", case.config(c.shelf, tmp_path / "r", [[0.95, 60.21, 20.0]], n_steps=48))
+    assert got.code == 0, got.err
+    assert f"Ice shelves: {int((c.top > 0).sum())} of 160 elements" in case.line(
+        got.out, "Ice shelves:")
+    with xr.open_dataset(tmp_path / "r" / "tracks.nc", decode_times=False) as out:
+        lon, lat = (np.asarray(out[n].values, dtype=float).ravel() for n in ("lon", "lat"))
+    assert lon[-1] > 0.951 and (c.top_at(lon, lat) == 0.0).all()
+
+
 # ---------------------------------------------------------------------------
 # what a run and kelp info say
 # ---------------------------------------------------------------------------

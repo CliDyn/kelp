@@ -230,6 +230,9 @@ step-end time `t_end`:
   act on `ALIVE` particles only. After release into water, ocean `w`, `A_z`,
   and any vertical module (`buoyancy`, `dvm`) act from `min(z_release, z_bot)`
   starting on the next step.
+- **Under an ice shelf** nothing freezes in: a particle on the base of the shelf stays `ALIVE`, one released there with
+  `initial_state: ice` begins in the water, and one in the sea ice is held at the front of the shelf
+  ([ice_shelves.md](../vertical/ice_shelves.md) §6.4, §6.5).
 - **Horizontal diffusion:** the horizontal kicks (`uniform` with `split`; in 2-D
   also `em` and `m1` with `split_rk`) run as normal on water particles (`kh_scale = 1`); for locked
   particles (`kh_scale = 0`), every array modified by the horizontal kick

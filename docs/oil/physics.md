@@ -325,6 +325,8 @@ In the vertical column step, `oil_w * time_dir` is integrated over
 `n_sub = max(1, ceil(|dt| / dt_vert_s))` sub-steps (`dt_vert_s` default `60 s`;
 combined with the vertical `A_z` kick when enabled). Crossing `z_top = 0` turns
 the droplet into `SURFACED` (`SURFACE_HIT`); crossing the bed clamps it `ALIVE`.
+Under an ice shelf a rising droplet stays `ALIVE` on the base of the ice, and oil released there
+begins on the base as droplets ([ice_shelves.md](../vertical/ice_shelves.md) §6.5).
 
 ### 2.7 Drift with wind, Stokes drift, and sea ice
 

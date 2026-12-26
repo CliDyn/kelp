@@ -77,6 +77,7 @@ Entries: [modules/engine.md](modules/engine.md).
 |---|---|---|
 | `engine/status.py` | which status a particle has after a step, codes a run declares | [engine](engine.md), [tracking](tracking.md) |
 | `engine/coast.py` | icebergs slide along or stop at a coast or an ice shelf | [engine](engine.md), [tracking](tracking.md) |
+| `engine/ceiling.py` | particles stay below an ice shelf | [engine/ice_shelves](engine/ice_shelves.md) |
 | `engine/resources.py` | which module writes what, order of the modules, pairs that are refused | [engine](engine.md) |
 | `engine/capabilities.py` | the table of supported combinations and its check | [engine](engine.md) |
 | `engine/registry.py` | table of the built-in modules, resolving `modules:` of a configuration | [engine](engine.md), [tracking](tracking.md) |
@@ -119,6 +120,7 @@ Entries: [modules/numerics.md](modules/numerics.md).
 | `numerics/interpolate.py` | horizontal interpolation of u and v | [numerics](numerics.md), [integrators](integrators.md) |
 | `numerics/vertical_uv.py` | u and v linear in depth | [numerics](numerics.md), [integrators](integrators.md) |
 | `numerics/vertical.py` | layers and w on z-levels | [numerics](numerics.md), [config](config.md) |
+| `numerics/ceiling.py` | base of the ice per element, water values in the ice above a node | [engine/ice_shelves](engine/ice_shelves.md) |
 | `numerics/vertical_sigma.py` | layers and w on sigma coordinates | [numerics](numerics.md), [readers](readers.md) |
 | `numerics/temporal_reconstruct.py` | blend of four records in time | [integrators](integrators.md) |
 | `numerics/rng.py` | component codes of the random draws | [numerics](numerics.md) |

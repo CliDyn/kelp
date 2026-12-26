@@ -62,7 +62,8 @@ without them — a diagnostic with neither `nlevels` nor `zbar_e_bottom`, an
 ASCII mesh directory, a region extracted before `utils/extract_fesom_region.py`
 kept them — has no element table: the option refuses element data on it before
 the output file exists, and so it does on a mesh with ice-shelf cavities
-(`ulevels > 1` anywhere; not supported yet). A `max_levels` cut caps `last_e`
+(`ulevels > 1` anywhere); there take the currents on the nodes, with which
+`linear` runs ([ice_shelves.md](ice_shelves.md) §6.3). A `max_levels` cut caps `last_e`
 at the last kept point; the bed stays.
 
 **Sigma columns** (FESOM-C, `vertical_coord == "sigma"`). A sigma column has

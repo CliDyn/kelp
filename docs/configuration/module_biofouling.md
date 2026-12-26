@@ -71,7 +71,7 @@ modules:
 | `npp_units` | — | `null` | `mmol_m3_d`, `mmol_m3_s`, `mol_m3_s`, `mol_m3_d`, or (`basis: carbon` only) `mgC_m3_d`; ignored with `growth: none`. Recognised attributes: `mmol/m3/s`, `mol/m3/s`, `molC/m3/s`. |
 | `temp_var`, `salt_var` | — | `temp`, `salt` | Non-empty primary dataset variable names (`temp_var` requires kelvin or Celsius `units`; `salt_var` units not checked; follows `data.ts_convention`). |
 | `guard` | `{layer_fraction: 0.5}` | `{layer_fraction: 0.5}` | Optional mapping with `w_max` (finite `> 0` `m s-1`, optional) and `layer_fraction` (finite in `(0, 1]`). |
-| `surface_outcome` | — | *(required)* | `clamp_alive` only (`to_surfaced` is refused). |
+| `surface_outcome` | — | *(required)* | `clamp_alive` only (`to_surfaced` is refused). On the base of an ice shelf algae grow too fast: [ice_shelves.md](../vertical/ice_shelves.md) §6.5. |
 | `bed_outcome` | — | *(required)* | `clamp_alive` (stays `ALIVE` on the bed, only loses biofilm there, and rises when it is lighter than the water), `to_settled`, or `to_retired`. |
 | `max_bgc_interval_s` | s | `432000.0` | Finite `> 0`. The run warns where BGC records are further apart (plus `60 s`, on the unshifted source stamps; [biofouling.md](../biofouling.md) §5.3). |
 

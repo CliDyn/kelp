@@ -587,6 +587,8 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
   stop short of `±90°` (such as a Gaussian grid), points poleward of the
   outermost row are outside the grid (`ok = 0`) and are not extrapolated or
   filled.
+- **Under an ice shelf** (3-D, FESOM2 with cavities) every stream field without a depth is 0, a
+  surface temperature too (`vertical/ice_shelves.md` §6.5).
 - **No trajectory output of stream fields:** `mode.sample_vars` samples primary
   fields only; stream fields are not written to trajectory stores.
 - **No period of its own:** under `time.on_exhausted: cycle` a stream repeats with

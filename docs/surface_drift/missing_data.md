@@ -12,6 +12,7 @@
 |---|---|
 | Stream or required role absent from `data.aux_streams` | Refused before any output (and by `kelp info`). |
 | `u10`/`v10` missing where `α · w(d) > 0` | Stage fails: particle reverts to step start as `OUTSIDE` (`INTERPOLATION_FAILED`), subject to any configured `beaching.on_failure` remap and resuspension. |
+| `u10`/`v10` or `ust0`/`vst0` missing under an ice shelf (3-D) | No added term and no failure: wind and waves are 0 there ([ice_shelves.md](../vertical/ice_shelves.md) §6.5). |
 | `u10`/`v10` missing where `α · w(d) = 0` (e.g. `α = 0`, below taper `d >= D`, or `surface_only` at `d > 0`) | No added term and no failure. |
 | `ust0`/`vst0` missing, `on_missing: zero` (default) | `Δu_s = +0.0` (exact positive zero, also backward), no failure; step counted in `stokes_missing_steps` when the step-start sample is missing (not for a particle that starts the step frozen in, see below). A stage sample missing while the step-start sample is valid gives zero drift at that stage and is not counted. |
 | `ust0`/`vst0` missing, `on_missing: fail` | Stage fails (`OUTSIDE` / `INTERPOLATION_FAILED`, subject to `beaching.on_failure`). |

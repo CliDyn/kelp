@@ -188,6 +188,16 @@ modules:
       property names. Generated column drivers omit the `n_j` parameter and
       geographic arrays whenever no term reads them, leaving drivers that do
       not use them unchanged.
+- **Kernels under an ice shelf.** In a 3-D run on a FESOM2 mesh with ice-shelf cavities
+  ([vertical/ice_shelves.md](../vertical/ice_shelves.md) §6) a module needs nothing of its own:
+  - `z_top` of `vertical_velocity` and `post_step` kernels is the base of the ice where the particle is below one after the
+    step, so use `z_top` and not 0 for the upper end of the water. A particle that reaches it stays `ALIVE`,
+    whatever the module's surface outcome.
+  - Stream fields without a depth are 0 there with `field_ok` = 1, and `velocity_add` kernels do not move the particle.
+  - A module that computes light from the time and the position gives the optional method `kernels_under_ice()`: the kernels
+    of such a run, taken in place of `kernels()`, with the same hooks and outputs. They may read the input `under_ice`
+    of `vertical_velocity` and `update_state` (1 when the particle was below the ice at the start of the step, else 0).
+    `PreflightContext.under_ice` tells `preflight(context)` that the run is one of these. Example: `modules/dvm.py`.
 - **Preflight, vertical column step, and `kelp info`.** Once the mesh, dataset,
   time axis, step, and seeds are known — and before any output is created —
   KELP runs `kelp.engine.preflight.preflight_modules`: it validates

@@ -512,6 +512,18 @@ dev_engine_column:
   - src/kelp/engine/maps.py:info_lines
   doc: docs/dev/engine/column.md
   verified_at: a85431d
+dev_engine_ice_shelves:
+  code:
+  - src/kelp/engine/ceiling.py:place_released
+  - src/kelp/engine/ceiling.py:keep_below
+  - src/kelp/engine/ceiling.py:under_ice
+  - src/kelp/numerics/ceiling.py:ceiling_of
+  - src/kelp/numerics/ceiling.py:tops_at
+  - src/kelp/numerics/ceiling.py:fill_above
+  - src/kelp/side_checks.py:refuse_under_ice
+  - src/kelp/side_checks.py:particle_ceiling
+  doc: docs/dev/engine/ice_shelves.md
+  verified_at: 8ee2376d
 dev_engine_kernel_rules:
   code:
   - src/kelp/api/specs.py:KernelSpec
@@ -1856,6 +1868,16 @@ vertical:
   - src/kelp/numerics/vertical_uv.py:uv_bracket
   doc: docs/vertical.md
   verified_at: 74182bbf
+vertical_ice_shelves:
+  code:
+  - src/kelp/engine/ceiling.py:place_released
+  - src/kelp/engine/ceiling.py:keep_below
+  - src/kelp/numerics/ceiling.py:ceiling_of
+  - src/kelp/numerics/ceiling.py:fill_above
+  - src/kelp/side_checks.py:refuse_under_ice
+  - src/kelp/side_checks.py:ice_shelf_line
+  doc: docs/vertical/ice_shelves.md
+  verified_at: 8ee2376d
 vertical_layers:
   code:
   - src/kelp/numerics/vertical.py:find_layer
