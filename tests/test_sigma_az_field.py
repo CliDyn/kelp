@@ -191,7 +191,7 @@ def _in_the_column(folder, state, vel, mesh, dt, args, eta_end):
     """The same kick in the column step, after a step without one."""
     moved = _in_the_step(state, vel, mesh, dt, args._replace(az_enabled=False), eta_end)
     plan = SimpleNamespace(column=pre._render((), "vertical_velocity", "column", stretch=True),
-                           n_sub=args.az_n_sub, kick_stretch=True, dz_min_stretch=None)
+                           n_sub=args.az_n_sub, kick_stretch=True, dz_min_stretch=None, tops=False)
     numerics = NumericsConfig(dt=dt, integrator="euler", w_interp="leastsq", z0b_min=0.01)
     step = column.ColumnStep(plan, mesh, numerics, folder, constants=np.zeros(0),
                              outcomes=((0, 0, False), (0, 0, False)))

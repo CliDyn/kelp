@@ -35,7 +35,7 @@ _IN_WATER = MOBILE_STATUSES + IMMOBILE_STATUSES
 
 
 def place_released(state: ParticleState, mask: np.ndarray, mesh, ceiling: Ceiling
-                   ) -> Tuple[ParticleState, int]:
+                   ) -> Tuple[ParticleState, int, np.ndarray]:
     """Put the particles of ``mask`` that lie above the top of their element on it.
 
     Where ``mode.max_levels`` keeps no wet layer below the ice there is no water in the run:
@@ -57,6 +57,8 @@ def place_released(state: ParticleState, mask: np.ndarray, mesh, ceiling: Ceilin
         ``state`` itself when nothing changes.
     n : int
         How many were put on the base.
+    tops : float64 (P,)
+        The top of the water (m) at the particles of ``mask``, 0.0 elsewhere.
     """
     nearest = np.full(state.n_particles, -1, dtype=np.int32)    # a released one has none yet
     nearest[mask] = find_nearest_nodes(mesh, state.lon[mask], state.lat[mask])
@@ -71,7 +73,7 @@ def place_released(state: ParticleState, mask: np.ndarray, mesh, ceiling: Ceilin
         state = state.replace(status=status, failure_reason=reason)
     if low.any():
         state = state.replace(z=np.where(low, tops, state.z))
-    return state, int(np.count_nonzero(low))
+    return state, int(np.count_nonzero(low)), tops
 
 
 def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceiling

@@ -85,7 +85,8 @@ def _args(step=0, *, seed=5, const=0.0, n_sub=1, kh=0.0):
 def _column_step(mesh, dt, *, field, n_sub=1, folder=None):
     """The column step of a run whose only vertical work is the kick."""
     kernels = pre._render((), "vertical_velocity", "column", stretch=field)
-    plan = SimpleNamespace(column=kernels, n_sub=n_sub, kick_stretch=field, dz_min_stretch=None)
+    plan = SimpleNamespace(column=kernels, n_sub=n_sub, kick_stretch=field, dz_min_stretch=None,
+                           tops=False)
     return column.ColumnStep(plan, mesh, NumericsConfig(dt=dt, integrator="euler"), folder,
                              constants=np.zeros(0), outcomes=((0, 0, False), (0, 0, False)))
 

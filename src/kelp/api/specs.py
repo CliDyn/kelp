@@ -65,6 +65,9 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: declares KernelSpec(..., needs_geo_pos=True)).  vertical_velocity: "n_j2000" is the solar time
 #: argument of the sub-step, the days since 2000-01-01 12:00 UT (JD(UT) - 2451545.0) on the calendar
 #: of the forcing time axis.
+#: vertical_velocity and update_state: "under_ice" (0/1), the particle was below the base of an ice
+#: shelf at the start of the step (0 on a mesh without cavities).  The "z_top" of vertical_velocity
+#: and post_step is that base where the particle is below one after the step.
 #: update_state (once per step, before the integrator, at the step start): "t", "age", "lon", "lat",
 #: "z", "status", "reason" the step-start values (after release and expiry; "status" is one of the
 #: kernel's KernelSpec.statuses, "reason" 0 in a run whose modules give no reasons); "dt" the
@@ -118,7 +121,7 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "init_particles": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g",
                        "seed", "real_id", "module_id"),
     "vertical_velocity": ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub", "sub_step",
-                          "z_top", "z_bot", "lon_geo", "lat_geo", "n_j2000"),
+                          "z_top", "z_bot", "lon_geo", "lat_geo", "n_j2000", "under_ice"),
     "post_step": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
                   "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status",
                   "reason", "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
@@ -128,7 +131,7 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                   "held", "slid", "depth_map_ok"),
     "update_state": ("t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo",
                      "n_j2000", "status", "reason", "layer", "layer_dz", "on_bed", "pid",
-                     "release_g", "seed", "real_id", "module_id"),
+                     "release_g", "seed", "real_id", "module_id", "under_ice"),
     "velocity_add": ("t", "age", "dt", "time_dir", "stage", "c_stage", "lon", "lat", "z",
                      "lon_geo", "lat_geo", "u_base", "v_base", "status"),
     "velocity_lock": ("t", "g", "dt", "time_dir", "status", "reason", "pid", "release_g",

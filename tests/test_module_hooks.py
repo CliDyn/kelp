@@ -28,7 +28,7 @@ from tests._module_probe import Outcomes, Probe, make_module
 INIT_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
               "real_id", "module_id")
 VERTICAL_FIXED = ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub", "sub_step",
-                  "z_top", "z_bot", "lon_geo", "lat_geo", "n_j2000")
+                  "z_top", "z_bot", "lon_geo", "lat_geo", "n_j2000", "under_ice")
 POST_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
               "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason",
               "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",

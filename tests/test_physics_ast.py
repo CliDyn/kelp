@@ -858,6 +858,11 @@ def _dvm_solar_chl_rows() -> List[Tuple[Any, ...]]:
     return [row + c + b for row in _dvm_column_rows() for c in _chl_rows() for b in light]
 
 
+def _under_ice(rows, at: int) -> List[Tuple[Any, ...]]:
+    """``rows`` with ``under_ice`` 0 and 1 put in after the solar time."""
+    return [row[:at] + (ice,) + row[at:] for row in rows for ice in (0.0, 1.0)]
+
+
 def _dvm_phase_rows() -> List[Tuple[Any, ...]]:
     """(lon_geo, lat_geo, n_j2000, sin_h_c): the positions and times of the column rows with
     ``h_c`` at -18, 0 and 10 degrees (the ends of its range) and, per position and time,
@@ -1674,6 +1679,10 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.dvm.w_isolume_field_chl": _dvm_field_rows(chl=True),
     "kelp.modules.dvm.w_isolume_solar_chl": _dvm_solar_chl_rows(),
     "kelp.modules.dvm.dvm_phase_of": _dvm_phase_rows(),
+    "kelp.modules.dvm.w_solar_switch_ice": _under_ice(_dvm_solar_switch_rows()[::5], 7),
+    "kelp.modules.dvm.w_isolume_ice": _under_ice(_dvm_isolume_rows()[::5], 7),
+    "kelp.modules.dvm.w_isolume_solar_chl_ice": _under_ice(_dvm_solar_chl_rows()[::7], 7),
+    "kelp.modules.dvm.dvm_phase_of_ice": _under_ice(_dvm_phase_rows(), 3),
     "kelp.modules.windage.windage_2d_absolute": _windage_rows("surface", False),
     "kelp.modules.windage.windage_2d_relative": _windage_rows("surface", True),
     "kelp.modules.windage.windage_taper_absolute": _windage_rows("taper", False),
@@ -2325,8 +2334,8 @@ def _configured_modules():
 
 
 def test_kernels_name_only_kernel_functions():
-    """Every ``kernels()`` of a configured module names only functions of its physics module's
-    ``KERNEL_FUNCTIONS`` (the functions the rules above check), and together the configurations
+    """Every ``kernels()`` and ``kernels_under_ice()`` of a configured module names only
+    functions of its physics module's ``KERNEL_FUNCTIONS`` (the functions the rules above check), and together the configurations
     reach every one of them.
 
     Mutant: a buoyancy kernel bound to a function outside ``KERNEL_FUNCTIONS`` (e.g. its
@@ -2334,7 +2343,8 @@ def test_kernels_name_only_kernel_functions():
     reached = {}
     for physics, module in _configured_modules():
         allowed = physics.KERNEL_FUNCTIONS
-        for spec in module.kernels():
+        ice = getattr(module, "kernels_under_ice", tuple)()
+        for spec in (*module.kernels(), *ice):
             assert any(spec.function is fn for fn in allowed), (physics.__name__, spec)
             reached.setdefault(physics.__name__, set()).add(spec.function.__name__)
     from kelp.modules import buoyancy, dvm, sea_ice

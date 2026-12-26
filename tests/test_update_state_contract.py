@@ -461,7 +461,7 @@ def test_driven_hooks_and_inputs():
     assert api.HOOK_INPUTS["update_state"] == (
         "t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo", "n_j2000",
         "status", "reason", "layer", "layer_dz", "on_bed", "pid", "release_g", "seed", "real_id",
-        "module_id")
+        "module_id", "under_ice")
     assert api.HOOK_INPUTS["velocity_add"] == (
         "t", "age", "dt", "time_dir", "stage", "c_stage", "lon", "lat", "z", "lon_geo",
         "lat_geo", "u_base", "v_base", "status")
