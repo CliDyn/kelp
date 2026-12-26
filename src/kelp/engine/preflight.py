@@ -1033,7 +1033,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     if runs:
         what = []
         if kick:
-            what.append("the A_z kick")
+            what.append("the A_z kick" + (f" (A_z = {context.var_az})" if context.var_az else ""))
         n_terms = sum(1 for m in resolved.modules for s in m.kernels if s.hook == _COLUMN)
         if n_terms:
             what.append(f"{n_terms} vertical velocity term" + ("s" if n_terms > 1 else ""))

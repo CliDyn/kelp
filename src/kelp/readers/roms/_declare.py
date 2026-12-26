@@ -19,5 +19,5 @@ DECLARATION = ReaderDeclaration(
     time_stamp_hint=("ROMS and CROCO stamp an average at the CENTRE of its window and a snapshot with "
                      "its own time, so both are right at their stamps",
                      " For these files that is 'instant'."),
-    stamps_centred=True,
+    stamps_centred=True, always_instant=True,
     var_az=lambda options: None)

@@ -58,11 +58,13 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
 - `_once` leaves out the first record of a file that repeats the last time of the file before; `variable_files` does the same, so
   the clocks of modules agree. More records in common are refused by `join`.
 - Averages are stamped at the centre of their window (`set_avg.F`): `stamps_centred`, default `instant`.
+  `always_instant`: the remedy in the warning is `instant`, not `time_stamp`, also for one record.
 - `cell_methods` is not used: the check in `averaging_warnings` knows the word `time:`, not `ocean_time:`.
 - Masked points hold 1e37 (Rutgers) or 0. In the real files looked at there was no exact 0 in the water and no fill value at an open
   side, so a missing number at an open side is refused.
 - A sampled variable lies at the rho points, in the layers of u or at the surface; its place is told by its size, because the names of
   the dimensions differ. `AKs`, `AKt` lie on `s_w` and are refused as samples.
+- `_check_mixing` warns of a `var_az` that is a viscosity by its name or `long_name`. `_records.held` lists at most 15 names in a message.
 
 ## Refused in 3-D
 

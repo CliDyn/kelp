@@ -405,8 +405,32 @@ def test_stamps_of_averages_lie_at_the_centre(tmp_path, capsys):
         said = capsys.readouterr()
         return " ".join(str(w.message) for w in seen) + said.out + said.err
     assert "are means" not in told("instant")
-    assert "data.time_stamp: centre" in told("mean")
+    said = told("mean")
+    assert "placed half a window early. Set data.time_averaging: instant" in said
+    assert "time_stamp" not in said
     assert "assuming 'instant'" in told("unset")
+
+
+def test_one_record_taken_as_a_mean(tmp_path, capsys):
+    """A single record is not moved, but the value stays wrong for the next files.  Mutant: warned
+    only of several records."""
+    c = _case()
+    make(tmp_path / "a.nc", c, *_fields(c, 1))
+    path = _yaml(tmp_path, [[c.west + 0.01, 50.005, 1.0]], data={"time_averaging": "mean"})
+    assert kelp(["info", str(path)]) == 0
+    err = capsys.readouterr().err
+    assert "stays at its stamp" in err and "Set data.time_averaging: instant" in err
+
+
+def test_files_in_local_time(tmp_path, capsys):
+    """The clock of the files is taken as UTC; ``data.time_offset`` turns another one into it, as
+    ``docs/roms/files.md`` says."""
+    c = _case()
+    make(tmp_path / "a.nc", c, *_fields(c, 2))
+    path = _yaml(tmp_path, [[c.west + 0.01, 50.005, 1.0]], data={
+        "time_averaging": "unset", "time_stamp": "instant", "time_window": "1 h", "time_offset": "+7 h"})
+    assert kelp(["info", str(path)]) == 0
+    assert "Run:               2020-01-01 07:00:00 -> " in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -442,6 +466,7 @@ def _refused(folder, capsys, *texts, family="rutgers", change=None, scalars=None
         assert text in said, said
         assert text in str(err.value)
     assert not (folder / "run.zarr").exists()
+    return said
 
 
 def test_the_transform_is_never_guessed(tmp_path, capsys):
@@ -513,12 +538,71 @@ def test_the_w_of_the_file_is_refused(tmp_path, capsys):
 
 
 def test_a_file_of_w_is_refused(tmp_path, capsys):
-    _refused(tmp_path, capsys, "data.ncinput_w is not used by mesh.type roms", data={"ncinput_w": "a.nc"})
+    """A key that is refused is no file that cannot be read.  Mutant: one beginning for both."""
+    said = _refused(tmp_path, capsys, "data.ncinput_w is not used by mesh.type roms", data={"ncinput_w": "a.nc"})
+    assert said.startswith("error: data.ncinput_w is not used")
 
 
 def test_a_sample_on_the_interfaces_is_refused(tmp_path, capsys):
     _refused(tmp_path, capsys, "AKt ('time', 's_w', 'eta_rho', 'xi_rho') lies on the interfaces",
              mode={"sample_vars": ["AKt"]}, scalars={"AKt": np.zeros((2, 5, *H.shape))})
+
+
+def test_a_layer_of_the_files_is_refused(tmp_path, capsys):
+    """Layer 0 of the model lies at the bed, the run would take the top one.  Mutant: 0 accepted."""
+    _refused(tmp_path, capsys, "does not support mode.sigma_layer",
+             mode={"Fdrift2D": True, "Fdrift3D": False, "sigma_layer": 0})
+
+
+def _many(d):
+    """A file with the parameters of a model run, as ROMS writes it."""
+    return d.assign({f"par{k}": ((), float(k)) for k in range(40)})
+
+
+def test_a_speed_that_is_not_there(tmp_path, capsys):
+    """The remedy is ``u`` of the files.  Mutant: ``given`` not told from the usual name."""
+    _refused(tmp_path, capsys, "mode.var_u: u_eastward is not in the files. They hold u, the speed of the model",
+             "remove mode.var_u", mode={"var_u": "u_eastward"}, change=_many)
+
+
+def test_a_message_names_few_variables(tmp_path, capsys):
+    """Those of the same place first, at most 15.  Mutants: all names; the order of the files."""
+    c = _case()
+    w = np.zeros((2, c.K + 1, *H.shape))
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir(), two.mkdir()
+    _refused(one, capsys, "AKt is not in the files of data.ncinput, which hold w, AKs, u, ", " more; take AKs",
+             scalars={"temp": w[:, 1:], "w": w, "AKs": w}, change=_many,
+             numerics={"diffusion": {**AZ["diffusion"], "var_az": "AKt"}})
+    _refused(two, capsys, "u is not in the files, which hold ubar, ", " more; set mode.var_u",
+             change=lambda d: _many(d.assign(ubar=d.u[:, 0])).rename(u="speed_x").drop_vars("speed_x"))
+
+
+def test_the_mixing_of_momentum_is_told(tmp_path, capsys):
+    """The line of ``kelp info`` names the variable, with a module too.
+    Mutants: the name alone looked at; no word on what to take; the line of the column step without it."""
+    c = _case()
+    az = np.full((2, c.K + 1, *H.shape), 0.01)
+    label = {"long_name": "time-averaged vertical viscosity coefficient"}
+
+    def told(var_az, change=None, line="in each step, A_z = {}\n", **sections):
+        folder = tmp_path / f"{len(list(tmp_path.iterdir()))}"
+        folder.mkdir()
+        make(folder / "a.nc", c, *_fields(c, 2), scalars={"AKs": az, "AKv": az, "Akmix": az}, change=change)
+        path = _yaml(folder, [[c.west + 0.01, 50.005, 1.0]],
+                     numerics={"diffusion": {**AZ["diffusion"], "var_az": var_az}}, **sections)
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            assert kelp(["info", str(path)]) == 0
+        assert line.format(var_az) in capsys.readouterr().out
+        return [str(w.message) for w in seen if "viscosity" in str(w.message)]
+    assert told("AKs") == [] == told("Akmix")
+    assert told("AKs", line="the A_z kick (A_z = {}) and 1 vertical velocity term", modules={
+        "buoyancy": {"w_sink": {"source": "constant", "value": 0.001}, "surface_outcome": "clamp_alive",
+                     "bed_outcome": "clamp_alive"}}) == []
+    text, = told("AKv")
+    assert "take AKs" in text and "AKt" not in text
+    assert len(told("Akmix", lambda d: d.assign(Akmix=d.Akmix.assign_attrs(label)))) == 1
 
 
 def test_speeds_at_the_rho_points_are_refused(tmp_path, capsys):

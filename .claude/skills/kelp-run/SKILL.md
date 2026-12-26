@@ -105,6 +105,11 @@ gate (ask, then wait for an explicit yes) holds for every run.
      attrition on the target mesh (land, shelf, coast) before blaming the tracker;
      coastal loss is physics, step-size independent, and a regional crop's open
      boundary kills like a coastline.
+   - **Velocities on the cell sides** (NEMO `cgrid`, MITgcm, ROMS, Oceananigans, `lonlat_centre`): `mesh.depth` is there the
+     deepest cell around a corner, so in 3-D drop the depth term above and ask for the bed of the cell at the release:
+     `from kelp.statistics import FlowSampler`; `with FlowSampler("config.yaml") as fs: bed = fs.bed_depth(lon, lat)`
+     (geographic; 0 on land, NaN outside; needs `numerics.dt` and `time.start_date`). At a fixed depth keep `bed > DEPTH_M`;
+     1 m above the bed keep `bed > 1` and write `bed - 1`. `kelp info` must count 0 seeds below the floor.
    - **Other seed shapes** (a cloud around a point, seeds at depth, a regular grid), **spatial
      sorting** for large or 3-D runs and **release over time** (pulses, release dates, a per-seed
      release column, a maximum age per particle), **weights** (seeds weighted by the volume

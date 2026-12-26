@@ -72,6 +72,9 @@ class ReaderDeclaration:
         The model stamps a mean at the CENTRE of its averaging window, as the first text of
         ``time_stamp_hint`` says: a run with ``time_averaging: mean`` on files without time
         bounds is warned with that text.
+    always_instant : bool
+        With ``stamps_centred``: ``time_averaging: instant`` is right for the means of the model as
+        for its snapshots.  The warning names it as the remedy, for a single record too.
     var_az : callable, optional
         The mesh options -> None when the reader reads a field of the vertical
         diffusivity (``diffusion.var_az``), else a sentence that says why not.  None:
@@ -91,6 +94,7 @@ class ReaderDeclaration:
     time_averaging_default: Optional[str] = None
     time_stamp_hint: Optional[Tuple[str, str]] = None
     stamps_centred: bool = False
+    always_instant: bool = False
     var_az: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
     scalar_files: Callable[[Mapping[str, Any]], bool] = lambda options: False
     computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False

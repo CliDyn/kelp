@@ -160,7 +160,12 @@ runs reproduce the uncut run bit for bit.
     `data.time_stamp` the epoch is the first record of the resolved axis (the
     window centre, not the raw stamp), the same origin the run clock and the
     output `time` use, so the solar time is that of the instant the run clock
-    represents. Under
+    represents.
+    **The clock of the files is taken as UTC.** A model that ran in local time
+    shifts the migration by the hours of its zone: with `data.time_stamp`,
+    `data.time_window` and `data.time_offset` (`"+7 h"` for a clock 7 hours behind
+    UTC, [§5](data.md)) the records get their UTC times. A shortwave flux in the
+    files shows the clock: it must be 0 between sunset and sunrise in UTC. Under
     `time.on_exhausted: cycle`, `t_n` is the unwrapped run clock, so the solar
     clock continues smoothly across forcing seams. Supported calendars
     (`kelp.engine.solar_time.CALENDAR_MAPPINGS`, compared lower-case):
@@ -248,7 +253,15 @@ runs reproduce the uncut run bit for bit.
     that satisfies it and lands on the records (more sub-steps do not help).
     The depths of the particles stay right in a longer step; only the change of
     the current over the crossed layers is missed ([running.md](../running.md),
-    "Time step"). With `light.source: swr | par0` the light is
+    "Time step"). *Why the named `dt` can be so short:* `Δz_min` is the thinnest
+    layer of the whole mesh, also where no particle is. With layers that follow
+    the bottom that is a layer of the shallowest cell at low water: 5 cm in
+    water 4 m deep in Hood Canal (ROMS), which asks for 8 s at 3 mm/s. *Is a longer
+    step harmful?* There, for swimmers over 43 m of water, 30 s in place of 60 s
+    moved the median depth by 0.2 m and the centre of the cloud by 26 m at most
+    in 23 hours, so 60 s was enough. For particles that live in the shallow cells
+    themselves this was not tried: run it again with half the step and compare.
+    With `light.source: swr | par0` the light is
     held over the outer step, so sub-steps do not refine the switch: preflight
     emits `OuterGuard("switch timing", dt_switch)` instead of the sub-step
     guard, warning when `|dt| > dt_switch`.

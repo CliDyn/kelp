@@ -101,7 +101,7 @@ def _refuse_side_options(config, mesh) -> None:
         "mesh; remove the key)": mode.max_levels is None or mode.max_levels >= n_levels,
         f"vertical grid {type(vertical).__name__}": known,
         "mode.sigma_layer and mode.sigma_mean on layers that follow the bottom (a 2-D run takes the "
-        "top layer)": not on_terrain or (mode.sigma_layer in (None, 0) and not mode.sigma_mean),
+        "top layer)": not on_terrain or (mode.sigma_layer is None and not mode.sigma_mean),
     }
     bad = [name for name, ok in allowed.items() if not ok]
     if bad:

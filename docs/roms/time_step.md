@@ -48,7 +48,8 @@ tracks of the independent program over 23 hours, with the mean of the day agains
 |---|---|---|
 | 1.2 km | 5.4 km | 11 km |
 
-The median way of a particle in that time is 1.5 km. Set `numerics.temporal_interp: true` with hourly files, else the tide moves in steps.
+The median way of a particle in that time is 1.5 km. **A single daily mean that is held for the whole run (`time.on_exhausted: cycle`) has no tide at all.** The run then ends without a warning; only
+the line `Run:` says `the only record is held for the whole run`. Larvae released 1 m above the bed lay 1.6 km (median) from their places with the hourly records after 23 hours, more than their own net way. Set `numerics.temporal_interp: true` with hourly files, else the tide moves in steps.
 
 A second error of means is smaller. The mean speed times the mean thickness of a layer is not the mean transport. In water shallower than 30 m the difference is about 7 % of the
 transport (median). `Huon` and `Hvom` of average files are not read. They would remove this second error only.

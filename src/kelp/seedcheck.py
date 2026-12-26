@@ -40,8 +40,8 @@ class SeedCheck(NamedTuple):
     depths: Optional[Tuple[float, float]]    #: shallowest and deepest of the others (m)
     nearest: np.ndarray               #: nearest node of every seed (int32)
     moving: bool = False              #: a 3-D run whose layers move
-    #: moving layers: how many of ``below`` lie above the floor at rest; None: ``below`` is of the
-    #: floor at rest, the stretch at the start was not at hand
+    #: moving layers: how many of ``below`` lie at the floor at rest (``BED_TOLERANCE_M``) or above
+    #: it; None: ``below`` is of the floor at rest, the stretch at the start was not at hand
     lowered: Optional[int] = None
 
 
@@ -159,7 +159,10 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
         kind = "cell floor"
         over, hit = _at_rest(mesh, elem, inside, z, three_d, stretch)
         if stretch is not None:
-            lowered = int(np.count_nonzero(hit & ~_at_rest(mesh, elem, inside, z, three_d)[1]))
+            # the tolerance: seeds written at the depth at rest, rounded up or down
+            rest, _ = _at_rest(mesh, elem, inside, z, three_d)
+            water = mesh.sides.cell_levels[np.where(inside, elem, 0)] > 0
+            lowered = int(np.count_nonzero(hit & water & (rest <= BED_TOLERANCE_M) & (rest < over)))
     else:
         # the clamp of the step: the depth of the nearest node, on a sigma mesh
         # plus the sea surface height, which is not known here
@@ -248,7 +251,7 @@ def seed_warnings(check: SeedCheck, lon: np.ndarray, lat: np.ndarray, z: np.ndar
                 "brings those below the floor back to it or above it when it moves them): take "
                 "them out of the seed file, or correct their depth")
             if check.lowered:
-                text += (f". {check.lowered} of them lie above the floor at rest: the sea surface "
-                         "stands lower in that record")
+                text += (f". {check.lowered} of them lie at the floor at rest or above it: the "
+                         "sea surface stands lower in that record")
             out.append(text)
     return out

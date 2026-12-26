@@ -44,6 +44,9 @@ depth = rng.random(k.size) * (h + zeta)[j[k], i[k]]  # from the sea surface of t
 np.savetxt("seeds_hood_canal.dat", np.c_[lon[j[k], i[k]], lat[j[k], i[k]], depth], fmt="%.6f")
 ```
 
+Every cell has the same chance here, so shallow cells get more particles per cubic metre than deep ones. For questions about volumes of water take the seeds of
+[exchange.md](exchange.md) §11, for a release near the bed those of [layers.md](layers.md) §4.
+
 The depth counts from the sea surface at the start, so the script takes `h + zeta` of the first record, not `h`. At 01:00 the water stands
 1.3 m below the zero of the model in most of the canal.
 
@@ -71,7 +74,7 @@ moving layers: J from 0.50905 to 1.36389 (6 of 24 records), side thickness: plai
 Velocity:          u = u, v = v (ocean_his_0002.nc, the first of its files), w from the flow through the sides of the cells
 Seeds:             2000, of them 0 outside the mesh, 0 on land or below the floor, 0 at the surface, 2000 under it (0.009354 to 179.751 m) (floor of the layers in the first record)
 Run:               2021-06-01 01:00:00 -> 2021-06-02 00:00:00, 1380 steps; records at their stamps (instant)
-A_z kick:          1 sub-step of 60 s in each step
+A_z kick:          1 sub-step of 60 s in each step, A_z = AKs
 ```
 
 How to read them: the open edge is the mouth of the canal in the north. The 12 river sides are rivers that enter through the coast. `J` says that in the shallowest cells

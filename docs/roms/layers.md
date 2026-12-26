@@ -29,6 +29,7 @@ A value far below 1 belongs to shallow water at low tide. Here it is a cell of 4
 The bed lies at `h + zeta`, not at `h`.
 
 - A particle that only drifts keeps its place among the layers. Its `z` rises and falls with the tide.
+- **A seed at depth 0 stays at depth 0** without mixing or a physics module, because nothing flows through the surface. In Hood Canal such a 3-D run lay 24 m (median) from the 2-D run after 12 hours.
 - When it drifts over a slope, its `z` changes too, because the layers follow the bottom. The change comes in small steps from cell to cell.
 - To get the height above the zero of the model, take `zeta - z` with `zeta` of the cell at that time. `zeta` can be sampled along the track (`mode.sample_vars`).
 - To know the layer of a particle, divide `z` by `J` and compare with the depths at rest.
@@ -37,6 +38,20 @@ The bed lies at `h + zeta`, not at `h`.
 
 - **A seed at a depth between `h + zeta` and `h` lies below the bed at low water.** It does not move, and it does not come back into the water by itself when the tide rises. Take
   `h + zeta` of the record at the release as the largest depth, as the script in [hood_canal.md](hood_canal.md) §3 does.
+- **A release at a given depth, or 1 m above the bed**: ask KELP for the bed of the cell at the time of the release. `mesh.depth` is not the way: it belongs to the corners of the cells and is the deepest
+  of the cells around, at rest.
+
+  ```python
+  from kelp.statistics import FlowSampler
+
+  with FlowSampler("config.yaml") as flow:      # needs numerics.dt and time.start_date
+      bed = flow.bed_depth(lon, lat)            # m below the moving surface at the start; 0 on land, NaN outside
+  keep, depth = bed > 100.0, 0 * bed + 100.0    # all at 100 m, where the water is deep enough
+  keep, depth = bed > 1.0, bed - 1.0            # or: all 1 m above the bed
+  np.savetxt("seeds.dat", np.c_[lon, lat, depth][keep], fmt="%.8f %.8f %.3f")
+  ```
+
+  For a later pulse give `release_sec`, the seconds after the start, to `bed_depth`. In Hood Canal, in circles of 1 km around three places, no seed of these two kinds lay below the floor.
 - `kelp info` and `kelp run` count the seeds below the bed with the sea surface of the first record of the run. The warning says how many of them would be in the water
   with the surface at rest. Later pulses start at another water level and are not looked at.
 - With a physics module that moves particles up or down, or with diffusion, such a particle is put onto the bed and goes on from there.
@@ -61,7 +76,7 @@ take which). It is refused together with `windage`, `stokes` and `oil`. It was n
 ### 2-D runs
 
 With `mode.Fdrift2D: true` a run takes the top layer and stays in it. Nothing about the layers is read, so `zeta`, `Vtransform` and `Cs_w` may be missing, and
-output with cells that fall dry is accepted. The reader does not check then whether a cell is dry. `mode.sigma_layer` and `mode.sigma_mean` are refused.
+output with cells that fall dry is accepted. The reader does not check then whether a cell is dry. `mode.sigma_layer` and `mode.sigma_mean` are refused, `sigma_layer: 0` too: layer 0 of the files is the one at the bed.
 
 **Reference**
 

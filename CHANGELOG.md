@@ -75,6 +75,19 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **Messages before a run**, all in `kelp info` and `kelp run`:
+  - `numerics.diffusion.var_az` without `az_enabled: true` gives the warning that `az_const` already gave: the run has no vertical mixing.
+  - The line `A_z kick:` ends with the variable, `A_z = AKs`. A viscosity as `var_az` in a ROMS run (`AKv`) gives a warning.
+  - `mode.sigma_layer: 0` is refused on layers that follow the bottom, as the other values are: layer 0 of such a model is the lowest one.
+  - `data.time_averaging: mean` in a ROMS run: the warning names the remedy `instant`, for a single record too.
+  - A missing variable of a ROMS run: at most 15 names of the files are listed, those of the same place first, with what to take instead
+    (`u` for `u_eastward`, `AKs` for a missing `var_az`).
+  - The warning on seeds below the bed counts seeds at the bed at rest by a tolerance of 1 cm, not by the rounding of the seed file.
+  - A module that cannot run on a mesh is refused with that reason before its settings are read.
+  - `time.start_date` with an offset (`"2021-06-01T01:00-07:00"`) is converted to UTC without a warning of NumPy.
+  - `kelp info` begins with "could not open dataset" only when a file cannot be read, not when a key is refused.
+- **Pages for ROMS users**: water that leaves a region and water that is new, with seeds even by volume (`docs/roms/exchange.md`); seeds at a
+  given depth or 1 m above the bed by `FlowSampler.bed_depth` (`docs/roms/layers.md`); files in local time (`docs/roms/files.md`).
 - Where the layers move with the sea surface the seeds are compared with the floor in the first record of the run, no longer with the
   floor at rest: a seed released below the floor of that moment stays below it when the surface rises. The `Seeds:` line and the warning say so.
 - A run and `kelp info` name the variables and files taken as u, v and w with the sign of w (`Velocity:`), and the run also prints `mesh layout:`.

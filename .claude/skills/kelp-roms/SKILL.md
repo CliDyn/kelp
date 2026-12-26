@@ -6,7 +6,7 @@ description: Use when KELP is to track particles on output of ROMS or CROCO (oce
 # ROMS and CROCO output
 
 The guide is **`docs/roms.md`** with one page per question: files and keys (§2), a complete case (§3), depth and `w` (§4), time step and records (§5), mixing (§6),
-modules (§7), edges and rivers (§8), messages (§9), what was tested (§10). The run setup follows **kelp-run**, the YAML mechanics **kelp-config**.
+modules (§7), edges and rivers (§8), messages (§9), what was tested (§10), volumes and exchange of a region (§11). The run setup follows **kelp-run**, the YAML mechanics **kelp-config**.
 `numerics.uv_interp` becomes `side` by itself.
 
 ## Input checklist
@@ -18,6 +18,7 @@ Look at the header of one file (`ncdump -h FILE`):
 3. **`h`, `pm`, `pn`, `lon_rho`, `lat_rho`, `mask_rho`, `Cs_w`, `hc`** in the data files or in a grid file. A history file as `mesh.meshpath` has them all.
 4. **`Vtransform`.** Missing: set `mesh.vertical_transform`. 2 for the UCLA version and for CROCO of today, else ask the user for the input file of the model run. Never try both.
 5. **Units of the time.** `seconds since ...` is fine. `second` alone: ask for the date of second 0 (`mesh.time_origin`), or run with `start_time_idx`.
+   The clock is taken as UTC. For a model in local time see `data.time_offset` in `docs/roms/files.md` §2; it matters for `dvm` and release hours.
 6. **History or averages, how often?** With a tide take hourly history files. A daily mean cost 1.2 km (median) and 5.4 km (90 %) after a day in a tidal fjord. If the user has only daily means, say this.
 7. **`CPP_options`**: `WET_DRY`, an ice shelf (`zice`) or a moving bed (`SED_MORPH`) are refused in 3-D.
 
@@ -53,10 +54,11 @@ A complete file with vertical mixing and samples: `examples/config_roms.yaml`.
 ## Traps
 
 - **Time step.** About a tenth of a cell at the strong speeds. `kelp info` warns (`is long for this grid`) only when particles cross whole cells in more than 1 % of them, and names a better step; silence does not mean a good step (`docs/roms/time_step.md` §5 has the errors).
-- **Depth counts from the moving surface.** The largest seed depth is `h + zeta` of the first record, not `h`: a seed below the bed at low water never moves. Read `below the floor` in the line `Seeds:`.
+- **Depth counts from the moving surface.** The largest seed depth is `h + zeta` of the first record, not `h`: a seed below the bed at low water never moves. Take the bed from `FlowSampler.bed_depth` (kelp-run, step 2), also for "1 m above the bed". Read `below the floor` in the line `Seeds:`.
 - **The layers always move with `zeta`.** There is no `mesh.moving_layers` here. `z` of a drifting particle changes with the tide and over a slope.
 - **`w` of the files is not used and must not be**: it holds the motion along the sloping layers. `data.ncinput_w` and `mode.var_w` are refused.
-- **Vertical mixing**: `numerics.diffusion` with `enabled: true`, `scheme: uniform`, `kh_zonal: 0.0`, `kh_meridional: 0.0`, `az_enabled: true`, `var_az: AKs` (or `AKt`). Not `AKv`: it is the viscosity, and it is accepted without a word.
+- **Vertical mixing**: `numerics.diffusion` with `enabled: true`, `scheme: uniform`, `kh_zonal: 0.0`, `kh_meridional: 0.0`, `az_enabled: true`, `var_az: AKs` (or `AKt`). Not `AKv`: it is the viscosity, and the run only warns. `kelp info` names the variable in `A_z kick:`.
+- **`alive` at the end** includes particles that stand on land in shallow cells; the next line counts them. Take a shorter step or beaching with `on_failure` (`docs/roms/edges.md` §8).
 - **`outside` at the end** means left through an open edge, not lost at the coast. Report the share.
 - **Rivers** through a side are found by themselves and counted in the layout line. Rivers from above (`LwSrc`) push no particle.
 - **Modules**: `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `oil` run in 3-D. `iceberg` does not in 3-D, `sea_ice` not at all.

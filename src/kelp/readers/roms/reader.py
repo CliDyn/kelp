@@ -9,6 +9,7 @@ it holds the motion along the sloping layers.
 from __future__ import annotations
 
 import json
+import warnings
 from dataclasses import replace
 from functools import partial
 from typing import Optional
@@ -89,11 +90,33 @@ def _open(spec, key: str, origin: Optional[str]) -> tuple:
 
 def _find(raws: list, which: str, given: Optional[str], hint: str = "") -> str:
     """The name of u or v in the files: the configured one, else ``which`` itself."""
-    name = given or which
-    if not any(name in r.variables for r in raws):
-        raise ValueError(f"{HEAD}: {name} is not in the files, which hold {held(raws)}; set "
-                         f"mode.var_{which}{hint}")
-    return name
+    name, axis, dim = given or which, *{"u": (-1, "xi_u"), "v": (-2, "eta_v")}[which]
+    if any(name in r.variables for r in raws):
+        return name
+    if given and any(which in r.variables for r in raws):
+        raise ValueError(f"{HEAD}: mode.var_{which}: {name} is not in the files. They hold {which}, the "
+                         f"speed of the model on the cell sides, which this reader takes: remove "
+                         "mode.var_u and mode.var_v")
+    on_sides = held(raws, lambda v: v.ndim > 2 and v.dims[axis] == dim)
+    raise ValueError(f"{HEAD}: {name} is not in the files, which hold {on_sides}; set mode.var_{which}{hint}")
+
+
+def _check_mixing(raws: list, own_raws: list, var_az: str) -> None:
+    """The variable of ``diffusion.var_az``: refused where no file holds it, a warning where it is the
+    mixing of momentum."""
+    raws = [*raws, *own_raws]
+    fit = " or ".join(n for n in ("AKs", "AKt") if any(n in r.variables for r in raws))
+    da = next((r[var_az] for r in raws if var_az in r.variables), None)
+    if da is None:
+        on_faces = held(raws, lambda v: v.ndim == 4 and str(v.dims[1]).startswith("s_w"))
+        raise ValueError(f"{HEAD}: diffusion.var_az: {var_az} is not in the files of data.ncinput"
+                         f"{' and data.ncinput_scalars' if own_raws else ''}, which hold {on_faces}; "
+                         + (f"take {fit}" if fit else "take the constant az_const instead"))
+    if var_az == "AKv" or "viscosity" in f"{var_az} {da.attrs.get('long_name', '')}".lower():
+        warnings.warn(f"numerics.diffusion.var_az: {var_az} is a viscosity, the mixing of momentum. "
+                      "Particles are mixed like salt and heat, by "
+                      + (f"{fit}, which these files hold: take {fit}" if fit else
+                         "AKs or AKt, which these files do not hold"), RuntimeWarning, stacklevel=2)
 
 
 def _top_first(da: xr.DataArray, three_d: bool) -> xr.DataArray:
@@ -129,7 +152,8 @@ def _surface_height(raws: list, given: Optional[str], u: xr.DataArray, cells: tu
     name = given or "zeta"
     if not any(name in r.variables for r in raws):
         raise ValueError(f"{HEAD}: a 3-D run needs the sea surface height, with which the layers move: "
-                         f"{name} is not in the files of data.ncinput, which hold {held(raws)}"
+                         f"{name} is not in the files of data.ncinput, which hold "
+                         + held(raws, lambda v: v.ndim == 3 and v.shape[1:] == cells)
                          + ("" if given else "; set mode.var_eta for another name"))
     da = join(raws, name, HEAD, TIME_DIMS)
     if da.shape[1:] != cells:
@@ -193,10 +217,11 @@ class RomsReader:
 
     @staticmethod
     def check_run(mesh, config) -> None:
-        """Refuse the keys of ``mode`` this reader does not act on."""
+        """Refuse the keys of ``mode`` this reader does not act on; ``sigma_layer: 0`` too, which is
+        the layer at the bottom in the files and the top one in KELP."""
         mode = config.mode
         bad = [f"mode.{key}" for key, wrong in (
-            ("sigma_layer", mode.sigma_layer not in (None, 0)), ("sigma_mean", mode.sigma_mean),
+            ("sigma_layer", mode.sigma_layer is not None), ("sigma_mean", mode.sigma_mean),
             ("var_w", mode.var_w), ("w_positive", mode.w_positive != "auto")) if wrong]
         if bad:
             raise ValueError(f"mesh.type roms does not support {', '.join(bad)}: a 2-D run uses the top "
@@ -253,10 +278,8 @@ class RomsReader:
                                         else ([], [], (), []))
         sampled = list(getattr(mode_cfg, "sample_vars", None) or ())
         var_az = diffusion.var_az if three_d and az_kick_runs(diffusion) else None
-        if var_az and not any(var_az in r.variables for r in (*raws, *s_raws)):
-            raise ValueError(f"{HEAD}: diffusion.var_az: {var_az} is not in the files of data.ncinput, which "
-                             f"hold {held(raws)}" + (f", nor in those of data.ncinput_scalars, which hold "
-                                                     f"{held(s_raws)}" if s_raws else ""))
+        if var_az:
+            _check_mixing(raws, s_raws, var_az)
         n_layers = u.shape[1] if u.ndim == 4 else None
 
         def take(da, found):

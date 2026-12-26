@@ -40,6 +40,7 @@ These are refused in 3-D. In a 2-D run (`mode.Fdrift2D: true`, the top layer) al
 |---|---|---|
 | `a 3-D run needs the sea surface height, with which the layers move: zeta is not in the files of data.ncinput ...` | no `zeta` beside `u` | write `zeta` into the files; `mode.var_eta` for another name |
 | `... do not lie between the rho points; the reader needs the speeds of the model on the cell sides` | `u_eastward`, `v_northward` or other means at the cells | take `u` and `v` |
+| `mode.var_u: ... is not in the files. They hold u, the speed of the model on the cell sides ...` | `mode.var_u` names a variable that is not there | remove `mode.var_u` and `mode.var_v` |
 | `u is not in the files, which hold ...; set mode.var_u` | another name | set the key; for `v` in files of its own `data.ncinput_v` |
 | `pm is not in ...; give a history or grid file of the run as mesh.meshpath` (or `h`, `pn`) | stripped data files | the grid file or a full history file as `mesh.meshpath` |
 | `the depths h of data.ncinput and of ... are not the same (...)` | the grid file of another run or version | give one of the history files as `mesh.meshpath` |
@@ -56,10 +57,10 @@ These are refused in 3-D. In a 2-D run (`mode.Fdrift2D: true`, the top layer) al
 | Message | What to do |
 |---|---|
 | `data.ncinput_w is not used by mesh.type roms ...`, `mesh.type roms does not support mode.var_w ...` (also `w_positive`), `mode.w_source: file: ...` | remove the key; `w` is computed ([layers.md](layers.md) §4) |
-| `mode.sigma_layer and mode.sigma_mean on layers that follow the bottom (a 2-D run takes the top layer)` | remove the key |
+| `mesh.type roms does not support mode.sigma_layer: a 2-D run uses the top layer ...`, in 3-D `mode.sigma_layer and mode.sigma_mean on layers that follow the bottom ...` | remove the key, `sigma_layer: 0` too |
 | `mesh.moving_layers applies to mesh.type 'nemo' or 'mitgcm' or 'oceananigans' only` | remove the key; the layers of this reader always move |
 | `mesh.crop_bbox is not supported by mesh.type roms; cut the files` | remove the key; the run may use the whole grid |
-| `diffusion.var_az: temp ... does not lie on the interfaces of the layers`, `diffusion.var_az: ... is not in the files` | take `AKs` or `AKt`, or the constant `az_const` |
+| `diffusion.var_az: temp ... does not lie on the interfaces of the layers`, `diffusion.var_az: ... is not in the files ...; take AKs` | take `AKs` or `AKt`, or the constant `az_const` |
 | `AKt ... lies on the interfaces of the layers ...; only variables at the rho points can be sampled` | take it out of `mode.sample_vars` |
 | `module 'iceberg' is not supported ... row 'side_terrain_other' ...` | icebergs do not run on these layers ([modules.md](modules.md) §7) |
 | `data.aux_streams...: reader 'roms' is not a stream reader in this version` | the ice of the model cannot be read |
@@ -72,6 +73,8 @@ Refused on every C-grid: `rk45`, `temporal_reconstruction` other than `linear`, 
 | Message | What to do |
 |---|---|
 | `data.time_averaging is not set ... For these files that is 'instant'` | set `instant` |
-| `data.time_averaging is 'mean', which takes each stamp as the END of its averaging window, but ROMS and CROCO stamp an average at the CENTRE ...` | set `instant` |
+| `data.time_averaging is 'mean', which takes each stamp as the END of its averaging window, but ROMS and CROCO stamp an average at the CENTRE ...`, or `is 'mean', but ...` with a single record | set `instant` |
 | `numerics.dt: ... s is long for this grid: in ... of ... cells ... a particle crosses more than one whole cell in a step ...` | take a step in the range it names; about a tenth of a cell is good ([time_step.md](time_step.md) §5) |
-| `... seeds lie on land or below the floor of their cell in the first record ...: the sea surface stands lower in that record` | take `h + zeta` of the release as the largest depth ([layers.md](layers.md) §4) |
+| `numerics.diffusion.var_az = AKs is not used: az_enabled is false ...` | set `az_enabled: true` ([mixing.md](mixing.md) §6) |
+| `numerics.diffusion.var_az: AKv is a viscosity, the mixing of momentum ...` | take `AKs` or `AKt` |
+| `... seeds lie on land or below the floor of their cell in the first record ...`, at the end `... of them lie at the floor at rest or above it: the sea surface stands lower in that record` | take `h + zeta` of the release as the largest depth ([layers.md](layers.md) §4) |

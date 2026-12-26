@@ -294,7 +294,8 @@ def _az_lines(config, ds, resolved) -> list:
     n_sub = az_sub_steps(dt, diffusion.az_dt_sub_max, diffusion.var_az)
     if n_sub == 1 and not diffusion.var_az:
         return []
-    return [f"  {'A_z kick:':<19}{sub_steps_text(dt, n_sub)} in each step"]
+    of = f", A_z = {diffusion.var_az}" if diffusion.var_az else ""
+    return [f"  {'A_z kick:':<19}{sub_steps_text(dt, n_sub)} in each step{of}"]
 
 
 def _needs_preflight_lines(resolved, diffusion) -> bool:
@@ -831,6 +832,18 @@ def _names_data(exc: Exception) -> bool:
     return isinstance(exc, FileNotFoundError) and "data.ncinput" in str(exc)
 
 
+def _refused_by_kelp(exc: Exception) -> bool:
+    """The error is a sentence of KELP, not of a library that could not read a file: it says itself
+    what is wrong with the configuration or the files."""
+    if (not isinstance(exc, (ValueError, NotImplementedError, KeyError)) or " " not in str(exc)
+            or isinstance(exc.__cause__, OSError)):
+        return False
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    return tb is not None and tb.tb_frame.f_globals.get("__name__", "").startswith("kelp.")
+
+
 def _cmd_info(args: argparse.Namespace) -> int:
     """Execute ``kelp info config.yaml``."""
     from ..core.config import load_config
@@ -985,7 +998,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         ds = _open_run_dataset(reader, mesh, config, extra_vars=extra_vars,
                                **({"passive_vars": passive_vars} if passive_vars else {}))
     except Exception as exc:
-        head = "" if _names_data(exc) else f"could not open dataset {config.data.ncinput!r}: "
+        head = ("" if _names_data(exc) or _refused_by_kelp(exc)
+                else f"could not open dataset {config.data.ncinput!r}: ")
         print(f"error: {head}{exc}", file=sys.stderr)
         return 1
 

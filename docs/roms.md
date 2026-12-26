@@ -20,6 +20,7 @@ result, stands in [roms/hood_canal.md](roms/hood_canal.md) §3.
 | Which physics modules run? A sinking grain | [roms/modules.md](roms/modules.md): §7 |
 | What happens at open edges, rivers and coasts? What does `outside` mean? | [roms/edges.md](roms/edges.md): §8 |
 | A run is refused or warns | [roms/refusals.md](roms/refusals.md): §9 |
+| How much water leaves a region, how much is new? Seeds even by volume, regions from the cells of the model | [roms/exchange.md](roms/exchange.md): §11 |
 | What was tested, with which result? | [roms/validation.md](roms/validation.md): §10 |
 
 ## 1. What the reader does

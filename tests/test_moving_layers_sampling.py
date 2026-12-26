@@ -371,14 +371,15 @@ def test_module_input_at_the_start(tmp_path):
 @pytest.mark.parametrize("command", ["info", "run"])
 def test_seed_line(tmp_path, capsys, command):
     """The seeds are compared with the floor in the first record of the run, where the surface is low:
-    who is released below it stays below it when the surface rises.
-    Mutants: the floor at rest; the first record of the file."""
+    who is released below it stays below it when the surface rises.  A seed 5 mm below the floor at rest
+    counts as one written at that depth.
+    Mutants: the floor at rest; the first record of the file; the floor at rest without a tolerance."""
     files = _files(tmp_path)
-    seeds = [[0.25, 0.25, 12.0], [0.25, 0.25, 45.0], [0.25, 0.25, 52.0]]
+    seeds = [[0.25, 0.25, 12.0], [0.25, 0.25, 45.0], [0.25, 0.25, 52.0], [0.25, 0.25, 50.005]]
     end = "(floor of the layers in the first record)"
-    for tag, how, start, below, lowered in (("low", "auto", "2020-01-01T00:00", 2, True),
+    for tag, how, start, below, lowered in (("low", "auto", "2020-01-01T00:00", 3, True),
                                             ("high", "auto", "2020-01-01T03:00", 0, False),
-                                            ("rest", "off", "2020-01-01T00:00", 1, False)):
+                                            ("rest", "off", "2020-01-01T00:00", 2, False)):
         path = _yaml(files, tag, seeds, n_steps=12, start=start, mesh={"moving_layers": how})
         with warnings.catch_warnings(record=True) as told:
             warnings.simplefilter("always")
@@ -388,10 +389,10 @@ def test_seed_line(tmp_path, capsys, command):
         assert f"{below} on land or below the floor" in line and line.endswith(end) == (how == "auto")
         text = out.err + " ".join(str(w.message) for w in told)
         assert ("never move" in text) == (below > 0)
-        assert ("1 of them lie above the floor at rest" in text) == lowered
+        assert ("2 of them lie at the floor at rest or above it" in text) == lowered
     if command == "run":
         lon = load_trajectories(str(tmp_path / "low.zarr"))["lon"]
-        assert (np.ptp(lon, axis=1) > 0).tolist() == [True, False, False]
+        assert (np.ptp(lon, axis=1) > 0).tolist() == [True, False, False, False]
 
 
 def test_at_rest_at_the_end(tmp_path, capsys):

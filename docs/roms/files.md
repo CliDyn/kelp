@@ -75,6 +75,17 @@ A glob must match files of one run and one kind only: `ocean_his_*.nc`, not `*.n
   in `time.start_date` and in the output, or if a module reads wind or waves from other files. The date stands in the set-up of the model run. Files that hold dates
   refuse the key.
 
+- **KELP takes the clock of the files as UTC.** The same holds for every date of the configuration, and the sun of `modules.dvm` stands where it stands at that time in UTC. A release at 01:00 local time
+  in a zone 7 hours behind UTC is `time.start_date: "2021-06-01T08:00"`, or `"2021-06-01T01:00-07:00"` with the offset written out. Did the model run in local time? The files rarely say so. Look at `swrad`: it is 0 at
+  night, and the sun must rise and set at the times of the place in UTC. If the clock is a local one, move the records with these keys in place of `time_averaging` (here for hourly history files, 7 hours behind UTC):
+
+```yaml
+data:
+  time_stamp: instant      # snapshots; centre for averages
+  time_window: "1 h"       # the interval of the records
+  time_offset: "+7 h"      # what is added to every stamp
+```
+
 ### Sampled variables
 
 Any variable at the rho points can go into `mode.sample_vars`. Variables on the interfaces of the layers (`w`, `AKs`, `AKt`) are refused there.

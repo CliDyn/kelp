@@ -494,6 +494,7 @@ def test_kicks_leave_a_mixed_basin_mixed(tmp_path):
 
 @pytest.mark.parametrize("sections,text", [
     ({"mode": {"Fdrift2D": True, "Fdrift3D": False, "sigma_layer": 2}}, "sigma_layer and mode.sigma_mean on"),
+    ({"mode": {"Fdrift2D": True, "Fdrift3D": False, "sigma_layer": 0}}, "sigma_layer and mode.sigma_mean on"),
     ({"mode": {"Fdrift2D": True, "Fdrift3D": False, "sigma_mean": True}}, "sigma_layer and mode.sigma_mean on"),
     ({"mode": {"max_levels": 3}}, "max_levels 3 in 3-D"),
 ])

@@ -24,8 +24,9 @@ numerics:
     var_az: AKs
 ```
 
-- The variable is read from `data.ncinput`, else from `data.ncinput_scalars`. `kelp info` then prints `A_z kick: 1 sub-step of 60 s in each step`.
-- **Do not take `AKv`.** It is the viscosity, the mixing of momentum. It lies at the same points, so KELP accepts it without a word.
+- The variable is read from `data.ncinput`, else from `data.ncinput_scalars`. `kelp info` then prints `A_z kick: 1 sub-step of 60 s in each step, A_z = AKs`.
+- **`az_enabled: true` switches the mixing on.** `var_az` alone does nothing; a warning says so.
+- **Do not take `AKv`.** It is the viscosity, the mixing of momentum. It lies at the same points, so the run accepts it, with a warning. In Hood Canal it is twice `AKs` (median).
 - The files need no change. The value at the bed is not read, there the mixing goes to 0.
 - Without such a variable in the files use a constant, `az_const`, in place of `var_az`. History files of ROMS hold `AKs` only if the output of it was switched on.
 - Mixing to the side: `kh_zonal` and `kh_meridional`, both with the same value.

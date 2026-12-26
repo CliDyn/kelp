@@ -545,7 +545,7 @@ is:
 
 In a run without a vertical column step, `kelp info` prints
 `A_z kick: <n> sub-step(s) of <dt_sub> s in each step` (always with `var_az`,
-and with `az_const` when `N_sub > 1`), the run log appends `in <n> sub-step(s)
+then followed by `, A_z = <variable>`, and with `az_const` when `N_sub > 1`), the run log appends `in <n> sub-step(s)
 of <dt_sub> s` to the `Diffusion:` line, and the trajectory store records
 `diffusion_az_n_sub` when `N_sub > 1`.
 

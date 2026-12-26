@@ -75,7 +75,7 @@ For a model with terrain-following layers every wet cell has all `K` layers, eac
 
 Build the mesh without levels (`zw=None` in `kelp.readers._raster.build_raster_mesh`), then call `kelp.readers._sides.follow_the_bottom(mesh, cell_h, side_h)`: it sets `cell_levels`, `sides.vertical`, `mesh.sigma` (a nominal axis), `mesh.vertical_coord = "terrain"` and `mesh.depth`, and checks the result. Declare `vertical=lambda options: "terrain"` ([declaration.md](declaration.md) §10). W, the stretch of moving layers and the closed surface come from the functions of [records.md](records.md) unchanged.
 
-A particle that crosses a side stays in its layer, so its depth in metres steps where the bottom slopes. Physics modules run as [capabilities.md](../capabilities.md) says. Refused, before any output: icebergs, `mode.sigma_layer` other than 0, `mode.sigma_mean`, and means over the water column.
+A particle that crosses a side stays in its layer, so its depth in metres steps where the bottom slopes. Physics modules run as [capabilities.md](../capabilities.md) says. Refused, before any output: icebergs, `mode.sigma_layer` (0 too: in the files that may be the layer at the bed), `mode.sigma_mean`, and means over the water column.
 
 ---
 

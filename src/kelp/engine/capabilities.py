@@ -325,6 +325,18 @@ def verdict(facts: RunFacts, module_name: str, rows=None) -> CapabilityRow:
                      f"{facts.describe()}")
 
 
+def refuse_unsupported(facts: RunFacts, module_names: Iterable[str], rows=None) -> None:
+    """Refuse (ValueError) the first module that this run cannot take with any settings, before its
+    settings are read.  A module that has rows for its forms (``"<name>/<form>"``) is left to
+    :func:`check_capabilities` as long as one of them is allowed."""
+    rows = ROWS if rows is None else rows
+    names = {n for row in rows for n in row.module.split(", ")}
+    for name in sorted(module_names):
+        forms = [n for n in names if n.startswith(f"{name}/")]
+        if not any(verdict(facts, n, rows).allowed for n in (name, *forms)):
+            check_capabilities(facts, [name], rows)
+
+
 def check_capabilities(facts: RunFacts, module_names: Iterable[str],
                        rows=None, *, capability_names: Optional[Mapping[str, str]] = None
                        ) -> Dict[str, CapabilityRow]:

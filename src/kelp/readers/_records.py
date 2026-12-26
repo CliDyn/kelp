@@ -24,6 +24,9 @@ from ._tiles import tile_dim, tiles_first
 __all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "iso_date", "join", "open_raw_file",
            "open_scalars", "side_speeds", "with_dims"]
 
+#: a message lists no more variables of the files than this
+MOST_NAMES = 15
+
 
 def uneven_records(n: int) -> Tuple[int, ...]:
     """Up to six of ``n`` records that tell something about all of them.  Not evenly spaced: at the
@@ -100,9 +103,16 @@ def join(raws: Sequence[xr.Dataset], name: str, head: str, time_dims: Sequence[s
     return tiles_first(out)
 
 
-def held(raws: Sequence[xr.Dataset]) -> str:
-    """The variables of the files, for a message."""
-    return ", ".join(dict.fromkeys(str(v) for r in raws for v in r.data_vars))
+def held(raws: Sequence[xr.Dataset], place: Optional[Callable] = None) -> str:
+    """The variables of the files, for a message.  Of more than ``MOST_NAMES`` only the first: those
+    for which ``place(variable)`` is true (they lie where the missing one should), then those with the
+    most dimensions."""
+    found = {str(n): r.variables[n] for r in reversed(raws) for n in r.data_vars}
+    names = list(dict.fromkeys(str(n) for r in raws for n in r.data_vars))
+    if len(names) <= MOST_NAMES:
+        return ", ".join(names)
+    names.sort(key=lambda n: (not (place is not None and place(found[n])), -found[n].ndim))
+    return f"{', '.join(names[:MOST_NAMES])} and {len(names) - MOST_NAMES} more"
 
 
 def holders(paths: Sequence[str], raws: Sequence[xr.Dataset], name: str, head: str,
@@ -165,10 +175,13 @@ def open_scalars(names: Optional[Sequence[str]], main: tuple, own: tuple, u: xr.
                 has, want = (" x ".join(map(str, n)) for n in (da.shape[-len(cells):], cells))
                 raise ValueError(f"{head}: {what} has {has} points, the cells of {u_what} are {want}")
         else:
+            def in_cells(v):
+                return v.shape[-len(cells):] == tuple(cells)
             raise ValueError(f"{head}: the sampled variable {name!r} (mode.sample_vars, "
                              "statistics.variables or a module) is not in the files of "
-                             f"data.ncinput, which hold {held(raws)}"
-                             + (f", nor in those of data.ncinput_scalars, which hold {held(own_raws)}"
+                             f"data.ncinput, which hold {held(raws, in_cells)}"
+                             + (", nor in those of data.ncinput_scalars, which hold "
+                                f"{held(own_raws, in_cells)}"
                                 if own_paths else SCALARS_HINT))
         refuse_other_times(head, what, da["time"].values, u_what, u["time"].values, remedy)
         variables[name] = take(da, found)
