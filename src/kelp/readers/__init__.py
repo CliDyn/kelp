@@ -2961,6 +2961,9 @@ def _align_onto_time_axis(base, other, what: str,
         except Exception:                    # no dask: fill eagerly
             pass
         out = out.where(_xr.DataArray(~missing, dims="time"))
+        # a gap may now be a record the file does not have: FESOM2's mark that
+        # a missing value is a zero (``fesom2._zero_is_missing``) no longer holds
+        out.attrs = {k: v for k, v in out.attrs.items() if k != "mesh"}
     return out
 
 

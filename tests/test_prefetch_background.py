@@ -591,12 +591,12 @@ def test_zarr_scalar_reads_overlap_netcdf_output(tmp_path, monkeypatch, capsys):
     reading, appended = threading.Event(), threading.Event()
     reads = []
 
-    def read(ds, index, mesh, names, mode):
+    def read(ds, index, mesh, names, mode, **kwargs):
         if index == 2:
             reads.append((threading.current_thread().name, tuple(names)))
             reading.set()
             assert appended.wait(5)
-        return original_read(ds, index, mesh, names, mode)
+        return original_read(ds, index, mesh, names, mode, **kwargs)
 
     def append(writer, *args, **kwargs):
         if not appended.is_set():
