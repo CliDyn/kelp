@@ -667,14 +667,14 @@ RESUMED_DATA: Dict[str, str] = {
 #: the present kick in an ``A_z`` field
 DRIVERS: Dict[str, Dict[str, Any]] = {
     'buoyancy': {
-        'column': ['01fb6b33a5f039b377b81a9c83ced343',
+        'column': ['302ed09bf29f1a7b6518473a71c8b6f1',
                      '70114f8bc08370b4cd0ee327f7d228106a12589255cf09948d81b5bddc1bfd30'],
         'init': ['655edcbc4a2017046e97a8e93c162789',
                    'cb276004f6d4e2b622ab11c80a3f0c8b7ba7ef1e386ce65951b17ee77c1459da'],
         "other": [],
     },
     'buoyancy_reentrain': {
-        'column': ['01fb6b33a5f039b377b81a9c83ced343',
+        'column': ['302ed09bf29f1a7b6518473a71c8b6f1',
                      '70114f8bc08370b4cd0ee327f7d228106a12589255cf09948d81b5bddc1bfd30'],
         'init': ['55c16ee79dfc69517c0e560c94318953',
                    'd69bfdd7c1decc35a5b9b07ee1559edd2f7b04b4cc4f9a771559c61b7ff75f81'],
@@ -683,17 +683,17 @@ DRIVERS: Dict[str, Dict[str, Any]] = {
                    '9eede48e6206a8434d43e2e8648fa4eed8e246e6af36b2b26ed72902b6716e71'],
     },
     'dvm_fixed_band': {
-        'column': ['acd414f8746b8f5de1f18cabcee5e3bb',
+        'column': ['2b165397564aa2e1ba8eccdc3ff1ba34',
                      'd621f37a26ff31d87924f15bf5d8cbcd263fef1bb7797c5c38d7d5a0f5285211'],
         "other": [],
     },
     'dvm_isolume': {
-        'column': ['6e1bcf26c7383271f4aa2b00a228212a',
+        'column': ['fb42ff370d1e9e1df94f67b4b215ce7e',
                      'b993d88bdfd066f80eb795392097e81ee091c5c7d343bd8f3ac95723bc8be80d'],
         "other": [],
     },
     'dvm_solar_switch': {
-        'column': ['757c60e2450db315d1eb1d1904a43493',
+        'column': ['47d220ce09e5108af6be0e19d9eecf9b',
                      '1bf1c3f6e764883cb954dd662527537c215eb7d4abb47ea8b76aa0b27460fcab'],
         "other": [],
     },
