@@ -691,8 +691,8 @@ def test_capability(tmp_path):
     for water in ({}, {"water": FIXED}):
         with pytest.raises(ValueError) as exc:
             _load(tmp_path, _section(**water), three_d=False)
-        assert str(exc.value).endswith("row 'buoyancy_v3_2d': buoyancy with a settling law needs a "
-                                       "3-D run (mode.Fdrift3D: true)"), str(exc.value)
+        assert str(exc.value).endswith("row 'buoyancy_2d': buoyancy needs a 3-D run "
+                                       "(mode.Fdrift3D: true)"), str(exc.value)
         cfg = _load(tmp_path, _section(**water), mesh_type="fesomc")
         assert (registry.resolve_config(cfg).modules[0].capability.row_id == "buoyancy_v3_sigma")
     pchip = {"temporal_reconstruction": "pchip"}

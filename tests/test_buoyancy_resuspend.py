@@ -877,8 +877,8 @@ def test_no_default_drag_on_sigma(law, tmp_path):
 
 
 def test_refused_in_2d(tmp_path):
-    """Mutant: the plain name of the module given to the capability table -> red."""
-    with pytest.raises(ValueError, match="buoyancy_resuspend_2d.*needs a 3-D run"):
+    """No form of the module runs in 2-D: refused before its settings are read."""
+    with pytest.raises(ValueError, match="buoyancy_2d.*needs a 3-D run"):
         _load(tmp_path, _section(resuspend=_resuspend()),
               mode={"Fdrift2D": True, "Fdrift3D": False})
 

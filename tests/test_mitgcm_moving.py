@@ -520,7 +520,7 @@ def test_centred_stamps_without_a_word_are_refused(tmp_path, basin, capsys, kind
     if kind is MASS:
         path = _yaml(tmp_path, [5.45, 0.0, 1.0], three_d=True, data={"time_averaging": "unset"}, **RSTAR)
     _refused(path, capsys, "data.time_averaging is not set, and mesh.type mitgcm", "at the CENTRE",
-             "Set data.time_stamp: centre and data.time_window (calendar_month")
+             "Set data.time_stamp: centre and data.time_window (calendar_year")
     if kind is SPEED:                       # the seeds by transport read the same clock
         with pytest.raises(ValueError, match="at the CENTRE"):
             FlowSampler(str(_stamped(tmp_path, "sampler", {"start_date": "2010-02-01"})))
