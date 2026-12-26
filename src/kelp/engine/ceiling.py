@@ -149,3 +149,10 @@ def under_ice(state: ParticleState, mesh, ceiling: Ceiling) -> np.ndarray:
         nearest = nearest.copy()
         nearest[new] = find_nearest_nodes(mesh, state.lon[new], state.lat[new])
     return tops_at(mesh, ceiling, state.lon, state.lat, nearest, mask)[0] > 0.0
+
+
+def points_under_ice(mesh, ceiling: Ceiling, lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
+    """Which points, in the frame of the mesh, lie under ice, bool."""
+    lon, lat = np.ascontiguousarray(lon), np.ascontiguousarray(lat)
+    nearest = find_nearest_nodes(mesh, lon, lat)
+    return tops_at(mesh, ceiling, lon, lat, nearest, np.ones(lon.size, dtype=bool))[0] > 0.0

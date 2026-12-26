@@ -253,6 +253,10 @@ class VelocityTerms:
     covered : bool array of length ``P`` or None
         The particles below the base of an ice shelf at the start of the step: no term moves
         them and none fails them; None: a run without ice shelves.
+    below_ice : callable or None
+        ``below_ice(lon, lat)``: which points lie below the base of an ice shelf.  Asked where a
+        term failed: a stage below the ice, of a step that began in the open sea, takes no push
+        from a stream that has no value there; None: a run without ice shelves.
     """
     adds: Tuple[Any, ...] = ()
     active: Tuple[ActiveSource, ...] = ()
@@ -271,6 +275,7 @@ class VelocityTerms:
     stops: Optional[StreamStops] = None
     columns: Optional[ColumnSource] = None
     covered: Optional[np.ndarray] = None
+    below_ice: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None
 
     def __post_init__(self):
         object.__setattr__(self, "adds", tuple(self.adds))
@@ -744,6 +749,11 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
                            stage=int(k), c_stage=c_k, lon=lon, lat=lat, z=z, lon_geo=lon_geo,
                            lat_geo=lat_geo, u_base=u_base, v_base=v_base, status=status,
                            fields=fields, properties=properties, consts=consts)
+        if terms.below_ice is not None and f.any():
+            i = np.flatnonzero(f)
+            i = i[terms.below_ice(lon[i], lat[i])]
+            du[i] = dv[i] = 0.0
+            f[i] = 0
         if terms.stops is not None and f.any():
             terms.stops.note(terms, driver.module_id, f, fields, lon, lat, sl)
         if S_u is None:

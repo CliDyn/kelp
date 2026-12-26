@@ -371,7 +371,7 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
             valid = (nn >= 0) & (mesh.sides is None)
             h_f[valid] = mesh.depth[nn[valid]]
             if use_eta:
-                h_f[valid] = h_f[valid] + vel.eta[nn[valid]]
+                h_f[valid] = h_f[valid] + np.nan_to_num(vel.eta[nn[valid]])
             context = h_f < beach_zone
             if containing is not None and elem_touches is not None:
                 inside = containing >= 0
@@ -1499,7 +1499,7 @@ def _stream_stop_lines(stops, plans, status) -> List[str]:
 
 def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, records,
                          samples, mesh, sample_interp: str, on_family, lock=None, columns=None,
-                         covered=None):
+                         covered=None, below_ice=None):
     """The ``VelocityTerms`` of one step (``engine.velocity_terms``): the active sources
     over the step's stream records (``records``: ``{stream: {index: record}}``), the held
     Stage-2 samples, the properties of ``state`` (after Stage 2) as float64, the stage
@@ -1508,7 +1508,8 @@ def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, rec
     family the step function takes, the step's velocity lock ``lock``
     (``numerics.ice_drift.LockTerms`` or None), the run's own velocity for the means
     over a depth (``columns``: ``engine.velocity_terms.ColumnSource`` or None), and the
-    particles below an ice shelf (``covered``, or None)."""
+    particles below an ice shelf (``covered``, or None) with the search for the points below
+    it (``below_ice``)."""
     from .engine.column import _release_g
     from .engine.streams import stream_band
     from .engine.velocity_terms import ActiveSource, VelocityTerms
@@ -1526,7 +1527,8 @@ def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, rec
                          status=np.asarray(state.status).astype(np.float64),
                          needs_geo_pos=setup["needs_geo_pos"],
                          angles=getattr(mesh, "rotation_angles", None), on_family=on_family,
-                         lock=lock, stops=setup["stops"], columns=columns, covered=covered)
+                         lock=lock, stops=setup["stops"], columns=columns, covered=covered,
+                         below_ice=below_ice)
 
 
 class _FamilyLog:
@@ -3738,6 +3740,7 @@ def _run_single_realization(
     ceiling = particle_ceiling(mode, [m.name for m in getattr(modules, "modules", ())], mesh)
     place_released = None
     reads_cover = False                 # something of the run differs under the ice
+    below_ice = None
     if ceiling is not None:
         from .engine import ceiling as ice_base
         in_ice = [0, 0, 0]                              # seeds, steps at the face, onto the base
@@ -3747,6 +3750,7 @@ def _run_single_realization(
             state, n, tops = ice_base.place_released(state, mask, mesh, ceiling)
             in_ice[0] += n
             return state, tops
+        below_ice = functools.partial(ice_base.points_under_ice, mesh, ceiling)
         reads_cover = bool(stage2_plans or add_drivers) or any(
             s is not None and "under_ice" in s.driver.layout.particle
             for s in (update_step, column_step))
@@ -4601,7 +4605,7 @@ def _run_single_realization(
                 records=stream_step_records, samples=step_samples, mesh=mesh,
                 sample_interp=sample_interp,
                 on_family=family_log.at(global_step_i), lock=lock_terms, columns=columns,
-                covered=covered)
+                covered=covered, below_ice=below_ice)
         _step_call = _step_mobile if wrap_mobile else _step_direct
         state = _step_call(
             step_fn, state, vel, mesh, step_len, time_dir, layer=0, **_sig_kw,
@@ -5800,15 +5804,16 @@ def _statistics_bracket(bracket, get):
 def _eta_at_nodes(pair, nodes, mask) -> np.ndarray:
     """The surface elevation (m) at the nodes ``nodes`` of the particles of ``mask`` at the
     instant of ``pair`` (:func:`_snapshot_pair`): ``(1 - alpha) eta_a[n] + alpha eta_b[n]``,
-    float64; 0 for the others and where ``nodes`` is -1.  No whole field is blended."""
+    float64; 0 for the others, where ``nodes`` is -1 and where the elevation is missing (a
+    model writes none under an ice shelf).  No whole field is blended."""
     snap_a, snap_b, alpha = pair
     nodes = np.asarray(nodes)
     out = np.zeros(nodes.shape[0], dtype=np.float64)
     on = np.flatnonzero(mask & (nodes >= 0))
     n = nodes[on]
-    a = np.asarray(snap_a.eta)[n].astype(np.float64)
+    a = np.nan_to_num(np.asarray(snap_a.eta)[n].astype(np.float64))
     out[on] = a if snap_b is snap_a else (
-        (1.0 - alpha) * a + alpha * np.asarray(snap_b.eta)[n].astype(np.float64))
+        (1.0 - alpha) * a + alpha * np.nan_to_num(np.asarray(snap_b.eta)[n].astype(np.float64)))
     return out
 
 
