@@ -87,7 +87,7 @@ the tracker was developed privately from 2026-06.
   3-D on the C-grid of the model, with its layers that follow the bottom and move with `zeta`; w from the flow through the sides; river
   sides open, and a run stops where water crosses a side of land that was not known as a river. `mesh.vertical_transform` for files without `Vtransform`, `mesh.time_origin` for a clock without a date. Refused in 3-D:
   cells that fall dry, ice shelves, a moving bed and icebergs. On hourly output of Hood Canal (ROMS) the tracks lie 2 m (median) and 150 m
-  (90 %) from those of an independent program after up to 23 hours. CROCO and UCLA files were tried as synthetic files only.
+  (90 %) from those of an independent program after up to 23 hours. CROCO was tried on one idealised run without slope and coast, UCLA files as synthetic files only.
 - **Physics modules on layers that follow the bottom** (`mesh.type: roms` in 3-D): buoyancy, dvm, biofouling, regulated_sinking,
   bgc_traits, windage, stokes, oil, beaching, and `sea_ice` with `mode: two_state` for a reader with a stream of the sea ice and a depth
   for `z_entrain` (`docs/capabilities.md`).

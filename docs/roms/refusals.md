@@ -21,6 +21,7 @@ These are refused in 3-D. In a 2-D run (`mode.Fdrift2D: true`, the top layer) al
 | `the bed moves in this run (SED_MORPH, bath): not supported in 3-D` | the depth changes in time | a run of the model with a fixed bed |
 | `NBQ_MASS: the thickness of the layers holds the density: not supported` | an option of CROCO | none in 3-D |
 | `h has the dimensions ...: a bed that moves is not supported` | `h` has a time | as above; in 2-D give a grid file with one `h` as `mesh.meshpath` |
+| `there is no lon_rho in ...; give the grid file of the run as mesh.meshpath ...` | history files without coordinates, as CROCO may write them | the grid file (`croco_grd.nc`) as `mesh.meshpath` |
 | `there is no lon_rho in ..., only x_rho in metres: such a box has no place on the Earth` | an idealised case | write `lon_rho` and `lat_rho` in degrees into a copy of the files |
 
 ### The layers

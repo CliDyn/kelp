@@ -15,14 +15,14 @@ Look at the header of one file (`ncdump -h FILE`):
 
 1. **`u` and `v` with the dimensions of the sides** (`xi_u`, `eta_v`), all layers (`s_rho`). `u_eastward`, `v_northward` do not work.
 2. **`zeta` in the same files.** A 3-D run is refused without it.
-3. **`h`, `pm`, `pn`, `lon_rho`, `lat_rho`, `mask_rho`, `Cs_w`, `hc`** in the data files or in a grid file. A history file as `mesh.meshpath` has them all.
+3. **`h`, `pm`, `pn`, `lon_rho`, `lat_rho`, `mask_rho`, `Cs_w`, `hc`** in the data files or in a grid file. A ROMS history file as `mesh.meshpath` has them all; with CROCO give the grid file (`croco_grd.nc`).
 4. **`Vtransform`.** Missing: set `mesh.vertical_transform`. 2 for the UCLA version and for CROCO of today, else ask the user for the input file of the model run. Never try both.
 5. **Units of the time.** `seconds since ...` is fine. `second` alone: ask for the date of second 0 (`mesh.time_origin`), or run with `start_time_idx`.
    The clock is taken as UTC. For a model in local time see `data.time_offset` in `docs/roms/files.md` §2; it matters for `dvm` and release hours.
 6. **History or averages, how often?** With a tide take hourly history files. A daily mean cost 1.2 km (median) and 5.4 km (90 %) after a day in a tidal fjord. If the user has only daily means, say this.
 7. **`CPP_options`**: `WET_DRY`, an ice shelf (`zice`) or a moving bed (`SED_MORPH`) are refused in 3-D.
 
-Only output of ROMS (Rutgers) was tried on real files. Tell the user of CROCO or UCLA files that theirs would be the first, and check depths and `temp` along the tracks against the files.
+Real files of ROMS (Rutgers) and of one idealised CROCO run (flat bottom, no coast) were tried. Tell the user of UCLA files, or of CROCO files with a slope and a coast, that theirs would be the first, and check depths and `temp` along the tracks against the files.
 
 ## Minimal configuration (3-D)
 

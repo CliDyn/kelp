@@ -513,18 +513,18 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **Oceananigans reader** (`mesh.type: oceananigans`) — NetCDF output on a
   `LatitudeLongitudeGrid` with a sea floor, 2D and 3D, W from continuity,
   layers at rest or moving with the sea surface, open boundaries, averages and
-  snapshots. Tested on synthetic files so far
+  snapshots. Compared with the model's own particles
   ([`docs/oceananigans.md`](docs/oceananigans.md)).
 - **ROMS reader** (`mesh.type: roms`) — history and average files of ROMS, 2D and
   3D, on layers that follow the bottom and move with the sea surface, W from
   continuity, rivers and open edges, vertical mixing from `AKs` or `AKt`.
-  Compared with independent tracks on output of a tidal fjord; files of CROCO and
-  of the UCLA version were tried as synthetic files only
+  Compared with independent tracks on output of a tidal fjord and of an idealised
+  CROCO run; files of the UCLA version were tried as synthetic files only
   ([`docs/roms.md`](docs/roms.md)).
 - **Currents at cell centres** (`mesh.type: lonlat_centre`) — eastward and
   northward velocity on the same points of a longitude-latitude grid, such as
   the products of Copernicus Marine: 2D and 3D, sea floor from the static file,
-  w from the files or set to zero. Tested on synthetic files so far
+  w from the files or set to zero. Compared with a separate program on four products
   ([`docs/lonlat_centre.md`](docs/lonlat_centre.md)).
 - **Time integrators** Euler / RK2 / RK4, with time-aware stages and an optional
   4-snapshot PCHIP temporal reconstruction; plus an adaptive RK45

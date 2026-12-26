@@ -5,7 +5,7 @@
 > **Code:** `src/kelp/readers/roms/reader.py:RomsReader`, `src/kelp/readers/roms/_grid.py:load_grid`, `src/kelp/readers/roms/_grid.py:build_mesh`, `src/kelp/readers/roms/_declare.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
-**To set up a run:** copy `examples/config_roms.yaml`. Set `mesh.meshpath` to one history file and `data.ncinput` to all of them. Keep
+**To set up a run:** copy `examples/config_roms.yaml`. Set `mesh.meshpath` to one history file (CROCO: to the grid file) and `data.ncinput` to all of them. Keep
 `data.time_averaging: instant`. Choose the time step by the size of the cells ([roms/time_step.md](roms/time_step.md) §5). Then read the lines
 `mesh layout:`, `moving layers:` and `Seeds:` of `kelp info config.yaml`. A complete case with published files, from the download to the
 result, stands in [roms/hood_canal.md](roms/hood_canal.md) §3.
@@ -37,7 +37,8 @@ result, stands in [roms/hood_canal.md](roms/hood_canal.md) §3.
 
 ### Limits in short
 
-- Tested on real output of ROMS (Rutgers) only. CROCO and the UCLA version of ROMS were tried on synthetic files alone ([roms/files.md](roms/files.md) §2).
+- Tested on real output of ROMS (Rutgers) and on one idealised CROCO run with a flat bottom and no coast. The UCLA version of ROMS and ROMS-AGRIF were tried on
+  synthetic files alone ([roms/files.md](roms/files.md) §2).
 - 3-D runs are refused for cells that fall dry, ice shelves and a bed that moves, and for icebergs ([roms/refusals.md](roms/refusals.md) §9).
 - The files must hold longitudes and latitudes. An idealised box in metres is refused.
 - Sea ice of the model is not read.
