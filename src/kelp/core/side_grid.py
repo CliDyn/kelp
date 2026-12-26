@@ -59,6 +59,8 @@ class SideLayers:
       overlaps the range, ``inf`` without one; every layer as thick, and as deep, as ``least`` times
       at rest.  ``levels`` of the cells ``0, 1, ...``
     - ``nominal``: an axis of interfaces, for its size and its first value, the surface
+    - ``interfaces``: the depths of the interfaces at rest, ``(K+1,)`` where every cell has the same
+      ones, else ``(K+1, E)``, of each cell its own;
     - ``common_axis(what)``: the interfaces as depths of every cell, for a use named ``what``;
       refused where the layers of the cells lie at depths of their own
     """
@@ -103,6 +105,10 @@ class ZLevelSides(SideLayers):
 
     @property
     def nominal(self) -> np.ndarray:
+        return self.zw
+
+    @property
+    def interfaces(self) -> np.ndarray:
         return self.zw
 
     def common_axis(self, what: str) -> np.ndarray:
@@ -187,8 +193,7 @@ class TerrainSides(SideLayers):
         return int(self.side_h.shape[1])
 
     @cached_property
-    def _interfaces(self) -> np.ndarray:
-        """The depths of the interfaces of every cell, ``(K+1, E)``."""
+    def interfaces(self) -> np.ndarray:
         out = np.zeros((self.n_layers + 1, self.cell_h.shape[1]))
         np.cumsum(self.cell_h, axis=0, out=out[1:])
         return out
@@ -201,14 +206,14 @@ class TerrainSides(SideLayers):
     @cached_property
     def nominal(self) -> np.ndarray:
         """The interfaces of the deepest cell."""
-        return self._interfaces[:, np.argmax(self._interfaces[-1])].copy()
+        return self.interfaces[:, np.argmax(self.interfaces[-1])].copy()
 
     def common_axis(self, what: str) -> np.ndarray:
         raise NotImplementedError(f"{what} needs layers at the same depths in every cell; those of "
                                   "this mesh follow the bottom")
 
     def top(self, k, e):
-        return self._interfaces[k, e]
+        return self.interfaces[k, e]
 
     def thickness(self, k, e, levels, true: bool = False) -> np.ndarray:
         return self.cell_h[k, e]
@@ -220,7 +225,7 @@ class TerrainSides(SideLayers):
         return n
 
     def floor(self, e, levels, true: bool = False) -> np.ndarray:
-        return np.where(levels > 0, self._interfaces[-1, e], 0.0)
+        return np.where(levels > 0, self.interfaces[-1, e], 0.0)
 
     def level_of(self, z, e, levels) -> np.ndarray:
         # the last interface not below z, by halving the steps
@@ -228,16 +233,16 @@ class TerrainSides(SideLayers):
         step = 1 << (self.n_layers - 1).bit_length()
         while step := step >> 1:
             on = np.minimum(k + step, self.n_layers - 1)
-            k = np.where(self._interfaces[on, e] <= z, on, k)
-        return k + (z - self._interfaces[k, e]) / self.cell_h[k, e]
+            k = np.where(self.interfaces[on, e] <= z, on, k)
+        return k + (z - self.interfaces[k, e]) / self.cell_h[k, e]
 
     def depth_of(self, s, e, levels) -> np.ndarray:
         k = np.clip(np.floor(s).astype(int), 0, self.n_layers - 1)
-        return self._interfaces[k, e] + (s - k) * self.cell_h[k, e]
+        return self.interfaces[k, e] + (s - k) * self.cell_h[k, e]
 
     def thinnest(self, z_lo: float, z_hi: float, levels, least: float = 1.0) -> float:
         wet = slice(levels.size)
-        top, thick = self._interfaces[:-1, wet] * least, self.cell_h[:, wet] * least
+        top, thick = self.interfaces[:-1, wet] * least, self.cell_h[:, wet] * least
         keep = (top < z_hi) & (top + thick > z_lo)
         return float(thick[keep].min()) if keep.any() else np.inf
 
@@ -341,8 +346,9 @@ class SideGrid:
 
         Returns
         -------
-        z : np.ndarray, (M,) float64
-            The interfaces of the layers, and one more interface at the deepest floor of the mesh where a
+        z : np.ndarray, (M,) or (M, E) float64
+            The interfaces of the layers, of all cells or of each its own (``SideLayers.interfaces``).
+            In the first case one more interface at the deepest floor of the mesh where a
             floor lies below the last one (a last layer thicker than the reference layer), so
             that ``A_z`` falls to 0 at that floor.  Of ``A_z`` only: the layers, ``w`` and
             the records do not see it.
@@ -356,8 +362,10 @@ class SideGrid:
         """
         if self.vertical is None:
             raise ValueError("the axis of A_z needs a 3-D SideGrid (vertical is None)")
-        zw = self.vertical.common_axis("a field of A_z")
+        zw = self.vertical.interfaces
         floor = self.vertical.floor(slice(None), self.cell_levels)
+        if zw.ndim == 2:
+            return zw, floor
         deepest = floor.max()
         return (np.append(zw, deepest) if deepest - zw[-1] >= _BELOW else zw), floor
 

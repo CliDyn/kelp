@@ -243,7 +243,7 @@ def _goes_on(config, resume: bool) -> bool:
         return False                    # the Resume: block says why
 
 
-def _print_seeds(config, mesh, seeds, goes_on: bool) -> None:
+def _print_seeds(config, reader, mesh, ds, seeds, goes_on: bool) -> None:
     """The ``Seeds:`` line of the run (or why the seeds are not compared with the mesh)
     and, on stderr, the run's warnings about them."""
     from .. import seedcheck
@@ -261,7 +261,8 @@ def _print_seeds(config, mesh, seeds, goes_on: bool) -> None:
     num = config.numerics
     check = seedcheck.check_seeds(
         mesh, lon, lat, z, three_d=bool(config.mode.Fdrift3D), dmin=num.Dmin,
-        periodic_lon=num.periodic_lon, periodic_lat=num.periodic_lat)
+        periodic_lon=num.periodic_lon, periodic_lat=num.periodic_lat,
+        stretch=seedcheck.first_stretch(config, reader, mesh, ds))
     print(seedcheck.seeds_line(check, n_pulses))
     for text in seedcheck.seed_warnings(check, lon, lat, z):
         print(f"warning: {text}", file=sys.stderr)
@@ -1049,7 +1050,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
             return 1
         # the seeds against the mesh, as the run counts them
         if seeds is not None:
-            _print_seeds(config, mesh, seeds, goes_on)
+            _print_seeds(config, reader, mesh, ds, seeds, goes_on)
         # the maximum age and the release pulses as the run resolves them
         # (refused here as the run refuses them)
         try:

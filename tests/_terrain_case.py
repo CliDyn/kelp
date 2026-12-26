@@ -16,15 +16,16 @@ from typing import NamedTuple
 import numpy as np
 import xarray as xr
 
+from kelp.core.config import az_kick_runs
 from kelp.core.io import VelocityField
 from kelp.core.side_grid import MovingLayers
 from kelp.readers._declare import ReaderDeclaration
 from kelp.readers._raster import RasterGrid, build_raster_mesh
-from kelp.readers._sides import (close_surface, follow_the_bottom, gather, side_stretch,
+from kelp.readers._sides import (SideStreams, az_at_interfaces, close_surface, follow_the_bottom, gather, side_stretch,
                                  w_from_side_fluxes)
 
 DECLARATION = ReaderDeclaration(velocity_layout=lambda options: "side",
-                                vertical=lambda options: "terrain", var_az=lambda options: "akt")
+                                vertical=lambda options: "terrain", var_az=lambda options: None)
 D = 0.01                            # size of a cell (deg)
 M = 111120.0 * D                    # the same (m) at the equator
 
@@ -76,30 +77,33 @@ def mesh_of(g: Grid):
     follow_the_bottom(mesh, gather(g.cell_h.reshape(len(g.cell_h), -1), ids.cells),
                       gather(np.concatenate([a.reshape(len(a), -1) for a in (g.h_u, g.h_v)], axis=1),
                              ids.used))
-    mesh.reader_data = ids
+    mesh.reader_data, mesh.raster_shape = ids, (ny, nx)
     return mesh, ids
 
 
 def on_sides(u, v, ids) -> np.ndarray:
-    """Rasters ``(K, ny, nx)`` of U and V -> ``(K, S)``, 0 on land."""
-    out = gather(np.concatenate([a.reshape(len(a), -1) for a in (u, v)], axis=1), ids.used)
+    """Rasters ``([K,] ny, nx)`` of U and V -> ``(K, S)``, 0 on land."""
+    out = gather(np.concatenate([a.reshape(-1, a.shape[-2] * a.shape[-1])
+                                 for a in (u, v)], axis=1), ids.used)
     return np.where(ids.side_levels > 0, out, 0.0)
 
 
-def write(folder, g: Grid, u, v, *, stretch=None, seconds=3600.0, **scalars) -> None:
-    """``grid.nc`` and ``data.nc``: speeds and scalars ``(time, K, ny, nx)``, ``J`` ``(time, ny, nx)``."""
+def write(folder, g: Grid, u, v, *, stretch=None, seconds=3600.0, units=None, **scalars) -> None:
+    """``grid.nc`` and ``data.nc``: speeds and scalars ``(time, K, ny, nx)``, ``J`` ``(time, ny, nx)``;
+    a scalar with ``K + 1`` levels lies on the interfaces; ``units``: name -> units of a scalar."""
     folder = Path(folder)
     xr.Dataset({n: (("z", "y", "x")[3 - a.ndim:], a) for n, a in g._asdict().items()}
                ).to_netcdf(folder / "grid.nc")
-    fields = {"U": u, "V": v, **scalars}
-    data = {n: (("time", "z", "y", "x"), np.asarray(a, float)) for n, a in fields.items()}
+    fields = {n: np.asarray(a, float) for n, a in {"U": u, "V": v, **scalars}.items()}
+    data = {n: (("time", "z" if a.shape[1] == len(g.cell_h) else "zi", "y", "x"), a,
+                {"units": units[n]} if n in (units or {}) else {}) for n, a in fields.items()}
     if stretch is not None:
         data["J"] = ("time", "y", "x"), stretch
     time = np.datetime64("2020-01-01", "ns") + np.arange(len(u)) * np.timedelta64(int(seconds), "s")
     xr.Dataset(data, coords={"time": time}).to_netcdf(folder / "data.nc")
 
 
-class TerrainReader:
+class TerrainReader(SideStreams):
     """What ``kelp.readers`` asks for and nothing more."""
 
     @staticmethod
@@ -112,6 +116,14 @@ class TerrainReader:
         return xr.open_dataset(path)
 
     @staticmethod
+    def _open_stream_file(path):
+        return xr.open_dataset(path, decode_times=False)
+
+    @staticmethod
+    def _stream_shapes(mesh, role):
+        return [mesh.raster_shape]
+
+    @staticmethod
     def prepare(mesh, ds, *, mode_cfg=None):
         moving = MovingLayers("layer", float(ds["J"].min()), float(ds["J"].max())) if "J" in ds else None
         mesh.sides = replace(mesh.sides, moving=moving)
@@ -120,7 +132,7 @@ class TerrainReader:
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
                         velocity_float32=False, keep_gaps=False):
         rec, ids, stretch = ds.isel(time=timestep), mesh.reader_data, None
-        u = on_sides(rec["U"].values, rec["V"].values, ids)
+        u = on_sides(*(rec[n].values for n in (("u", "v") if keep_gaps else ("U", "V"))), ids)
         three_d = mode_cfg is not None and mode_cfg.Fdrift3D
         if three_d and "J" in ds:
             stretch = np.ones(mesh.n_elements)
@@ -130,10 +142,15 @@ class TerrainReader:
         w = w_from_side_fluxes(u, mesh.sides) if three_d else None
         if stretch is not None:
             w = close_surface(w, mesh.sides)
+        az = None
+        if az_kick_runs(diffusion) and diffusion.var_az:
+            a = rec[diffusion.var_az].values
+            az = az_at_interfaces(gather(a.reshape(len(a), -1), ids.cells[:mesh.sides.n_wet]), mesh.sides,
+                                  diffusion.var_az, str(timestep))
         kind = np.float32 if velocity_float32 else np.float64
         return VelocityField(
             u=(u if three_d else u[0]).astype(kind), v=np.empty(0, kind), eta=np.zeros(mesh.n_nodes),
-            w=None if w is None else w.astype(kind), uv_layout="side", stretch=stretch,
+            w=None if w is None else w.astype(kind), uv_layout="side", stretch=stretch, az=az,
             scalars=TerrainReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
             if sample_vars else None)
 
@@ -142,7 +159,7 @@ class TerrainReader:
         out = {}
         for name in varnames:
             a = ds[name].isel(time=timestep).values
-            a = gather(a.reshape(len(a), -1), mesh.reader_data.cells)
+            a = gather(a.reshape(-1, a.shape[-2] * a.shape[-1]), mesh.reader_data.cells)
             a[:, mesh.sides.n_wet:] = np.nan
             out[name] = a if mode_cfg is not None and mode_cfg.Fdrift3D else a[0]
         return out

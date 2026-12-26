@@ -233,7 +233,7 @@ pulse is refused, shard 0 included (`configuration/data.md` §5).
   says "deeper than the still-water depth" and gives no warning, because the sea surface
   may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, `lonlat_centre`) it says "on land or below the floor", where
   the velocity is zero and a particle never moves (where the layers move with the sea surface
-  the line ends with "(floor of the layers at rest)", not the one of the moment, and a seed just below that floor moves while the surface stands higher: [nemo/moving_layers.md](nemo/moving_layers.md)); in a run with physics modules
+  the line ends with "(floor of the layers in the first record)": the floor counts from the sea surface in the first record of the run, and the warning says how many seeds lie below it only because the surface stands low then: [nemo/moving_layers.md](nemo/moving_layers.md)); in a run with physics modules
   or beaching, one on land ends as `outside` and a module brings one below the
   floor back to it or above it (`cgrid_modules.md`, `beaching.md` §6).
 - **A line that is no numbers** (a header line, commas between the columns) is refused with

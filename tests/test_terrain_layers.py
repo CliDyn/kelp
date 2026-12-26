@@ -18,7 +18,6 @@ from kelp.core.io import VelocityField
 from kelp.core.mesh import find_containing_elements, find_nearest_nodes
 from kelp.core.particles import ParticleStatus, make_state
 from kelp.core.side_grid import SideGrid, TerrainSides, ZLevelSides, check_side_grid
-from kelp.engine import capabilities
 from kelp.numerics.side_velocity import (interp_side_velocity_3d, module_layer, sample_side_cells,
                                          side_step_3d)
 from kelp.readers._sides import (cell_stretch, close_surface, side_stretch, surface_residual,
@@ -78,8 +77,9 @@ def test_the_answers_of_the_type():
     assert (v.n_layers, v.n_sides) == (3, 4)
     wet = np.array([3, 3])
     assert [v.thinnest(0.0, 99.0, wet), v.thinnest(1.5, 7.0, wet), v.thinnest(9.0, 15.0, wet)] == [1.0, 2.0, 8.0]
-    with pytest.raises(NotImplementedError, match="A_z needs layers at the same depths"):
-        v.common_axis("A_z")
+    np.testing.assert_array_equal(v.interfaces[:, 1], [0.0, 2.0, 8.0, 16.0])
+    with pytest.raises(NotImplementedError, match="a mean needs layers at the same depths"):
+        v.common_axis("a mean")
 
 
 def test_the_level_of_every_depth():
@@ -363,13 +363,11 @@ def test_a_horizon_counts_what_the_depth_does(tmp_path):
     assert down - up == net
 
 
-def test_a_grain_settles_where_the_slope_meets_it(tmp_path, monkeypatch):
+def test_a_grain_settles_where_the_slope_meets_it(tmp_path):
     """Layers that are the same parts of every column and a transport that is spread evenly over
     the depth: a grain sinks through the part ``w / q`` of the column on every metre of its way, so it
     meets the bed ``(1 - z/H) q / w`` metres from its start whatever the slope, after the time
     ``sum(H dx) / q``.  Mutant: the bed of the nominal axis."""
-    monkeypatch.setattr(capabilities, "ROWS",
-                        tuple(r for r in capabilities.ROWS if r.row_id != "side_terrain"))
     g, q, w_sink = grid(SILL, hc=0.0), 40.0, 0.004
     u, v = _along(q * g.h_u / np.maximum(g.h_u.sum(0), 1e-9), g)
     write(tmp_path, g, [u, u], [v, v], seconds=5 * 86400.0)
@@ -494,17 +492,10 @@ def test_kicks_leave_a_mixed_basin_mixed(tmp_path):
 # what is refused
 # ---------------------------------------------------------------------------
 
-AZ = {"enabled": True, "scheme": "uniform", "az_enabled": True}
-
-
 @pytest.mark.parametrize("sections,text", [
-    ({"numerics": {"diffusion": {**AZ, "var_az": "akt"}}}, "var_az 'akt' on layers that follow the bottom"),
     ({"mode": {"Fdrift2D": True, "Fdrift3D": False, "sigma_layer": 2}}, "sigma_layer and mode.sigma_mean on"),
     ({"mode": {"Fdrift2D": True, "Fdrift3D": False, "sigma_mean": True}}, "sigma_layer and mode.sigma_mean on"),
     ({"mode": {"max_levels": 3}}, "max_levels 3 in 3-D"),
-    ({"modules": {"buoyancy": {"w_sink": {"source": "constant", "value": 0.01},
-                                "surface_outcome": "clamp_alive", "bed_outcome": "to_settled"}}},
-     "no physics module runs on layers that follow the bottom"),
 ])
 def test_refused_before_any_output(basin, sections, text):
     folder, seeds = basin

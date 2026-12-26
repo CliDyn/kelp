@@ -11,7 +11,7 @@ from typing import Optional
 
 import numpy as np
 
-from .core.config import NumericsConfig, az_kick_runs
+from .core.config import NumericsConfig
 from .core.side_grid import SideLayers
 
 
@@ -93,8 +93,6 @@ def _refuse_side_options(config, mesh) -> None:
         f"mode.max_levels {mode.max_levels} in 3-D (the step uses all {n_levels} interfaces of the "
         "mesh; remove the key)": mode.max_levels is None or mode.max_levels >= n_levels,
         f"vertical grid {type(vertical).__name__}": known,
-        f"numerics.diffusion.var_az {diff.var_az!r} on layers that follow the bottom (give a "
-        "constant A_z, az_const, without var_az)": not (on_terrain and az_kick_runs(diff) and diff.var_az),
         "mode.sigma_layer and mode.sigma_mean on layers that follow the bottom (a 2-D run takes the "
         "top layer)": not on_terrain or (mode.sigma_layer in (None, 0) and not mode.sigma_mean),
     }

@@ -32,7 +32,12 @@ the tracker was developed privately from 2026-06.
 - **`mesh.type: roms`**: NetCDF output of ROMS (Rutgers, UCLA) and CROCO, history or averages (`docs/dev/readers/roms.md`). 2-D and
   3-D on the C-grid of the model, with its layers that follow the bottom and move with `zeta`; w from the flow through the sides; river
   sides open. `mesh.vertical_transform` for files without `Vtransform`, `mesh.time_origin` for a clock without a date. Refused in 3-D:
-  cells that fall dry, ice shelves, a moving bed, physics modules and `var_az`.
+  cells that fall dry, ice shelves, a moving bed and icebergs.
+- **Physics modules on layers that follow the bottom** (`mesh.type: roms` in 3-D): buoyancy, dvm, biofouling, regulated_sinking,
+  bgc_traits, windage, stokes, oil, beaching, and `sea_ice` with `mode: two_state` for a reader with a stream of the sea ice and a depth
+  for `z_entrain` (`docs/capabilities.md`).
+- **`numerics.diffusion.var_az` on layers that follow the bottom**: `AKs`, `AKt` of ROMS and CROCO, read at the interfaces of the
+  cell a particle is in.
 - **`mode.w_source: zero`**: a 3-D run in water without vertical motion, for every reader; no w is needed in the files
   (`docs/vertical.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
   refusals of a missing w (FESOM2, FESOM-C, HEALPix, `lonlat_centre`) name the key.
@@ -61,10 +66,12 @@ the tracker was developed privately from 2026-06.
   (`docs/writing_a_cgrid_reader/records.md` §8).
 - For readers: C-grids whose layers follow the bottom, `kelp.core.side_grid.TerrainSides` with
   `kelp.readers._sides.follow_the_bottom` and `ReaderDeclaration.vertical` (`docs/writing_a_cgrid_reader/mesh.md` §2). Water
-  particles, constant A_z and the horizontal random walk run on them; no reader of the package makes them yet.
+  particles, constant A_z and fields of it, the horizontal random walk and most physics modules run on them; `mesh.type: roms` makes them.
 
 ### Changed
 
+- Where the layers move with the sea surface the seeds are compared with the floor in the first record of the run, no longer with the
+  floor at rest: a seed released below the floor of that moment stays below it when the surface rises. The `Seeds:` line and the warning say so.
 - A run and `kelp info` name the variables and files taken as u, v and w with the sign of w (`Velocity:`), and the run also prints `mesh layout:`.
   They warn when u and v look exchanged by their `standard_name`, and when `numerics.sample_interp` is `barycentric` or `idw` on a C-grid, where nothing is interpolated between cells.
 - **Sampled variables on C-grids are linear in depth** in 3-D runs: `mode.sample_vars`, `statistics.variables` and the temperature, salinity

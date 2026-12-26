@@ -7071,7 +7071,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         windows = (config.numerics.periodic_lon, config.numerics.periodic_lat)
         seeds = seedcheck.check_seeds(
             mesh, _seed_lon, _seed_lat, _seed_z, three_d=three_d, dmin=config.numerics.Dmin,
-            periodic_lon=windows[0], periodic_lat=windows[1])
+            periodic_lon=windows[0], periodic_lat=windows[1],
+            stretch=seedcheck.first_stretch(config, reader, mesh, ds))
         print(seedcheck.seeds_line(seeds, n_pulses))
         for text in seedcheck.seed_warnings(seeds, _seed_lon, _seed_lat, _seed_z):
             warnings.warn(text, UserWarning, stacklevel=2)

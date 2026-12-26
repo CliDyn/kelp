@@ -577,7 +577,7 @@ class ColumnStep:
         self._sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
         #: the interfaces of a field of A_z; None where the run can have none
         self._z_levels = None
-        if getattr(mesh, "vertical_coord", "zlevel") == "zlevel":
+        if not self._sigma:
             self._z_levels = np.ascontiguousarray(az_columns(mesh)[0], dtype=np.float64)
         self._z_top = _surface_depth(mesh)
         self._dt = abs(float(numerics.dt))

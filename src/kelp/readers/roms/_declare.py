@@ -20,4 +20,4 @@ DECLARATION = ReaderDeclaration(
                      "its own time, so both are right at their stamps",
                      " For these files that is 'instant'."),
     stamps_centred=True,
-    var_az=lambda options: "mesh.type 'roms' runs support the constant az_const only at present")
+    var_az=lambda options: None)

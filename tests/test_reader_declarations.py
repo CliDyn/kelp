@@ -188,7 +188,7 @@ def test_what_the_roms_reader_declares():
     with pytest.raises(ValueError, match="mesh.vertical_transform must be None or 1 or 2, got 3"):
         MeshConfig(type="roms", options={"vertical_transform": 3})
     assert default_time_averaging("roms") == "instant" and declaration("roms").stamps_centred
-    assert "constant az_const only" in var_az_refusal("roms", cfg.mesh.options)
+    assert var_az_refusal("roms", cfg.mesh.options) is None
     raw = {"mesh": {"type": "roms", "time_origin": date(2020, 1, 2)}}
     assert declaration("roms").normalise_yaml(raw)["mesh"]["time_origin"] == "2020-01-02"
 

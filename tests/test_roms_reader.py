@@ -534,10 +534,56 @@ def test_the_grid_of_another_run_is_refused(tmp_path, capsys):
              mesh={"meshpath": "other.nc"})
 
 
-def test_a_diffusivity_from_the_files_is_refused(tmp_path, capsys):
-    _refused(tmp_path, capsys, "give a constant A_z, az_const, without var_az", numerics={
-        "diffusion": {"enabled": True, "az_enabled": True, "var_az": "AKt"}},
-        scalars={"AKt": np.zeros((2, 5, *H.shape))})
+AZ = {"diffusion": {"enabled": True, "kh_zonal": 0.0, "kh_meridional": 0.0, "az_enabled": True, "var_az": "AKs"}}
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["one file", "scalars"])
+def test_a_diffusivity_from_the_files(tmp_path, beside):
+    """AKs at the interfaces, the top one first, 0 at the floor; also from files of its own.  Where it
+    is 0, at the second interface of still water, no particle passes.
+    Mutants: the levels as the files have them; the cells of the raster of corners."""
+    c, rng = _case(rivers=[]), np.random.default_rng(8)
+    u, v, _ = _fields(c, 3)
+    zeta = 4.0 * rng.normal(size=(3, 1, 1)) * np.ones(H.shape)
+    az = rng.uniform(0.01, 0.05, (3, c.K + 1, *H.shape))
+    az[:, 2] = 0.0
+    fields = {"AKs": az}
+    make(tmp_path / "a.nc", c, 0 * u, 0 * v, zeta, scalars={} if beside else fields)
+    if beside:
+        make(tmp_path / "b.nc", c, 0 * u, 0 * v, zeta, scalars=fields, grid=False)
+    more = {"data": {"ncinput_scalars": "b.nc"}} if beside else {}
+    jj, ii = np.nonzero(MASK[1:-1, 1:-1])
+    place = np.repeat(np.arange(jj.size), 30)
+    j, i = jj[place] + 1, ii[place] + 1
+    top = np.concatenate([np.zeros((1, *H.shape)), np.cumsum(c.Hz()[::-1], 0)])
+    J = 1.0 + zeta[0, 0, 0] / H[j, i]
+    z = rng.random(j.size) * H[j, i] * J
+    seeds = np.column_stack([c.west + (i - 0.5) * c.d[0], c.south + (j - 0.5) * c.d[1], z])
+    path = _yaml(tmp_path, seeds, n_steps=12, numerics=AZ, **more)
+
+    config = load_config(str(path))
+    mesh = load_run_mesh(Reader, config)
+    ds = _open_run_dataset(Reader, mesh, config)
+    got = Reader.read_velocities(ds, 1, mesh, config.mode, diffusion=config.numerics.diffusion).az
+    n, (cj, ci) = mesh.sides.n_wet, _cells(mesh, c)
+    np.testing.assert_allclose(got[:-1, :n], az[1, :-1, cj, ci].T, rtol=1e-6)
+    assert not got[-1].any() and not got[:, n:].any() and got.shape == (c.K + 1, mesh.n_elements)
+
+    out = _track(path)
+    now = 1.0 + np.interp(600.0 * np.arange(1, 13), HOUR * np.arange(3), zeta[:, 0, 0]) / H[j, i][:, None]
+    part = out["z"] / now
+    above = z / J < top[2, j, i]
+    assert (np.abs(part[:, -1] - z / J) > 0.5).mean() > 0.8 and 50 < above.sum() < above.size - 50
+    np.testing.assert_array_equal(part < top[2, j, i][:, None], np.repeat(above[:, None], 12, 1))
+    assert (part > 0.0).all() and (part < H[j, i][:, None]).all()
+
+
+@pytest.mark.parametrize("name, text", [
+    ("temp", "temp ('time', 's_rho', 'eta_rho', 'xi_rho') (2, 4, 6, 7) does not lie on the interfaces"),
+    ("AKx", "AKx is not in the files of data.ncinput, which hold")])
+def test_a_diffusivity_that_is_none(tmp_path, capsys, name, text):
+    _refused(tmp_path, capsys, "diffusion.var_az", text, scalars={"temp": np.ones((2, 4, *H.shape))},
+             numerics={"diffusion": {**AZ["diffusion"], "var_az": name}})
 
 
 def test_a_periodic_model_is_told(tmp_path):

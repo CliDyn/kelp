@@ -466,10 +466,11 @@ def az_at_interfaces(a: np.ndarray, sides: SideGrid, name: str, record: str) -> 
     if missing.any():
         raise ValueError(f"diffusion.var_az={name!r}: {np.count_nonzero(missing)} wet cells have "
                          f"no value at an interface above their sea floor in {record}")
-    t = z[n - 1]
+    z = z.reshape(len(z), -1)[:, :n_wet]                     # one column for all cells, or each its own
+    t = sides.vertical.top(n - 1, np.arange(n_wet))
     lowest = np.maximum(a[n - 1, np.arange(n_wet)].astype(np.float64), 0.0)
-    az = np.zeros((z.size, sides.cell_levels.size))
-    for k in range(z.size):
+    az = np.zeros((len(z), sides.cell_levels.size))
+    for k in range(len(z)):
         az[k, :n_wet] = lowest * ((b - z[k]) / (b - t))      # exactly 0 at the floor
         if k < K:
             np.copyto(az[k, :n_wet], np.maximum(a[k], 0.0), where=k < n)

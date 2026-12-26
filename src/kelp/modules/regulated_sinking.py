@@ -370,7 +370,7 @@ class RegulatedSinking:
         """The units and the vertical dimension of the DIN, the guards of the largest speed, the run
         constants and the ``kelp info`` line."""
         s = self.settings
-        z_top = float(context.z_levels[0])
+        z_top = context.z_top
         dz = float(context.dz_min(z_top, float(np.max(context.depth))))
         factor = self._din_factor(context)
         if not context.field_has_depth(self._source()[0], "din"):

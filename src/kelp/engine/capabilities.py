@@ -185,7 +185,8 @@ def _stream_facts(streams) -> Tuple[Tuple[str, str, Tuple[str, ...]], ...]:
 
 @dataclass(frozen=True)
 class CapabilityRow:
-    """One row of the capability matrix; ``"*"`` matches any value."""
+    """One row of the capability matrix; ``"*"`` matches any value.  ``module`` names one module or
+    several, with commas between them."""
     row_id: str
     backend: str
     mesh: str
@@ -200,8 +201,9 @@ class CapabilityRow:
         """Whether every column of the row matches the run and the module."""
         pairs = ((self.backend, facts.backend), (self.mesh, facts.mesh),
                  (self.vertical, facts.vertical), (self.integrator, facts.integrator),
-                 (self.diffusion, facts.diffusion), (self.module, module_name))
-        return all(want == "*" or want == got for want, got in pairs)
+                 (self.diffusion, facts.diffusion))
+        return (all(want == "*" or want == got for want, got in pairs)
+                and (self.module == "*" or module_name in self.module.split(", ")))
 
 
 #: the reason of the rows that allow a module with velocities on the cell sides in 3-D
@@ -214,8 +216,13 @@ _ICEBERG_DIFFUSION = (
 ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
                   "the adaptive RK45 step has no module hooks"),
-    CapabilityRow("side_terrain", "numba", "side", "terrain", "*", "*", "*", False,
-                  "no physics module runs on layers that follow the bottom in this version"),
+    CapabilityRow("side_terrain", "numba", "side", "terrain", "*", "*",
+                  "buoyancy, buoyancy/v3, dvm, biofouling, regulated_sinking, bgc_traits, windage, "
+                  "stokes, oil, sea_ice/two_state", True, _SIDE_3D + ", whose layers follow the bottom"),
+    CapabilityRow("side_terrain_other", "numba", "side", "terrain", "*", "*", "*", False,
+                  "on layers that follow the bottom a 3-D run takes buoyancy, dvm, biofouling, "
+                  "regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: two_state; "
+                  "an iceberg needs means over the water column, which are not there on such layers"),
     CapabilityRow("side_3d_buoyancy", "numba", "side", "z_level", "*", "*",
                   "buoyancy", True, _SIDE_3D),
     CapabilityRow("side_3d_buoyancy_v3", "numba", "side", "z_level", "*", "*",

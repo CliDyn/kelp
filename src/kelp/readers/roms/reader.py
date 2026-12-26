@@ -16,13 +16,14 @@ from typing import Optional
 import numpy as np
 import xarray as xr
 
+from ...core.config import az_kick_runs
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, set_meshpath
 from .._records import (cell_scalars, decode, files, held, iso_date, join, open_raw_file, open_scalars,
                         side_speeds, uneven_records, with_dims)
-from .._sides import (layers_that_move, refuse_other_times, side_stretch, stretch_of_height,
-                      velocity_names, vertical_velocity)
+from .._sides import (az_at_interfaces, gather, layers_that_move, refuse_other_times, side_stretch,
+                      stretch_of_height, velocity_names, vertical_velocity)
 from ._grid import HEAD, build_mesh, load_grid
 
 #: the time of a file: the names of its dimension and of its variable
@@ -114,6 +115,15 @@ def _scalar(da: xr.DataArray, cells: tuple, n_layers: Optional[int], three_d: bo
     return with_dims(da, ("time", "z", "y", "x")[:da.ndim - 2] + ("y", "x"))
 
 
+def _diffusivity(da: xr.DataArray, cells: tuple, n_layers: int, three_d: bool) -> xr.Variable:
+    """``diffusion.var_az``, ``(time, z_az, y, x)``; refused unless it lies on the interfaces."""
+    if da.ndim != 4 or da.shape[1:] != (n_layers + 1, *cells):
+        raise ValueError(f"{HEAD}: diffusion.var_az: {da.name} {da.dims} {da.shape} does not lie on the "
+                         f"interfaces of the layers, (s_w, eta_rho, xi_rho) = {(n_layers + 1, *cells)}; A_z of "
+                         "this model is AKs or AKt")
+    return with_dims(_top_first(da, three_d), ("time", "z_az", "y", "x"))
+
+
 def _surface_height(raws: list, given: Optional[str], u: xr.DataArray, cells: tuple) -> xr.Variable:
     """The sea surface height ``(time, y, x)`` on the times of u."""
     name = given or "zeta"
@@ -195,7 +205,7 @@ class RomsReader:
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None,
-                     scalar_names=None, mesh=None) -> xr.Dataset:
+                     scalar_names=None, mesh=None, diffusion=None) -> xr.Dataset:
         """u, v and the sampled scalars of one run, lazily, on the times of u.
 
         Parameters
@@ -212,13 +222,15 @@ class RomsReader:
             With ``scalar_paths``: the scalars to open, in place of ``sample_vars``.
         mesh : Mesh, optional
             The mesh of the run; in 3-D ``mesh.sides.moving`` is set for this dataset.
+        diffusion : DiffusionConfig, optional
+            ``var_az`` of a 3-D run with the vertical kick is opened too.
 
         Returns
         -------
         xr.Dataset
             ``u (time[, z], y, xu)``, ``v (time[, z], yv, x)``, the scalars ``(time[, z], y, x)`` under
-            their own names and, in 3-D, ``eta (time, y, x)``: all points of the files, the top layer
-            first, in a 2-D run alone.
+            their own names, ``var_az (time, z_az, y, x)`` and, in 3-D, ``eta (time, y, x)``: all points
+            of the files, the top layer first, in a 2-D run alone.
         """
         if w_path:
             raise ValueError("data.ncinput_w is not used by mesh.type roms: W comes from the fluxes of u "
@@ -239,10 +251,22 @@ class RomsReader:
         refuse_other_times(HEAD, v_name, v["time"].values, u_name, u["time"].values)
         s_paths, s_raws, _, s_opened = (_open(scalar_paths, "ncinput_scalars", origin) if scalar_paths
                                         else ([], [], (), []))
+        sampled = list(getattr(mode_cfg, "sample_vars", None) or ())
+        var_az = diffusion.var_az if three_d and az_kick_runs(diffusion) else None
+        if var_az and not any(var_az in r.variables for r in (*raws, *s_raws)):
+            raise ValueError(f"{HEAD}: diffusion.var_az: {var_az} is not in the files of data.ncinput, which "
+                             f"hold {held(raws)}" + (f", nor in those of data.ncinput_scalars, which hold "
+                                                     f"{held(s_raws)}" if s_raws else ""))
+        n_layers = u.shape[1] if u.ndim == 4 else None
+
+        def take(da, found):
+            if da.name == var_az and var_az not in sampled:
+                return _diffusivity(da, cells, n_layers or 0, three_d)
+            return _scalar(da, cells, n_layers, three_d)
+
+        names = sampled if scalar_names is None else list(scalar_names)
         scalars, sources = open_scalars(
-            scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None),
-            (paths, raws), (s_paths, s_raws), u, cells,
-            lambda da, found: _scalar(da, cells, u.shape[1] if u.ndim == 4 else None, three_d),
+            names + ([var_az] if var_az else []), (paths, raws), (s_paths, s_raws), u, cells, take,
             head=HEAD, time_dims=TIME_DIMS, three_d=three_d)
 
         z = ("z",) if u.ndim == 4 and three_d else ()
@@ -331,11 +355,27 @@ class RomsReader:
         if three_d:
             stretch, outer = _stretch(ds, timestep, mesh)
             u *= _side_stretch(stretch, outer, mesh)
+        var_az = diffusion.var_az if three_d and az_kick_runs(diffusion) else None
         return VelocityField(
             u=u, v=np.empty(0, u.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
+            az=RomsReader._az_field(ds, timestep, mesh, var_az) if var_az else None,
             w=vertical_velocity(u, mesh.sides, mode_cfg) if three_d else None, stretch=stretch,
             scalars=(RomsReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
+
+    @staticmethod
+    def check_var_az(mesh, ds, var_az: str, records) -> None:
+        """Refuse a diffusivity without a number in the water at one of ``records``, the first ones of the
+        run."""
+        for record in records:
+            RomsReader._az_field(ds, record, mesh, var_az)
+
+    @staticmethod
+    def _az_field(ds, timestep, mesh, var_az: str) -> np.ndarray:
+        """``VelocityField.az`` of one record (:func:`~kelp.readers._sides.az_at_interfaces`)."""
+        rec = ds[var_az].isel(time=timestep).values
+        return az_at_interfaces(gather(rec.reshape(len(rec), -1), mesh.reader_data.cells[:mesh.sides.n_wet]),
+                                mesh.sides, var_az, f"the record of {ds['time'].values[timestep]}")
 
     @staticmethod
     def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict:

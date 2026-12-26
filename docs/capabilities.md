@@ -83,6 +83,12 @@ Whether the layers of a NEMO, Oceananigans or MITgcm run move with the sea surfa
 | real files (ECCO v4r4) | `buoyancy` (constant speed), and the random walk |
 | not run | `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits` |
 
+Layers that follow the bottom (`vertical: terrain`, the 3-D runs of `mesh.type: roms`) have one row for all modules
+that ask only for the bed, the layer and the fields of the cell a particle is in. `sea_ice` with `mode: two_state` needs
+there a depth for `z_entrain`, since the top layer has another thickness in every cell, and a reader with a stream of the
+sea ice on the cells of the run, which `roms` has not yet. An iceberg takes means over its draft from one table of depths
+for all cells (`numerics/column_mean.py`), which such layers do not have.
+
 One option of the run has a rule of its own, which the table does not show: `mode.uv_vertical: linear` is refused
 together with every module that adds a velocity (`windage`, `stokes`, `oil`, `iceberg`, `sea_ice` with `mode: two_state`), on
 C-grids as on every mesh. The other modules run with it in 3-D wherever the option itself runs (`vertical.md` §2.1).
@@ -91,7 +97,8 @@ C-grids as on every mesh. The other modules run with it in 3-D wherever the opti
 | Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
-| side_terrain | numba | side | terrain | any | any | any | no | no physics module runs on layers that follow the bottom in this version |
+| side_terrain | numba | side | terrain | any | any | buoyancy, buoyancy/v3, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, sea_ice/two_state | yes | the bed, the layer and the fields of the containing cell, whose layers follow the bottom |
+| side_terrain_other | numba | side | terrain | any | any | any | no | on layers that follow the bottom a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: two_state; an iceberg needs means over the water column, which are not there on such layers |
 | side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_dvm | numba | side | z_level | any | any | dvm | yes | the bed, the layer and the fields of the containing cell |

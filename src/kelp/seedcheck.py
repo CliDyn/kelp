@@ -16,7 +16,7 @@ from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import ParticleState, ParticleStatus
 
 __all__ = ["DEPTH_ROUNDING_M", "INFO_MAX_SEEDS", "SeedCheck", "check_seeds",
-           "count_at_rest", "negative_depth_text", "seed_warnings", "seeds_line", "unchecked_seeds_line"]
+           "count_at_rest", "first_stretch", "negative_depth_text", "seed_warnings", "seeds_line", "unchecked_seeds_line"]
 
 #: A release depth above minus this value (m) is the rounding of a surface release.
 DEPTH_ROUNDING_M = 1e-6
@@ -39,7 +39,10 @@ class SeedCheck(NamedTuple):
     surface: int                      #: seeds at depth 0
     depths: Optional[Tuple[float, float]]    #: shallowest and deepest of the others (m)
     nearest: np.ndarray               #: nearest node of every seed (int32)
-    moving: bool = False              #: a 3-D run whose layers move: ``below`` in still water
+    moving: bool = False              #: a 3-D run whose layers move
+    #: moving layers: how many of ``below`` lie above the floor at rest; None: ``below`` is of the
+    #: floor at rest, the stretch at the start was not at hand
+    lowered: Optional[int] = None
 
 
 def negative_depth_text(z: np.ndarray) -> Optional[str]:
@@ -102,9 +105,22 @@ def count_at_rest(mesh: Mesh, state: ParticleState, *, three_d: bool, stretch=No
                                          three_d, stretch)[1]))
 
 
+def first_stretch(config, reader, mesh: Mesh, ds) -> Optional[np.ndarray]:
+    """Moving layers: ``VelocityField.stretch`` in the first record the run uses, from which the
+    seeds take their place among the layers.  None in 2-D, for layers at rest and for a record that
+    cannot be found or read; the run says why when it gets there."""
+    if not config.mode.Fdrift3D or getattr(mesh.sides, "moving", None) is None:
+        return None
+    from .readers import start_records
+    try:
+        return reader.read_velocities(ds, start_records(config, ds)[0], mesh, config.mode).stretch
+    except ValueError:
+        return None
+
+
 def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
                 three_d: bool, dmin: float = 0.5, periodic_lon=None,
-                periodic_lat=None) -> SeedCheck:
+                periodic_lat=None, stretch=None) -> SeedCheck:
     """Count the seeds outside the mesh, below the bed, at the surface and deeper.
 
     Parameters
@@ -119,6 +135,8 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
         ``numerics.Dmin``, the smallest water depth of a sigma mesh.
     periodic_lon, periodic_lat : (lo, hi) or None
         The periodic windows of the run.
+    stretch : np.ndarray (E,), optional
+        Moving layers: :func:`first_stretch`.
 
     Returns
     -------
@@ -131,9 +149,12 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
     elem, inside = find_containing_elements(mesh, lon, lat, nearest)
     inside = np.asarray(inside, dtype=bool)
     out = np.flatnonzero(~inside)
+    lowered = None
     if mesh.sides is not None:
         kind = "cell floor"
-        over, hit = _at_rest(mesh, elem, inside, z, three_d)
+        over, hit = _at_rest(mesh, elem, inside, z, three_d, stretch)
+        if stretch is not None:
+            lowered = int(np.count_nonzero(hit & ~_at_rest(mesh, elem, inside, z, three_d)[1]))
     else:
         # the clamp of the step: the depth of the nearest node, on a sigma mesh
         # plus the sea surface height, which is not known here
@@ -153,7 +174,7 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
         surface=int(z.size - deeper.size),
         depths=(float(deeper.min()), float(deeper.max())) if deeper.size else None,
         nearest=nearest,
-        moving=bool(three_d) and getattr(mesh.sides, "moving", None) is not None)
+        moving=bool(three_d) and getattr(mesh.sides, "moving", None) is not None, lowered=lowered)
 
 
 def _count(n: int, n_pulses: int) -> str:
@@ -180,7 +201,7 @@ def seeds_line(check: SeedCheck, n_pulses: int = 1) -> str:
     elif check.surface < check.n:
         text += " (a 2-D run: the depth column does not choose the layer)"
     if check.moving:
-        text += " (floor of the layers at rest)"
+        text += f" (floor of the layers {'at rest' if check.lowered is None else 'in the first record'})"
     return text
 
 
@@ -211,19 +232,18 @@ def seed_warnings(check: SeedCheck, lon: np.ndarray, lat: np.ndarray, z: np.ndar
                 f"{check.excess_m:.4g} m, the first in row {i + 1} ({float(z[i]):g} m); they "
                 "are moved up to the bed: check the depth column (metres, positive downward)")
         else:
-            where = (f"{check.below} of {check.n} seeds lie on land or below the floor of their "
-                     f"cell{' in still water' if check.moving else ''}, the first in row {i + 1} "
-                     f"(lon {float(lon[i]):g}, lat {float(lat[i]):g}, {float(z[i]):g} m); the "
-                     "velocity is zero there and without a physics module and without diffusion "
-                     "they ")
-            ends = ("(with a module or beaching, those on land end as outside; a module brings "
-                    "those below the floor back to it or above it when it moves them)")
-            if check.moving:
-                out.append(f"{where}do not move {ends}. The layers move with the sea surface: a "
-                           "seed just below the floor in still water is in the water, and moves, "
-                           "while the surface stands higher. Take out or correct only those on "
-                           "land or far below the floor")
-            else:
-                out.append(f"{where}never move {ends}: take them out of the seed file, or correct "
-                           "their depth")
+            when = "" if not check.moving else (
+                " with the layers at rest" if check.lowered is None else " in the first record")
+            text = (
+                f"{check.below} of {check.n} seeds lie on land or below the floor of their cell"
+                f"{when}, the first in row {i + 1} "
+                f"(lon {float(lon[i]):g}, lat {float(lat[i]):g}, {float(z[i]):g} m); the "
+                "velocity is zero there and without a physics module and without diffusion they "
+                "never move (with a module or beaching, those on land end as outside; a module "
+                "brings those below the floor back to it or above it when it moves them): take "
+                "them out of the seed file, or correct their depth")
+            if check.lowered:
+                text += (f". {check.lowered} of them lie above the floor at rest: the sea surface "
+                         "stands lower in that record")
+            out.append(text)
     return out

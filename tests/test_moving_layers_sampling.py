@@ -6,6 +6,7 @@ the transports and ``J`` are blended between two records first, then divided onc
 Each test names in its docstring the change of the source (mutant) that turns it red."""
 import importlib.util
 import sys
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -367,32 +368,30 @@ def test_module_input_at_the_start(tmp_path):
 # seeds and particles against the floor
 # ---------------------------------------------------------------------------
 
-def test_seed_line(tmp_path, capsys):
-    """The seeds are compared with the floor at rest; the line says so when the layers move."""
+@pytest.mark.parametrize("command", ["info", "run"])
+def test_seed_line(tmp_path, capsys, command):
+    """The seeds are compared with the floor in the first record of the run, where the surface is low:
+    who is released below it stays below it when the surface rises.
+    Mutants: the floor at rest; the first record of the file."""
     files = _files(tmp_path)
-    said = {}
-    for how in ("auto", "off"):
-        path = _yaml(files, how, [[0.25, 0.25, 12.0], [0.25, 0.25, 52.0]], mesh={"moving_layers": how})
-        for command in ("info", "run"):
-            with pytest.warns(UserWarning) if command == "run" else _nothing() as told:
-                assert kelp([command, str(path)]) == 0
-            out = capsys.readouterr()
-            line, = (x for x in out.out.splitlines() if "Seeds:" in x)
-            said[how, command] = line
-            text = out.err if command == "info" else " ".join(str(w.message) for w in told)
-            assert ("moves, while the surface stands higher" in text) == (how == "auto")
-            assert ("never move" in text) == (how == "off")
-    assert said["auto", "info"] == said["auto", "run"] == said["off", "run"] + " (floor of the layers at rest)"
-    assert said["off", "info"] == said["off", "run"]
-    assert "1 on land or below the floor" in said["off", "run"]
-
-
-class _nothing:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
+    seeds = [[0.25, 0.25, 12.0], [0.25, 0.25, 45.0], [0.25, 0.25, 52.0]]
+    end = "(floor of the layers in the first record)"
+    for tag, how, start, below, lowered in (("low", "auto", "2020-01-01T00:00", 2, True),
+                                            ("high", "auto", "2020-01-01T03:00", 0, False),
+                                            ("rest", "off", "2020-01-01T00:00", 1, False)):
+        path = _yaml(files, tag, seeds, n_steps=12, start=start, mesh={"moving_layers": how})
+        with warnings.catch_warnings(record=True) as told:
+            warnings.simplefilter("always")
+            assert kelp([command, str(path)]) == 0
+        out = capsys.readouterr()
+        line, = (x for x in out.out.splitlines() if "Seeds:" in x)
+        assert f"{below} on land or below the floor" in line and line.endswith(end) == (how == "auto")
+        text = out.err + " ".join(str(w.message) for w in told)
+        assert ("never move" in text) == (below > 0)
+        assert ("1 of them lie above the floor at rest" in text) == lowered
+    if command == "run":
+        lon = load_trajectories(str(tmp_path / "low.zarr"))["lon"]
+        assert (np.ptp(lon, axis=1) > 0).tolist() == [True, False, False]
 
 
 def test_at_rest_at_the_end(tmp_path, capsys):

@@ -45,6 +45,9 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
   (motion of the surface: 1.1e-4).
 - W is `w_from_side_fluxes` and `close_surface`, as in `omega.F`. `w` of the files is the motion in metres; it holds
   `u * grad(z)` of the sloping layers and must not be used. `omega` is not read.
+- **`diffusion.var_az`** (`_diffusivity`): `AKs`, `AKt` or any variable on `(s_w, eta_rho, xi_rho)`, m2/s; another place is refused. Turned to top
+  first, it goes through `az_at_interfaces` onto the interfaces of each cell. The files hold 0 or the background value at the
+  surface and at the bed; the value at the bed is not read, A_z falls to 0 there.
 - `h` on land may be 0 or missing: the least depth of the water stands in for it, because `TerrainSides.cell_h` must be above 0.
 
 ## Records and clock
@@ -58,12 +61,12 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
 - Masked points hold 1e37 (Rutgers) or 0. In the real files looked at there was no exact 0 in the water and no fill value at an open
   side, so a missing number at an open side is refused.
 - A sampled variable lies at the rho points, in the layers of u or at the surface; its place is told by its size, because the names of
-  the dimensions differ. `AKs`, `AKt` lie on `s_w` and are refused as samples and as `var_az`.
+  the dimensions differ. `AKs`, `AKt` lie on `s_w` and are refused as samples.
 
 ## Refused in 3-D
 
 Wetting and drying (`wetdry_mask_rho`, `WET_DRY`), an ice shelf (`zice` not 0), a moving bed (`bath`, `SED_MORPH`, an `h` with a time),
-`NBQ_MASS`, no `zeta`, physics modules ([../../capabilities.md](../../capabilities.md)). The options come from the attributes
+`NBQ_MASS`, no `zeta`, icebergs ([../../capabilities.md](../../capabilities.md)). The reader has no `SideStreams` yet, so `sea_ice` finds no stream. The options come from the attributes
 `CPP_options` and `CPP-options`; one with a `!` before it was off. In every run: no longitudes and latitudes, `mesh.crop_bbox`,
 `data.ncinput_w`, `mode.var_w`.
 
@@ -71,7 +74,9 @@ A calendar the decoder does not know (`proleptic_julian` of runs with `time_ref 
 
 ## Seeds in shallow water with a tide
 
-A seed depth counts from the surface of the moment, and the count of seeds below the floor in the log takes the floor at rest. With
-4 m of water and a tide of 2 m a seed in the lowest quarter can lie below the floor at low water; it then does not move.
+A seed depth counts from the surface of the moment, and the count of seeds below the floor in the log takes the floor in
+the first record of the run (`seedcheck.first_stretch`). With
+4 m of water and a tide of 2 m a seed in the lowest quarter can lie below the floor at low water; it then does not move, and
+keeps its place below the floor when the water rises.
 
 Tests: `tests/test_roms_reader.py`, files from `tests/_roms_files.py`.
