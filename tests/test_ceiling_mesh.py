@@ -61,16 +61,16 @@ def test_no_ceiling_without_cavities(tmp_path, drop):
 @pytest.mark.parametrize("max_levels, layer", [(None, 50.0), (8, 50.0), (5, 0.0)])
 def test_top_and_first_layer(tmp_path, max_levels, layer):
     """``mode.max_levels`` 5 cuts the levels at 40 m, above the base at 100 m: the first wet layer
-    is not kept there.
+    is not kept there and the element is closed at every depth.
 
-    Mutant: the table after the cut."""
+    Mutants: the table after the cut; the base at 100 m kept as the top."""
     from kelp.numerics.ceiling import ceiling_of
     c = cavity.build(tmp_path, FRONT)
     ceiling = ceiling_of(_mesh(c.shelf.mesh, max_levels))
     ice = c.top > 0
     assert ice.sum() == ceiling.n_under == 80
     assert ceiling.top.dtype == ceiling.layer.dtype == np.float64
-    np.testing.assert_array_equal(ceiling.top, np.where(ice, 100.0, 0.0))
+    np.testing.assert_array_equal(ceiling.top, np.where(ice, 100.0 if layer else np.inf, 0.0))
     np.testing.assert_array_equal(ceiling.layer, np.where(ice, layer, 5.0))
 
 
@@ -96,6 +96,22 @@ def test_tops_at_points(tmp_path):
     tops, back = tops_at(mesh, ceiling, lon, lat, near, mask, elem=given)
     np.testing.assert_array_equal(tops, [200.0, 0.0, 0.0, 0.0, 0.0])
     np.testing.assert_array_equal(back, [elem[2], -1, elem[0], -1, -1])
+
+
+def test_tops_beside_the_front(tmp_path):
+    """On the front at 1 E, at a node and on an edge, and some last digits of the coordinates into
+    the ice, where a way along the front can end: the open sea counts, and a metre farther the ice.
+
+    Mutants: no look at the neighbours; the bounding box of an element taken as its exact limit."""
+    from kelp.core.mesh import find_nearest_nodes
+    from kelp.numerics.ceiling import ceiling_of, tops_at
+    mesh = _mesh(cavity.build(tmp_path, FRONT).shelf.mesh)
+    lon = np.repeat(1.0 + np.array([0.0, 1e-13, 2e-5]), 2)
+    lat = np.tile([60.1, 60.15], 3)
+    tops, elem = tops_at(mesh, ceiling_of(mesh), lon, lat, find_nearest_nodes(mesh, lon, lat),
+                         np.ones(6, dtype=bool))
+    np.testing.assert_array_equal(tops, [0.0, 0.0, 0.0, 0.0, 100.0, 100.0])
+    assert (elem >= 0).all()
 
 
 # ---------------------------------------------------------------------------

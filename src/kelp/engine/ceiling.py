@@ -7,18 +7,21 @@ ice-shelf cavities only:
 
 - **The face of the ice is a wall** for a particle that came from open water into
   an element where it lies above the top.  Under the ice the face of a step of
-  the base is one too: in a run with a horizontal random walk always, in any other
-  where the step is higher than the first wet layer of the element behind it.
-  The particle keeps the part of its way along the wall
+  the base is one too where the step is higher than the first wet layer of the
+  element behind it.  The particle keeps the part of its way along the wall
   (:func:`kelp.engine.coast.along_the_ice`); where that leads into the ice, off
   the mesh or over land it goes back to where the step began.  So does a
   floating (``SURFACED``) particle that came under ice.
 - **Any other step under the ice is followed**: the particle is put on the base.
   So is one that rose into the base within its element.  It stays ``ALIVE``.
 
+A horizontal random walk is no part of that step: its kick is made afterwards, from
+where the rule has left the particle, and :func:`refuse_kicks` takes it back as a
+whole where it ends above the top.
+
 Only the two ends of the step are compared, and both elements are found from the
 positions: nothing is carried from step to step.  Icebergs are held before that
-(:func:`kelp.engine.coast.hold_at_coast`).
+(:func:`kelp.engine.coast.hold_at_coast`); a run with icebergs has no random walk.
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ from ..core.mesh import find_nearest_nodes
 from ..core.particles import (IMMOBILE_STATUSES, MOBILE_STATUSES, ParticleState, ParticleStatus,
                               StatusReason, in_set)
 from ..numerics.ceiling import Ceiling, tops_at
+from ..numerics.integrators import _restore_locked_kick
 from .coast import along_the_ice, water_neighbors
 
 #: what :func:`keep_below` did with a particle: a wall of ice was in its way, put on the base
@@ -67,8 +71,8 @@ def place_released(state: ParticleState, mask: np.ndarray, mesh, ceiling: Ceilin
     """
     nearest = np.full(state.n_particles, -1, dtype=np.int32)    # a released one has none yet
     nearest[mask] = find_nearest_nodes(mesh, state.lon[mask], state.lat[mask])
-    tops, elem = tops_at(mesh, ceiling, state.lon, state.lat, nearest, mask)
-    dry = (elem >= 0) & (ceiling.layer[elem] == 0.0)
+    tops, _elem = tops_at(mesh, ceiling, state.lon, state.lat, nearest, mask)
+    dry = np.isinf(tops)
     low = (state.z < tops) & ~dry
     if dry.any():
         status = np.where(dry, ParticleStatus.OUTSIDE, state.status).astype(state.status.dtype)
@@ -81,8 +85,18 @@ def place_released(state: ParticleState, mask: np.ndarray, mesh, ceiling: Ceilin
     return state, int(np.count_nonzero(low)), tops
 
 
-def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceiling,
-               every_step: bool = False) -> Tuple[ParticleState, np.ndarray, np.ndarray]:
+def _in_the_ice(state: ParticleState, i: np.ndarray, tops: np.ndarray
+                ) -> Tuple[np.ndarray, np.ndarray]:
+    """Of the particles ``i``, which float (no icebergs) and which are ``ALIVE`` above ``tops``."""
+    status = state.status[i]
+    floats = status == ParticleStatus.SURFACED
+    if state.failure_reason is not None:
+        floats &= state.failure_reason[i] != StatusReason.ICEBERG
+    return floats, (status == ParticleStatus.ALIVE) & (tops[i] > state.z[i])
+
+
+def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceiling
+               ) -> Tuple[ParticleState, np.ndarray, np.ndarray]:
     """The rule of the module text for one step.
 
     A particle at the wall gets the place that its way along the wall leads to, or that of the
@@ -92,14 +106,12 @@ def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceili
     Parameters
     ----------
     before, state : ParticleState
-        The state before the step function and after it (and after the rules of the coast).
+        The state before the step function and after it (and after the rules of the coast), without
+        a kick of the random walk.
         ``state.elem``, when carried, is the element of the position in ``state``.
     mesh : Mesh
     ceiling : Ceiling
         Of ``mesh``.
-    every_step : bool
-        The run has a horizontal random walk: under the ice every step of the base is a wall.
-        A kick knows no water; followed, it would lead particles below a base and none back.
 
     Returns
     -------
@@ -115,11 +127,7 @@ def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceili
                          in_set(state.status, _IN_WATER), elem=state.elem)
     what = np.zeros(state.n_particles, dtype=np.int8)
     i = np.flatnonzero(tops > 0.0)
-    status = state.status[i]
-    floats = status == ParticleStatus.SURFACED
-    if state.failure_reason is not None:
-        floats &= state.failure_reason[i] != StatusReason.ICEBERG
-    in_ice = (status == ParticleStatus.ALIVE) & (tops[i] > state.z[i])
+    floats, in_ice = _in_the_ice(state, i, tops)
     if not (floats.any() or in_ice.any()):
         return state, tops, what
     what[i[in_ice]] = BASE
@@ -134,7 +142,7 @@ def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceili
     depth = np.where(floating, 0.0, np.maximum(state.z[k], top0))
     high = tops[k] - depth              # the height of the ice in its way
     wall = floating | ((elem0 != elem[k]) & (high > 0.0)
-                       & ((top0 == 0.0) | every_step | (high > ceiling.layer[elem[k]])))
+                       & ((top0 == 0.0) | (high > ceiling.layer[elem[k]])))
     k, lon0, lat0, node0, top0, elem0, depth = (
         a[wall] for a in (k, lon0, lat0, node0, top0, elem0, depth))
     what[k] = WALL
@@ -163,6 +171,43 @@ def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceili
     # the top last: the bed of the nearest node may lie above it
     out["z"][k[alive]] = np.maximum(np.minimum(state.z[k], bed), top0)[alive]
     return state.replace(**out), tops, what
+
+
+def refuse_kicks(state: ParticleState, kicked: ParticleState, mesh, ceiling: Ceiling,
+                 tops: np.ndarray) -> Tuple[ParticleState, np.ndarray, np.ndarray]:
+    """Take back the horizontal kicks of a random walk that end in the ice, each as a whole.
+
+    A kick knows no water.  Refused in full, it is refused from either side of a face alike, so
+    water that fills the sea evenly stays even; with the part along the face kept, or with the
+    particle put on the base, it does not.  So every step of the base is a wall for a kick.
+
+    Parameters
+    ----------
+    state, kicked : ParticleState
+        Before and after the kick, ``state`` as :func:`keep_below` left it.
+    mesh : Mesh
+    ceiling : Ceiling
+        Of ``mesh``.
+    tops : float64 (P,)
+        The tops of :func:`keep_below`.
+
+    Returns
+    -------
+    state : ParticleState
+        ``kicked``, with the particles of refused kicks as in ``state``.
+    tops : float64 (P,)
+        As for :func:`keep_below`, at the new places.
+    refused : bool (P,)
+    """
+    refused = np.zeros(state.n_particles, dtype=bool)
+    if kicked is state:
+        return state, tops, refused
+    new, _elem = tops_at(mesh, ceiling, kicked.lon, kicked.lat, kicked.nearest_node,
+                         in_set(kicked.status, _IN_WATER), elem=kicked.elem)
+    i = np.flatnonzero(new > 0.0)
+    refused[i] = np.logical_or(*_in_the_ice(kicked, i, new))
+    return (_restore_locked_kick(state, kicked, np.where(refused, 0.0, 1.0)),
+            np.where(refused, tops, new), refused)
 
 
 def under_ice(state: ParticleState, mesh, ceiling: Ceiling) -> np.ndarray:

@@ -516,6 +516,7 @@ dev_engine_ice_shelves:
   code:
   - src/kelp/engine/ceiling.py:place_released
   - src/kelp/engine/ceiling.py:keep_below
+  - src/kelp/engine/ceiling.py:refuse_kicks
   - src/kelp/engine/ceiling.py:under_ice
   - src/kelp/engine/coast.py:along_the_ice
   - src/kelp/numerics/ceiling.py:ceiling_of
@@ -1989,6 +1990,7 @@ vertical_ice_shelves:
   code:
   - src/kelp/engine/ceiling.py:place_released
   - src/kelp/engine/ceiling.py:keep_below
+  - src/kelp/engine/ceiling.py:refuse_kicks
   - src/kelp/engine/coast.py:along_the_ice
   - src/kelp/numerics/ceiling.py:ceiling_of
   - src/kelp/numerics/ceiling.py:fill_above

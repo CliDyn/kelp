@@ -5,19 +5,24 @@
 > **Does not cover:** what a user sees ([../../vertical/ice_shelves.md](../../vertical/ice_shelves.md) §6); icebergs at a
 > shelf front ([status_and_loop.md](status_and_loop.md)).
 > **Index:** [engine.md](../engine.md).
-> **Code:** `src/kelp/engine/ceiling.py:keep_below`, `src/kelp/engine/ceiling.py:place_released`, `src/kelp/engine/coast.py:along_the_ice`, `src/kelp/numerics/ceiling.py:ceiling_of`, `src/kelp/numerics/ceiling.py:fill_above`, `src/kelp/side_checks.py:refuse_under_ice`.
+> **Code:** `src/kelp/engine/ceiling.py:keep_below`, `src/kelp/engine/ceiling.py:refuse_kicks`, `src/kelp/engine/ceiling.py:place_released`, `src/kelp/engine/coast.py:along_the_ice`, `src/kelp/numerics/ceiling.py:ceiling_of`, `src/kelp/numerics/ceiling.py:fill_above`, `src/kelp/side_checks.py:refuse_under_ice`.
 
 ## Data
 
 - `numerics/ceiling.py:ceiling_of(mesh) -> Optional[Ceiling]`: `Ceiling(top, layer)`, one value per element: the base
-  of the ice in metres (0.0 in the open sea) and the thickness of the first layer of water (0.0 where
-  `mode.max_levels` keeps none). Made from `mesh.metadata["elem_ulevels"]` and the levels before the cut
+  of the ice in metres (0.0 in the open sea) and the thickness of the first layer of water. Where
+  `mode.max_levels` keeps none, `top` is infinite and `layer` 0.0: closed at every depth, also at exactly the depth of the base. Made from `mesh.metadata["elem_ulevels"]` and the levels before the cut
   (`sigma_full`).
 - **Ask `ceiling_of` or `side_checks.particle_ceiling`, never the metadata keys**: a mesh without cavities may carry
   them. `particle_ceiling(mode, modules, mesh)` is None in 2-D, without cavities, and for icebergs alone. Everything
   below hangs on it, so a run without cavities takes the old path bit for bit.
 - The limit is that of the containing **element** (`tops_at`), not of the nearest node. A node belongs to the
   shallowest element around it, so at the front its column is that of the open sea.
+- **A point on an edge or a node** is in several elements for the search, which returns the first by number. `tops_at`
+  looks at the neighbours of an element under ice (`_shallowest`) and gives the element with the shallowest top of those
+  that hold the point within the tolerance of the search. It does not use the exact bounding box of `_element_contains`: the end of
+  a way along the front lies some last digits beside the edge. Points in the open sea skip this, and so does
+  every neighbour that is not shallower.
 - `fill_above(a, first_layer)` in the FESOM2 reader (`read_velocities`, `read_scalar_fields`): layers of a node above
   its base get the value of its first layer of water, for `u`, `v` and layer scalars on the nodes, in 3-D. Interface
   fields (`w`, `A_z`) stay as read. The interpolation needs no mask for that reason. The reader asks
@@ -32,13 +37,10 @@
 2. **Step start:** `under_ice(state, ...)` gives `covered`, only in a run that has streams, velocity terms or a kernel
    that reads `under_ice`.
 3. **The step function knows nothing of the ice.** Its clamp ends at `z_levels[0]`.
-4. **`keep_below(before, after)`** after `hold_at_coast` and `_end_on_land`, before the kick, the column step, the
+4. **`keep_below(before, after)`** after `hold_at_coast` and `_end_on_land`, before the kicks, the column step, the
    periodic fold and beaching. It returns the state, the top at each particle and what it did (`WALL`, `BASE`). It
    compares the two ends of the step and finds both elements from the positions, so nothing is carried in the state or
    a restart file, and the rule has no sign of time.
-   - `every_step` = the run has a horizontal random walk (`walk_2d` of the loop): every step of the base under the ice is a
-     wall. Refusing a move and keeping its part along the wall leaves water at rest even; putting particles on a deeper
-     base does not, because no kick brings them back up.
    - The height of the wall is `top1 - max(z, top0)`: the base of the element before the step has already held the
      particle. A flat base is therefore no wall, however far the particle rose in the step.
    - `coast.along_the_ice(lon, lat, lon1, lat1, elem, depth, top, ...)` finds the first edge on the straight line with
@@ -47,11 +49,21 @@
      mesh. The new place is searched again and must have `top <= depth`; otherwise the start is kept. It does not slide on
      along a second edge, so a corner can hold a particle.
    - `WALL` stands for both outcomes, along the wall and held.
-5. **The `A_z` kick** is taken out of the step function on such a mesh (`hand_over_kick`, as for the column step) and
+5. **The horizontal kick** (`walk_2d` of the loop) is taken out of the step function on such a mesh, which gets no diffusion arguments, and made
+   after `keep_below` by `kick_beside_ice`: the same `_apply_split_diffusion_kick` with the same draws and, with a
+   velocity lock, the same `_restore_locked_kick`, so a particle in the open sea has the same bits as without the ice.
+   `refuse_kicks` then takes a kick back as a whole when its end lies above the top there, whatever the height of the step.
+   Such a refusal is the same from either side of a face, so even water stays even. The part along the face does not have this
+   property: beside a corner the first face on the line differs with the start, and the water there is thinned out
+   (-11 % in one step). Following a step of the base does not have it either, because no kick leads back up. The flow and
+   the kick each have their own line for `crossed_land`. A 3-D run has the scheme `uniform` only, so flow and kick can always be
+   told apart; icebergs are refused together with diffusion.
+6. **The `A_z` kick** is taken out of the step function on such a mesh (`hand_over_kick`, as for the column step) and
    made after `keep_below` by `_apply_split_az_kick(..., tops=)`, or by the column driver when a column step runs.
    Draw keys are the same. Made before, a kick would be reflected in the column of an element that the wall takes the
    particle out of.
-6. **End line:** `_ice_shelf_end_line` from the counts of this call; they are not in the restart file.
+7. **End line:** `_ice_shelf_end_line` from the counts of this call; they are not in the restart file. A refused kick counts as
+   a step at the face.
 
 ## Modules, wind, waves
 

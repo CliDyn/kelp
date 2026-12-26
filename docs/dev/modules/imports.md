@@ -36,7 +36,7 @@ backends/numba/hook_drivers.py ← api, backends.numba.{driver_gen,fingerprint},
 backends/numba/rk_driver.py ← numerics.{integrators,interpolate,vertical} (lazy: numerics.side_velocity inside generic_step; numpy, numba; named exceptions of the backends boundary; imported only by numerics.integrators._run_generic)
 engine/status.py          ← particles
 engine/coast.py           ← core.geometry, core.mesh, core.particles
-engine/ceiling.py         ← core.mesh, core.particles, numerics.ceiling
+engine/ceiling.py         ← core.mesh, core.particles, numerics.{ceiling,integrators}, engine.coast
 engine/resources.py       ← standalone
 engine/capabilities.py    ← core.config (resolve_composition; lazy: readers._declare)
 engine/solar_time.py      ← standalone (numpy; lazy: cftime)

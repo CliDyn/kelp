@@ -10,8 +10,8 @@ the tracker was developed privately from 2026-06.
 ### Added
 
 - **Particles stay below ice shelves** in 3-D runs on FESOM2 meshes with cavities (`docs/vertical/ice_shelves.md`). The front of a
-  shelf is a wall along which particles go on, the base of the ice is the upper limit of the water, for the current, the random
-  walks and the physics modules. Rising particles stay alive on the base, there is no wind, no wave and no light under the ice, and
+  shelf is a wall along which the current carries particles on, and a horizontal kick of the random walk that would end in the ice is not
+  made. The base of the ice is the upper limit of the water, for the current, the random walks and the physics modules. Rising particles stay alive on the base, there is no wind, no wave and no light under the ice, and
   temperature and salinity next to the base are those of the water. Before, particles entered the ice and stopped there. No key
   is needed; the mesh file must hold `ulevels` and `ulevels_nod2D`. The run and `kelp info` print the ice shelves, and the end of the run
   counts the particles that the ice stopped. A run warns when the output has the zeros of ice shelves that the mesh file does

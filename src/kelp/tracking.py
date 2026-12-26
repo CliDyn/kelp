@@ -3772,7 +3772,8 @@ def _run_single_realization(
             s is not None and "under_ice" in s.driver.layout.particle
             for s in (update_step, column_step))
     # there the A_z kick of a run without an active column step is taken out of the step function
-    # too and made after the rule of the ice, which knows the column the particle ends in
+    # too and made after the rule of the ice, which knows the column the particle ends in; the
+    # horizontal kick (walk_2d) in every run, so that the ice can refuse it alone
     kick_below_ice = None
     if ceiling is not None and column_hand_over is None and az_kick_runs(numerics.diffusion):
         from .engine.column import hand_over_kick as column_hand_over
@@ -3796,6 +3797,16 @@ def _run_single_realization(
             _closed = np.zeros(mesh.n_elements, dtype=bool)
         coast_line = {"neighbors": coast.water_neighbors(mesh), "closed": _closed}
         coast_line["distance"] = coast.coast_distance(mesh, **coast_line)
+    kick_beside_ice = None
+    if ceiling is not None and walk_2d:
+        from .numerics.integrators import _apply_split_diffusion_kick, _lock_kh_scale
+        from .numerics.integrators import _restore_locked_kick
+
+        def kick_beside_ice(state, start, vel, dt_step, diffusion, terms):
+            # as the step functions make it; a kick off the mesh ends at the start of the step
+            kicked = _apply_split_diffusion_kick(start, state, mesh, dt_step, diffusion, vel)
+            kh_scale = _lock_kh_scale(terms)
+            return kicked if kh_scale is None else _restore_locked_kick(state, kicked, kh_scale)
 
     # Copy initial state
     state = init_state.replace(
@@ -4638,7 +4649,8 @@ def _run_single_realization(
             edge_leastsq_bc=edge_lsq_bc_resolved,
             vel_next=vel_next, dt_to_next=dt_to_next,
             recon=recon,
-            diffusion=(diff_args if column_hand_over is None
+            diffusion=(None if kick_beside_ice is not None
+                       else diff_args if column_hand_over is None
                        else column_hand_over(diff_args)),
             rk45_tol_m=getattr(numerics, "rk45_tol_m", 1.0),
             rk45_h_min=getattr(numerics, "rk45_h_min", None),
@@ -4675,10 +4687,19 @@ def _run_single_realization(
                 # the step left the water, as one that leaves the mesh does
                 ice_args.outside[state.status != _stepped] = 1
         if ceiling is not None:
-            state, _tops, _what = ice_base.keep_below(
-                state_pre, state, mesh, ceiling, every_step=walk_2d)
-            for _k, _code in enumerate((ice_base.WALL, ice_base.BASE)):
-                _hit = _what == _code
+            state, _tops, _what = ice_base.keep_below(state_pre, state, mesh, ceiling)
+            _hits = [_what == ice_base.WALL, _what == ice_base.BASE]
+            if kick_beside_ice is not None:
+                _flown = state
+                state, _tops, _refused = ice_base.refuse_kicks(
+                    _flown, _step_call(kick_beside_ice, _flown, state_pre, vel, step_len,
+                                       diffusion=diff_args, terms=_sig_kw.get("terms")),
+                    mesh, ceiling, _tops)
+                _hits[0] |= _refused
+                # a kick over land ends as such a step does
+                state, _n = _end_on_land(state_pre, state, mesh, crossed=coast.crossed_land(
+                    _flown, state, mesh, **coast_line))
+            for _k, _hit in enumerate(_hits):
                 in_ice[1 + _k] += int(np.count_nonzero(_hit))
                 ever[_k] |= _hit
             if kick_below_ice is not None:

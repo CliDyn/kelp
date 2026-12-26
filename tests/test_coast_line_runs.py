@@ -225,6 +225,25 @@ def test_kick(tmp_path, three_d):
     assert 50 < (t["status"][:, -1] == OUTSIDE).sum() < 350
 
 
+def test_kick_on_a_mesh_with_an_ice_shelf(tmp_path):
+    """There the kick is made after the step function: the same run with a shelf far to the east gives
+    the same records, bit for bit, also for the particles that the wall ends.
+
+    Mutant: the kick over land not looked at in such a run -> red."""
+    got = []
+    for name, ulevels in (("sea", None), ("ice", lambda x: np.where(x.mean(axis=1) > -47.0, 3, 1))):
+        sea = _sea(tmp_path / name, "node", _records(DAY, 4), three_d=True, ulevels=ulevels)
+        rng = np.random.default_rng(0)
+        seeds = np.c_[rng.uniform(-52.0, -50.05, 200), rng.uniform(-66.0, -64.0, 200), np.full(200, 5.0)]
+        got.append(_track(_config(tmp_path / name, sea, [tuple(p) for p in seeds], {}, None, dt=DAY,
+                                  n_steps=3, numerics=_kick(4e4 ** 2 / (2.0 * DAY)))))
+    sea, ice = got
+    assert "Ice shelves:" in ice["log"] and "Ice shelves:" not in sea["log"]
+    assert (ice["status"] == OUTSIDE).any() and not (ice["lon"] > WALL[1]).any()
+    for k in ("lon", "lat", "z", "status", "failure_reason"):
+        np.testing.assert_array_equal(ice[k], sea[k], err_msg=k)
+
+
 def test_a_cape_can_be_rounded(tmp_path):
     """A wall that ends at 65 S and a current that turns round a point south of its tip, with a
     weak wind: one rk4 step takes the particle round the tip in an arc of 100 degrees.  Its straight

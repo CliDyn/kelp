@@ -181,7 +181,7 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
     if three_d and ceiling is not None:
         tops, _ = tops_at(mesh, ceiling, lon, lat, nearest, inside, elem=elem)
         # where mode.max_levels keeps no water below the ice a seed is not put anywhere
-        in_ice = (z < tops) & (ceiling.layer[elem] > 0.0)
+        in_ice = (z < tops) & np.isfinite(tops)
     n_ice = int(np.count_nonzero(in_ice))
     # a 2-D run takes a depth column of either sign (it does not use it)
     deeper = z[((z if three_d else np.abs(z)) > DEPTH_ROUNDING_M) & ~in_ice]

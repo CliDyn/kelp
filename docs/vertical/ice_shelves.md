@@ -116,10 +116,13 @@ the step with this limit.
 | The particle | What the run does |
 |---|---|
 | came **from open water** into an element where it lies above the base | The face of the ice is a wall, however little the particle lies above the base. |
-| came **from an element under the ice** into another one where it lies above the base | In a run with a horizontal random walk (`numerics.diffusion` with `kh_zonal`, `kh_meridional` or a field of them) this is a wall too. In a run without one it is a wall when the base there is deeper by **more than the first layer of water** of that element; a smaller step is followed, and the particle is put on the base. |
+| came **from an element under the ice** into another one where it lies above the base | This is a wall when the base there is deeper by **more than the first layer of water** of that element; a smaller step is followed, and the particle is put on the base. |
+| was kicked into the ice by a **horizontal random walk** (`numerics.diffusion` with `kh_zonal`, `kh_meridional`) | The kick is not made, and the particle stays where the current of this step has brought it. This holds at the front and at every step of the base. |
 | floats at the sea surface (`SURFACED`) and came under the ice | Every element under ice is a wall, however thin the ice is. |
 | rose into the base within its element, by its own speed or with the water | It is put on the base. |
 | was released inside the ice | It is put on the base, also in a later pulse. |
+| lies exactly **on an edge or a node** between elements with different bases | The shallowest of these bases counts, at the release and in every step. A particle that is released on a node of the front keeps its depth. |
+| came to an element where `mode.max_levels` keeps **no layer of water** below the ice | This is a wall at every depth. A particle that is released there becomes `OUTSIDE`. |
 
 **At a wall** the particle goes along the ice. Of its way in this step it keeps the part parallel to the edge at which it
 met the ice, counted from the place where the step began. So water that flows along a front with a small push into it goes
@@ -135,11 +138,13 @@ on the base would bring surface water down to the base.
 
 *Why a lower step is followed under the ice:* the base in the model is a stair of whole layers. Water that flows below a
 base that gets deeper meets a step of one layer in the next element. Held there, many particles would hang on the stair.
-A random walk frees them again, and it must not lead anything down a stair: it brings nothing back up, so water would
-gather below the base.
 
-**Horizontal random walk.** Water at rest that fills the sea evenly stays even, at the front, on a base with stairs in both
-directions, and together with vertical mixing. Without vertical mixing a random walk is purely horizontal: a particle keeps
+**Horizontal random walk.** The current moves the particle first, with the rules above, also along a wall. The kick of the
+random walk is made after that, from the place where the current has left the particle. It knows no water, so a kick that would end in
+the ice is refused as a whole. Nothing of it is kept along the wall, and it leads no particle down a stair, because no
+kick would bring it back up. In this way water at rest that fills the sea evenly stays even: at the front, beside its
+corners, on a base with stairs in both directions, and together with vertical mixing. A refused kick does not change the vertical one
+of the same step. Without vertical mixing a random walk is purely horizontal: a particle keeps
 its depth and never comes under ice whose base lies deeper than the particle. Use `az_enabled` together with `kh_zonal` and `kh_meridional` when
 the question is how much water is exchanged below the front.
 
@@ -186,8 +191,8 @@ At the end, a run in which the ice did something prints one line. Parts that are
 ```
 
 It counts the seeds that were put on the base, and for the face and for the base the particles and, in brackets, their
-steps. The face stops the motion into the ice: the count holds the particles that went on along it as well as those that
-stayed where the step began. In a run that goes on from a restart file the line ends with `in this call` and counts from
+steps. The face stops the motion into the ice: the count holds the particles that went on along it, those that
+stayed where the step began, and those whose kick of the random walk was refused. In a run that goes on from a restart file the line ends with `in this call` and counts from
 there on.
 
 **Which particles were in the cavity, and for how long?** No output variable tells whether a particle is under the ice.
@@ -217,8 +222,11 @@ A particle in the open sea above no ice, but inside the box, counts as inside: k
 - **Sea level.** Where the file has no `ssh` under the ice (a missing value), KELP counts it as 0 when it needs a
   number: in `numerics.beaching.use_eta` ([beaching.md](../beaching.md) §2) and in the physics modules. An `ssh` that
   is sampled with `mode.sample_vars` stays missing in the output.
-- **Temperature, salinity** and other variables on the layers have a value down from the base: between the base and
-  the centre of the first layer it is the value of this layer ([field_sampling.md](../field_sampling.md) §2).
+- **Temperature, salinity** and other variables on the layers are filled node by node: a node under the ice has the value of
+  its first layer of water also at every depth above that layer, and a node in open water has its own
+  value at the depth of the particle. So a particle just below the ice, with all nodes of its element under ice of the same base, gets the
+  value of the first layer of water. In an element at the front, or beside a step of the base, some nodes have water
+  above the base, and the sample contains their values from the depth of the particle ([field_sampling.md](../field_sampling.md) §2).
 - **Velocity asked for from Python** (`kelp.statistics.FlowSampler`) is NaN inside the ice.
 
 ### 6.7 Limits
@@ -231,22 +239,25 @@ A particle in the open sea above no ice, but inside the box, counts as inside: k
   with a random walk of 10 m2/s.
 - **Along a ragged front** particles follow every edge of the triangles. In the same runs they came 0 to 4 % less
   far along the front than the current alone would have carried them, and up to 12 % less when released within a kilometre of it.
-- **On a stair under the ice** without a random walk, a step of more than one layer is a wall. In synthetic
+- **On a stair under the ice** a step of more than one layer is a wall. In synthetic
   runs of 4 days, 0 to 2 % of the particles below the ice stood still at the end where 12 % of the steps were that high,
   and 1 to 15 % where 34 % were. How many it is depends on the direction of the current: water that flows below a deeper base
-  is held most often.
+  is held most often. A random walk frees such particles again.
 - **Only the two ends of a step are compared.** A step longer than an element can jump over a narrow piece of ice.
-  Choose `dt` so that the fastest water crosses less than one element in a step.
-- **The inner stages of `rk2` and `rk4`** that fall into the ice read the current of the first layer of water below
-  it.
+  Choose `dt` so that the fastest water crosses less than one element in a step. For the same reason a step that meets a narrow
+  piece of ice first and then the edge of the mesh ends there: the particle becomes `OUTSIDE` (or strands with `beaching`), it is not
+  held at the ice.
+- **The inner stages of `rk2` and `rk4`** that fall into the ice take the current of each node as a sample does: a node under the
+  ice gives its first layer of water, a node in open water its own current at the depth of the stage. In an element
+  at the front the two are mixed.
 - **A backward run** (`mode.time_dir: -1`) follows the same rules, but it is not the exact reverse of a forward run
   where the ice held or moved a particle. The same is true at the bed.
-- **`mode.max_levels`** must keep water below the deepest base of interest. A particle released where no layer of
-  water is kept becomes `OUTSIDE`.
+- **`mode.max_levels`** must keep water below the deepest base of interest. Where it keeps no layer of water, the ice is closed at every
+  depth (6.4).
 - **The ice does not melt and gives no melt water**, and its base does not move.
 - **Other models:** NEMO, MITgcm, Oceananigans and FESOM 1.4 meshes with cavities are refused.
 - **Cost:** with `numerics.elem_search: local` the rule adds one search of the element per step; with `walk` the
-  element is known already.
+  element is known already. A horizontal random walk adds one more search, with `local` only.
 
 The rules are tested on synthetic meshes, and on the output of a global FESOM2 mesh with cavities: 27 days with about
 4000 particles, released 20 m below the ice and at the front. At the end none was in the ice, with the current alone, with

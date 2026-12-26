@@ -19,7 +19,7 @@ from tests import _cavity_case as cavity
 from tests import _resume_helpers as rh
 from tests import _shelf_case as case
 from tests._cavity_case import FRONT, STEP1
-from tests.test_ceiling_modules import _buoyancy, _latlon
+from tests.test_ceiling_modules import _buoyancy, _ice, _latlon, _two_state
 from tests.test_ceiling_step import _below, _ice_line
 
 LAT = 60.23
@@ -200,6 +200,67 @@ def test_currents_linear_in_depth(tmp_path):
     assert at_the_face == {1, 2, 3}
     np.testing.assert_allclose(want[:4], [0.07, 0.07, 0.07, 0.075], rtol=1e-12)
     np.testing.assert_allclose(t.vel_u[:, 0], want, rtol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# a random walk with other parts of a run
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("what", ["rising", "backward", "turned", "beaching", "euler"])
+def test_a_random_walk_with_other_parts(tmp_path, what):
+    """A current, kicks both ways (190 m) and, with ``rising``, particles that come up: no record in the
+    ice, what floats stays out of the shelf and keeps moving; the run cut in the middle gives the
+    same numbers.
+
+    Mutant: the kick of a floating particle not made, or made to a depth."""
+    c = cavity.build(tmp_path, FRONT, u=0.03, v=0.01, w=1e-4)
+    more = {"numerics": {**KICKS}}
+    more["numerics"]["diffusion"] = {**KICKS["diffusion"], "kh_zonal": 10.0, "kh_meridional": 10.0}
+    if what == "rising":
+        more["modules"] = {"buoyancy": _buoyancy(-1e-3, surface_outcome="to_surfaced")}
+    elif what == "backward":
+        c = cavity.build(tmp_path / "back", FRONT, u=-0.03, v=-0.01, w=1e-4)
+        more.update(mode={"time_dir": -1.0}, time={"start_time_idx": 7})
+    elif what == "turned":
+        more["mesh"] = {"rotation": "fesom2"}
+    elif what == "beaching":
+        more["numerics"]["beaching"] = {"enabled": True, "criteria": ["coastal_element", "on_failure"]}
+    else:
+        more["numerics"]["integrator"] = "euler"
+    seeds = _seeds()
+    if what == "rising":
+        seeds[:, 0], seeds[:, 2] = np.linspace(0.96, 0.999, N), np.linspace(1.0, 40.0, N)
+    t, text = _run(c, tmp_path / "one", seeds, 60, **more)
+    _below(t, c)
+    assert "stopped at its face" in _ice_line(text)
+    if what == "rising":
+        up = (t.status == S.SURFACED) & np.isfinite(t.lon)
+        assert up[:, -1].sum() > 30 and (t.z[up] == 0.0).all() and (c.top_at(t.lon[up], t.lat[up]) == 0.0).all()
+        both = up[:, 1:] & up[:, :-1]
+        step = np.diff(t.lat, axis=1)[both] * 111120.0        # the current alone: 18 m
+        assert (step != 0.0).all() and (np.abs(step - 18.0) > 50.0).mean() > 0.5
+    cfg = case.config(c.shelf, tmp_path / "two", seeds, dt=1800.0, n_steps=60, **more)
+    ran = [case.kelp("run", cfg, "--resume", "--stop-every", "25") for _ in range(3)]
+    assert [r.code for r in ran] == [75, 75, 0], ran[-1].err
+    with xr.open_dataset(tmp_path / "two" / "tracks.nc", decode_times=False) as cut:
+        for k in ("lon", "lat", "z", "status"):
+            np.testing.assert_array_equal(cut[k].values, getattr(t, k), err_msg=k)
+
+
+def test_sea_ice_at_rest_holds_its_particles_in_a_random_walk(tmp_path):
+    """Particles frozen into ice at rest beside the front take no kick, as without a shelf; the same
+    particles in the water do.
+
+    Mutant: the factor of the lock left out of the later kick."""
+    c = cavity.build(tmp_path, FRONT)
+    seeds = [[x, LAT, 0.0] for x in (0.5, 0.99, 0.999)]
+    for state, conc in (("ice", 1.0), ("water", 0.0)):
+        parts = _two_state(tmp_path, state)
+        parts["data"]["aux_streams"]["ice"] = _ice(tmp_path, conc)
+        t, _text = _run(c, tmp_path / state, seeds, 10, numerics=KICKS, **parts)
+        assert (t.status[:, -1] == (S.SURFACED if state == "ice" else S.ALIVE)).all()
+        assert (np.diff(t.lon, axis=1) == 0.0).all() == (state == "ice")
+        assert (t.lon[:, -1] == t.lon[:, 0]).any() == (state == "ice")
 
 
 # ---------------------------------------------------------------------------

@@ -17,13 +17,24 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from ..core.mesh import Mesh, find_containing_elements
+try:
+    from numba import njit, prange
+except ImportError:  # pragma: no cover - the package depends on numba
+    prange = range
+
+    def njit(*args, **kwargs):
+        def decorator(func):
+            return func
+        return decorator
+
+from ..core.mesh import Mesh, _polygon_contains_bool, find_containing_elements
 
 
 @dataclass(frozen=True)
 class Ceiling:
     """The base of the ice over every element of a mesh with cavities."""
-    top: np.ndarray        #: (E,) float64, metres, positive down; 0.0 in the open sea
+    top: np.ndarray        #: (E,) float64, metres, positive down; 0.0 in the open sea; infinite
+                           #: where ``mode.max_levels`` keeps no wet layer: closed at every depth
     layer: np.ndarray      #: (E,) float64, thickness of the first wet layer of the element (m);
                            #: 0.0 where ``mode.max_levels`` keeps no wet layer
 
@@ -49,13 +60,35 @@ def ceiling_of(mesh: Mesh) -> Optional[Ceiling]:
     z = np.abs(np.asarray(mesh.sigma if full is None else full, dtype=np.float64))
     top = z[first]
     layer = z[np.minimum(first + 1, z.size - 1)] - top
-    layer[top >= abs(float(mesh.sigma[-1]))] = 0.0
+    dry = top >= abs(float(mesh.sigma[-1]))
+    top[dry], layer[dry] = np.inf, 0.0
     return Ceiling(top=top, layer=layer)
+
+
+@njit(parallel=True, cache=True)
+def _shallowest(lon, lat, elem, top, node_to_elems, node_to_elems_count, elem_nodes, nodes_lon,
+                nodes_lat):
+    """For points on an edge or a node, within the tolerance of the element search: the element
+    with the shallowest top of those that touch the point, written over the one found, ``elem``
+    (>= 0).  Only shallower neighbours are looked at.  The elements are triangles, as in every mesh
+    with cavities."""
+    for i in prange(lon.shape[0]):
+        found = best = elem[i]
+        for node in elem_nodes[found]:
+            for k in range(node_to_elems_count[node]):
+                e = node_to_elems[node, k]
+                if top[e] < top[best] and _polygon_contains_bool(
+                        nodes_lon[elem_nodes[e]], nodes_lat[elem_nodes[e]], lon[i], lat[i]):
+                    best = e
+        elem[i] = best
 
 
 def tops_at(mesh: Mesh, ceiling: Ceiling, lon: np.ndarray, lat: np.ndarray, nearest: np.ndarray,
             mask: np.ndarray, elem: Optional[np.ndarray] = None) -> Tuple[np.ndarray, np.ndarray]:
     """The top of the water at points, and the elements that contain them.
+
+    On an edge or a node, within the tolerance of the element search, the element with the
+    shallowest top of those that meet there: which one the search finds depends on their numbers.
 
     Parameters
     ----------
@@ -69,12 +102,14 @@ def tops_at(mesh: Mesh, ceiling: Ceiling, lon: np.ndarray, lat: np.ndarray, near
     mask : ndarray of bool, shape (P,)
         The points asked for.
     elem : ndarray of int, shape (P,), optional
-        The containing elements where they are known (-1: none); not searched then.
+        The containing elements where they are known (-1: none); not searched then, and not
+        written to.
 
     Returns
     -------
     (tops, elem) : ndarray float64 and int32, shape (P,)
-        Metres, positive down.  Outside ``mask`` or in no element: 0.0 and -1.
+        Metres, positive down; infinite where ``mode.max_levels`` keeps no wet layer.  Outside
+        ``mask`` or in no element: 0.0 and -1.
     """
     tops = np.zeros(mask.shape[0], dtype=np.float64)
     found = np.full(mask.shape[0], -1, dtype=np.int32)
@@ -83,6 +118,12 @@ def tops_at(mesh: Mesh, ceiling: Ceiling, lon: np.ndarray, lat: np.ndarray, near
         found[i] = (find_containing_elements(mesh, lon[i], lat[i], nearest[i])[0]
                     if elem is None else elem[i])
         i = i[found[i] >= 0]
+        k = i[ceiling.top[found[i]] > 0.0]
+        if k.size:
+            at = found[k]
+            _shallowest(lon[k], lat[k], at, ceiling.top, mesh.node_to_elems,
+                        mesh.node_to_elems_count, mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat)
+            found[k] = at
         tops[i] = ceiling.top[found[i]]
     return tops, found
 

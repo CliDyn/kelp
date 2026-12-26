@@ -73,7 +73,8 @@ is the number of vertical *interfaces* (the layer boundaries), so there are
   (below).
 
   Under an ice shelf (FESOM2, 3-D) the layers of a node above its base hold the value of its
-  first layer of water, so a sample just below the ice is one of the water
+  first layer of water, so a sample just below the ice is one of the water; a node in
+  open water keeps its own values, and an element at the front mixes both
   (`vertical/ice_shelves.md` §6.6). `sample_interp` must be `barycentric` or `nearest` there for
   a variable with a depth (`vertical/ice_shelves.md` §6.3).
 

@@ -32,7 +32,7 @@
   `_step_mobile` only when `ICEBERG` is declared. Notes: [engine.md](../engine.md),
   [tracking.md](../tracking.md).
 - **`engine/ceiling.py`** — the base of an ice shelf as the upper limit of the particles
-  (`place_released`, `keep_below`, `under_ice`, `points_under_ice`), called in
+  (`place_released`, `keep_below`, `refuse_kicks`, `under_ice`, `points_under_ice`), called in
   `tracking.py` on a 3-D mesh with cavities only. Trap: the limit is that of the
   containing element, not of the nearest node. The way along a wall of ice is
   `engine/coast.py:along_the_ice`. Notes: [engine/ice_shelves.md](../engine/ice_shelves.md).
