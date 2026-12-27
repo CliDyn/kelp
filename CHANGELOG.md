@@ -202,6 +202,8 @@ the tracker was developed privately from 2026-06.
 
 ### Fixed
 
+- **FESOM-C: `mode.sigma_mean: true` with a `mode.max_levels` that cuts the column** stopped a 2-D run after the output file was
+  made, with an unclear message. It is now refused before, also by `kelp info`: the mean is taken over all layers.
 - FESOM2 output of versions from 2026: the model writes a fill value in place of every number below 1e-30, also for a
   vertical velocity that is exactly zero at the sea surface. A 3-D run stopped at the first such node with
   "velocity 'w' has no value inside the water"; it now reads zero there. A value missing deeper in the water still

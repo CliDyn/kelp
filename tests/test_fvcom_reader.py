@@ -14,6 +14,7 @@ from kelp import tracking  # noqa: E402
 from kelp.core.config import (AppConfig, BeachingConfig, DataConfig, DiffusionConfig,  # noqa: E402
                               MeshConfig, ModeConfig, NumericsConfig, TimeConfig)
 from kelp.readers import extract_time_info, get_reader, load_run_mesh, time_axis_epoch  # noqa: E402
+from kelp.readers._sigma import layer_mean  # noqa: E402
 from kelp.writers import load_trajectories  # noqa: E402
 from tests._fvcom_files import DT, M, SIGLEV, Case, itime, write, write_fesomc  # noqa: E402
 
@@ -196,6 +197,35 @@ def test_speeds_along_the_axes_of_a_projection(tmp_path):
     _same(_run(_config(path, tmp_path, seeds=SEEDS, out="r_o.nc")), want)
 
 
+def test_the_turn_far_from_the_equator(tmp_path):
+    """A projection whose x runs with the longitude alone: at 45 degrees a metre of it is cos(45) metres of the
+    earth.  Zeros in place of x and y are no positions.  Mutants: the cosine left out; the radius of the model
+    instead of ``mesh.r_earth`` -> red."""
+    case, k = Case(lat0=45.0), 6.4e6 * np.pi / 180.0
+    case.extra = {"x": (("node",), case.lon * k), "y": (("node",), case.lat * k)}
+    config = _config(write(tmp_path / "a.nc", case, system="Cartesian"), tmp_path)
+    config.mesh.r_earth = 6.4e6
+    mesh = load_run_mesh(FVCOM, config)
+    cos = np.cos(np.deg2rad(mesh.elem_center_lat))
+    for got, want in zip(mesh.reader_data.turn, (cos, 0 * cos, 0 * cos, 0 * cos + 1)):
+        np.testing.assert_allclose(got, want, atol=1e-8)
+    from kelp.readers import _open_run_dataset
+    from kelp.readers._velocities import velocity_line
+    assert "turned to east and north" in velocity_line(FVCOM, _open_run_dataset(FVCOM, mesh, config), config)
+    case.extra = {"x": (("node",), 0 * case.lon), "y": (("node",), 0 * case.lat)}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        config = _config(write(tmp_path / "b.nc", case), tmp_path)
+        assert load_run_mesh(FVCOM, config).reader_data.turn is None
+        assert "turned" not in velocity_line(
+            FVCOM, _open_run_dataset(FVCOM, load_run_mesh(FVCOM, config), config), config)
+
+
+def test_a_file_that_does_not_name_its_coordinates(tmp_path):
+    with pytest.warns(RuntimeWarning, match="in which coordinates the model ran"):
+        FVCOM.open_dataset(str(write(tmp_path / "a.nc", Case(), system=None)))
+
+
 def test_a_surface_file_and_the_depth_mean(tmp_path):
     """2-D: ``u_surface`` without sigma levels is taken by itself; ``ua`` only by its name."""
     case = Case()
@@ -216,6 +246,23 @@ def test_the_mean_over_the_layers(tmp_path):
     case = Case(u=lambda x, y, s, t: 0.1 * s + 0 * x)
     out = _run(_config(write(tmp_path / "a.nc", case), tmp_path, three_d=False, mode={"sigma_mean": True}))
     assert (out["lon"][0, -1] - 0.021) * M == pytest.approx(-0.05 * 7200.0, rel=1e-3)
+
+
+def test_the_mean_of_a_field_between_the_layers():
+    """Each layer takes the mean of its two interfaces.  Mutant: the upper one alone -> red."""
+    levels = np.array([1.0, 0.9, 0.5, 0.0])
+    field = np.array([[1.0], [3.0], [7.0], [5.0]])
+    assert layer_mean(field, levels)[0] == pytest.approx(0.1 * 2.0 + 0.4 * 5.0 + 0.5 * 6.0)
+    assert layer_mean(np.array([[2.0], [5.0], [6.0]]), levels)[0] == pytest.approx(5.2)
+
+
+@pytest.mark.parametrize("kind", ["fvcom", "fesomc"])
+def test_the_mean_of_a_cut_column_is_refused(tmp_path, kind):
+    path = (write if kind == "fvcom" else write_fesomc)(tmp_path / "a.nc", Case())
+    config = _config(path, tmp_path, kind=kind, three_d=False, mode={"sigma_mean": True, "max_levels": 3})
+    with pytest.raises(ValueError, match="mean over all 4 layers.*would keep 2 of them; remove mode.max_levels"):
+        _run(config)
+    assert not (tmp_path / f"{kind}.nc").exists()
 
 
 def test_a_cut_column_and_sampled_fields(tmp_path):
@@ -282,6 +329,19 @@ def test_a_flat_that_falls_dry_and_is_flooded_again(tmp_path):
 def test_what_a_3d_run_needs(tmp_path, skip, mode, message):
     config = _config(write(tmp_path / "a.nc", Case(), skip=skip), tmp_path, mode=mode)
     with pytest.raises(ValueError, match=message):
+        _run(config)
+    assert not (tmp_path / "fvcom.nc").exists()
+
+
+def test_levels_the_wrong_way_round(tmp_path):
+    path = write(tmp_path / "a.nc", Case(siglev=SIGLEV[::-1]))
+    with pytest.raises(ValueError, match="does not go from 0 at the surface down to -1"):
+        _run(_config(path, tmp_path))
+
+
+def test_a_key_the_reader_does_not_act_on(tmp_path):
+    config = _config(write(tmp_path / "a.nc", Case()), tmp_path, three_d=False, mode={"Vpuls": True})
+    with pytest.raises(ValueError, match="fvcom does not support mode.Vpuls"):
         _run(config)
     assert not (tmp_path / "fvcom.nc").exists()
 
