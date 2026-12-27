@@ -73,6 +73,7 @@ def _same(got, want, label):
         assert_bitwise(got[name], want[name], f"{label}: {name}")
 
 
+@pytest.mark.chain
 @pytest.mark.parametrize("whole", ic.BREAKS, indirect=True)
 def test_resumed(whole, tmp_path):
     """Four jobs with cuts before the release of the last berg, while one is aground and after one
@@ -184,6 +185,7 @@ def test_another_limit_of_the_ice_lock(whole, tmp_path):
     rh.assert_runs_equal(two, one, label="a limit of the ice lock, stopped at 5")
 
 
+@pytest.mark.chain
 @pytest.mark.parametrize("whole", ic.BREAKS, indirect=True)
 def test_shards(whole, tmp_path):
     """Shards of two bergs (four, five with a breakup), merged: the trajectories and the melt map

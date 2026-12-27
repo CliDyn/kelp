@@ -285,6 +285,7 @@ def check_random_lines(mesh, *, walls=False):
     return there, dry
 
 
+@pytest.mark.heavy
 @pytest.mark.parametrize("kind", KINDS)
 def test_random_lines(kind):
     """20 000 lines among 60 cells of land: start and end exchanged give the same, every line over
@@ -298,6 +299,7 @@ def test_random_lines(kind):
     assert (dry & (there == FREE)).sum() > 100
 
 
+@pytest.mark.heavy
 def test_random_lines_on_sides(side_mesh):  # noqa: F811
     """The same across the seam, both folds, the open borders and the joints of the tiles.  Beside
     the pivots of a T fold lie walls between wet cells, which the points on a line do not show.

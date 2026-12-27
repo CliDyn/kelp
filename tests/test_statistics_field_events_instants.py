@@ -860,6 +860,7 @@ def _assert_instant_rows_present(f2, store: Path) -> None:
     assert "x_g" in tab and tab["x_g"][0].size > 0
 
 
+@pytest.mark.chain
 def test_instant_rows_merge_over_legs_shards_and_jobs(tmp_path, monkeypatch):
     from kelp.statistics.store import complete_generations, read_generation, read_record
     from tests import _stats_chain as chain

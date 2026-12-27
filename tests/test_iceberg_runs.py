@@ -91,6 +91,7 @@ def calm(folder, days, **kw):
     return ic.wind(folder, days, 0.0, 0.0, **kw)
 
 
+@pytest.mark.heavy
 @pytest.mark.parametrize("coeffs,want", [("martin_adcroft2010", (996.74785, 207.846671)),
                                          ("england2020", (996.751792, 207.928087))])
 def test_blocks_over_a_year(tmp_path, coeffs, want):
