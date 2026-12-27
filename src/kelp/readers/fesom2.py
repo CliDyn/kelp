@@ -140,21 +140,18 @@ def _resolve_uv_names(ds, mode_cfg):
 
 def _check_v_file(ds_u, src: Path, v_path: Path, var_v: str) -> None:
     """Refuse a separate v file ``v_path`` that does not exist, or that is
-    another file than ``src`` (``ds_u``) while both hold the variable ``var_v``:
-    the run would take one of them without a word."""
+    another file than ``src`` (``ds_u``) while that one holds the variable ``var_v``:
+    the run would pass the separate file over without a word."""
     if not v_path.exists():
         raise FileNotFoundError(
             f"data.ncinput_v: there is no file or store {v_path}")
     if var_v not in ds_u or v_path.samefile(src):
         return
-    with xr.open_dataset(v_path, engine=_detect_engine(v_path)) as ds_v:
-        both = any(n in ds_v for n in (("v", "va", "v_vel") if var_v == "v" else (var_v,)))
-    if both:
-        name = ds_u[var_v].attrs.get("name_in_files", var_v)
-        raise ValueError(
-            f"the variable {name} stands in data.ncinput ({src}) and in "
-            f"data.ncinput_v ({v_path}); valid: remove data.ncinput_v, or give "
-            f"a data.ncinput without {name}")
+    name = ds_u[var_v].attrs.get("name_in_files", var_v)
+    raise ValueError(
+        f"the variable {name} stands in data.ncinput ({src}), so "
+        f"data.ncinput_v ({v_path}) would not be read; valid: remove data.ncinput_v, "
+        f"name its variable in mode.var_v, or give a data.ncinput without {name}")
 
 
 def _joined_as(da, name: str):
@@ -1888,8 +1885,8 @@ class Fesom2Reader:
             Path to file, Zarr store, or directory.
         v_path : str or None
             Separate v-velocity file.  Refused when it is another file than
-            ``path`` and both hold the variable of ``mode.var_v``, and when it
-            does not exist.
+            ``path`` and that one holds the variable of ``mode.var_v`` too, and
+            when it does not exist.
         w_path : str or None
             Separate w-velocity file.
         mode_cfg : ModeConfig or None

@@ -2006,6 +2006,24 @@ def check_scalars(reader, ds, mesh, mode, names: Sequence[str]) -> None:
         check(ds, mesh, [str(n) for n in names], mode)
 
 
+def _statistics_variable_error(name: str, exc: Exception) -> ValueError:
+    """The refusal of a name of ``statistics.variables`` the reader refused with ``exc``."""
+    return ValueError(
+        f"statistics.variables: {name!r} cannot be read from the "
+        f"run's dataset at the start record ({exc}); valid: the "
+        "name of a scalar variable the dataset holds")
+
+
+def check_statistics_variables(reader, ds, mesh, config) -> None:
+    """:func:`check_scalars` for the names ``statistics.variables`` adds to the run, with the
+    text of the run (``tracking._statistics_variable_bytes``).  ``kelp info`` calls it."""
+    for name in _added_read_vars(config):
+        try:
+            check_scalars(reader, ds, mesh, config.mode, [name])
+        except (ValueError, KeyError) as exc:
+            raise _statistics_variable_error(name, exc) from exc
+
+
 def _refuse_beaching_inputs(config, ds) -> None:
     """The refusals of a beaching configuration on the opened dataset:
     ``beaching.use_eta`` without a sea-surface height.  ``run_tracking``,

@@ -875,7 +875,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # tracking loop and its integrators
     from ..readers import (averaging_warnings, get_reader, _describe_record_times,
                            _open_run_dataset, _prepare_dataset, _refuse_beaching_inputs,
-                           check_az_source, check_scalars, _scalar_names,
+                           check_az_source, check_scalars,
+                           check_statistics_variables, _scalar_names,
                            _time_option_kwargs, files_text, load_run_mesh,
                            refuse_stream_only, scalar_sources)
 
@@ -1070,6 +1071,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
                 _refuse_beaching_inputs(config, ds)
                 check_scalars(reader, ds, mesh, config.mode,
                               [beach.dry_mask_var] if beach.dry_mask_var else ())
+            check_statistics_variables(reader, ds, mesh, config)
         except (KeyError, NotImplementedError, ValueError) as exc:
             print(f"error: {_message(exc)}", file=sys.stderr)
             return 1

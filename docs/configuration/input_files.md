@@ -177,10 +177,10 @@ path; a list is refused, as on FESOM-C, HEALPix and FESOM 1.4)**:**
   `mode.var_v` names (e.g. `vnod`; refused when the file has none), under that
   name. Without `mode.var_v` its `v` variable (or, failing that, its **first
   data variable, whatever it is**) becomes `v`. When that variable (`v`, `va`,
-  `v_vel` without `mode.var_v`) stands in `ncinput` and in another file
-  `ncinput_v`, the run is refused, since the two may differ: remove
-  `ncinput_v`, or give an `ncinput` without it. The same file in both keys is
-  read as one.
+  `v_vel` without `mode.var_v`) stands in `ncinput` and `ncinput_v` is another
+  file, the run is refused, since `ncinput_v` would not be read: remove it, name
+  its variable in `mode.var_v`, or give an `ncinput` without v. The same file in
+  both keys is read as one.
 - `ncinput_w`, when set and `w` absent: same rule (`w` or first data variable).
 - An attached `ncinput_v` / `ncinput_w` is matched to `ncinput` record by
   record, by instant (datetime64 and standard-calendar cftime compare equal;

@@ -59,7 +59,7 @@ from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
                       _resolve_start_date, averaging_warnings, default_time_averaging,
                       declared_window, resolved_time_averaging, run_auto_dt, run_record_axis)
 # what a run needs of the files, refused before any output: shared with `kelp info`
-from .readers import _refuse_beaching_inputs, refuse_unknown_clock
+from .readers import _refuse_beaching_inputs, _statistics_variable_error, refuse_unknown_clock
 # the start of each realization on the forcing clock: shared with the
 # preflight of the physics modules and `kelp info`
 from .readers import _index_to_sim_time, _realization_starts, refuse_realization_starts
@@ -1770,10 +1770,7 @@ def _statistics_variable_bytes(reader, ds, mesh, mode, index, names, shared, *,
             try:
                 got = reader.read_scalar_fields(ds, index, mesh, [name], mode, **ow)
             except (ValueError, KeyError) as exc:
-                raise ValueError(
-                    f"statistics.variables: {name!r} cannot be read from the "
-                    f"run's dataset at the start record ({exc}); valid: the "
-                    "name of a scalar variable the dataset holds") from exc
+                raise _statistics_variable_error(name, exc) from exc
             sizes[name] = int(np.asarray(got[name]).nbytes)
             del got
         return sizes

@@ -139,6 +139,15 @@ def test_mistyped_sampled_variable(tmp_path, reader):
     _both(_case(tmp_path, reader, mode={"sample_vars": ["thteao"]}), "thteao", output="run.nc")
 
 
+@pytest.mark.parametrize("reader", ["fesom2", "nemo"])
+def test_mistyped_statistics_variable(tmp_path, reader):
+    """The other readers refuse the name where they open the files (or by the same check)."""
+    _both(_case(tmp_path, reader, statistics={
+        "windows": {"all": {"every": "1D"}}, "variables": ["thteao"],
+        "items": [{"name": "mass", "type": "budget", "by": ["window"], "window": "all"}]}),
+          "statistics.variables: 'thteao' cannot be read", output="run.nc")
+
+
 def test_every_reader_has_a_case():
     from kelp.readers import _READERS, get_reader, stream_reader_names
     get_reader("fesom2")

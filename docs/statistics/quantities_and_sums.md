@@ -17,8 +17,8 @@ under `statistics.variables` (names must match `[A-Za-z][A-Za-z0-9_]*` without
 `__`). Those variables are appended to the run's internal read set (alongside
 `mode.sample_vars` and any beaching dry mask), opened through the reader (on HEALPix,
 NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre` also from the separate
-files of `data.ncinput_scalars`), probed before any writer exists, and read with
-every snapshot, without being written to the trajectory file unless also listed in
+files of `data.ncinput_scalars`), probed before any writer exists (a mistyped name is
+refused, by `kelp info` too), and read with every snapshot, without being written to the trajectory file unless also listed in
 `mode.sample_vars`. Velocities (`u`, `v`, `w`) need no entry in `variables:`: the
 run reads them already. Direct callers of `run_single_realization` (such as a leg
 driver) pass `StatisticsSet.read_vars()` in `sample_vars` on every leg.

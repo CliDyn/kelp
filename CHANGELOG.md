@@ -35,8 +35,8 @@ Finish a chain of jobs with the version that began it.
   traceback (`docs/running.md`). A failure keeps its traceback, and `run_tracking` called from Python raises as before.
 - **`kelp info` refuses options that do not go with the mesh or the layout of u and v** as a run does, with the same text,
   for example currents on the nodes with the default `numerics.uv_interp`. `rk45` on HEALPix pixels with
-  `mesh.exact_nearest: false` is refused before the output file is made. It also refuses a variable of `mode.sample_vars` or
-  `beaching.dry_mask_var` that is missing or cannot be sampled (a mistyped name was found by the run only, on FESOM2, FESOM-C,
+  `mesh.exact_nearest: false` is refused before the output file is made. It also refuses a variable of `mode.sample_vars`,
+  `statistics.variables` or `beaching.dry_mask_var` that is missing or cannot be sampled (a mistyped name was found by the run only, on FESOM2, FESOM-C,
   HEALPix and NEMO), `beaching.use_eta` without a sea surface height, `temporal_interp` without a time axis, and a run whose
   `dt` cannot be found.
 - **Temperature in `degrees_C`**, the spelling of FVCOM, is accepted as Celsius wherever a unit is read (settling laws,
@@ -64,7 +64,8 @@ Finish a chain of jobs with the version that began it.
   interface depths, other depths than those of the run are refused (`docs/healpix.md` §2), also in 2-D with `mode.max_levels: 1`.
 - **FESOM2: `mode.var_v: vnod` with a file of its own in `data.ncinput_v`** stopped at the first record with a `KeyError`; it runs now.
 - **FESOM2: v in `data.ncinput` and in another file `data.ncinput_v`**: the second file was passed over without a word. The run is
-  refused now, with the variable and both files, and so is a `data.ncinput_v` that does not exist.
+  refused now, with the variable and both files, and so is a `data.ncinput_v` that does not exist. The same holds where the
+  second file has v under another name: name it in `mode.var_v`.
 - **A list in `data.ncinput`, `ncinput_v`, `ncinput_w` or `ncinput_eta`** for FESOM2, FESOM-C, FESOM 1.4 and HEALPix, which take one
   path, is refused with the key and what is valid.
 - **FESOM-C: `mode.sigma_mean: true` with a `mode.max_levels` that cuts the column** stopped a 2-D run after the output file was

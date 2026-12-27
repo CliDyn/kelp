@@ -90,11 +90,23 @@ def both(request, tmp_path):
     return files, tmp_path / "uv.nc", tmp_path / "v.nc", name, {"mode": {"var_v": request.param}}
 
 
+_TWICE = ("the variable {name} stands in data.ncinput ({uv}), so data.ncinput_v ({v}) would not be read; "
+          "valid: remove data.ncinput_v, name its variable in mode.var_v, or give a data.ncinput without {name}")
+
+
 def test_v_in_both_files(both, tmp_path):
     files, uv, v, name, mode = both
     _refused(_separate(files, uv, v, tmp_path / "run", **mode),
-             f"the variable {name} stands in data.ncinput ({uv}) and in data.ncinput_v ({v}); valid: remove "
-             f"data.ncinput_v, or give a data.ncinput without {name}", tmp_path / "run" / "tracks.nc")
+             _TWICE.format(name=name, uv=uv, v=v), tmp_path / "run" / "tracks.nc")
+
+
+def test_v_file_with_another_name(tmp_path):
+    """The file of ``data.ncinput`` holds ``v``, the other one ``vnod``, which no key names."""
+    files, u, v = _files(tmp_path)
+    with xr.open_dataset(u) as a, xr.open_dataset(v) as b:
+        xr.Dataset({"unod": a["unod"], "v": 0.0 * b["vnod"]}).to_netcdf(tmp_path / "uv.nc")
+    _refused(_separate(files, tmp_path / "uv.nc", v, tmp_path / "run", mode={"var_v": None}),
+             _TWICE.format(name="v", uv=tmp_path / "uv.nc", v=v), tmp_path / "run" / "tracks.nc")
 
 
 def test_v_in_the_same_file(both, tmp_path):
