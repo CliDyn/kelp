@@ -15,7 +15,7 @@ data in three shapes:
 - **Separate velocity files** named explicitly — a `v`-file and/or `w`-file
   passed alongside the `u`-file — which are merged into one dataset. Each is
   matched to the `u`-file record by record, by instant
-  (`readers._align_onto_time_axis`, 2026-10-04): extra records outside the
+  (`readers._align_onto_time_axis`): extra records outside the
   `u`-file's span are dropped; with dates a finer cadence is sub-sampled onto
   the `u` records with a warning (numeric axes without an epoch refuse it); the
   `v`-file must cover every `u` record; a `w`-file may cover a block of them (a
@@ -57,7 +57,7 @@ up an unexpected file or variable, that section is the place to look.
 
 ### Multi-year directories and mesh-diagnostic conventions (FESOM2)
 
-Two newer capabilities extend the directory case:
+Two more rules belong to the directory case:
 
 - **Multi-year reading.** Standard FESOM2 output stores one file *per variable
   per year* (`<var>.fesom.<year>.nc`, e.g. 1958–2020). When `open_dataset`
@@ -74,12 +74,12 @@ Two newer capabilities extend the directory case:
   disagree on cadence (for example monthly element `u` at 12 records/year versus
   daily node `unod` at 365/year) the merge fails fast with a clear error rather
   than silently misaligning; non-consecutive year tokens raise a `RuntimeWarning`
-  (not an error). A non-exact directory (e.g. `u.nc`/`v.nc`) or a single combined
-  file keeps the original prefix-glob behaviour. This path needs `dask` installed.
+  (not an error). A non-exact directory (e.g. `u.nc`/`v.nc`) is read by the prefix
+  globs above. This path needs `dask` installed.
   *Limitation:* multi-year mode assembles only the velocity/eta/`sample_vars`
   family plus `diffusion.var_az` (fesom2, active Az kick) —
-  `beaching.dry_mask_var` and spatial-diffusion Kh fields are not yet
-  globbed across years (use single-year or pre-concatenated input for those).
+  `beaching.dry_mask_var` and spatial-diffusion Kh fields are not
+  joined over the years (use single-year or pre-concatenated input for those).
 - **Mesh-diagnostic conventions.** The NetCDF mesh loader is convention-agnostic:
   it reads coordinates, element connectivity, and vertical levels by *variable
   name* across the known FESOM2 diag layouts — `lon`/`lat` + `elements` + `nz`;
@@ -161,7 +161,7 @@ source file of `u` and `v` before they take the variables out of it:
   `kelp info` exits with an `error:` line) naming the file, because the Euler
   angles are not in the output and nothing can rotate them back — write the
   output with autorotate on;
-- no attribute, or only one of the two attributes: accepted, as before.
+- no attribute, or only one of the two attributes: accepted.
 
 The rule does not hold for `bolus_u`, `bolus_v` (`data.eddy_velocity`): FESOM2 leaves them on its rotated grid also when it
 turns the currents back ([eddy_velocity/axes.md](../eddy_velocity/axes.md)).
@@ -171,8 +171,7 @@ yearly file of `u` and `v` in the multi-year layout (header only), and the `u*`
 and `v*` files of the directory case. The HEALPix reader applies the same rule to
 the main store and to a separate `v` store when they carry the attributes (a
 store remapped from FESOM2 output keeps them; stores without them pass). Scalar
-files (`temp`, `ssh`, …) and the other readers are not checked. Releases up to
-1.3 tracked such rotated-frame vectors as if they were geographic. KELP's own
+files (`temp`, `ssh`, …) and the other readers are not checked. KELP's own
 rotated tracking frame (`mesh.rotation`) is a different thing: the readers still
 rotate the geographic vectors into it.
 

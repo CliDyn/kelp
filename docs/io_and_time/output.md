@@ -16,11 +16,11 @@ buffer. The on-disk format is chosen by the
 output file's extension — `.nc` writes compressed NetCDF4 with an unlimited
 record dimension, `.zarr` writes a chunked Zarr store. A Zarr
 store chunks each `(trajectory, time)` variable `(traj_chunk, obs_chunk)`:
-runs up to 500 000 particles keep the whole trajectory axis in one block
-(the historical layout), larger runs split it into 500 000-particle blocks
+runs up to 500 000 particles keep the whole trajectory axis in one block,
+larger runs split it into 500 000-particle blocks
 so that a chunk stays near ~4 MB and reading a COMPACT subset of
 particles touches only its blocks instead of full columns (scattered
-subsets may still touch all blocks — TODO 5.4); the record width of a chunk
+subsets may still touch all blocks); the record width of a chunk
 adapts to the block size. Both back ends share
 one API: `open()`, `append(state, time_value, sampled)` once per output step,
 `write_checkpoint(...)` for restarts ([§6](restarts.md)), and `close()`; it also works as a
@@ -190,9 +190,6 @@ record is 2005-01-01 00:00; a forward run from `start_time_idx = 2` with
 The labels do not depend on how a run is cut into chain segments, because they
 are computed from the global step and the start of the whole run (up to the
 rounding of a `t_first` that a driver computes; the resume recipe is in [§6](restarts.md)).
-The internal clock of the interpolated mode, which picks the snapshots to
-blend, is unchanged, so positions are bit-identical to format 1; only the label
-uses the formula.
 
 In discrete mode the label is the particle clock: it advances by `dt` per step,
 not by the stamp of the record that was read. `_check_discrete_dt` admits a

@@ -20,6 +20,7 @@ converts once, at read time (`src/kelp/readers/__init__.py:resolve_w_sign`):
 | FESOM 1.4 (`fesom14`) | `wo` on the levels | positive up (published: `standard_name = upward_sea_water_velocity`; raw output: no attribute, the family default) | negated |
 | ng5 IFS-FESOM (`healpix`) | `avg_wo` | positive up ("Time-mean upward sea water velocity"; +2·10⁻⁵ m/s at 50 m in the equatorial Pacific) | negated |
 | FESOM-C (`fesomc`) | `w` (= `Wvel`) on `sigma` | positive **up**; the flux through the **sigma interfaces** per unit area, zero at the surface and the bottom (`fv_3D_vel.F90:vert_vel_sigma`) | negated; the step integrates the sigma fraction with it (below); `w_cart` is refused |
+| Currents at cell centres (`lonlat_centre`) | `wo` | positive up | negated |
 | C-grids (`nemo` `cgrid`, `mitgcm`, `oceananigans`, `roms`) | none is read | — | computed from the flow through the sides of the cells ([velocity_interpolation.md](../velocity_interpolation.md) §8), positive down from the start |
 | `utils/reconstruct_w.py` output | `w` | positive **down** (KELP internal), stamped `positive = "down"` | none |
 | `utils/reconstruct_w_healpix.py` output (`healpix`, `data.ncinput_w`) | `avg_wo` on `level_w` | positive up, stamped `positive = "up"` and `standard_name = upward_sea_water_velocity` (`w_reconstruction.md` §6) | negated |

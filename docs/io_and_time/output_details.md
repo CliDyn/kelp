@@ -31,6 +31,7 @@ that, and the `long_name` says so:
 |---|---|---|
 | no module, or only modules without a velocity | the current | the vertical velocity of the water |
 | `windage`, `stokes`, `oil` | the velocity that moved the particle: **current plus windage plus Stokes drift** | the water |
+| `iceberg` | the velocity of the iceberg ([iceberg/output.md](../iceberg/output.md)) | NaN: icebergs float |
 | `sea_ice` in `mode: two_state`, `oil` with `ice_ramp` | as above; in the ice the ice velocity (blended with it for oil) | the water |
 | `sea_ice` in `mode: pure` (2-D) | the ice velocity | — |
 | `buoyancy`, `biofouling`, `regulated_sinking`, `dvm`, `oil` in 3-D | the current (plus the terms above) | the water **without the particle's own sinking, rising or swimming speed** |
@@ -62,7 +63,7 @@ A 2-D run has **no `vel_w` variable** (format 1 wrote zeros). A tracking run
 creates `vel_u`/`vel_v` (and `vel_w` in 3-D) when it starts ([§5.1](output.md)). The combined
 em/m1 diffusion step (with Euler) records the flow velocity interpolated at the
 start of the step, like a plain Euler step (the diffusive displacement is not
-part of it); before 2026-11 it recorded none, so such a run held NaN throughout.
+part of it).
 
 ### 5.5 Sampled fields
 
@@ -155,10 +156,10 @@ resolved value: `mean` or `instant`, `"resolved_by_reader"` for `fesom14`,
 module's random streams count only when one of its kernels runs) and
 `kelp_version` (package version plus the commit, read from `.git` without a
 `git` binary); in 3-D also `w_interp`, `w_positive` and `w_contract`
-(`reader-converted-2026-09-23` — an output without it was written by an engine
-that used FESOM2/HEALPix W unconverted; a run with velocities on the cell sides has only
+(`reader-converted-2026-09-23`: the readers have turned w to positive down; a run with velocities on the cell sides has only
 `w_positive`, and that only when its w comes from the files); option-dependent attributes (diffusion,
 beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`,
+`uv_interp` and `elem_search` when they are not `leastsq` and `local`,
 `sample_interp` (`linear in depth` or `cell and layer value`) in 3-D runs on C-grids with `mode.sample_vars`,
 `w_source` (`zero` or `file`) when `mode.w_source` is set,
 `eddy_velocity` (the settings as JSON, each path reduced to its last name) and `eddy_velocity_time` (the clock of its
@@ -187,8 +188,7 @@ in trajectory output are written raw, and the key is read only by
 only as `teos10` when derived scalars are configured).
 The sharding concatenator
 (`utils/concat_trajectories.py`) compares every attribute and refuses shards
-that differ (until 2026-09-23 two shards run with linear and PCHIP temporal
-reconstruction merged without complaint). Shards of runs with physics modules carry
+that differ. Shards of runs with physics modules carry
 `modules_record` and, when a module draws random numbers, `modules_seeds` and
 `modules_realization_id` ([configuration.md](../configuration.md), the `modules:` section), so
 shards of other module settings, module seeds or realizations are refused too;

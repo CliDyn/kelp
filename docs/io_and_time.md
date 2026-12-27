@@ -33,7 +33,7 @@ looks a reader up by model name — `"fesom2"`, `"fesom14"`
 auto-imports the matching module the first time it is asked for. An unknown name
 raises a clear error listing the readers that are available.
 
-Every reader exposes the same four-method interface, so the tracking loop never
+Every reader exposes the same interface, so the tracking loop never
 needs to know which model it is reading:
 
 - `load_mesh(mesh_cfg)` builds the mesh (node coordinates, element
