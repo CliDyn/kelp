@@ -1,12 +1,12 @@
 # KELP Visualization Module
 
-A publication-ready visualization and analysis module for the `kelp` particle tracker. This module provides a set of tools to load tracking datasets along with their computational mesh and render trajectories and statistics in both 2D and 3D.
+Tools that load the trajectories of a run with its mesh and draw tracks, fields and simple statistics in 2-D and 3-D.
 
 ## Features
 
 - **2D Cartopy Mapping (`plot_2d.py`)**: Geographically accurate rendering of unstructured meshes and particle paths.
 - **3D Renderings (`plot_3d.py`)**: Depth-aware visualization of the mesh bathymetry and vertical trajectory movement (using PyVista or Matplotlib).
-- **Statistical Gridding (`stats.py`)**: Fast 2D histogram tools to compute presence probabilities and beaching ratios.
+- **Statistics on a grid (`stats.py`)**: 2-D histogram tools to compute presence probabilities and beaching ratios.
 - **Animations (`animation.py`)**: Export tracking iterations out to `.mp4` or `.gif`.
 
 ## Dependencies
@@ -15,7 +15,7 @@ The visualization module relies on several optional dependencies:
 ```bash
 pip install matplotlib cartopy imageio pyvista
 ```
-*(These are already included automatically if you use the main repository's updated `requirements.txt` or `environment.yml`)*
+`pip install -e '.[viz]'` in the repository installs matplotlib and cartopy; PyVista and imageio are extra.
 
 ## Quick Start Example
 
@@ -31,9 +31,8 @@ from kelp.visualization import TrajectoryDataset, plot_mesh, plot_trajectories
 
 # 1. Load the mesh
 reader = get_reader("fesomc")
-# In standard scripts this is usually wrapped in a SimpleNamespace or config dict
-from types import SimpleNamespace
-mesh = reader.load_mesh(SimpleNamespace(meshpath="mesh.nc"))
+from kelp.core.config import MeshConfig
+mesh = reader.load_mesh(MeshConfig(type="fesomc", meshpath="mesh.nc"))
 
 # 2. Load trajectories output by kelp
 data = load_trajectories("trajectories.nc")
@@ -67,8 +66,8 @@ probability = compute_presence_probability(ds, lon_bins, lat_bins)
 
 # See what fraction of particles ended up beached vs stayed alive
 ratios = compute_status_ratios(ds)
-print("ALIVE:", ratios[1])
-print("BEACHED:", ratios[2])
+print("ALIVE:", ratios.get(1, 0.0))      # a status no particle ends in has no entry
+print("BEACHED:", ratios.get(2, 0.0))
 ```
 
 ## Further functions

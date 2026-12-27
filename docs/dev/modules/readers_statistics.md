@@ -67,8 +67,8 @@
   of the extractor before version 1.1 are recognised by their `tool` attribute.
   v, w and the sampled scalars may come from separate stores (`data.ncinput_v`,
   `ncinput_w`, `ncinput_scalars`; joined as bare variables after explicit checks,
-  a joined variable without data at a record is refused at that read unless
-  `allow_empty_vars` is set for pure-ice concentration), `mesh.wet_mask_vars`
+  a joined variable without data at a record is refused at that read, except
+  the concentration of a pure sea-ice run, which is open water there), `mesh.wet_mask_vars`
   builds the wet mask from record 0 of `meshpath` (e.g. an ocean-velocity store
   for a pure sea-ice run), `IceReadArgs` keeps non-finite ice velocities
   unzeroed and passes `conc_var`, velocity stores are checked with
@@ -98,7 +98,8 @@
   `ReaderDeclaration`, `declaration`, `declared_options`, `velocity_layout`,
   `resolve_mesh_options`, `split_mesh_section`, `record_mesh_section`) queried
   by `core/config.py`, `engine/capabilities.py`, `resume.py`, and `tracking.py`
-  without importing xarray or any reader. Notes: [readers.md](../readers.md),
+  without importing xarray or any reader; the declarations stand in `_fesom2_declare.py`, `_fesomc_declare.py`,
+  `_healpix_declare.py` and the `_declare.py` of each package. Notes: [readers.md](../readers.md),
   [config.md](../config.md).
 - **`readers/_sides.py`** — model-agnostic helpers for C-grid readers:
   `compact_sides`, `gather`, `w_from_side_fluxes`, `az_at_interfaces`,
@@ -119,8 +120,8 @@
   [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/_records.py`** — files and records of readers with speeds on the cell
   sides: `files`, `open_raw_file`, `is_time`, `decode`, `join`, `held`, `holders`,
-  `with_dims`, `open_scalars`, `side_speeds`, `cell_scalars`. Used by the same
-  three. Notes: [readers/cgrid.md](../readers/cgrid.md).
+  `with_dims`, `open_scalars`, `side_speeds`, `cell_scalars`. Used by all C-grid readers and
+  `readers/lonlat_centre/`. Notes: [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/structured.py`** — maps a logically rectangular grid onto a quad
   `Mesh` (a quad of four neighbouring cell centres is kept only when all four are
   wet; the nodes are the wet cell centres that belong to at least one such quad).
@@ -158,6 +159,9 @@
   `time_origin`; `_grid.py` with `Layers`, `Grid`, `Rim`, `ReaderData`, `load_grid`, `build_mesh`; `reader.py` with
   `RomsReader`): layers that follow the bottom, W from continuity, river sides. Notes:
   [readers/roms.md](../readers/roms.md); user guide [../roms.md](../../roms.md).
+- **`readers/_velocities.py`** — what a run says about its velocities: `velocity_line` (the variables taken as u, v and w,
+  their files, the direction of w) and `exchanged_uv_text` (a warning when the files label u and v the other way round).
+  Notes: [readers/interface.md](../readers/interface.md).
 - **`readers/_w_source.py`** — `no_water_w`, `refuse_w_source`, `w_source_line`, `ZERO_HINT` for
   `mode.w_source`. Notes: [readers/interface.md](../readers/interface.md).
 - **`readers/_eddy.py`** — `data.eddy_velocity`: `attach_eddy_velocity` (opens the files and places every record of the

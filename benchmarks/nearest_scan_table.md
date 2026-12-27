@@ -19,10 +19,8 @@ on both sides: 62823726787.
 | 8 | 437 ns/pt | 88 ns/pt | 5.0× | 172 ns/pt | 148 ns/pt |
 
 Localization (nearest + containment) per point: 4534 → 1794 ns at 1 thread
-(2.5×), 609 → 236 ns at 8 threads (2.6×). The pure 3×3 scan measured in the
-spec (no certificate) was 3166 → 499 ns (6.3×). Re-measured after the review
-round (078e5c5: guard helper at every launch, build-time self-check): 639 /
-82 ns/pt, same checksum.
+(2.5×), 609 → 236 ns at 8 threads (2.6×). The pure 3×3 scan
+(no certificate) was 3166 → 499 ns (6.3×). Re-measured with the final code: 639 / 82 ns/pt, same checksum.
 
 ## 2. `benchmarks/exact_nearest_cost.py` (400k particles, 8 threads, one fused step)
 
@@ -71,5 +69,3 @@ skipped, same 16 slow deselected), incl. the golden trajectories of
 `tests/test_regression.py` and the kernel-by-kernel parity pins of
 `tests/test_node_xyz.py`.
 
-Scripts: `.tmp/bench_nearest.py`, `.tmp/run_bench_chain.sh`,
-`.tmp/bench_core2_2d.yaml` in the worktree (transient, not committed).

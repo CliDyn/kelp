@@ -162,8 +162,8 @@ under the table reports both apart. Run (rg) adds `by: group` to the `counts`
 map of (c) using `statcost_groups_z<zoom>.nc` (8 groups, `particle index % 8`).
 Run (u) combines all items of (k6), (l), (m), (n) and (o) in one section; the
 target for (u) is at most 25 % added to the step at 16 threads, or the measured
-cost and lever are stated. Measured rows for (k), (k6), (l), (ls), (m), (n),
-(o), (rg) and (u) are added after the compute-node cost job.
+cost and lever are stated. Runs (k), (k6), (l), (ls), (m), (n), (o), (rg)
+and (u) have no measured rows on this page.
 
 **The per-particle tables, classes and `budget` (p), (q), (r) and (v).** Run (p)
 updates one row per particle at every step: the path length, the minimum and
@@ -179,7 +179,7 @@ the `class` dim (eight classes from the particle hash, recomputed at the
 start and never checkpointed): the map is eight times larger. Run (v) counts
 every particle by status, daily window and cohort at every step. The
 warm-up of these runs is one process with the requested items among them in
-one section. Their measured rows are added after the compute-node cost job.
+one section. They have no measured rows on this page.
 
 What the synthetic flow does with them: the zonal flow crosses the zigzag
 about 20 times per step at zoom 6 (97 k particles; zoom 8 has sixteen times as
@@ -226,12 +226,11 @@ step: `io` (record reads and payload preparation), `step` (the integrator),
 - **`stat=`** and **`step=`**: the means of those phases over the same five
   steps. `step=` of run (a) is the steady step of `run_bench.py` itself.
 - **Statistics cost per particle-step**, twice: from the total,
-  `(T - T_a) / particles`, and from the hook alone, `stat= / particles`. The
-  hook's NumPy binning and accumulation run on one thread (the HEALPix pixel
-  lookup, the crossing search and the conversion of rotated-frame positions are
-  parallel loops), so their cost per particle-step shrinks little with Numba's
-  thread count while the step shrinks with it: the slowdown at a given zoom grows with the
-  thread count.
+  `(T - T_a) / particles`, and from the hook alone, `stat= / particles`. In
+  the measured version the binning and the accumulation ran on one thread, so their
+  cost per particle-step shrank little with the thread count while the step shrank
+  with it: the slowdown grew with the thread count. The accumulation of the integer
+  arrays runs in parallel now (`docs/statistics/memory_and_cost.md`).
 - **Peak RSS** of the run's process and the **run wall** time (the whole run,
   set-up and the final statistics store included).
 - For a run with the `snapshots` (also (q)) or `age_moments` item, a line under the table:
@@ -375,12 +374,9 @@ steps (the age test only).
   geographic coordinates (`statistics.grids.geographic_positions`, two calls of
   1.55 M points per step, on all threads), once per step for all items together:
   about 5 ns per particle-step at 128 threads and 12 ns at 16 threads (`failures`
-  alone: 7.7 against 2.8 ns, and 18.3 against 6.1 ns). Before the conversion
-  became a parallel kernel (commit `7f93fb7`: `core.rotation.unrotate_lonlat` in
-  NumPy, on one thread) the rotated statistics phase cost 300–380 ns per
-  particle-step, +58 to +70 % at 128 threads.
-- The binning and the accumulation run on one thread, so the statistics phase
-  shrinks little with threads (by about a fifth from 16 to 128 threads, while
+  alone: 7.7 against 2.8 ns, and 18.3 against 6.1 ns).
+- The binning and the accumulation ran on one thread in these measurements, so the statistics phase
+  shrank little with threads (by about a fifth from 16 to 128 threads, while
   `step=` shrinks 4.2-fold in the rotated and 5.5-fold in the geographic frame):
   its share of the step grows with the thread count.
 - A `snapshots` item by cohort and label costs 59–82 ns per particle-step at a

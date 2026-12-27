@@ -30,8 +30,8 @@ booking outcomes after status resolution against the pre-activation baseline).
 Ten built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
 `32`: per-particle settling or rise velocity — prescribed at release or
 computed each step from nine published drag laws and seawater density and
-viscosity via `kelp.api.seawater` — with sea-surface and bed outcomes and
-optional surface re-entrainment; `buoyancy.md`), `dvm` (`kelp.modules.dvm`, id `33`: diel
+viscosity via `kelp.api.seawater` — with sea-surface and bed outcomes,
+optional surface re-entrainment and lift-off from the bed; `buoyancy.md`, `sediment.md`), `dvm` (`kelp.modules.dvm`, id `33`: diel
 vertical migration toward a depth band set by the sun or by an isolume of
 clear-sky or auxiliary-stream light with constant or chlorophyll attenuation,
 plus optional `dvm_phase` diagnostic via `update_state`; with `buoyancy` the
@@ -53,10 +53,9 @@ optional oil-record weathering and emulsification; `oil.md`), `bgc_traits`
 under constant, log-normal drawn, or field mortality with optional Q10
 temperature scaling and retirement below a threshold; `bgc_traits.md`),
 `biofouling` (`kelp.modules.biofouling`, id `39`: algal biofouling of
-microplastic spheres that sink and rise with their film, 3-D z-level forward
-runs; `biofouling.md`), `regulated_sinking`
+microplastic spheres that sink and rise with their film, 3-D forward runs on z-levels or ROMS layers; `biofouling.md`), `regulated_sinking`
 (`kelp.modules.regulated_sinking`, id `40`: nutrient-regulated phytoplankton
-sinking, 3-D z-level forward runs; `regulated_sinking.md`), and `iceberg`
+sinking, 3-D forward runs on z-levels or ROMS layers; `regulated_sinking.md`), and `iceberg`
 (`kelp.modules.iceberg`, id `41`, version `"1"`: icebergs that drift
 with the current averaged over their draft, the wind and dense sea ice, melt,
 capsize, run aground and float again, and slide along coasts and ice shelves;

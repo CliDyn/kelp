@@ -222,8 +222,7 @@ trajectory output formats (`docs/io_and_time/output.md` §5):
   refused naming the variable and the shard. Float arrays keep NaN as fill
   value, and the merged `trajectory` holds the global particle index, starting
   at the first shard's `particle_offset`. A shard written without velocity
-  variables because none of its particles was ever alive (before 2026-10-14 a
-  run created them only at the first evaluated velocity) gets NaN velocities,
+  variables because none of its particles was ever alive gets NaN velocities,
   as format 2 records them for particles that are not alive.
 - **Format 1** (no `kelp_output_format`, record dimension `obs`): shards merge
   as before, including the zero back-fill of `vel_w` for a 2-D shard whose

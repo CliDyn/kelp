@@ -6,10 +6,7 @@ batch nearest search in exact mode (`find_nearest_nodes` under
 at every cell (the guard), so only the time differs. The scan-cost proxy is
 `choose_grid_hash_cell`'s per-query estimate (nodes + cells + 20 per
 certificate evaluation); "widening" is the exact search's own certificate on
-the 3x3 window (the review round replaced the uniform-coverage bound, which
-over-counted: CORE2 7.4 % -> 3.8 % at 0.69 deg). Scripts (transient, in the
-feature worktree's `.tmp/`): `core2_calib.py`, `sns_calib.py`, `big_calib.py`,
-`hpx_gains.py`, `run_recalib.sh`; the numbers are what matters.
+the 3x3 window.
 
 ## The two calibrated classes and the threshold
 
@@ -19,8 +16,8 @@ feature worktree's `.tmp/`): `core2_calib.py`, `sns_calib.py`, `big_calib.py`,
 | HEALPix CORE2 twin z7 | 140 k | 1.31 deg | 0.46 deg | 2.04 | idem | keeps legacy |
 | HEALPix CORE2 twin z8 | 562 k | 0.66 deg | 0.23 deg | 2.06 | idem | keeps legacy |
 | CORE2 `fesom.mesh.diag.nc` | 127 k | 1.38 deg | 0.49 deg | 2.16 | 1.5-1.6x (0.62 -> 0.42 us/pt, 1 thr); step phase of a global daily run unchanged | keeps legacy |
-| FESOM-C North Sea `sns_multi_m8` | 43 k | 0.058 deg | 0.014 deg | 3.57 | 1.7x (0.59 -> 0.35 us/pt, 1 thr) | takes 0.014 deg |
-| FESOM2 global 11.5 M | 11.5 M | 0.145 deg | 0.051 deg | 4.90 | 2.4-2.6x here (7.7 -> 3.2 us/pt 1 thr; 1.07 -> 0.40 at 8 thr); 1.67x in the reviewer's run | takes 0.051 deg |
+| FESOM-C North Sea mesh | 43 k | 0.058 deg | 0.014 deg | 3.57 | 1.7x (0.59 -> 0.35 us/pt, 1 thr) | takes 0.014 deg |
+| FESOM2 global 11.5 M | 11.5 M | 0.145 deg | 0.051 deg | 4.90 | 2.4-2.6x here (7.7 -> 3.2 us/pt 1 thr; 1.07 -> 0.40 at 8 thr); 1.67x in a second run | takes 0.051 deg |
 | synthetic estuary (0.0005 deg strip + 0.05 deg offshore) | 21 k | 0.05 deg | 0.0016 deg | >> | 26x on the strip | takes 0.0016 deg |
 
 The quasi-uniform class tops out at CORE2's 2.16, the structure-resolving
@@ -50,7 +47,7 @@ Predicted gain 110.5 / 51.3 = 2.15 < 2.75 -> legacy kept.
 
 **Tracking verification at 0.69 deg** (2-D RK2 leastsq, temporal
 interpolation, dt = 1 day, 60 steps, 200 000 seeds spread over the ocean,
-8 threads; the earlier calibration's choice):
+8 threads):
 
 | cell | step phase mean ms | alive at step 60 | trajectories vs legacy |
 |---|---|---|---|
@@ -62,7 +59,7 @@ The same comparison with a MONTHLY dt (11 steps, at 0.346 deg) had 6 of
 monthly displacement reach the far-rows budget, where the anchor is "best
 node seen" by contract and hence cell-dependent (`docs/localization.md` §3).
 
-## FESOM-C North Sea `sns_multi_m8` (43 k nodes, quads, legacy 0.0578 deg)
+## FESOM-C North Sea mesh (43 k nodes, quads, legacy 0.0578 deg)
 
 | cell (deg) | proxy cost | window median | empty | widening | exact search us/pt (8 thr / 1 thr) |
 |---|---|---|---|---|---|
@@ -77,7 +74,7 @@ node seen" by contract and hence cell-dependent (`docs/localization.md` §3).
 
 Predicted gain 193 / 54 = 3.57; measured optimum flat over 0.0144-0.029 deg.
 
-## FESOM2 global 11.5 M nodes / 23 M elements (legacy 0.1451 deg) — the reviewer's blocker
+## FESOM2 global 11.5 M nodes / 23 M elements (legacy 0.1451 deg)
 
 | cell (deg) | far_rows | hash cells | offsets MB | proxy cost | window median / p95 | empty | widening | exact search us/pt (8 thr / 1 thr) | eligible |
 |---|---|---|---|---|---|---|---|---|---|
@@ -89,22 +86,21 @@ Predicted gain 193 / 54 = 3.57; measured optimum flat over 0.0144-0.029 deg.
 
 Unbounded, the argmin was 0.0363 deg: the last candidate the 50 M-cell cap
 allowed, 185 MB of hash offsets per process (a sharded campaign multiplies
-it), predicted 5.85x. The reviewer measured that cell 18 % SLOWER than
-0.0513 deg (1.41x vs 1.67x over legacy, best-of-4); this run measured it
+it), predicted 5.85x. A second run measured that cell 18 % SLOWER than
+0.0513 deg (1.41x vs 1.67x over legacy, best-of-4); the run of the table measured it
 faster (3.1x vs 2.6x) — the node was shared, and out-of-cache offsets and
 node gathers dominate at this size, which the proxy cannot see. Either way
 the proxy over-predicts here (5.85x vs 1.4-3.1x), so exact mode is bounded
 to the regime it was validated in: widening <= 20 % and offsets <= 128 MB.
-The chooser took 2.9 s (8 threads) after the stats kernel went parallel
-(15 s serial).
+The chooser took 2.9 s (8 threads).
 
 ## `benchmarks/exact_nearest_cost.py --cell-rule occupancy` (400 k particles, 8 thr)
 
 Under the first, unbounded calibration the rule halved the cell on every
 quasi-uniform row and the fused step got SLOWER where anchors widen: HEALPix
 nside 512 at 80-88 N +17-24 %, the 20 deg land-cap seeds x3.5, structured
-mid-latitude within noise. Re-run after the review round (real certificate
-flag, bounds, `min_gain = 2.75`): the HEALPix nside-512 rows predict 1.63-1.64x,
+mid-latitude within noise. With the certificate flag, the
+bounds and `min_gain = 2.75`: the HEALPix nside-512 rows predict 1.63-1.64x,
 the structured mid-latitude mesh 1.68x, the structured 80-88 N mesh has no
 eligible candidate (every anchor widens at every cell) — every row keeps the
 legacy cell and the benchmark's numbers are the `docs/performance.md` §1 ones.

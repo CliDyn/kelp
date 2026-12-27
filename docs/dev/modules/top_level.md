@@ -21,7 +21,7 @@
 - **`side_checks.py`** — pre-output checks for side-velocity runs (`refuse_run`
   allow-list + optional `reader.check_run`, `check_layout` checking agreement of
   declaration, `mesh.sides`, `probe_uv_layout`, and 3-D `mesh.sigma` vs
-  `sides.vertical.zw`), shared by `run_tracking`, `kelp info`, and `FlowSampler`
+  `sides.vertical.nominal`), shared by `run_tracking`, `kelp info`, and `FlowSampler`
   without importing `tracking` or `integrators`; `long_step_text`, the warning about a step
   over whole cells, shared by the run and `kelp info`. Notes: [tracking.md](../tracking.md).
 - **`tracking.py`** — orchestration: `run_tracking` (config → mesh → reader →

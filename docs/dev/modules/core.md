@@ -93,7 +93,8 @@
   bullet `NumericsConfig.shared_fields_dir`.
 - **`core/side_grid.py`** — quadrilateral cells with normal velocities on their
   sides (Arakawa C-grid): `SideGrid` (hung on `Mesh.sides`, carrying required
-  `closed_sides` `(S,)` bool), `ZLevelSides`, side slot constants `W, E, S, N`,
+  `closed_sides` `(S,)` bool), its layers `SideLayers` (`ZLevelSides`, and `TerrainSides` for layers that
+  follow the bottom), `MovingLayers` (layers that move with the sea surface), side slot constants `W, E, S, N`,
   `coast_cells` (coastal and near-coast flags from `closed_sides`), and
   `check_side_grid` (validates corner matching, opposite outward signs, closed-side
   rules and vertical thicknesses at load). Notes: [core.md](../core.md); reader

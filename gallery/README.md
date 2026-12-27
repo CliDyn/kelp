@@ -3,8 +3,8 @@
 A catalog of **proven** techniques for figures and videos from KELP trajectory
 output, plus the cross-cutting lessons that make them fast and correct. They were
 developed on multi-decade, multi-million-particle campaign runs and apply to any
-KELP run (the input is always the `(trajectory, obs)` `lon/lat/z/status` +
-`time` output, or a compact cache derived from it).
+KELP run (the input is always the `(trajectory, time)` `lon/lat/z/status`
+output, or a compact cache derived from it).
 
 > **Status:** this README is the *technique catalog*. The importable library module
 > `src/kelp/visualization/` (`TrajectoryDataset` / `plot_mesh` / `plot_trajectories`
@@ -33,7 +33,7 @@ KELP run (the input is always the `(trajectory, obs)` `lon/lat/z/status` +
 | **Mesh + trajectories, 2D/3D, status stats** | `plot_mesh`, `plot_trajectories`, `plot_mesh_3d`, `compute_status_ratios`, `plot_diagnostics` | Importable, publication-ready; reads `load_trajectories(...)` + a `Mesh`. |
 
 The engine behind large-run figures is **extract → cache(.npz) → render**: read the
-trajectory store *column-major* once, fan every obs column out to all cohorts, cache
+trajectory store *column-major* once, fan every record column out to all cohorts, cache
 compact float32 arrays, render from the cache (`--render-only` = no store re-read).
 This extract→cache→render split is the pattern to copy for any large run.
 
@@ -103,7 +103,7 @@ heavy line sets. Put **released (all)** vs **shown (sample)** counts on videos, 
 for pulsed runs note "releases only in yr 0–N".
 
 **Memory / rendering gotchas (bite on big runs).**
-- **Column-major read** of the trajectory Zarr, chunked `(trajectory block ≤ 500 000, obs block ≤ 256)` by the writer (older stores: one trajectory block); `xr.concat`
+- **Column-major read** of the trajectory Zarr, chunked `(trajectory block ≤ 500 000, record block ≤ 256)` by the writer (older stores: one trajectory block); `xr.concat`
   segments with `compat="override", coords/data_vars="minimal", join="override"`.
 - The npz cache stores a **subsample** of per-particle tracks (`--cache-every`), but
   the density and snapshot arrays and the counts are all-particle; denser spaghetti/3D needs a smaller `cache-every`.
@@ -127,8 +127,8 @@ motion (sub-column needs interpolation); more frames over the same drift = slowe
 
 Every generator you write consumes one of two things:
 
-1. **The trajectory output directly** — `(trajectory, obs)` `lon/lat/z/status` + a
-   `time (obs,)` axis, from a `.zarr`/`.nc` or a directory of resumable-chain
+1. **The trajectory output directly** — `(trajectory, time)` `lon/lat/z/status` + the
+   `time` axis (record dimension `obs` in stores of format 1), from a `.zarr`/`.nc` or a directory of resumable-chain
    `part_*.zarr` segments (read column-major — see `kelp-analysis`). A video
    generator can read the store directly with a trailing-window read.
 2. **A compact cache** (`.npz`) — extract once, render many.
