@@ -435,6 +435,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
                                  w_path=config.data.ncinput_w or None,
                                  mode_cfg=_open_mode(config, extra=in_mode), **extra)
     except (ValueError, NotImplementedError) as exc:
+        if var_kh is None:                      # (a name for exc here would keep the files open)
+            raise
         from ._kh import named_error
         if (named := named_error(exc, var_kh)) is exc:
             raise
