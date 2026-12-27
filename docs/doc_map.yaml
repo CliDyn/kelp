@@ -968,7 +968,7 @@ dev_statistics:
   code:
   - src/kelp/statistics/collection.py:StatisticsSet
   doc: docs/dev/statistics.md
-  verified_at: c0d262c0
+  verified_at: 2769d1e1
 dev_statistics_config_and_inputs:
   code:
   - src/kelp/statistics/config.py:parse_statistics
@@ -1025,7 +1025,7 @@ dev_statistics_run_and_state:
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics/run_and_state.md
-  verified_at: c0d262c0
+  verified_at: 2769d1e1
 dev_statistics_store_and_reading:
   code:
   - src/kelp/statistics/store.py:StatisticsStore
@@ -1038,7 +1038,7 @@ dev_statistics_store_and_reading:
   - src/kelp/statistics/seeding.py:seeds_by_transport
   - utils/seed_by_transport.py
   doc: docs/dev/statistics/store_and_reading.md
-  verified_at: c0d262c0
+  verified_at: 2769d1e1
 dev_statistics_tests:
   code:
   - tests/test_statistics_golden.py
@@ -1757,7 +1757,7 @@ statistics:
   - src/kelp/statistics/collection.py:StatisticsSet
   - src/kelp/statistics/base.py:Statistic
   doc: docs/statistics.md
-  verified_at: c0d262c0
+  verified_at: 2769d1e1
 statistics_age_moments:
   code:
   - src/kelp/statistics/age_moments.py:AgeMoments
@@ -1886,7 +1886,7 @@ statistics_velocity_and_seeds:
   - src/kelp/statistics/seeding.py:seeds_by_transport
   - utils/seed_by_transport.py
   doc: docs/statistics/velocity_and_seeds.md
-  verified_at: c0d262c0
+  verified_at: 2769d1e1
 statistics_weights:
   code:
   - src/kelp/statistics/config.py:check_weights_property
