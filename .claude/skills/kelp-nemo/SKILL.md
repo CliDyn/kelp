@@ -163,16 +163,14 @@ NEMO-specific points to check before running:
   starting record, `iceberg` with diffusion or another module or `boundaries_as_coast: true`, and plain (non-ice) auxiliary fields on a
   `reader: nemo` stream. Euler / RK2 /
   RK4 only.
-- **Particles on land without physics modules and without beaching**: in 2-D, a
-  seed on land or a diffusion kick onto the first dry cell stays `ALIVE` without
-  a current (only later kicks move it); filter post hoc, or enable
+- **Particles on land**: a seed on land, and a particle whose step ends in a dry
+  cell or crosses land, ends `OUTSIDE` (the end of the run counts them); with
+  beaching the latter strands as `BEACHED`. Use a shorter `dt`, or
   `numerics.beaching` (`criteria: [on_failure]`, `resuspension: auto`,
   `min_wet_steps: 1` to hold particles at the coast). In 3-D, horizontal
   diffusion kicks into a dry cell, across land or a closed raster border, or
   below the end cell's bed are rejected (`docs/nemo/vertical_and_mixing.md`
-  section 4b, `docs/beaching.md` section 7). With physics modules
-  (beaching off) a particle whose step ends in a dry cell or crosses land ends
-  `OUTSIDE`; with beaching it strands as `BEACHED`.
+  section 4b, `docs/beaching.md` section 7).
 - **Discrete mode** (`temporal_interp: false`): `dt` must equal the record step.
   Use `temporal_interp: true` to sub-step.
 - A run cost: ORCA05 global 3-D, ~9000 particles: ~14 ms per RK4 step on 4

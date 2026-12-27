@@ -71,7 +71,7 @@ The vertical diffusivity is a constant (`az_const`) or a field of the model (`va
   is projected into `[z_top, bed]` (`into_column`). A particle seeded below the
   floor of a wet cell therefore moves to the bed at the end of its first step
   and drifts with the bottom layer thereafter, whereas a particle seeded in a
-  dry land cell stays at rest without a physics module.
+  dry land cell ends `OUTSIDE` in its first step.
 - **Horizontal kick and rejection.** The horizontal kick displaces each wet
   particle along a great circle using isotropic `Kh = kh_zonal = kh_meridional`
   while keeping its depth `z` in metres, then checks both the end cell and the

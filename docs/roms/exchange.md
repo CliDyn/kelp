@@ -103,5 +103,5 @@ The volume at the start is the sum of the weights, 63.8 million m3; the volume n
 beginning. The rest is new water. It gives 26 % here. The two runs agree only if the release holds all the water of the region, and within the chance of the number of particles (about 1 % with 5000).
 
 - Water that comes in through an open edge carries no particles ([edges.md](edges.md) §8). The forward run needs none for either number, the backward one counts it as new, as it should.
-- Particles that stop on land in shallow cells count as inside. Look at the last lines of the run ([edges.md](edges.md) §8, Coasts).
+- Particles that a step leads onto land end as `outside` but have not left through the open edge. The last lines of the run count them ([edges.md](edges.md) §8, Coasts).
 - "Was away and came back" is a third question: `regions` counts entries and exits ([statistics/regions.md](../statistics/regions.md)).

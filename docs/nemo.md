@@ -34,23 +34,14 @@ onto T-points and no vector rotation is needed:
   widths. The flow through a closed face is exactly zero and the discrete
   continuity of the model is reproduced ([velocity_interpolation.md](velocity_interpolation.md) §8).
 - **Land.** Land has zero velocity. The mesh carries **one ring of dry cells**
-  around the wet region; a particle that enters the ring or a column below its
-  floor stays there, ALIVE, with zero velocity. Beyond the ring a stage
-  fails. Without a physics module and without beaching ([cgrid_modules.md](cgrid_modules.md) §3, [beaching.md](beaching.md) §6),
-  **particles on land are not handled in the code**: filter them post
-  hoc (e.g. by the mesh's wet mask at the final position, or by a zero
-  displacement over a record). Horizontal diffusion (`diffusion.scheme:
-  uniform`, 2-D) does not see the closed faces: without a physics module and
-  without beaching, a kick into the dry ring leaves
-  the particle there, ALIVE, and later kicks move it on; a kick past the ring
-  is undone and the particle ends OUTSIDE (`OUT_OF_BOUNDS`). On FESOM meshes
-  the coast is the mesh edge, so a kick across it ends the particle at once;
-  here the first land cell is open to the kick. With a physics module, any
-  step (including a 2-D diffusion kick) that ends on or crosses land ends the
-  particle OUTSIDE at its step-start position ([cgrid_modules.md](cgrid_modules.md) section 3,
-  [beaching.md](beaching.md) section 7); with `numerics.beaching` enabled
-  (`criteria: [on_failure]`), it strands as `BEACHED` at its step-start position
-  instead ([beaching.md](beaching.md) section 6). In 3-D, horizontal diffusion kicks into a dry
+  around the wet region; a step that ends in it (a long step that cuts a corner of the
+  coast, wind, waves, a 2-D diffusion kick) ends the particle OUTSIDE (`OUT_OF_BOUNDS`) at
+  its step-start position in every run, as at the edge of a FESOM mesh. With
+  `numerics.beaching` enabled (`criteria: [on_failure]`), it strands as `BEACHED` there
+  ([cgrid_modules.md](cgrid_modules.md) section 3, [beaching.md](beaching.md) sections 6 and 7).
+  A particle that comes below the floor of a wet cell stays there, ALIVE, with zero
+  velocity, in a run without a physics module and without diffusion; the end of the run
+  counts these. In 3-D, horizontal diffusion kicks into a dry
   cell, across land or a closed border of the raster, or below the end cell's bed are
   rejected instead ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) section 4b).
 - **Frames.** The Jacobian is taken in whatever frame the mesh nodes are in, so

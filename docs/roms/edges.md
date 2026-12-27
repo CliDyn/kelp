@@ -42,11 +42,11 @@ A model that is periodic is read with open edges, and the layout line says `peri
 
 ### Coasts
 
-Water does not cross a coast. A step of finite length can still cut a corner of it. Such a particle stands still on land from then on. **It keeps the status `alive`**, so a count of `alive` includes it. The end of the run says how many there are:
+Water does not cross a coast. A step of finite length can still cut a corner of it. Such a particle ends as `outside` where that step began. The end of the run says how many there are:
 
 ```
-Particles at end:  alive 5000
-  alive: 2 are on land or below the floor of their cell, where the velocity is zero
+Particles at end:  alive 4998, outside 2
+  outside: 2 left the water at the coast in this call (pushed onto or across land)
 ```
 
 Look for it above all after a release in shallow cells. In Hood Canal it happened to none of the 2000 particles of the test with steps of 120 s and less
@@ -55,5 +55,3 @@ Look for it above all after a release in shallow cells. In Hood Canal it happene
 - **Take a shorter step** for a release in shallow cells, and look at the line again.
 - **Or let the coast hold them**: `numerics.beaching` with `enabled: true`, `criteria: [on_failure]`, `resuspension: auto`, `min_wet_steps: 1`
   ([beaching.md](../beaching.md) §6). With `resuspension: never` they end as `beached` and can be counted.
-
-With a physics module such a particle ends as `outside`.

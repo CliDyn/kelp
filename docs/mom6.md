@@ -166,7 +166,7 @@ Half of them moved more than 150 km; 901 left over the open edges of the cut.
 | highest speed at a side | 1.67 m/s, in `uo` 1.66 m/s |
 
 One of the particles came to rest below a step of the bed: a long step can jump over the edge of a closed level. The end of the run counts such particles
-(`on land or below the floor of their cell`). A shorter `numerics.dt` makes them rarer.
+(`below the floor of their cell`). A shorter `numerics.dt` makes them rarer.
 
 Three runs of 10 days on the same files tried the modules: grains that sink 5 mm/s settled on the bed (2764 of 3000, 116 left over the edge) while their number fell as the constant
 mortality says; swimmers with a band of 20 to 60 m were in it at the end (99.95 % of those in the water); with horizontal and vertical mixing no particle was lost inside the region.

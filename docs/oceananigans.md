@@ -203,8 +203,8 @@ step:
 - **Length of a degree.** KELP takes 111 120 m, the model 111 195 m: the tracks of KELP are 0.1 % faster, metres in a day.
 - **Time.** The model uses each of its own steps. KELP reads the records of the file.
 
-A long step can cut a corner of land. Such a particle stays there, alive, with speed 0, and the end of the run counts it (`... are on land or
-below the floor of their cell`). Take a shorter `numerics.dt` or `rk4`.
+A long step can cut a corner of land. Such a particle ends as `outside` where that step began, and the end of the run counts it (`left the water at
+the coast`). Take a shorter `numerics.dt` or `rk4`.
 
 Small differences grow with time wherever the flow is turbulent. Compare clouds and statistics, not single tracks. If single tracks are
 to be compared, take the open ocean away from the floor and the first day.

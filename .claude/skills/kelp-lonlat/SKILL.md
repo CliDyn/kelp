@@ -77,7 +77,7 @@ A 2-D run (`Fdrift2D: true`) uses the top level and needs neither `meshpath` nor
   the surface and in strong shear, `layer` for transports and volumes (`docs/vertical/uv_in_depth.md` §2.1). Refused with modules that add a velocity (`windage`, `stokes`, `oil`).
 - **`field_type: daily_mean_centered_at_time_field`** in Mediterranean files does not speak against `time_stamp: start`: look at the stamps.
 - **The edge of the box is open.** Particles that reach it end as `OUTSIDE`. Take the box larger than the expected drift.
-- **`alive: ... are on land or below the floor`** at the end: steps that cut a corner. A few in 5000 are usual; more ask for a shorter `dt` (`docs/lonlat_centre.md` §6).
+- **`outside: ... left the water at the coast`** and **`alive: ... are below the floor`** at the end: steps that cut a corner of the coast or of the sea floor. A few in 5000 are usual; more ask for a shorter `dt` (`docs/lonlat_centre.md` §6).
 - **Global files** need tens of GB of memory: download the region that the particles can reach.
 - **Shallow water with tides**: the layers are at rest and the sea level is not used, so transports are off by about tide over depth.
 - **Sea ice**: `modules.sea_ice` and the ice options of `oil` and `iceberg` do not run on this mesh.

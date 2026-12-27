@@ -219,7 +219,7 @@ It was not compared with another tracker. The other checks and what was tried on
 `mesh.type: icon` was tested on synthetic files with a known answer (`tests/test_icon_reader.py`) and on one monthly mean of ICON-ESM-LR (CMIP6, `historical`, `r1i1p1f1`;
 235403 triangles, 64 levels). The vertical velocity that KELP computes from `uo`, `vo` agrees with the `wo` of the model: the rms difference over all wet cells is 1e-8 to 3e-8 m/s,
 where `wo` itself has 4e-6 to 2e-5 m/s, on the interfaces 1 to 55. Tracks of 5000 particles on the monthly means of four months stay evenly spread over the volume for 90 days, come
-back to their start when run backward (median less than 1 mm), and have the speeds of the files. With a step of one hour 21 of 5000 particles released beside the coast stood on land after 30 days, with 5 minutes 3. More: [icon.md](icon.md) §8.
+back to their start when run backward (median less than 1 mm), and have the speeds of the files. With a step of one hour 21 of 5000 particles released beside the coast were led onto land in 30 days, with 5 minutes 3. More: [icon.md](icon.md) §8.
 
 ### MITgcm on several tiles: ECCO v4r4
 

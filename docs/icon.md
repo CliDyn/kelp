@@ -94,9 +94,8 @@ vertical coordinates of the model (z and z-star). The movement of the sea surfac
 - **Eddy transports** of a coarse run (the parameterization of Gent and McWilliams) are not in `u`, `v` and thus not in the tracks.
 - **Sea ice** of the model is not read. Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
 - **Time step:** a third of a triangle is a small cell. Keep `numerics.dt` so short that a particle does not cross more than one of them in a step at the strongest current. Beside the coast a long step can
-  carry a particle around a corner onto land. In a run without a physics module it stays there with speed 0 and the status `alive`, as on the other C-grids ([nemo.md](nemo.md), "Land"). A shorter step
-  makes this rare (numbers in §8). With `numerics.beaching` and `criteria: [on_failure]` such a particle ends as `beached` ([cgrid_modules.md](cgrid_modules.md) §3); otherwise leave out particles that do
-  not move from one record to the next.
+  carry a particle around a corner onto land. It ends as `outside` where that step began, and the end of the run counts such particles. A shorter step makes this rare (numbers in §8). With
+  `numerics.beaching` and `criteria: [on_failure]` it ends as `beached` ([cgrid_modules.md](cgrid_modules.md) §3).
 
 ## 7. Messages
 
@@ -144,8 +143,8 @@ wet, 64 levels.
 | `rk4` with a step of 15 minutes, 30 days | median distance to the even run 0.3 m, 99 of 100 within 400 m, the largest 6 km |
 | speed of the particles against `uo`, `vo` in their triangle | correlation 0.999, slope 1.00 |
 | grains that sink 100 m a day, with vertical mixing, 10 days | median depth gained 1001 m; `thetao` and `so` along the tracks are those of the files |
-| released in the cells beside the coast at the surface, 2-D, 30 days | on land at the end: 21 of 5000 with a step of 60 minutes, 12 with 30, 5 with 15, 3 with 5; with `numerics.beaching` (`on_failure`) and 60 minutes the 21 end as `beached` and none stands on land |
-| released beside the coast and beside steps of the sea floor, 3-D, 30 days | on land at the end: 11 of 5000 with a step of 60 minutes, 2 with 15; none below the sea floor |
+| released in the cells beside the coast at the surface, 2-D, 30 days | a step led onto land and ended them: 21 of 5000 with a step of 60 minutes, 12 with 30, 5 with 15, 3 with 5; with `numerics.beaching` (`on_failure`) and 60 minutes the 21 end as `beached` |
+| released beside the coast and beside steps of the sea floor, 3-D, 30 days | ended the same way: 11 of 5000 with a step of 60 minutes, 2 with 15; none below the sea floor |
 | `uv_vertical: linear`, 30 days | median distance to the run with `layer` 0.35 km; one of 5000 stopped behind a step of the sea floor, below the floor of its cell |
 
 **Not tried on output of the model:** the files as the model itself writes them, snapshots, daily means, cuts, grids with a refined part.

@@ -251,8 +251,8 @@ pulse is refused, shard 0 included (`configuration/data.md` §5).
   says "deeper than the still-water depth" and gives no warning, because the sea surface
   may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`) it says "on land or below the floor", where
   the velocity is zero and a particle never moves (where the layers move with the sea surface
-  the line ends with "(floor of the layers in the first record)": the floor counts from the sea surface in the first record of the run, and the warning says how many seeds lie below it only because the surface stands low then, those written at the depth at rest among them, whatever the rounding (1 cm): [nemo/moving_layers.md](nemo/moving_layers.md), [roms/layers.md](roms/layers.md) §4); in a run with physics modules
-  or beaching, one on land ends as `outside` and a module brings one below the
+  the line ends with "(floor of the layers in the first record)": the floor counts from the sea surface in the first record of the run, and the warning says how many seeds lie below it only because the surface stands low then, those written at the depth at rest among them, whatever the rounding (1 cm): [nemo/moving_layers.md](nemo/moving_layers.md), [roms/layers.md](roms/layers.md) §4); one on land ends as
+  `outside` in its first step, and a module brings one below the
   floor back to it or above it (`cgrid_modules.md`, `beaching.md` §6).
 - **Inside the ice** (a run with ice shelves): between the sea surface and the base of the shelf. The particle is
   put on the base ([vertical/ice_shelves.md](vertical/ice_shelves.md)); the line says `inside the ice, put on its base`.
@@ -307,12 +307,12 @@ leaves the mesh like one that drifts out through an open boundary, and both are
 true`) tells them apart by its `criteria`: `coastal_element` and `on_failure` strand a
 particle at every edge of the mesh, at any depth, so the open boundary of a regional mesh
 counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On a
-C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`) no flow crosses a coast, so without physics modules and without beaching `outside` is the open edge
-and the note is absent. `outside (beyond the grid or no data there)` (the flag `interpolation_failed` in the output) is then no error: it counts the particles that left
+C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`) no flow crosses a coast, so without beaching `outside` is the open edge, apart from
+the particles named below, and the note is absent. `outside (beyond the grid or no data there)` (the flag `interpolation_failed` in the output) is then no error: it counts the particles that left
 over an open edge of a crop when a trial point of the Runge-Kutta step crossed the edge first
 (`out_of_bounds` when only the end of the step did, so add the two), and the seeds outside the mesh.
-In a run with physics modules and beaching off,
-wind, waves, or a horizontal diffusion kick can carry a particle onto or across land (`beaching.md` section 7), where it ends
+With beaching off,
+a long step at a corner of the coast, wind, waves, or a horizontal diffusion kick can carry a particle onto or across land (`beaching.md` section 7), where it ends
 `outside` (`OUT_OF_BOUNDS`) at its step-start position; the end of the run prints how many
 particles left the water at the coast (`pushed onto or across land`, counted on C-grid meshes only) and how many started in a land cell. With `numerics.beaching`
 enabled (`criteria: [on_failure]`, `beaching.md` section 6), steps that end on or cross land (in a dry cell,
@@ -321,8 +321,8 @@ line of the end report rather than under `outside`, while seeds that started in 
 stay `outside`; open edges of a regional crop stay `outside`.
 
 On such a mesh a run without physics modules and without beaching also counts, in a line of its own, the alive
-particles that `are on land or below the floor of their cell, where the velocity is zero`: seeds placed there,
-and the few whose step cut a corner of the coast (`mitgcm.md` §1).
+particles that `are below the floor of their cell, where the velocity is zero`: seeds placed there,
+and the few whose step led behind a step of the sea floor.
 
 ## Optional subsystems
 

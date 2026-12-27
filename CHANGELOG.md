@@ -141,6 +141,10 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **A particle on land ends as `outside` in every run on a C-grid** (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`;
+  `docs/cgrid_modules.md` §3), as on the other meshes and as in runs with physics modules. A long step can cut a corner of the coast, and a random walk in 2-D can lead over it. Without a
+  physics module such a particle stood on land with speed 0 and the status `alive`, and in a random walk it could come back to the water. Now it ends where that step began, and the end of the run
+  counts it. The tracks of all other particles are the same. `numerics.beaching` with `on_failure` strands it as before.
 - **Temperature in `degrees_C`**, the spelling of FVCOM, is accepted as Celsius wherever a unit is read (settling laws,
   biofouling, oil, icebergs, mortality, `sigma2`).
 - **Background reads with auxiliary streams no longer hold up the next step** (`docs/aux_streams.md` §8): with
