@@ -90,6 +90,7 @@ _KNOWN_READERS = {"fesomc": (".fesomc", "._fesomc_declare"),
                   "oceananigans": (".oceananigans.reader", ".oceananigans._declare"),
                   "lonlat_centre": (".lonlat_centre.reader", ".lonlat_centre._declare"),
                   "roms": (".roms.reader", ".roms._declare"),
+                  "fvcom": (".fvcom.reader", ".fvcom._declare"),
                   "healpix": (".healpix", "._healpix_declare"), "fesom14": ".fesom14",
                   "cf_latlon": ".cf_latlon"}
 
@@ -751,7 +752,7 @@ def _time_option_kwargs(config) -> Dict[str, str]:
 
 #: mesh types whose reader opens only the variables a run consumes: the
 #: beaching dry mask is named to its ``open_dataset``
-_READER_OPENS_CONSUMED = ("fesom14",)
+_READER_OPENS_CONSUMED = ("fesom14", "fvcom")
 
 
 def _scalar_names(config, extra: Sequence[str] = (), *,
@@ -866,7 +867,7 @@ def _open_mode(config, extra: Sequence[str] = ()):
 
 def _dry_mask_kwargs(config) -> Dict[str, str]:
     """``beaching.dry_mask_var`` as an ``open_dataset`` kwarg, for a reader
-    that opens only the consumed variables (``mesh.type: fesom14``).
+    that opens only the consumed variables (``mesh.type: fesom14``, ``fvcom``).
 
     Parameters
     ----------

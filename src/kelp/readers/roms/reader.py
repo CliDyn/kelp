@@ -21,8 +21,8 @@ from ...core.config import az_kick_runs
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, set_meshpath
-from .._records import (cell_scalars, decode, files, held, iso_date, join, open_raw_file, open_scalars,
-                        side_speeds, uneven_records, with_dims)
+from .._records import (cell_scalars, decode, files, held, iso_date, join, once, open_raw_file,
+                        open_scalars, side_speeds, uneven_records, with_dims)
 from .._sides import (az_at_interfaces, gather, layers_that_move, refuse_other_times, side_stretch,
                       stretch_of_height, velocity_names, vertical_velocity)
 from ._grid import HEAD, build_mesh, load_grid
@@ -59,33 +59,12 @@ def _on_time(raw: xr.Dataset, origin: Optional[str], path) -> xr.Dataset:
     return (raw if dim == "time" else raw.rename_dims({dim: "time"})).assign_coords(time=clock)
 
 
-def _once(paths: list, raws: list) -> tuple:
-    """The files without a first record that repeats the last time of the file before it: the
-    model writes one record at the end of a file and again at the start of the next.
-    ``(paths, raws, skipped)``, ``skipped`` the paths of the files cut."""
-    ends = []
-    for k, r in enumerate(raws):
-        name = next((v for v in r.data_vars if r[v].dims[:1] == ("time",) and r[v].size), None)
-        if name is not None:
-            time = decode(r.isel(time=[0, -1]), name, HEAD, TIME_DIMS)["time"].values
-            ends.append((time[0], time[1], k))
-    last, cut = {}, set()                       # variable -> its last time so far
-    for first, end, k in sorted(ends):
-        names = [v for v in raws[k].data_vars if raws[k][v].dims[:1] == ("time",)]
-        if any(v in last and last[v] == first for v in names):
-            cut.add(k)
-        last.update(dict.fromkeys(names, end))
-    raws = [r.isel(time=slice(1, None)) if k in cut else r for k, r in enumerate(raws)]
-    kept = [k for k, r in enumerate(raws) if r.sizes["time"]]
-    return [paths[k] for k in kept], [raws[k] for k in kept], {paths[k] for k in cut}
-
-
 def _open(spec, key: str, origin: Optional[str]) -> tuple:
     """The files of ``data.<key>``: paths, datasets, the files whose first record is left out, the open
     files."""
     paths = files(spec, key, HEAD)
     opened = [open_raw_file(p) for p in paths]
-    return (*_once(paths, [_on_time(r, origin, p) for r, p in zip(opened, paths)]), opened)
+    return (*once(paths, [_on_time(r, origin, p) for r, p in zip(opened, paths)], HEAD, TIME_DIMS), opened)
 
 
 def _find(raws: list, which: str, given: Optional[str], hint: str = "") -> str:

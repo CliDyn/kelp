@@ -24,6 +24,7 @@ from . import (
     set_meshpath,
     _align_onto_time_axis,
 )
+from ._sigma import layer_mean
 from ._w_source import ZERO_HINT, no_water_w
 
 #: Mesh latitudes beyond this (degrees) trigger the near-pole warning (the
@@ -234,11 +235,7 @@ def _reduce_scalar_to_2d(arr_kn, mesh, sigma_layer=None, sigma_mean=False):
     if sigma_layer is not None:
         return np.asarray(arr_kn[sigma_layer], dtype=np.float64)
     if sigma_mean:
-        thick = np.abs(np.diff(mesh.sigma))
-        if arr_kn.shape[0] == thick.size + 1:
-            # an interface field: adjacent interfaces averaged to layers
-            arr_kn = 0.5 * (arr_kn[:-1] + arr_kn[1:])
-        return np.average(arr_kn, axis=0, weights=thick)
+        return layer_mean(arr_kn, mesh.sigma)
     return np.asarray(arr_kn[0], dtype=np.float64)
 
 

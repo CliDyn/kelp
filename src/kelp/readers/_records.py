@@ -22,8 +22,8 @@ from . import SCALARS_HINT, _detect_engine, files_text
 from ._sides import gather, refuse_other_times, refuse_speeds_on_land
 from ._tiles import tile_dim, tiles_first
 
-__all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "iso_date", "join", "open_raw_file",
-           "open_scalars", "side_speeds", "with_dims"]
+__all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "iso_date", "join", "once",
+           "open_raw_file", "open_scalars", "side_speeds", "with_dims"]
 
 #: a message lists no more variables of the files than this
 MOST_NAMES = 15
@@ -51,9 +51,10 @@ def files(spec, key: str, head: str) -> List[str]:
     return out
 
 
-def open_raw_file(path) -> xr.Dataset:
-    """One file as it is: only the variables of the run are decoded (:func:`decode`)."""
-    return xr.open_dataset(path, engine=_detect_engine(path), decode_cf=False)
+def open_raw_file(path, drop: Sequence[str] = ()) -> xr.Dataset:
+    """One file as it is, without the variables ``drop``: only the variables of the run are decoded
+    (:func:`decode`)."""
+    return xr.open_dataset(path, engine=_detect_engine(path), decode_cf=False, drop_variables=list(drop))
 
 
 def iso_date(text, what: str, head: str) -> Optional[str]:
@@ -102,6 +103,27 @@ def join(raws: Sequence[xr.Dataset], name: str, head: str, time_dims: Sequence[s
                          f"{t[back[0]]} is followed by {t[back[0] + 1]}; name only the files of one "
                          "output stream")
     return tiles_first(out)
+
+
+def once(paths: list, raws: list, head: str, time_dims: Sequence[str]) -> tuple:
+    """The files without a first record that repeats the last time of the file before it: the
+    model writes one record at the end of a file and again at the start of the next.
+    ``(paths, raws, skipped)``, ``skipped`` the paths of the files cut."""
+    ends = []
+    for k, r in enumerate(raws):
+        name = next((v for v in r.data_vars if r[v].dims[:1] == ("time",) and r[v].size), None)
+        if name is not None:
+            time = decode(r.isel(time=[0, -1]), name, head, time_dims)["time"].values
+            ends.append((time[0], time[1], k))
+    last, cut = {}, set()                       # variable -> its last time so far
+    for first, end, k in sorted(ends):
+        names = [v for v in raws[k].data_vars if raws[k][v].dims[:1] == ("time",)]
+        if any(v in last and last[v] == first for v in names):
+            cut.add(k)
+        last.update(dict.fromkeys(names, end))
+    raws = [r.isel(time=slice(1, None)) if k in cut else r for k, r in enumerate(raws)]
+    kept = [k for k, r in enumerate(raws) if r.sizes["time"]]
+    return [paths[k] for k in kept], [raws[k] for k in kept], {paths[k] for k in cut}
 
 
 def held(raws: Sequence[xr.Dataset], place: Optional[Callable] = None) -> str:
