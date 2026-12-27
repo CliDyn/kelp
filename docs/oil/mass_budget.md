@@ -42,7 +42,7 @@ holds exactly in any summation order across threads, shards, and restarts.
 
 To accumulate an exact mass budget by status inside the run, pair `modules.oil`
 with dynamic statistics weights on `oil_mass` and a weighted `budget` item
-(`statistics/weights.md` §6.2, `statistics/per_particle.md` §6.9):
+([statistics/weights.md](../statistics/weights.md) §6.2, [statistics/per_particle.md](../statistics/per_particle.md) §6.9):
 
 ```yaml
 statistics:

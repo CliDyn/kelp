@@ -139,6 +139,7 @@ output records the value for wind and waves.
 | `sea_ice` (`pure` or `two_state`) | Refused | Different particle type; oil in ice uses `oil.ice_ramp` with `ice_stream`. |
 | `biofouling` | Refused | An oil slick is not a plastic sphere (rule `oil_biofouling`). |
 | `regulated_sinking` | Refused | An oil slick is not a cell (rule `oil_regulated`). |
+| `iceberg` | Refused | Icebergs run without any other module ([iceberg.md](../iceberg.md) §12). |
 
 ### 6.4 2-D and 3-D scope
 
@@ -208,11 +209,11 @@ The following are refused before any output and in `kelp info`:
   with this module: a beached oil particle would return to the water as a
   neutral particle without a droplet diameter; valid: never"`).
 
-### 6.5 C-grid meshes (NEMO `cgrid`, MITgcm)
+### 6.5 C-grid meshes
 
 On meshes with velocities on the cell sides (`mesh.type: nemo` with
-`mesh.nemo_grid: cgrid`, and `mesh.type: mitgcm`), `numerics.uv_interp` is set
-to `side` automatically and `oil` reads each field as follows:
+`mesh.nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `roms`, `lonlat_centre`),
+`numerics.uv_interp` is set to `side` automatically and `oil` reads each field as follows:
 
 - **Temperature and salinity (`temp_var`, `salt_var`):** the value of the
   containing T-cell from the run's own output, linear in depth between the centres of its
@@ -220,7 +221,7 @@ to `side` automatically and `oil` reads each field as follows:
   time between bracketing records with no horizontal interpolation between
   cells; at and below the floor of a wet cell the lowest wet layer holds
   ([cgrid_modules.md](../cgrid_modules.md) §2).
-- **Sea ice (`ice_ramp: true`, `ice_stream`):** the normal ice speeds at the U
+- **Sea ice (`ice_ramp: true`, `ice_stream`; NEMO and MITgcm only):** the normal ice speeds at the U
   and V points (interpolated by the C-grid flux scheme) and the ice
   concentration of the containing cell, read through a `data.aux_streams` entry
   whose `reader` is the reader of the run's own mesh (`nemo` or `mitgcm`). The
@@ -228,8 +229,9 @@ to `side` automatically and `oil` reads each field as follows:
   points are identical to two-state sea ice and are documented in
   [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.
 - **Wind and waves (`atmos_stream`, `waves_stream`):** sampled at the particle
-  position from `reader: cf_latlon` auxiliary streams (plain non-ice fields on
-  `reader: nemo` or `reader: mitgcm` streams are refused).
+  position from auxiliary streams with `reader: cf_latlon` or `reader: healpix`
+  ([aux_streams.md](../aux_streams.md)); other fields than sea ice on `reader: nemo` or
+  `reader: mitgcm` streams are refused.
 - **Bed for droplets (3-D):** the floor of the containing cell (with its own
   partial bottom-cell thickness) minus 1 mm (`BED_GAP = 1e-3 m`,
   `numerics/side_velocity.py:module_bed`). Both entrainment intrusion depths

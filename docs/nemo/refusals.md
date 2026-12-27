@@ -20,6 +20,7 @@
 | `mesh.moving_layers` or `mesh.nemo_side_thickness` other than their defaults with `nemo_grid: tpoint` | reader (`load_mesh`) |
 | a wet cell without a thickness above 0 in `e3t`, when the layers may move (`"moving layers: <n> wet cells have no thickness above 0 in e3t of the record of ..."`) | reader, when the record is read (up to six of them before any output, also in `kelp info`) |
 | the statistic `w` in `sums`, `log_properties` or `extrema` when the layers move | statistics, before any output ([statistics/limits.md](../statistics/limits.md)) |
+| `data.eddy_velocity` (`"the reader of mesh.type 'nemo' adds no eddy-induced velocity"`) | `load_config` |
 | cutting `mode.max_levels` in 3-D | `side_checks.refuse_run` (also in `kelp info`) |
 | `mode.uv_vertical: linear` in 2-D, or together with `windage`, `stokes`, `oil`, `iceberg` or `sea_ice` with `mode: two_state` | `load_config`, `engine/registry.py`, `modules/oil.py` |
 | `sea_ice` (`mode: pure` in 3-D or with diffusion), `iceberg` with diffusion or another module or `boundaries_as_coast: true` | `engine/capabilities.py`, `engine/registry.py`, `modules/iceberg.py` (`load_config`, also in `kelp info`; [iceberg.md](../iceberg.md) §12) |
@@ -41,7 +42,8 @@ and an unset `data.time_averaging` (`instant` is assumed, [running.md](../runnin
   ([moving_layers.md](moving_layers.md) §4a).
 - Eddy-induced (bolus) velocity as an option: only the file's resolved
   velocity is advected.
-- Auxiliary forcing streams on the C-grid mesh for non-sea-ice fields.
+- Wind, waves and light on the grid of the model: `reader: nemo` carries sea ice only. They come from
+  `reader: cf_latlon` or `reader: healpix` streams ([aux_streams.md](../aux_streams.md)).
 - Mirror horizontal diffusion kicks at land faces in 2-D (with `beaching`,
   `criteria: [on_failure]` and `resuspension: auto` hold particles at the shore
   in 2-D, [beaching.md](../beaching.md) §6; in 3-D, horizontal kicks into land or below the bed

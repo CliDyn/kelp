@@ -98,7 +98,7 @@ with `side thickness: files`. With one record, or without a readable time, the r
 | `... the model seems to use that one` | the other rule leaves less than half the residual | set `mesh.nemo_side_thickness` as the message says |
 | `... not stretched evenly ...` | in some columns a layer differs by more than 0.1 % from the factor of its column | see the limits below |
 | `particles are where the layers are ... thinner than in the records looked at ...` | the sub-steps of the modules were chosen for layers more than 5 % thicker | take a shorter `numerics.dt` |
-| `z*/vvl output detected. The layers are taken at rest` | `moving_layers: off` on output with moving layers | intended, or remove the key |
+| `z*/vvl detected. The layers are taken at rest` | `moving_layers: off` on output with moving layers | intended, or remove the key |
 | error `wet cells have no thickness above 0 in e3t` | a wet cell without a thickness; the run stops | repair the file, or `moving_layers: off` |
 
 ### What changes elsewhere

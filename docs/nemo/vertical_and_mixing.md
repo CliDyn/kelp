@@ -51,9 +51,9 @@
 
 ## 4b. Mixing in 3-D
 
-Horizontal and vertical turbulent mixing run on the 3-D C-grid path (both
-`mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, with `var_az` supported on
-NEMO `cgrid` and constant `az_const` on both):
+Horizontal and vertical turbulent mixing run in 3-D on every mesh with velocities on the
+cell sides ([cgrid_modules.md](../cgrid_modules.md)); on NEMO with `mesh.nemo_grid: cgrid`.
+The vertical diffusivity is a constant (`az_const`) or a field of the model (`var_az`):
 
 - **Allowed diffusion settings.** Horizontal mixing uses `diffusion.scheme:
   uniform` with equal zonal and meridional diffusivity (`kh_zonal ==
