@@ -215,10 +215,11 @@ ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
                   "the adaptive RK45 step has no module hooks"),
     CapabilityRow("side_terrain", "numba", "side", "terrain", "*", "*",
-                  "buoyancy, buoyancy/v3, dvm, biofouling, regulated_sinking, bgc_traits, windage, "
-                  "stokes, oil, sea_ice/two_state", True, _SIDE_3D + ", whose layers follow the bottom"),
+                  "buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, "
+                  "bgc_traits, windage, stokes, oil, sea_ice/two_state", True,
+                  _SIDE_3D + ", whose layers follow the bottom"),
     CapabilityRow("side_terrain_other", "numba", "side", "terrain", "*", "*", "*", False,
-                  "on layers that follow the bottom a 3-D run takes buoyancy without resuspend, dvm, "
+                  "on layers that follow the bottom a 3-D run takes buoyancy, dvm, "
                   "biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: two_state; "
                   "an iceberg needs means over the water column, which are not there on such layers"),
     CapabilityRow("side_3d_buoyancy", "numba", "side", "z_level", "*", "*",

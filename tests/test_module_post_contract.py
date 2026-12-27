@@ -404,7 +404,8 @@ def test_new_post_step_inputs_table():
     assert HOOK_INPUTS["post_step"][-25:-11] == new
     assert HOOK_INPUTS["post_step"][:-25] == (
         "t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
-        "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason")
+        "real_id", "module_id", "z_top", "z_bot", "bed_layer_dz", "status0", "reason0",
+        "status", "reason")
     assert set(new) <= registry._HOOK_INPUT_NAMES
 
 

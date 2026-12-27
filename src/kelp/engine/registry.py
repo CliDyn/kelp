@@ -1283,6 +1283,11 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                     raise ValueError(f"{where}: reads {x}; layer and layer_dz need a 3-D run, "
                                      "on_bed a 3-D run on z-levels or on layers that "
                                      "follow the bottom")
+                if x == "bed_layer_dz" and facts is not None and (two_d or facts.mesh != "side"):
+                    capabilities.check_capabilities(facts, names, capability_names={
+                        n: parts[n].get("capability_name", n) for n in names})
+                    raise ValueError(f"{where}: reads {x}, which needs a 3-D run with velocities "
+                                     "on the cell sides")
             for x in kernel.inputs:
                 field = _field_input(x) if hook in _FIELD_HOOKS else None
                 if field is not None and field[0] == "field":

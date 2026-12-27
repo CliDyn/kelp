@@ -358,6 +358,9 @@ class PreflightContext:
         The depths of the run are metres of water.  False where a partial bottom cell is counted on
         the full thickness of its layer (``cell_metres = "porous"``): there ``depth``, ``z_bot`` and
         the ``z`` of a particle in that cell are deeper than the water.
+    bed_layer : ndarray or None
+        The thickness of the lowest layer at rest, m, of the cells of ``depth``, with velocities on
+        the cell sides and levels; None on other meshes.
 
     :meth:`statistics_weights` gives the settings of ``statistics.weights``.
     Seven methods call what the engine supplied: :meth:`seed_column`
@@ -422,10 +425,11 @@ class PreflightContext:
     w_interp: str = "leastsq"
     under_ice: bool = False
     depth_is_water: bool = True
+    bed_layer: Optional[np.ndarray] = None
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full",
-                     "sigma"):
+                     "sigma", "bed_layer"):
             object.__setattr__(self, name, _read_only(getattr(self, name)))
         object.__setattr__(self, "modules", MappingProxyType(dict(self.modules)))
         object.__setattr__(self, "stream_fields", MappingProxyType(dict(self.stream_fields)))

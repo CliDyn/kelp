@@ -60,6 +60,9 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: "slid" (0/1) it slid along the coast.  Where a module of the run gives a map of the bed
 #: (Module.bed_map), "depth_nn" is its depth at the post-hook position instead, and "depth_map_ok"
 #: (0/1) says so: 0 where the map has no value there and "depth_nn" is that of the mesh.
+#: "bed_layer_dz" the thickness (m) of the lowest wet layer of the cell that contains the particle,
+#: at the instant of "z_bot" (3-D runs with velocities on the cell sides only; 0 on land and
+#: outside every cell).
 #: vertical_velocity and post_step: "lon_geo", "lat_geo" are the geographic position at the end of
 #: the step (the position un-rotated from the frame of mesh.rotation; a kernel that reads them
 #: declares KernelSpec(..., needs_geo_pos=True)).  vertical_velocity: "n_j2000" is the solar time
@@ -123,7 +126,7 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "vertical_velocity": ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub", "sub_step",
                           "z_top", "z_bot", "lon_geo", "lat_geo", "n_j2000", "under_ice"),
     "post_step": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
-                  "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status",
+                  "real_id", "module_id", "z_top", "z_bot", "bed_layer_dz", "status0", "reason0", "status",
                   "reason", "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
                   "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
                   "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",

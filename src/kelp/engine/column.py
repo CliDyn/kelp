@@ -29,7 +29,8 @@ column step forms them only when a term reads them.
 A ``post_step`` kernel also runs in 2-D runs (where it reads no column bound),
 and may read the geographic position, ``depth_nn`` (the depth of each
 particle's nearest node; on a mesh with velocities on the cell sides and
-levels, in 2-D too, the floor of its cell), the pure-ice arrays of the step (the ``ice``
+levels, in 2-D too, the floor of its cell), ``bed_layer_dz`` (there, in 3-D: the
+thickness of the lowest layer of that cell at the end of the step), the pure-ice arrays of the step (the ``ice``
 mapping of :meth:`PostStep.step`) and the calendar inputs ``cal_md0``,
 ``cal_md``, ``cal_dyear`` (:func:`kelp.engine.solar_time.calendar_md` of the
 step's start and end on the epoch and calendar of the forcing time axis);
@@ -521,6 +522,14 @@ def _zlevel_bed(mesh, state: ParticleState, nn: np.ndarray, mask: np.ndarray,
     return bed
 
 
+def _bed_layer(mesh, state: ParticleState, mask: np.ndarray, stretch=None) -> np.ndarray:
+    """The thickness (m) of the lowest layer in the containing cell of each particle of ``mask``
+    (:func:`kelp.numerics.side_velocity.module_bed_layer`), at the instant of ``stretch``."""
+    from ..numerics.side_velocity import module_bed_layer
+    return module_bed_layer(mesh, state.lon, state.lat, np.asarray(state.nearest_node), mask,
+                            stretch)
+
+
 def _water_at_rest(mesh, state: ParticleState, on: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """The containing cell of the particles ``on`` (indices; 0 outside every cell) and the depth of
     its water at rest (m; 0 on land and outside every cell).  The true depth, also where the floor
@@ -921,6 +930,7 @@ class PostStep:
         self._ice = tuple(name for name in layout.particle if name in _ICE)
         self._step = tuple(name for name in layout.particle if name in _STEP)
         self._reads_depth = "depth_nn" in layout.particle or "depth_map_ok" in layout.particle
+        self._reads_bed_layer = "bed_layer_dz" in layout.particle
         self._bed = bed
         self._bed_rotation = _rotation_of(mesh, bed is not None)
         self._mesh = mesh
@@ -1001,11 +1011,11 @@ class PostStep:
 
     def _extra(self, state: ParticleState, mask: np.ndarray,
                ice: Optional[Mapping[str, np.ndarray]],
-               step_inputs: Optional[Mapping[str, np.ndarray]] = None
+               step_inputs: Optional[Mapping[str, np.ndarray]] = None, stretch_end=None
                ) -> Optional[Dict[str, np.ndarray]]:
-        """``depth_nn``, the pure-ice arrays and the step inputs the layout reads (None when it
-        reads none)."""
-        if not self._ice and not self._reads_depth and not self._step:
+        """``depth_nn``, ``bed_layer_dz``, the pure-ice arrays and the step inputs the layout
+        reads (None when it reads none)."""
+        if not (self._ice or self._reads_depth or self._reads_bed_layer or self._step):
             return None
         extra: Dict[str, np.ndarray] = {}
         if self._ice:
@@ -1029,6 +1039,8 @@ class PostStep:
                 extra[name] = np.ascontiguousarray(step_inputs[name], dtype=np.float64)
         if self._reads_depth:
             extra["depth_nn"], extra["depth_map_ok"] = self._bed_depth(state, mask)
+        if self._reads_bed_layer:
+            extra["bed_layer_dz"] = _bed_layer(self._mesh, state, mask, stretch_end)
         return extra
 
     def _mesh_depth(self, state: ParticleState, mask: np.ndarray) -> np.ndarray:
@@ -1142,7 +1154,7 @@ class PostStep:
         def codes(a):
             return zeros if a is None else np.ascontiguousarray(a, dtype=np.int8)
 
-        extra = self._extra(state, mask, ice, step_inputs)
+        extra = self._extra(state, mask, ice, step_inputs, stretch_end)
         geo = _geo_position(state, self._rotation) if self._geo else None
         writes = {name: np.array(state.extras[name], dtype=np.dtype(dtype), copy=True, order="C")
                   for name, dtype in self.driver.written}

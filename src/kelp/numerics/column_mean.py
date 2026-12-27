@@ -69,7 +69,7 @@ class ColumnTable(NamedTuple):
     bed: np.ndarray    #: float64 (C,): the depth where that layer ends, m
 
 
-def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
+def column_table(mesh, layout: str, n_layers: int, *, depths: bool = True) -> ColumnTable:
     """The columns of the nodes, the elements or the cells of a mesh.
 
     Parameters
@@ -83,6 +83,10 @@ def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
         Number of layers read (fewer than the mesh has under
         ``mode.max_levels``).  A column that goes on below them ends at the
         lower interface of the last one.
+    depths : bool
+        False: only the layer at the bed will be asked for (``depth`` infinite with
+        ``at_depth``).  With ``mesh.sides`` the interfaces are then numbers, not metres, so the
+        layers may lie at other depths in every cell.
 
     Returns
     -------
@@ -100,7 +104,9 @@ def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
     (``depth`` infinite with ``at_depth``) can be asked for, no depth in m.
     """
     if mesh.sides is not None:
-        axis = mesh.sides.vertical.common_axis("the mean over the water column")
+        vertical = mesh.sides.vertical
+        axis = (vertical.common_axis("the mean over the water column") if depths
+                else np.arange(vertical.n_layers + 1))
         return ColumnTable(z=np.array(axis, dtype=np.float64),
                            last=(mesh.sides.cell_levels - 1).astype(np.int32),
                            bed=cell_floor(mesh, np.arange(mesh.n_elements), True))

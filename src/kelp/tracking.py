@@ -3701,7 +3701,7 @@ def _run_single_realization(
                           if f.kind == "passive_step")
     active_columns = tuple(f for f in getattr(modules, "column_fields", ())
                            if f.kind == "active_stage")
-    column_tables: Dict[Tuple[str, int], Any] = {}
+    column_tables: Dict[Tuple[str, int, bool], Any] = {}
     # the properties that start anew at every step
     reset_specs = tuple(p for p in properties if p.reset)
     # icebergs are held at a coast and at the front of an ice shelf (engine.coast)

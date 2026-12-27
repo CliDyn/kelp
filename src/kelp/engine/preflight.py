@@ -437,12 +437,14 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
                                / (4.0 * math.pi * float(mesh.r_earth) ** 2)))
         return share[0]
 
-    on_sides = mesh.sides is not None and mesh.sides.vertical is not None
+    on_sides, bed_layer = mesh.sides is not None and mesh.sides.vertical is not None, None
     if on_sides:
         # the bottom belongs to the cells: a node says nothing about it
-        from ..numerics.side_velocity import cell_floor
-        n_wet = mesh.sides.n_wet
-        depth = cell_floor(mesh, np.arange(n_wet), np.ones(n_wet, dtype=bool))
+        from ..numerics.side_velocity import cell_floor, cell_thickness
+        wet = np.arange(mesh.sides.n_wet)
+        depth = cell_floor(mesh, wet, np.ones(wet.size, dtype=bool))
+        bed_layer = cell_thickness(mesh, wet, np.ones(wet.size, dtype=bool),
+                                   mesh.sides.cell_levels[wet] - 1)[1]
 
     def seed_column(k: int) -> np.ndarray:
         if not has_seeds:
@@ -506,7 +508,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
                         if on_sides and mesh.sides.moving is not None else None),
         under_ice=particle_ceiling(config.mode, config.modules, mesh) is not None,
         depth_is_water=(not on_sides
-                        or getattr(mesh.sides.vertical, "cell_metres", None) != "porous"))
+                        or getattr(mesh.sides.vertical, "cell_metres", None) != "porous"),
+        bed_layer=bed_layer)
 
 
 def _map_texts(maps) -> Mapping[str, str]:

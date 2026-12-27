@@ -104,8 +104,8 @@ module that runs on `fesom2` in 3-D runs there.
 | Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
-| side_terrain | numba | side | terrain | any | any | buoyancy, buoyancy/v3, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, sea_ice/two_state | yes | the bed, the layer and the fields of the containing cell, whose layers follow the bottom |
-| side_terrain_other | numba | side | terrain | any | any | any | no | on layers that follow the bottom a 3-D run takes buoyancy without resuspend, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: two_state; an iceberg needs means over the water column, which are not there on such layers |
+| side_terrain | numba | side | terrain | any | any | buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, sea_ice/two_state | yes | the bed, the layer and the fields of the containing cell, whose layers follow the bottom |
+| side_terrain_other | numba | side | terrain | any | any | any | no | on layers that follow the bottom a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: two_state; an iceberg needs means over the water column, which are not there on such layers |
 | side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_buoyancy_resuspend | numba | side | z_level | any | any | buoyancy/resuspend | yes | the bed, the layer and the fields of the containing cell |
@@ -150,6 +150,8 @@ module that runs on `fesom2` in 3-D runs there.
 | sea_ice_side | numba | side | 2d | any | off | sea_ice/pure | yes | pure-ice mode with the ice of the containing cell |
 | sea_ice_other | any | any | any | any | any | sea_ice/pure | no | pure-ice mode runs 2-D on fesom2, on healpix or on meshes with velocities on the cell sides, with horizontal diffusion off, in this version |
 | default | any | any | any | any | any | any | yes | the fixed-step Euler, RK2 and RK4 paths |
+
+The first matching row decides.
 
 The first matching row decides.
 <!-- end of capability-matrix -->

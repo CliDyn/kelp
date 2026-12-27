@@ -883,6 +883,20 @@ def module_bed(mesh, lon, lat, nearest, mask, z_top, stretch=None) -> np.ndarray
     return side_column_at(mesh, lon, lat, nearest, mask, z_top, stretch).bed
 
 
+def module_bed_layer(mesh, lon, lat, nearest, mask, stretch=None) -> np.ndarray:
+    """The thickness (m) of the lowest wet layer of the cell that contains a particle
+    (:func:`cell_thickness`); the arguments are those of :func:`module_bed`.  Float64, 0 outside
+    ``mask``, in a dry cell and outside every cell."""
+    out = np.zeros(len(lon))
+    idx = np.flatnonzero(mask)
+    if idx.size:
+        e, ok = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
+        levels = np.where(ok, mesh.sides.cell_levels[np.where(ok, e, 0)], 0)
+        thick = cell_thickness(mesh, e, ok, np.maximum(levels - 1, 0), stretch)[1]
+        out[idx] = np.where(levels > 0, thick, 0.0)
+    return out
+
+
 def module_layer(mesh, lon, lat, z, nearest, mask, stretch=None) -> Tuple[np.ndarray, np.ndarray]:
     """The layer a particle is in and the thickness (m) of that layer in its own cell
     (:func:`cell_thickness`); at and below the floor of the cell its lowest wet layer.
@@ -1022,6 +1036,7 @@ __all__ = [
     "into_column",
     "level_coord",
     "module_bed",
+    "module_bed_layer",
     "module_layer",
     "sample_side_cells",
     "side_column",

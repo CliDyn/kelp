@@ -98,7 +98,7 @@ of its hook, a float64 per-particle array named in the layout (a property;
 ``z``, ``lon``, ``lat`` and ``seed_column_<k>`` of the init hook; ``lon``,
 ``lat``, ``lon_geo``, ``lat_geo`` and ``under_ice`` of the column hook; ``z``, ``lon``,
 ``lat``, ``lon_geo``, ``lat_geo``, the pure-ice arrays ``ice_*`` and
-``coastal``, ``depth_nn``, ``u_start``, ``v_start``, ``eta_nn``, ``held``, ``slid`` and
+``coastal``, ``depth_nn``, ``bed_layer_dz``, ``u_start``, ``v_start``, ``eta_nn``, ``held``, ``slid`` and
 ``depth_map_ok`` of the post_step hook; ``lock_thick`` and ``lock_thick_ok`` of the velocity_lock hook; ``z``, ``lon``, ``lat``,
 ``lon_geo``, ``lat_geo``, ``reason``, ``layer``, ``layer_dz``, ``on_bed`` and
 ``under_ice`` of the update_state hook; ``lon``, ``lat``, ``lon_geo``, ``lat_geo`` and the ice
@@ -169,7 +169,7 @@ _ARRAY_INPUTS = {_INIT: ("z", "lon", "lat"), _COLUMN: ("lon", "lat", "lon_geo", 
                                                         "under_ice"),
                  _POST: ("z", "lon", "lat", "lon_geo", "lat_geo", "ice_conc", "ice_conc_ok",
                         "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked",
-                        "ice_outside", "coastal", "depth_nn", "ice_end_all_masked",
+                        "ice_outside", "coastal", "depth_nn", "bed_layer_dz", "ice_end_all_masked",
                         "ice_thick", "ice_thick_ok", "ice_thick0", "ice_thick0_ok",
                         "u_start", "v_start", "eta_nn", "held", "slid", "depth_map_ok"),
                  # every fixed input of velocity_add is an argument of the driver's signature
