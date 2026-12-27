@@ -254,7 +254,7 @@ def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
     Raises
     ------
     ValueError
-        ``max_levels < 2`` in 3-D mode.
+        ``max_levels < 2`` in 3-D mode; ``sigma_mean`` over a cut column on sigma layers.
     """
     max_levels = getattr(mode, "max_levels", None)
     md = getattr(mesh, "metadata", None)
@@ -284,6 +284,11 @@ def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
             mesh.metadata = md
         md["sigma_full"] = full
     keep = min(int(max_levels), full.size)
+    if (keep < full.size and getattr(mesh, "vertical_coord", "zlevel") == "sigma"
+            and getattr(mode, "sigma_mean", False)):
+        raise ValueError(
+            f"mode.sigma_mean is the mean over all {full.size - 1} layers, and mode.max_levels: {max_levels} would "
+            f"keep {max(keep - 1, 0)} of them; remove mode.max_levels")
     if sig.size != keep:
         mesh.sigma = full[:keep]
     if verbose:

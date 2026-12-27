@@ -33,7 +33,7 @@ class FvcomGrid:
         The sigma levels are the same at all nodes.
     turn : np.ndarray (4, E), optional
         ``east = turn[0] u + turn[1] v``, ``north = turn[2] u + turn[3] v`` for speeds along the axes
-        of the projection of the model; None where the file has no ``x`` and ``y``.
+        of the projection of the model; None where the file has no positions ``x`` and ``y``.
     moving_bed : bool
         The model moves the bed (``h_morpho``).
     thinnest : float, optional
@@ -50,12 +50,16 @@ def _wrapped(d):
     return (d + 180.0) % 360.0 - 180.0
 
 
-def _turn(x, y, lon, lat, lat_centre) -> np.ndarray:
-    """The coefficients of ``SETUP_UV_PROJECTION`` (``mod_vector_projection.F``)."""
+def _turn(x, y, lon, lat, lat_centre, r_earth: float) -> Optional[np.ndarray]:
+    """The coefficients of ``SETUP_UV_PROJECTION`` (``mod_vector_projection.F``); None where ``x`` and
+    ``y`` are no positions (all 0 in files of a run in longitude and latitude)."""
     x2, x3, y2, y3 = x[:, 1] - x[:, 0], x[:, 2] - x[:, 0], y[:, 1] - y[:, 0], y[:, 2] - y[:, 0]
     lon2, lon3 = _wrapped(lon[:, 1] - lon[:, 0]), _wrapped(lon[:, 2] - lon[:, 0])
     lat2, lat3 = lat[:, 1] - lat[:, 0], lat[:, 2] - lat[:, 0]
-    metres = REARTH * np.pi / 180.0 / (x2 * y3 - x3 * y2)
+    area = x2 * y3 - x3 * y2
+    if np.any(area == 0):
+        return None
+    metres = r_earth * np.pi / 180.0 / area
     cos = np.cos(np.deg2rad(lat_centre))
     return np.array([metres * cos * (lon2 * y3 - lon3 * y2), -metres * cos * (lon2 * x3 - lon3 * x2),
                      metres * (lat2 * y3 - lat3 * y2), -metres * (lat2 * x3 - lat3 * x2)])
@@ -149,7 +153,7 @@ def load(path, mode_cfg=None, r_earth: Optional[float] = None) -> Mesh:
     n_layers = 0 if table is None else table.shape[0] - 1
     grid = FvcomGrid(
         n_layers=n_layers, one_table=not n_layers or bool(np.ptp(table, axis=1).max() <= SAME_TABLE),
-        turn=None if x is None or y is None else _turn(x[tri], y[tri], clon, clat, latc),
+        turn=None if x is None or y is None else _turn(x[tri], y[tri], clon, clat, latc, r_earth or REARTH),
         moving_bed=moving_bed, thinnest=thinnest)
     _refuse_layers(grid, table, mode_cfg, path)
     sigma = 1.0 + table[:, 0] if n_layers and grid.one_table else np.zeros(1)
