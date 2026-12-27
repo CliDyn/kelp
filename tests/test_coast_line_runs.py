@@ -209,13 +209,13 @@ def _kick(kh, **kw):
                           "kh_meridional": kh, "seed": 3, **kw}}
 
 
-@pytest.mark.parametrize("three_d", [False, True])
-def test_kick(tmp_path, three_d):
+@pytest.mark.parametrize("layout, three_d", [("node", False), ("node", True), ("sides", False)])
+def test_kick(tmp_path, layout, three_d):
     """400 particles west of the wall, kicks of 40 km (one standard deviation) in three steps of a
     day: nobody is found east of it.
 
-    Mutant: the kick left out of the condition -> red."""
-    sea = _sea(tmp_path, "node", _records(DAY, 4), three_d=three_d)
+    Mutants: the kick left out of the condition; the kick in 2-D on cell sides left out."""
+    sea = _sea(tmp_path, layout, _records(DAY, 4), three_d=three_d)
     rng = np.random.default_rng(0)
     seeds = [(x, y, 5.0 if three_d else 0.0) for x, y in zip(rng.uniform(-52.0, -50.05, 400),
                                                            rng.uniform(-66.0, -64.0, 400))]
