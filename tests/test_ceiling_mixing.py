@@ -77,13 +77,14 @@ def _open_sea():
 
 def test_top_at_the_surface_same_bits():
     """The depths that the kick gave before it knew a top below the first interface (the file was
-    written with that source): bit for bit where the golden runs are, else to 1e-9 m.
+    written with that source): bit for bit where the golden runs are, else to 1e-5 m (the last digit
+    of an ``A_z`` near 0 moves a depth by up to 1e-6 m, through the square root of the kick).
     Mutant: ``own += 1`` also for a top at the surface -> red."""
     got = _open_sea()
     with np.load(DATA / "az_kick_open_sea.npz") as f:
         assert sorted(f.files) == sorted(got)
         for name, z in got.items():
-            np.testing.assert_allclose(z, f[name], rtol=0.0, atol=1e-9, err_msg=name)
+            np.testing.assert_allclose(z, f[name], rtol=0.0, atol=1e-5, err_msg=name)
             if golden_env_matches(DATA / "golden_3d"):
                 assert z.tobytes() == f[name].tobytes(), name
 

@@ -58,7 +58,7 @@ The core validates generic configuration syntax and passes several keys through 
 
 ## 15. Contract test and template
 
-For a concrete package reader that needs no model-specific `mesh:` options and lives entirely in one folder plus one row of `kelp.readers._KNOWN_READERS`, see `src/kelp/readers/mitgcm/` (`_declare.py`, `_grid.py`, `reader.py`) alongside `src/kelp/readers/nemo/`.
+For a concrete package reader that needs no model-specific `mesh:` options and lives entirely in one folder plus one row of `kelp.readers._KNOWN_READERS`, see `src/kelp/readers/lonlat_centre/`; with one such option, `src/kelp/readers/mitgcm/` (`_declare.py`, `_grid.py`, `reader.py`).
 
 Copy `tests/_side_reader.py` as a starting template (it numbers the sides again for every record; keep them in `mesh.reader_data` instead, [records.md](records.md) §9) and mirror `tests/test_side_reader_contract.py` for a C-grid reader.
 

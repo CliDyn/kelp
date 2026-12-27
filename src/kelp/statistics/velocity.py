@@ -17,9 +17,8 @@ top of the element).
 **The time axis** is the run's own, opened with the helpers a run and
 ``kelp info`` share: the record times from the reader or the stamp options
 (``data.time_stamp`` / ``data.time_window``), or shifted to the window
-centres under ``data.time_averaging: mean`` (unset: the mesh type's default,
-``mean`` for FESOM2 and HEALPix, ``instant`` for the others, as a run
-assumes it); the start at
+centres under ``data.time_averaging: mean`` (unset: the default that the reader
+of the mesh type declares, as a run assumes it); the start at
 ``time.start_date``, forward or backward (``mode.time_dir``).  A release
 offset ``release_sec`` stands for the release step ``r = rint(release_sec /
 dt)`` (the rule of the seed files' fourth column).  With temporal

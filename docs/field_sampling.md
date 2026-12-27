@@ -73,8 +73,8 @@ is the number of vertical *interfaces* (the layer boundaries), so there are
   by the statistics keep this rule; the scalars a physics module reads do not
   (below).
 
-  Under an ice shelf (FESOM2, 3-D) the layers of a node above its base hold the value of its
-  first layer of water, so a sample just below the ice is one of the water; a node in
+  Under an ice shelf (FESOM2, 3-D; not in a run of `modules.iceberg` alone, which keeps the values of
+  the file) the layers of a node above its base hold the value of its first layer of water, so a sample just below the ice is one of the water; a node in
   open water keeps its own values, and an element at the front mixes both
   (`vertical/ice_shelves.md` §6.6). `sample_interp` must be `barycentric` or `nearest` there for
   a variable with a depth (`vertical/ice_shelves.md` §6.3).
@@ -273,9 +273,9 @@ is never silently transposed. A variable that is **missing** from the dataset,
 or that turns out to be **element-based** rather than node-based, raises a
 `ValueError`. This check runs once at the very start of `run_tracking` — before
 any tracking I/O or output file is created -- so a typo in a variable name fails
-fast rather than partway through a long run. On HEALPix (`healpix.md` Section 2),
-NEMO `cgrid` (`nemo/inputs_and_layouts.md` §3), and MITgcm (`mitgcm/inputs.md` §2), a
-sampled variable may come from separate files or stores via
+fast rather than partway through a long run. On HEALPix (`healpix.md` Section 2)
+and with every C-grid reader (NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`;
+`configuration/input_files.md`), a sampled variable may come from separate files or stores via
 `data.ncinput_scalars`; it is joined to the dataset when the data are opened,
 and a name found in no file or store is refused there.
 
@@ -306,7 +306,8 @@ At each record point, with sampling switched on:
                 alive=in_set(state.status, MOBILE_STATUSES),   # ALIVE and SURFACED
                 eta=vel.eta,
                 method=sample_interp,
-                Dmin=Dmin)          # numerics.Dmin; used on sigma meshes only
+                Dmin=Dmin,          # numerics.Dmin; used on sigma meshes only
+                stretch=vel.stretch)   # layers that move with the sea surface, else None
    ```
 
    passing depth `zs` only for 3D fields, reusing the post-step nearest node,

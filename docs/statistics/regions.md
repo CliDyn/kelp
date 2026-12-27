@@ -11,7 +11,7 @@ stays, an optional per-particle summary table and optional event rows for
 labelled regions.
 
 **Regions as labels.** Regions are always defined by a label map
-(`labels`, required — from a label file, `boxes`, or `polygons`, [§5.3](places.md)). Every
+(`labels`, required — from a label file, `boxes`, `polygons`, or `derived` bands, [§5.3](places.md)). Every
 `(layer, label)` pair is a distinct region indexed on the `region` dimension as
 `region = layer * n_labels + label`, with coordinates `region_layer`,
 `region_label` (int32) and `region_name` (text: the label's name when the label
@@ -65,7 +65,7 @@ modules on a C-grid, a particle pushed onto or across land exits with cause
 `outside` ([cgrid_modules.md](../cgrid_modules.md) section 3, [beaching.md](../beaching.md) section 7).
 
 **Dense arrays and binning instants.** With `by` drawn from `cohort`, `window`,
-`age` and `group` (all optional; default `[]`), the item writes int64 dense
+`age`, `class` and `group` (all optional; default `[]`), the item writes int64 dense
 arrays (plus `*_weight` twins under `weighted: true`):
 
 | Array | Dims | Binned at | Meaning |

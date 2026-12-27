@@ -139,8 +139,8 @@ statistics:
   `depth_bins` is refused). The vertical bin of an `east` or `north` face is the walk's depth
   bin with `down`, else the depth interpolated at the crossing, or the scalar interpolated at
   the crossing between the particle's step-start and step-end samples (a NaN at either end
-  has no bin). A scalar axis needs a scalar the model writes: a density axis needs a density
-  variable in the data.
+  has no bin). A scalar axis takes a name of `statistics.variables` or `statistics.derived`; without a density in
+  the data, derive one from temperature and salinity (`sigma2`).
 - **Signs and `outside`:** a face holds the crossings toward larger longitude, latitude and
   depth minus those the other way, in physical time, also in a backward run; `weighted: true`
   adds the twins `east_weight`, `north_weight`, `down_weight` that sum the particle's weight

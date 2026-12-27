@@ -77,7 +77,8 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    3-D run against the interface table (`healpix.md` §2), the FESOM2 hook uses
    it to refuse a 3-D run whose vertical velocity is not found, and the FESOM-C
    hook uses it to refuse a 3-D run whose vertical velocity is missing or is
-   `w_cart`. The engine keeps no record of what a mesh was prepared for.
+   `w_cart` (neither refuses under `mode.w_source: zero`). A hook with a parameter
+   `keep_gaps` gets it as True in a run on the velocity of the sea ice. The engine keeps no record of what a mesh was prepared for.
 
 4. **Load the seed particles.** `read_seeds_with_release(config.data.inicloud)`
    reads the initial positions (`lon lat [depth] [release_sec]`; a fifth column,
@@ -202,7 +203,7 @@ the forcing-exhaustion check so a step without forcing does not alter the
 state), get the velocity for this moment, keep the pre-step state (`prev_state`)
 and retire the particles whose maximum age is reached (`expire_aged`: ALIVE or
 SURFACED, BEACHED when resuspension is possible or its reason is `LANDFAST`, or
-SETTLED when its reason is `GROUNDED`,
+SETTLED when its reason is `GROUNDED` or a module can lift it off the bed again,
 → EXPIRED; only with `time.max_age_days`, after `prev_state` is kept and before
 the integrator, so an expired particle does not move in that step), reset any
 `PropertySpec(reset=True)` properties back to their initial value
@@ -218,7 +219,7 @@ stage via `FieldLock` and `stage_field_lock`), move the particles (with
 the `kh_scale` horizontal-diffusion restore after the split/`split_rk` kick and
 before any `A_z` kick), let icebergs that ran into a coast or an ice shelf slide along it or hold them
 (`engine/coast.py:hold_at_coast`, only when `ICEBERG` is declared), end or strand the particles whose step led over
-land (`_end_on_land`), stop those that ran into the ice of an ice shelf (`vertical/ice_shelves.md`), run the vertical
+land (`_end_on_land`), keep those that ran into an ice shelf in the water, ALIVE (`engine/ceiling.py:keep_below`; `vertical/ice_shelves.md`), run the vertical
 column step (only when it runs, see
 below), fold them back into the periodic window (when configured), optionally
 apply the beaching rules (coastal criteria skipping `SURFACED / FROZEN_IN` and
@@ -320,7 +321,7 @@ to their pre-step position and marked OUTSIDE.
   hold/revert); for families that dispatch to `"unfused"`, it calls the unfused
   integrator on the whole array with `stage_hook`, `final_hook`, and `w_hold`;
   for `"side_3d"`, it calls `numerics/side_velocity.py:side_step_3d` on the
-  whole array with `stage_hook` (and refuses a velocity lock).
+  whole array with `stage_hook` (both kinds of velocity lock work there).
   When horizontal diffusion runs (`split` or `split_rk`), `_restore_locked_kick`
   restores every kicked array where `kh_scale == 0` right after the horizontal
   kick and before any `A_z` kick. When every velocity term is zero and

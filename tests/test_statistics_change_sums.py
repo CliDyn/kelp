@@ -792,6 +792,7 @@ def _assert_change_present(store: Path) -> None:
     assert "change_sum_thetao__thetao" in raw and "change_wsum_thetao" in raw
 
 
+@pytest.mark.chain
 def test_change_sums_add_over_legs_shards_and_jobs(tmp_path, monkeypatch):
     from tests import _stats_chain as chain
 

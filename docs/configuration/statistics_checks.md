@@ -29,7 +29,8 @@ scope and the step length (`statistics.headroom` or the seed file, `statistics/m
 - `w` in `sums`, `log_properties` or `extrema` on a sigma mesh (`mesh.type: fesomc`,
   where vertical velocity is a dia-sigma flux) and in a run whose layers move
   with the sea surface (there it is the flux through the moving layers;
-  `mesh.moving_layers: off` allows it);
+  `mesh.moving_layers: off` allows it on
+  `nemo`, `mitgcm` and `oceananigans`; the layers of `roms` always move);
 - in a run whose modules declare one of the statuses `surfaced`, `settled` and `retired`, any item type
   not extended for them (`field_events`, `field_excursions`,
   `regions`, `age_moments`, `along_path`, `pair_separation`);

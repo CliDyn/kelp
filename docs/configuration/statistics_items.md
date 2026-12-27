@@ -111,7 +111,7 @@ the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
   the item's table, one row per particle (`statistics/per_particle.md` §6.10).
   `path_length: true` sums the step segments into `path_m` (and, in 3-D,
   `path_vertical_m`), in metres. `extrema` lists 1 to 16 distinct names from `z`,
-  `u`, `v`, `w`, the names of `statistics.variables` and the names of
+  `u`, `v`, `w`, the names of `statistics.variables` and `statistics.derived` and the names of
   `statistics.fields` entries without a field dim; each name `q` adds `min_<q>`,
   `max_<q>`, `min_n_<q>` and `max_n_<q>`. Refused: a field with several entries, a
   name that is both a variable and a field, two names whose columns would collide
@@ -286,7 +286,7 @@ the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
   a depth-bin definition), each at most once, stored in that order; default `[east,
   north]`. `vertical` is absent, `{depth_bins: name}` (a name of
   `statistics.depth_bins`) or `{variable: name, edges: [e0, e1, ...]}` (a name of
-  `statistics.variables` with at least two finite, strictly increasing edges);
+  `statistics.variables` or `statistics.derived` with at least two finite, strictly increasing edges);
   exactly one of `depth_bins` and `variable`, and `edges` only with `variable`.
   `down` needs `vertical: {depth_bins: ...}`, whose edges are its faces. The item
   writes signed int64 arrays `east` `([vertical,] lat, lon_edge)`, `north`

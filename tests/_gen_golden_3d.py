@@ -9,6 +9,9 @@ the three element-layout cases (``fesom2_elem_*``) were written again when
 least squares took the containing element's velocity where its fit is singular:
 only the particles that had ended with ``INTERPOLATION_FAILED`` differ (26 and
 31, backward also 5), from the step of that failure on.
+``split_uniform_diffusion_rk2`` (forward) was written again when a horizontal
+kick that ends below the bed became one that is not made: one particle of 48
+differs, from the kick that put it at 60.6 m onto a 60 m bed on.
 Bits hold only in the generating environment: each directory carries its
 ``ENV.json`` fingerprint (``tests/_bitwise.py``), and elsewhere the test
 compares floats to a tight tolerance (integers and strings stay exact).

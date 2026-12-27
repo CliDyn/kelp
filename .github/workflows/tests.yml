@@ -27,16 +27,16 @@ jobs:
       - name: Fast suite with a skip budget
         env:
           # The short set: every test function but the long chains of runs
-          # (marked chain), at most KELP_TEST_CASES cases of each parametrized one.  The full suite runs before a push, in
+          # (marked chain), KELP_TEST_CASES cases of each parametrized one.  The full suite runs before a push, in
           # fresh environments (docs/dev/testing.md).  Do not add jobs or
           # raise the time limit when the suite grows: shorten the set.
           # Four jobs side by side (KELP_TEST_SHARD, see tests/conftest.py),
           # each in four test processes, plus one job for the tests marked
-          # heavy (long pure-Python oracles), run alone in one process.  Three Numba threads, the most the thread-invariance
+          # heavy (long pure-Python oracles, a run of a year), run alone in one process.  Three Numba threads, the most the thread-invariance
           # tests ask for.  Every process compiles into its own cache below
           # NUMBA_CACHE_DIR.
           SHARD: ${{ matrix.shard }}
-          KELP_TEST_CASES: "2"
+          KELP_TEST_CASES: "1"
           NUMBA_NUM_THREADS: "3"
           NUMBA_CACHE_DIR: .tmp/numba
         run: |

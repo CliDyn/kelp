@@ -199,7 +199,8 @@ by a test.
 
 Some HEALPix stores carry the layer velocities and the sea-surface height but no
 vertical velocity (ICON in the DestinE stores is one), and a 3-D run on such a
-store is refused at its start because w is missing. `utils/reconstruct_w_healpix.py`
+store is refused at its start because w is missing, unless `mode.w_source: zero` is set
+([vertical/w.md](vertical/w.md) §3.1). `utils/reconstruct_w_healpix.py`
 rebuilds w on the interfaces of the vertical table from continuity and writes it
 into a Zarr store in the DestinE layout (`avg_wo (time, level_w, cell)`, the
 source's time axis and cells), which a run takes through `data.ncinput_w`

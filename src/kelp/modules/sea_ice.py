@@ -1430,7 +1430,7 @@ class SeaIce:
             levels = context.z_levels
             if context.z_top != 0.0:
                 raise ValueError(f"a frozen-in particle sits at z = 0, and this mesh's top "
-                                 f"interface is at {levels[0]:g} m; valid: a level table "
+                                 f"interface is at {context.z_top:g} m; valid: a level table "
                                  "starting at 0")
             if from_mesh and levels is None:
                 raise ValueError("z_entrain: null takes the top layer of the mesh, and here the layers "

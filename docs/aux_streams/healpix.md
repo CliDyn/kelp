@@ -109,8 +109,8 @@ wider than the region the particles can reach.
 - A stream may list several stores. Each variable comes from **one** store (HEALPix stores are not
   joined in time), and all stores share one grid and one time axis.
 - Vector roles pass `check_fesom_frame` on stores that carry `FESOM_*` attributes.
-- **Memory:** a record holds every pixel of the store as float64: 101 MB for one variable at
-  `nside` 1024, 25 MB at 512. The line `resident:` of `kelp info` gives the sum. For a region, a
+- **Memory:** on pixels that are not the nodes of the run a record holds every pixel of the store as float64:
+  101 MB for one variable at `nside` 1024, 25 MB at 512; on the nodes of the run it holds the wet nodes. The line `resident:` of `kelp info` gives the sum. For a region, a
   cut-out of the store saves memory and time.
 
 ## 6. What is refused
@@ -118,7 +118,7 @@ wider than the region the particles can reach.
 | Case | What to do |
 |---|---|
 | Sea ice for `sea_ice` (`mode: two_state`), `iceberg` or the ice of `oil` on pixels that are not the nodes of the run | These modules mask the ice at the nodes of the run's own mesh. Give the ice with the reader of that mesh. |
-| A variable with several levels that a module reads at depth, on pixels that are not the nodes of the run | Only the top level is read there (`level: top`, index `0`). An axis with one level, such as a wind at 10 m, is no depth and is accepted. |
+| A variable with several levels that a module reads at depth, on pixels that are not the nodes of the run | A module that needs the surface alone reads the first level there; there is no key for it. An axis with one level, such as a wind at 10 m, is no depth and is accepted. |
 | A store without `crs` and without `healpix_zoom` | Set `healpix_zoom`. |
 | A `healpix_index` that is not strictly increasing | Sort the store by `healpix_index`. |
 

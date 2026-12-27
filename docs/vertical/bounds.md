@@ -33,6 +33,10 @@ the same column the sigma step placed it in ([w.md](w.md) §3).
 
 Dead particles pass through both clamps unchanged.
 
+**C-grids** (velocities on the cell sides) use neither clamp in 3-D. The step holds a particle at the surface only; one that
+the flow brings below the floor of its cell stays `ALIVE` there with zero velocity. Where a module adds a velocity or a
+random kick acts, it is put on the bed of the cell, 1 mm above the floor (`src/kelp/numerics/side_velocity.py:into_column`).
+
 **Ice shelves.** On a FESOM2 mesh with ice-shelf cavities the water below a shelf begins at the base of the ice. The clamp
 above does not know it: a rule of its own runs after the step and keeps the particles below the ice
 ([ice_shelves.md](ice_shelves.md) §6).
@@ -42,13 +46,15 @@ above does not know it: a rule of its own runs after the step and keeps the part
 For a 3-D step the integrator detects three-dimensionality automatically (the
 velocity field carries a `W` and the horizontal velocity is layered) and runs the
 vertical pipeline around the horizontal update. Every stage dispatches on
-`mesh.vertical_coord`, so the same call sequence serves both coordinate systems:
+`mesh.vertical_coord`, so the same call sequence serves both coordinate systems of node and element
+meshes (on C-grids `side_step_3d` does all of it in the layers of the cell):
 
 1. **Find the layer** — `find_layers` (z-level) or `find_layers_sigma` (sigma),
    giving each particle its mid-layer index.
 2. **Interpolate `W`** — `interp_w_spatial` (z-level) or `interp_w_sigma_spatial`
    (sigma), with the horizontal method taken from `numerics.w_interp`.
-3. **Advance the depth** — `z += W·dt` (the integrator's vertical update; see
+3. **Advance the depth** — `z += W·dt`, on sigma meshes `s = z / H_p` with `ds/dt = W / H_p` and then `z = s · H_p`
+   ([w.md](w.md) §3) (the integrator's vertical update; see
    `time_integration.md`).
 4. **Clamp the depth** — `clamp_depth` (z-level) or `clamp_depth_sigma` (sigma).
 5. **Keep below the ice** — only on a mesh with ice-shelf cavities, once at the end of the step, not at the inner stages

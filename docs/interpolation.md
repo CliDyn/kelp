@@ -337,7 +337,8 @@ member of the stencil (a vertex, or an element) reads the row of the
 particle's layer. A depth-linear field (`VelocityField.uv_vertical`
 `"layer_linear"` — what `mode.uv_vertical: linear` makes of layer data — or
 `"level"`) is evaluated by `barycentric` on node layout (§1.1) and by
-`leastsq`, `edge_leastsq` (§1.2) and `barycentric` on element layout, each
+`leastsq`, `edge_leastsq` (§1.2) and `barycentric` on element layout (on the cell sides
+of a C-grid: `velocity_interpolation.md` §8), each
 member `c` (a vertex `i` or an element `e`) at the particle depth `z`
 (positive-down metres):
 
@@ -635,8 +636,8 @@ containment tolerance: the denominator's zero set first approaches the cell
 at an outward distance of roughly (worst normalized corner cross-product) ×
 (cell size), so for real meshes (corner quality O(1)) the margin over the
 acceptance band is ~6 orders of magnitude. The contract is **checked at
-load** (`core.mesh.validate_quad_convexity`, called by the FESOM-C reader
-and `build_structured_mesh`): a malformed file fails loud with the offending
+load** (`core.mesh.validate_quad_convexity`, called by the FESOM-C, HEALPix
+and C-grid readers and by `build_structured_mesh`): a malformed file fails loud with the offending
 element ids instead of producing NaN weights mid-run (~0.4 s per million
 quads, one-time).
 

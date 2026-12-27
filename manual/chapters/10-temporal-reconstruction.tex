@@ -60,7 +60,7 @@ hourly snapshots 1800, 1200, 900, 720 or \SI{600}{s} fit, a fraction of a tidal 
 $T_{M_2}/64\approx\SI{698.66}{s}$ does not; for monthly means stamped at the centres of their
 windows any divisor of half a day fits. With a $\dt$ that is not a whole number of seconds the run
 clock carries rounding error, so a step meant to land on a snapshot ends slightly before or after it.
-A step that reaches a snapshot to within $10^{-5}\,\dt$ ends exactly on it and the clock is set to the
+With a multistage scheme a step that reaches a snapshot to within $10^{-5}\,\dt$ (for $\dt$ below a second, \SI{e-5}{\second}) ends exactly on it and the clock is set to the
 snapshot, so the error never accumulates past a snapshot.
 
 \section{The order cap, and monotone-cubic reconstruction}\label{sec:temp-pchip}
@@ -100,7 +100,9 @@ per realization. The reconstruction applies to the horizontal and vertical veloc
 height; the diffusivities stay linear in time, and sampled scalars are re-interpolated linearly to
 the record time (\cref{sec:samp-what}). PCHIP is active
 only with \conf{temporal\_interp: true} (otherwise it warns that it has no effect) and only for the
-multistage schemes RK2 and RK4; the Euler step has no stage times to reconstruct.
+multistage schemes RK2 and RK4; the Euler step has no stage times to
+reconstruct and stays linear. It is refused with RK45, on C-grids, for pure sea-ice drift, and with physics modules that add a
+velocity or read a field of the ocean output once per step.
 
 The two-dimensional least-squares kernels and the three-dimensional barycentric RK2 kernel evaluate the
 cubic inline for each element or vertex they read (\cref{ch:fused}). Every other configuration
@@ -170,7 +172,8 @@ Each additional \emph{record} read ahead keeps one extra resident snapshot in me
 contributes up to \conf{prefetch\_size} records (accounted for in the statistics memory preflight as
 $\text{depth}\times\text{window}$). At start-up the run logs
 \code{prefetch\_background: <depth> record(s)|window(s) read ahead} (with \code{; NetCDF writes wait for input
-reads} unless the input dataset is recognized as HDF5-free) or
+reads} unless every input dataset is recognized as HDF5-free, and with the number of steps for which the records of auxiliary
+streams are read ahead) or
 \code{prefetch\_background: off (Numba threading layer)}. Because NetCDF/HDF5 is not thread-safe, periodic NetCDF
 trajectory appends and checkpoints fence reads in flight unless the input dataset is recognized as HDF5-free
 (\fn{\_hdf5\_free}, which treats unrecognized backends and dask wrappers conservatively); final cleanup joins the
@@ -184,6 +187,6 @@ consequence.
 \codeanchor{The reconstructions are in \srcfile{numerics/temporal\_reconstruct.py} (the slopes
 \fn{\_fc\_slope}, the Hermite evaluation and the parallel whole-field blend \fn{\_pchip\_blend4}); the
 lazy linear view \fn{LazyLerpField} and its blend are in \srcfile{core/io.py}; the stage fields of the
-unfused paths are built by \fn{\_make\_stage\_vels} and \fn{make\_stage\_vels\_recon}; the bracket and
+unfused paths are built by \fn{\_make\_stage\_vels} (\srcfile{numerics/integrators.py}) and \fn{make\_stage\_vels\_recon}; the bracket and
 stencil resolution (\fn{\_resolve\_time\_bracket}, \fn{\_resolve\_recon\_stencil}), the step payload
 (\fn{\_build\_vel\_payload}) and the read-ahead cache (\fn{\_VelCache}) are in \srcfile{tracking.py}.}

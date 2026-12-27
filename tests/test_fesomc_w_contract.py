@@ -403,20 +403,26 @@ class TestSigmaStepOrder:
 
 class TestSigmaKicks:
     """The kicks act in the column the step placed the particle in — the
-    tracking layer's end-of-step surface (review of fix/sigma-step: the
-    horizontal kick's s-rescale was untested, and a kick that fell back to
-    the start surface passed on the steps where the two coincide)."""
+    tracking layer's end-of-step surface (review of fix/sigma-step: a kick
+    that fell back to the start surface passed on the steps where the two
+    coincide).  The step keeps the sigma fraction, the horizontal kick the
+    depth."""
 
     @pytest.mark.parametrize("integrator", ["euler", "rk2", "rk4"])
     @pytest.mark.parametrize("dt", [150.0, 400.0])
     @pytest.mark.parametrize("recon", ["linear", "pchip"])
-    def test_horizontal_kick_keeps_sigma(self, tmp_path, integrator, dt,
-                                         recon, request):
+    @pytest.mark.parametrize("g,s0", [(5e-5, 0.55), (0.0, 0.99)],
+                             ids=["slope", "at_the_flat_bed"])
+    def test_horizontal_kick_keeps_the_depth(self, tmp_path, integrator, dt,
+                                             recon, g, s0, request):
+        """Over the flat bed the tide moves the surface by up to 0.5 m in a
+        step, the particle is 0.1 m above the lowest depth: with the bed of
+        the start of the step its kicks would be refused on the rising tide."""
         if dt == 400.0:                      # steps across the 600 s records
             request.getfixturevalue("no_step_grid")
         import warnings as _w
         from kelp.core.config import DiffusionConfig
-        g, d0 = 5e-5, 20.0
+        d0 = 20.0
         lon, lat, tris, _ = _grid()
         depth = d0 + g * lat * METERS_PER_DEG_LAT
         times = np.arange(13) * 600.0
@@ -429,15 +435,18 @@ class TestSigmaKicks:
         with _w.catch_warnings():
             _w.simplefilter("ignore")
             t, lat_rec, z = _run_column(
-                tmp_path, f"khsig_{integrator}_{int(dt)}_{recon}.nc", times,
-                eta, depth=depth, lat=y0, z0=0.55 * H0,
+                tmp_path, f"khz_{integrator}_{int(dt)}_{recon}.nc", times,
+                eta, depth=depth, lat=y0, z0=s0 * H0,
                 integrator=integrator, dt=dt, n=int(4800 // dt),
                 diffusion=diff, recon=recon)
         eff = "linear" if integrator == "euler" else recon
-        H = (d0 + g * lat_rec * METERS_PER_DEG_LAT
-             + np.array([_eta_tracker(ti, times, tide, eff) for ti in t]))
-        assert np.ptp(lat_rec) > 0.0                   # the kicks did move it
-        np.testing.assert_allclose(z / H, 0.55, rtol=1e-10)
+        surface = np.array([_eta_tracker(ti, times, tide, eff) for ti in t])
+        bottom = d0 + g * lat_rec * METERS_PER_DEG_LAT
+        assert np.all(np.diff(lat_rec) != 0.0)         # every kick was made
+        # without a flow a step is z / H * H' over the place it began at
+        np.testing.assert_allclose(
+            z[1:] / z[:-1], (bottom[:-1] + surface[1:]) / (bottom[:-1] + surface[:-1]),
+            rtol=1e-10)
 
     @pytest.mark.usefixtures("no_step_grid")
     @pytest.mark.parametrize("integrator", ["euler", "rk2", "rk4"])

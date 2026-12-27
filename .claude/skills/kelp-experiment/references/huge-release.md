@@ -41,7 +41,8 @@ for s in range(0, n, 20_000_000):                       # tile base seeds in chu
     lon[s:e], lat[s:e], z[s:e] = base[idx, 0], base[idx, 1], base[idx, 2]   # geographic, as in the seed file
 # mesh, ds: load and set up exactly as leg_driver.py in campaign-templates.md (load_run_mesh,
 # set_exact_nearest, the cell rule) — a showcase driver skips none of them
-from kelp.tracking import _maybe_rotate_seeds                  # geographic seeds -> the mesh frame
+from kelp.core.particles import make_state
+from kelp.tracking import _maybe_rotate_seeds, run_single_realization   # geographic seeds -> the mesh frame
 run_single_realization(mesh, ds, reader, _maybe_rotate_seeds(make_state(lon, lat, z), mesh), cfg.mode, num, n_steps=n_steps,
                        start_time_idx=cfg.time.start_time_idx, writer=None, verbose=True)   # + n_time_total, file_times, file_dt, shared_cache as in leg_driver.py
 ```

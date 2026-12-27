@@ -481,7 +481,7 @@ Each record carries `VelocityField.u` of length `S` (the active cell sides;
   The factor `area/|detJ|` (`cell_area` over the Jacobian of the plane map)
   keeps the 3-D field non-divergent; the discrete non-divergence holds up to
   the float32 rounding of the stored records. Partial bottom cells
-  (`ZLevelSides`) scale the side fluxes by `e3_side / e3_cell`.
+  (`ZLevelSides`) and all layers of ROMS scale the side fluxes by `e3_side / e3_cell`.
 - **Containment.** One search per evaluation gives the cell, the layer and the
   floor; a stage in a dry cell (`cell_levels[e] == 0`) or at or below a column's
   floor (`s >= cell_levels[e]`) reads zero velocity.
@@ -489,8 +489,8 @@ Each record carries `VelocityField.u` of length `S` (the active cell sides;
   layers at rest, and the step divides `u`, `v` and `ds/dt` by the stretch of the column
   ([nemo/moving_layers.md](nemo/moving_layers.md)).
 
-Fused kernels compare `uv_interp` by name, so `side` always takes the unfused
-registry path (`side_step_3d` in 3-D).
+Fused kernels compare `uv_interp` by name, so `side` takes the unfused registry
+path in 2-D; in 3-D the step functions call `side_step_3d` directly.
 
 ## 9. References
 

@@ -334,6 +334,17 @@ def test_off_keeps_the_layers_at_rest(tmp_path, capsys):
     assert NemoReader.read_velocities(ds, 1, mesh, config.mode).stretch is None
 
 
+def test_off_with_a_thickness_that_has_no_time(tmp_path):
+    """``off`` and an ``e3t`` without a time axis in grid_T: nothing to compare, the run goes on.
+    Mutant: the time axis not asked for -> red (KeyError)."""
+    f = nemo_files(tmp_path, stretch=1.0)
+    ds = xr.load_dataset(f.data)
+    ds["e3t"] = ds["e3t"].isel(time_counter=0, drop=True)
+    ds.to_netcdf(f.data)
+    mesh, ds, config = _quiet(f.data, f.mesh, moving_layers="off")
+    assert mesh.sides.moving is None and NemoReader.read_velocities(ds, 1, mesh, config.mode).stretch is None
+
+
 def test_two_openings_of_one_mesh(tmp_path):
     """The decision belongs to the dataset opened last: nothing stays on the mesh."""
     (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir()

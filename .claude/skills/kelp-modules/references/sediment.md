@@ -55,13 +55,13 @@ modules:
 3. `kelp info` prints `grains leave the bed where the current of the lowest layer exceeds ... cm/s`. Compare it with the
    speed near the bed in the data. If the data never reach it, the current alone lifts nothing; waves still can.
 4. `dt`: at most `height / (3 · w_sink)` of the fastest class, so 20 s for sand of 0.2 mm and 180 s for silt of 63 um with
-   `height: 1.0`. Longer steps make the time in the water too short. A warning names a step that is short enough; do not
-   raise `height` to silence it. In shallow water with thin layers set also `numerics.diffusion.az_dt_sub_max` so that
+   `height: 1.0`. Longer steps make the time in the water too short. With `w_sink` a warning names a step that is short enough; do not
+   raise `height` to silence it. With `law` nothing warns before the run: compute it yourself. In shallow water with thin layers set also `numerics.diffusion.az_dt_sub_max` so that
    a grain falls at most a fifth of the thinnest layer in a sub-step.
    Where the profile near the bed or the surface is the result, take a twentieth of `height` and of the layer (`docs/sediment.md` §6).
 5. With waves: check with `ncdump -h` whether the period is the peak period (`VTPK`, `pp1d`, a `standard_name` ending in
    `variance_spectral_density_maximum`): then `tp`, not `tm02`. The file covers the whole run (the run starts at the time of the first velocity record, which for
-   hourly means is half an hour before the first stamp), and `kelp info` prints the depth down to which a wave lifts.
+   hourly means stamped at their end is half an hour before the first stamp), and `kelp info` prints the depth down to which a wave lifts.
 
 ## Checks after the run
 

@@ -212,11 +212,13 @@ decide (a 2-D key of [configuration/statistics_checks.md §7.5](../configuration
 HEALPix field given to `field_events` or `age_moments`, a `label_per_entry` or
 `along`/`across` entry-count mismatch, a `regions` `source_labels.layer` out of
 range, an `age_moments` velocity `I_max >= 2³¹ − 1`, a periodic window with
-`crossings`, `horizon_crossings`, `field_events`, `regions`, `age_moments` or
-`along_path`, an `along_path` refusal of [§6.10](per_particle.md), a `seed_grid` that does not fit the
+`crossings`, `horizon_crossings`, `field_events`, `field_excursions`, `regions`, `age_moments`,
+`along_path`, `pair_separation` or `face_transports`, a section line with one edge around the whole
+Earth, an `along_path` refusal of [§6.10](per_particle.md), a `seed_grid` that does not fit the
 seed file, a calendar window without calendar epoch, the integer headroom check
 above when the scope is known), is printed as `error: statistics: …`
-with exit status 1. The byte counts of a weighted item include its twins. The
+with exit status 1. A section line that takes the short way round the globe where its longitudes
+read otherwise gives a `warning:` line. The byte counts of a weighted item include its twins. The
 ages of `snapshots` and `age_moments` items (including `age_bins` upper edges on
 `age_moments`) are checked only against a `numerics.dt` set in the
 configuration, and a configured `dt` that is not a finite number > 0 is refused;

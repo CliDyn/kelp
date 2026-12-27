@@ -385,7 +385,8 @@ one record earlier under `time_averaging: mean` when that record exists):
   `ice_max_interval_d` (`oil`, `iceberg`; 1 day), `ocean_max_interval_d`
   (`iceberg`, the run's own output; 1 day) and `max_bgc_interval_s`
   (`biofouling`, `regulated_sinking`; 5 days). `sea_ice` has no key and warns
-  above one day. What longer means lose stands with the modules:
+  above one day; `buoyancy` with `resuspend` has none either and warns above 3 h, for the current
+  of the run and for the waves. What longer means lose stands with the modules:
   [wind](surface_drift/setup.md) §3.3, [sea ice](sea_ice/pure.md) §3,
   [icebergs](iceberg/inputs.md) §4.
 - **Light is the exception:** `modules.dvm` refuses light records more than 3 h
@@ -645,7 +646,7 @@ and [`docs/dev/readers.md`](dev/readers.md)):
   by `(seed, real_id, pid, g)`, the step-start `status` and `reason`,
   `n_j2000`, `lon_geo`/`lat_geo` (with `needs_geo_pos=True`), `layer`/`layer_dz` on
   3-D runs, and `on_bed` (1 for a particle at or below the bed of its column at the
-  step start, else 0) on 3-D z-level runs.
+  step start, else 0) on 3-D runs with z-levels or ROMS layers.
   Diagnostic record properties that need not persist across restarts can set
   `PropertySpec(..., restart=False)` (e.g. `dvm_phase` in `modules.dvm`): they
   are omitted from checkpoints and hold the record fill wherever the kernel did

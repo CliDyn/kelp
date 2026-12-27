@@ -555,14 +555,14 @@ def _refuse_unsupported_mode(mode_cfg, where):
         return
     if getattr(mode_cfg, "sigma_mean", False):
         raise NotImplementedError(
-            "the NEMO T-point path tracks the surface level only; "
+            "a 2-D run on NEMO output tracks the surface level only; "
             "mode.sigma_mean (a vertical mean) is not supported "
             "(3-D: mesh.nemo_grid: cgrid with mode.Fdrift3D).")
     layer = getattr(mode_cfg, "sigma_layer", None)
     if layer not in (None, 0):
         # _surface_2d always takes index 0 of every depth dimension.
         raise NotImplementedError(
-            "the NEMO T-point path tracks the surface level only; "
+            "a 2-D run on NEMO output tracks the surface level only; "
             f"mode.sigma_layer = {layer!r} is not supported (use 0 or null; "
             "3-D: mesh.nemo_grid: cgrid with mode.Fdrift3D).")
 
@@ -917,7 +917,8 @@ class NemoReader(SideStreams):
             mesh.sides = dataclasses.replace(sides, moving=None)       # of a dataset opened before
         decide = (three_d and sides is not None and sides.vertical is not None
                   and mesh.reader_data.moving_layers == "auto")
-        if three_d and not decide and "e3t" in dsT.variables:
+        if (three_d and not decide and "e3t" in dsT.variables
+                and "time" in _rename_tz_da(dsT["e3t"]).dims):
             merged.attrs["nemo_t_files"] = t_files     # prepare() reads e3t from them (z*/vvl check)
         if sources:
             merged.attrs["scalar_sources"] = json.dumps(sources)

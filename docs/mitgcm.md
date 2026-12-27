@@ -101,7 +101,7 @@ averaged onto cell centres and no vector rotation is needed:
 ### Limits in short
 
 - Grids of one array, or of several tiles in one file with a dimension `tile` or `face`. One file per tile, Cartesian grids, pressure coordinates, ice shelves, `mesh.crop_bbox`, and raw `.data`/`.meta` files are refused.
-- W is computed from continuity (`data.ncinput_w`, `mode.var_w` refused). The layers are at rest, or stretch as r\* does with `mesh.moving_layers: rstar`; a free surface that changes the top layer alone is taken at rest, with a small error near the surface.
+- W is computed from continuity, or 0 with `mode.w_source: zero` (`data.ncinput_w`, `mode.var_w` and `mode.w_source: file` are refused). The layers are at rest, or stretch as r\* does with `mesh.moving_layers: rstar`; a free surface that changes the top layer alone is taken at rest, with a small error near the surface.
 - `UVELMASS`/`VVELMASS` are read once `mesh.moving_layers` is set.
 - 3-D vertical mixing supports constant `diffusion.az_const` only (`diffusion.var_az` is refused).
 - Physics modules follow the shared C-grid rules ([cgrid_modules.md](cgrid_modules.md)). Full limits and refusals: [mitgcm/refusals.md](mitgcm/refusals.md) §7, §8.
