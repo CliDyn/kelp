@@ -14,7 +14,7 @@ SRC = Path(kelp.__file__).resolve().parent
 TABLES = {"zw", "cell_bottom_e3", "side_kb", "side_e3"}
 #: the readers that make them
 MAKERS = ("readers/_raster.py", "readers/nemo/", "readers/mitgcm/", "readers/oceananigans/",
-          "readers/lonlat_centre/")
+          "readers/lonlat_centre/", "readers/mom6/")
 
 
 def test_only_the_type_knows_its_tables():
