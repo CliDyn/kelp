@@ -3773,6 +3773,13 @@ def _run_single_realization(
     # there (_end_on_land; with beaching it strands); how many of those that count as outside
     # were pushed and how many started on land in this call
     coast_rule = mesh.sides is not None
+    # where a step that leaves the mesh is asked what it met first, its coast or an open edge: the
+    # beaching hook needs it for on_failure, the count at the end in a run without beaching
+    open_edges = beach_run_cfg.open_edges if beach_enabled else None
+    if coast_rule and not beach_enabled:
+        from .engine import coast
+        open_edges = {"neighbors": coast.water_neighbors(mesh),
+                      "closed": coast.shelf_elements(mesh)}
     on_land = [0, 0]
     # an ice shelf: the particles stay below its base (engine.ceiling), the seeds inside it are
     # put on it.  A run on a mesh without cavities does not come there
@@ -4494,9 +4501,9 @@ def _run_single_realization(
             state = expire_aged(state, global_step_i, max_age_steps,
                                 include_beached=expire_beached,
                                 include_settled=expire_settled)
-        # the current alone leaves nobody on land from one step to the next (the end of the step
-        # is looked at below): then only the seeds are asked, in the step of their release
-        if coast_rule and (beach_enabled or modules is not None or last_global_step_i is None
+        # no step leaves anybody on land (its end is looked at below): only the seeds are asked, in
+        # the step of their release, and everybody in the first step of a call
+        if coast_rule and (last_global_step_i is None
                            or (state.release_step is not None
                                and (state.release_step == global_step_i).any())):
             state, _n = _end_on_land(state, state, mesh)
@@ -4602,7 +4609,6 @@ def _run_single_realization(
         state_pre = (state if column_step is not None or coast_rule or coast_line is not None
                      or ceiling is not None else None)
         state_before = state if hold else None      # what an iceberg at a coast goes back to
-        open_edges = beach_run_cfg.open_edges if beach_enabled else None
         if open_edges is not None:
             state = state.replace(tried=tuple(
                 x.copy() for x in (state.lon, state.lat, state.lon, state.lat)))
@@ -4698,7 +4704,7 @@ def _run_single_realization(
         # the current, the push and the kick are all in the line from the start of the step
         crossed = (None if coast_line is None
                    else coast.crossed_land(state_pre, state, mesh, **coast_line))
-        met = None                      # with beaching: what a failed step met first
+        met = None                      # what a step that left the mesh met first
         if open_edges is not None:
             met = coast.left_the_mesh(state_pre, state, mesh, **open_edges)
             if crossed is not None:
@@ -4720,7 +4726,10 @@ def _run_single_realization(
             state, _n = _end_on_land(state_pre, state, mesh, crossed=crossed,
                                      strand=beach_enabled and mesh.sides is not None)
             # the other meshes do not tell how many of those outside came to land
-            on_land[0] += 0 if beach_enabled or mesh.sides is None else _n
+            if mesh.sides is not None and not beach_enabled:
+                # and those whose step led over the last land before the end of the mesh
+                on_land[0] += _n + int(np.count_nonzero(
+                    (met == coast.COAST) & (state.status == ParticleStatus.OUTSIDE)))
             if ice_args is not None:
                 # the step left the water, as one that leaves the mesh does
                 ice_args.outside[state.status != _stepped] = 1
@@ -5267,10 +5276,11 @@ def _run_single_realization(
     for _line in _end_lines(
             state, _done, _planned, coast=not beach_enabled and mesh.sides is None,
             on_land=on_land, forcing_end=_forcing_end,
-            # _end_on_land has ended those on land; a module brings those below the floor back
+            # _end_on_land has ended those on land; a module that moves particles in the vertical
+            # has brought those below the floor back
             at_rest=(seedcheck.count_at_rest(mesh, state, three_d=bool(mode.Fdrift3D),
                                              stretch=stretch_end)
-                     if mesh.sides is not None and modules is None else 0)):
+                     if mesh.sides is not None else 0)):
         print(_line)
     if ceiling is not None and any(in_ice):
         print(_ice_shelf_end_line(*in_ice, *ever.sum(axis=1), part=start_step_i > 0))

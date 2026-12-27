@@ -320,9 +320,10 @@ over a closed border of the raster, or across a strip of land) strand as `beache
 line of the end report rather than under `outside`, while seeds that started in a land cell
 stay `outside`; open edges of a regional crop stay `outside`.
 
-On such a mesh a run without physics modules and without beaching also counts, in a line of its own, the alive
+On such a mesh a 3-D run also counts, in a line of its own, the alive
 particles that `are below the floor of their cell, where the velocity is zero`: seeds placed there,
-and the few whose step led behind a step of the sea floor.
+and the few whose step led behind a step of the sea floor. A module that moves particles in the
+vertical (`buoyancy`, `dvm`, ...) brings them back, so that the line is then absent.
 
 ## Optional subsystems
 

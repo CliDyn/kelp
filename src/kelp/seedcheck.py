@@ -256,10 +256,14 @@ def seed_warnings(check: SeedCheck, lon: np.ndarray, lat: np.ndarray, z: np.ndar
         else:
             when = "" if not check.moving else (
                 " with the layers at rest" if check.lowered is None else " in the first record")
+            at = f"the first in row {i + 1} (lon {float(lon[i]):g}, lat {float(lat[i]):g}"
+            if not check.three_d:
+                out.append(f"{check.below} of {check.n} seeds lie on land, {at}); they end as "
+                           "outside in their first step: take them out of the seed file")
+                return out
             text = (
                 f"{check.below} of {check.n} seeds lie on land or below the floor of their cell"
-                f"{when}, the first in row {i + 1} "
-                f"(lon {float(lon[i]):g}, lat {float(lat[i]):g}, {float(z[i]):g} m); the "
+                f"{when}, {at}, {float(z[i]):g} m); the "
                 "velocity is zero there. Those on land end as outside in their first step; those "
                 "below the floor stay alive, and without a physics module and without diffusion "
                 "they never move (a module brings them back to the floor or above it when it moves "

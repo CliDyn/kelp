@@ -554,9 +554,8 @@ never `BEACHED`, even if the step ended over land.
 
 **Which runs check the step line.** The check runs on every mesh in runs that
 have `modules.iceberg`, `modules.windage`, `modules.stokes`, `modules.oil`,
-`modules.sea_ice`, or a horizontal diffusion kick. Exception: a 2-D C-grid run
-with horizontal diffusion alone, without physics modules and without beaching,
-behaves as before (the first dry cell remains open to kicks). Runs with ocean
+`modules.sea_ice`, or a horizontal diffusion kick. In 3-D on a C-grid, and with
+`hastings1970` on every mesh, the kick itself looks at the coast. Runs with ocean
 currents only do not run this check and produce byte-for-byte identical output;
 with `on_failure` on a C-grid mesh, only the lines of the
 steps that left the mesh are followed (section 6).

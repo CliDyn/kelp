@@ -348,14 +348,30 @@ def test_a_step_of_the_current_alone_onto_land(tmp_path, capsys, three_d):
     assert "alive:" not in log
 
 
-def test_a_later_pulse_on_land_without_modules(tmp_path, capsys):
-    """Every seed is asked in the step of its release, also in a later pulse.  Mutant: in the first
-    step of the run only (the seed then ends a step later, as pushed)."""
+@pytest.mark.parametrize("three_d", [False, True])
+def test_a_step_over_the_whole_rim_of_land(tmp_path, capsys, three_d):
+    """The land in the west is one cell wide and the mesh ends behind it: an Euler step of 3.2 cells
+    leaves the mesh, but the particle met the coast first and is counted there.  The one that
+    leaves by the open edge in the south is not.  Mutants: only the particles still in the mesh
+    counted; all of those outside."""
+    _write(tmp_path, Flow.uniform(-8.0, -4.0), dt_file=SPAN, three_d=three_d)
+    seeds = np.array([[-22.05, 5.5, 1.0], [15.5, -23.5, 1.0], [15.5, 5.5, 1.0]])
+    x, y, out, log = _run(_config(tmp_path, "rim", seeds if three_d else seeds[:, :2], {},
+                                  n_steps=1, three_d=three_d, integrator="euler"), capsys)
+    np.testing.assert_array_equal(out["status"][:, -1], [OUTSIDE, OUTSIDE, ALIVE])
+    assert "outside: 1 left the water at the coast in this call (pushed onto or across land)\n" in log
+
+
+@pytest.mark.parametrize("search", ["walk", "local"])
+def test_a_later_pulse_on_land_without_modules(tmp_path, capsys, search):
+    """Every seed is asked in the step of its release, also in a later pulse.  Mutants: in the first
+    step of the run only (the seed then ends a step later, as pushed); without the search of the
+    nearest node, which a particle just released has not yet (seen with ``local``)."""
     _write(tmp_path, Flow.uniform(0.0, 0.0), dt_file=SPAN)
     more = {"time": {"start_date": "2020-01-01T00:00", "n_steps": 6, "n_pulses": 2,
                      "pulse_interval": 2 * DT}}
-    *_, out, log = _run(_config(tmp_path, "pulses", np.array([[-23.5, 5.5], [-22.9, 5.5]]), more),
-                        capsys)
+    *_, out, log = _run(_config(tmp_path, "pulses", np.array([[-23.5, 5.5], [-22.9, 5.5]]), more,
+                                elem_search=search), capsys)
     np.testing.assert_array_equal(np.argmax(out["status"] == OUTSIDE, axis=1), [0, 0, 2, 0])
     np.testing.assert_array_equal(out["status"][:, -1], [OUTSIDE, ALIVE] * 2)
     assert "outside: 2 started in a land cell of the mesh\n" in log and "left the water" not in log

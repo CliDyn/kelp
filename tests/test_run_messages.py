@@ -171,6 +171,10 @@ def test_nemo_cells_without_water():
     flat2d = seedcheck.check_seeds(mesh, lon, lat, 0.0 * z, three_d=False)
     assert (flat2d.below, flat2d.first_below) == (1, 2)
     assert seedcheck.seeds_line(flat2d).endswith("3, of them 0 outside the mesh, 1 on land")
+    text, = seedcheck.seed_warnings(flat2d, lon, lat, 0.0 * z)
+    assert "1 of 3 seeds lie on land, the first in row 3 (lon " in text
+    assert "end as outside in their first step" in text
+    assert "floor" not in text and "depth" not in text and " m)" not in text
 
 
 # ---------------------------------------------------------------------------

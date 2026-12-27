@@ -683,6 +683,20 @@ def test_what_is_released_on_land_keeps_its_release_weight(tmp_path, monkeypatch
     assert " 0 particle-steps with an invalid temperature" in log
 
 
+@pytest.mark.parametrize("extra", ["alone", "sinking"])
+def test_the_end_counts_who_lies_below_the_floor(tmp_path, monkeypatch, capsys, extra):
+    """Mortality moves nobody: the particle released below the floor of its cell stays there.  A
+    module that moves particles in the vertical has brought it onto the floor."""
+    _case(tmp_path, monkeypatch, contract.Flow.uniform(0.0, 0.0), bottom=24.0)
+    modules = {"bgc_traits": {"m0": 1e-5}, **(_sinking(0.001) if extra == "sinking" else {})}
+    path = contract._yaml(tmp_path, "sidea", "below", np.array([[0.5, 0.5, 90.0], [3.5, 0.5, 5.0]]),
+                          n_steps=2, three_d=True, modules=modules)
+    with pytest.warns(UserWarning, match="below the floor"):
+        assert kelp(["run", str(path)]) == 0
+    line = "    alive: 1 are below the floor of their cell, where the velocity is zero\n"
+    assert (line in capsys.readouterr().out) == (extra == "alone")
+
+
 @pytest.mark.parametrize("bed,n", [("clamp_alive", 1), ("to_settled", 0)])
 def test_the_run_says_that_the_floor_is_a_staircase(tmp_path, monkeypatch, capsys, bed, n):
     _case(tmp_path, monkeypatch, contract.Flow.uniform(0.0, 0.0), bottom=24.0)

@@ -85,8 +85,7 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
      (`docs/nemo/moving_layers.md`).
    - The statistic `w` is refused, and particles cross fixed depth edges with the tide.
 7. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed on land
-   stays put with zero velocity without a physics module and without beaching
-   (with a module or beaching, it ends `OUTSIDE`); in a 3-D run with a
+   ends `OUTSIDE` in the step of its release; in a 3-D run with a
    diffusion kick (`Kh > 0` or vertical mixing active), a seed below a wet
    cell's floor moves up to the bed on its first step and drifts thereafter.
    Check seed cells against the mesh's `tmask` first.
