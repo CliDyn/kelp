@@ -17,8 +17,10 @@
   nothing. Notes: [engine.md](../engine.md); loop call in
   [tracking.md](../tracking.md); `failures` reason coordinate in
   [statistics.md](../statistics.md).
-- **`engine/coast.py`** — icebergs at a coast or an ice shelf
-  (`shelf_elements`, `water_neighbors`, `slide_along_edge`, `hold_at_coast`):
+- **`engine/coast.py`** — steps that cross land (`crossed_land`, `left_the_mesh`, `stopped_on_the_way`,
+  `coast_distance`; also in runs without icebergs, where wind, waves, ice or diffusion push particles), the wall of an
+  ice shelf (`along_the_ice`, called by `engine/ceiling.py`), and icebergs at a coast or an ice shelf
+  (`shelf_elements`, `water_neighbors`, `slide_along_edge`, `hold_at_coast`). `hold_at_coast`
   flags elements an iceberg cannot enter (dry cells `cell_levels == 0` on
   `mesh.sides`, else elements under an ice shelf with `elem_ulevels > 1` or
   vertex `node_first_layer > 0`), builds the neighbour table distinguishing
@@ -28,7 +30,7 @@
   position (`slid = 1`), holds them there where no motion is left (`held = 1`),
   or lets them exit through an open edge as `OUTSIDE` / `OUT_OF_BOUNDS` (while
   turning icebergs released under a shelf or in a dry cell `OUTSIDE` /
-  `OUT_OF_BOUNDS` in their first step). Called in `tracking.py` directly after
+  `OUT_OF_BOUNDS` in their first step). It is called in `tracking.py` directly after
   `_step_mobile` only when `ICEBERG` is declared. Notes: [engine.md](../engine.md),
   [tracking.md](../tracking.md).
 - **`engine/ceiling.py`** — the base of an ice shelf as the upper limit of the particles
@@ -40,15 +42,15 @@
   `MULTI_WRITER`, `RESOURCE_DOCS`, `CORE_PROPERTIES`, `extras.<property>`),
   writer/reader checks (`module_writes`, `check_writers_and_reads`),
   topological run order (`order_modules`, ties by name, Tarjan cycle members),
-  and data-driven pair rules (`PairRule`, `ModuleSel`, `WriterSel`, `FactSel`,
+  and data-driven pair rules (`PairRule`, `ModuleSel`, `WriterSel`, `PrimaryMaskSel`, `FactSel`,
   `PAIR_RULES`, `check_pair_rules`). Standard library only. Notes:
   [engine.md](../engine.md).
 - **`engine/capabilities.py`** — capability matrix of physics modules:
   `RunFacts` (incl. `max_age`, `sample_vars`, `aux_streams`, `maps`, `sigma_mean`, and `sample_interp`), `run_facts` (maps unsupported diffusion
   compositions to `None`), `CapabilityRow`, `ROWS` (first match decides),
   `verdict`, `refuse_unsupported` (a module that no form of can run here, before `parse_config`), `check_capabilities`, and `render_markdown` (generates the table in
-  [../capabilities.md](../../capabilities.md)). Imports only the standard library
-  and `core/config.py:resolve_composition`. Notes: [engine.md](../engine.md).
+  [../capabilities.md](../../capabilities.md)). Imports only the standard library,
+  `core/config.py:resolve_composition` and, inside `run_facts`, `readers/_declare.py`. Notes: [engine.md](../engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
   `buoyancy`, `dvm`, `sea_ice`, `windage`, `stokes`, `bgc_traits`, `oil`, `biofouling`, `regulated_sinking`, `iceberg`, lazy import via `_load_builtin`), runtime registration
   (`register_module`, `known_modules`; reserves `"column"` and `"column_*"`),

@@ -69,8 +69,8 @@ shards that used different seeds is refused automatically.
 the active breakup scheme (or, with `breakup: none`, a note whenever released icebergs
 are longer than three fragment lengths and would lose fragments), the `Maps (data.maps):`
 block and bed-map note when `bed_map` is set ([configuration/data.md](../configuration/data.md) §5.3),
-and the notes on missing sea ice, beaching, a stepped bed, and (on C-grids) the bed source, sea surface at
-0 m, closed sides, and open edges. At the end of a job the log
+and the notes on missing sea ice, beaching, a stepped bed, and (on C-grids) the bed source, sea surface (at 0 m, or at its
+elevation where the layers move), closed sides, and open edges. At the end of a job the log
 has a line such as:
 
 ```text

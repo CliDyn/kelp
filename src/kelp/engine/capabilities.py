@@ -280,7 +280,7 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "oil with the water and the ice of the containing cell"),
     CapabilityRow("oil_other", "*", "*", "*", "*", "*", "oil", False,
                   "oil runs on fesom2, on healpix or on meshes with velocities on the cell sides "
-                  "(z-levels in 3-D) in this version"),
+                  "in this version"),
     CapabilityRow("iceberg_fesom2", "numba", "fesom2", "*", "*", "off", "iceberg", True,
                   "icebergs on the FESOM2 mesh"),
     CapabilityRow("iceberg_healpix", "numba", "healpix", "*", "*", "off", "iceberg", True,
@@ -306,7 +306,7 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "sea_ice/two_state", True, "two-state ice of the containing cell"),
     CapabilityRow("sea_ice_two_state_other", "*", "*", "*", "*", "*", "sea_ice/two_state", False,
                   "two-state ice runs on fesom2, on healpix or on meshes with velocities on the "
-                  "cell sides (z-levels in 3-D) in this version"),
+                  "cell sides in this version"),
     CapabilityRow("sea_ice_fesom2", "numba", "fesom2", "2d", "*", "off", "sea_ice/pure", True,
                   "pure-ice mode on the FESOM2 node mesh"),
     CapabilityRow("sea_ice_healpix", "numba", "healpix", "2d", "*", "off", "sea_ice/pure", True,

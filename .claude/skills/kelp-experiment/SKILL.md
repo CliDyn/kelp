@@ -332,7 +332,7 @@ Each step exists because skipping it cost a rerun at least once.
      2. Build a non-negative int32 group array aligned to `res.table("_set")` (for the
         fate split straight from the end record: `res.table("_set")["end_status"].values`,
         0 alive or never released at the end, 1 beached, 2 outside, 3 expired in a run with
-        `time.max_age_days`) and write
+        `time.max_age_days`, then `settled` and `retired` where modules declare them: the attribute `end_status_codes`) and write
         the groups file with `kelp.statistics.analysis.write_groups(path, res, values,
         var="group")` (stamps `group_values`, `trajectory_key`, `kelp_version`, and
         per-job `n_particles`, `t_g0_hex`, `release_fingerprint`).

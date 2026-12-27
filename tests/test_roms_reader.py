@@ -585,6 +585,15 @@ def test_the_w_of_the_file_is_refused(tmp_path, capsys):
              scalars={"w": np.zeros((2, 5, *H.shape))})
 
 
+def test_statistics_of_w_are_refused(tmp_path, capsys):
+    """The layers move with the surface, and ``mesh.moving_layers`` is no option of this reader: the
+    text does not send there.  Mutant: one text for every reader -> red."""
+    said = _refused(tmp_path, capsys, "w is refused where the layers move", statistics={
+        "quantities": {"w": {"quantum": 1e-9, "max": 0.1}},
+        "items": [{"name": "up", "type": "sums", "by": [], "quantities": ["w"]}]})
+    assert "moving_layers" not in said
+
+
 def test_a_file_of_w_is_refused(tmp_path, capsys):
     """A key that is refused is no file that cannot be read.  Mutant: one beginning for both."""
     said = _refused(tmp_path, capsys, "data.ncinput_w is not used by mesh.type roms", data={"ncinput_w": "a.nc"})

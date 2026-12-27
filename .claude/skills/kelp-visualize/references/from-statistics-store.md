@@ -22,7 +22,7 @@ No trajectory is read here. How to open the store and what each number is divide
     count `n` and `closed` in the caption; a separation histogram is the item's `hist`
     over `separation` at one `pair_age`, divided by its row sum (`hist` summed over
     `separation` plus `hist_outside`: the open pairs at that age) and drawn as steps
-    on the bin edges (`separation_bins_km`), never as a smooth curve. An FSLE curve plots
+    on the bin edges (`separation_lo_km`, `separation_hi_km`), never as a smooth curve. An FSLE curve plots
     `fsle_per_s` (per day: `× 86400`) against `scale_km` from `fsle`, one marker per scale,
     the last scale left out (no next scale); the caption names the estimator (`mean_tau`
     or `mean_inverse_tau`), the scale ratio and `completed` / `censored` per scale.
@@ -40,7 +40,7 @@ No trajectory is read here. How to open the store and what each number is divide
   - *Windowed time series from a store:* a store's `window` axis holds only covered
     windows — reindex to the full calendar before plotting and leave uncovered windows
     missing, never zero. A `budget` item gives stacked status curves per window
-    (`not_released`, `alive`, `beached`, `outside`); divide by the per-window sum over
+    (`not_released`, `alive`, `beached`, `outside`, and `expired`, `surfaced`, `settled`, `retired` where the run has them); divide by the per-window sum over
     `status`, not by the number released.
   - *Uncertainty from hash classes* (`by: class`): draw `class_spread` totals or ratios
     with their `standard_error` as error bars or a shaded band, and say in the caption
@@ -55,7 +55,8 @@ No trajectory is read here. How to open the store and what each number is divide
   `np.histogram2d` of the positions with the column as weights, divided by the count,
   or `bin_table` by an integer cell index); mask cells with few particles and state
   `n`; leave `NaN` and `-1` rows (no sample, no contact, not reached) out and say how
-  many. A map of positions at an age shows `state == 1` (alive) particles and counts
+  many. A map of positions at an age shows the particles whose `state` is `alive` (1) or, for oil, icebergs and floes, `surfaced` (its number in the
+  attribute `position_states`), and counts
   the not-reached and ended ones in the caption.
 - **FTLE fields** (`kelp.statistics.analysis.ftle(res, item, age_days)`, a `DataArray`
   `(pulse, [level,] row, column)` in `s-1` on the seed lattice): draw one pulse (and

@@ -66,7 +66,7 @@ FVCOM (\code{fvcom}) & \code{omega} & positive up; the flow through the sigma le
 FESOM-C (\code{fesomc}) & \code{w} & positive up; the flux through the sigma interfaces per unit area, zero at the surface and the bottom & negated \\
 FESOM~1.4 (\code{fesom14}) & \code{wo} & positive up & negated \\
 currents at cell centres (\code{lonlat\_centre}) & \code{wo} & positive up & negated \\
-offline reconstruction & \code{w} & positive down, attribute \code{positive = "down"} & none \\
+offline reconstruction for FESOM2 & \code{w} & positive down, attribute \code{positive = "down"} & none \\
 \bottomrule
 \end{tabular}
 \caption{Vertical-velocity conventions of the supported producers and the conversion each reader
@@ -108,7 +108,8 @@ column from a fixed set of fractions $\sigma_k$ and the local column thickness $
 where $d$ is the still-water depth, $\eta$ the sea-surface height, and $D_{\min}$ a configurable minimum
 thickness (default \SI{0.5}{\metre}). With this convention $\sigma=1$ maps to $z=0$ (the surface) and
 $\sigma=0$ maps to $z=H$ (the floor). The key \conf{mode.max\_levels} keeps the top
-\conf{max\_levels} interfaces of either family.
+\conf{max\_levels} interfaces of either family, at least two in three dimensions. On side-velocity meshes a cut below all interfaces is refused
+in three dimensions.
 
 \paragraph{The vertical axes of a HEALPix store.}\label{sec:vert-healpix-axes} The HEALPix reader finds the
 vertical axis of each variable on its own, so the vertical velocity may lie on an axis of its own (for
@@ -473,7 +474,7 @@ again. Points below $\ell_c$ may hold anything. With the option the HEALPix read
 missing values, so a surface mask that drifts between records is refused rather than zeroed.
 
 \paragraph{Refusals.} The option \conf{linear} is refused for two-dimensional tracking
-(\conf{Fdrift3D: false}); for a mesh that is neither z-level nor sigma; for an interpolator outside the
+(\conf{Fdrift3D: false}); for a mesh whose layers are neither z-levels, sigma layers nor layers that follow the bottom (ROMS); for an interpolator outside the
 layout's row --- node layout takes \conf{barycentric} only, element layout \conf{leastsq},
 \conf{edge\_leastsq} or \conf{barycentric}, side layout \conf{side}; together with a physics module that adds a velocity
 (\conf{windage}, \conf{stokes}, \conf{oil}, \conf{iceberg}, and \conf{sea\_ice} with \conf{mode: two\_state}); for the \conf{rk45} integrator, which is two-dimensional only
@@ -723,7 +724,7 @@ thickness of the sides is needed (\srcfile{docs/mom6.md}, section~4).
 \conf{auto}: the user takes the value from the namelist of the model (\conf{rstar} for \code{select\_rStar} above 0, else \conf{off}). The
 transport form \code{UVELMASS}, \code{VVELMASS} is the speed times the open part of the side at that moment. Divided by the open part at
 rest it gives the transport of the model exactly, for means too, and no rule for the thickness of the sides is needed. The speeds \code{UVEL},
-\code{VVEL} are multiplied by the stretch of the side, the mean of its two cells weighted by their areas; this was tested on
+\code{VVEL} are multiplied by the stretch of the side: the mean of $\eta$ in its two cells, weighted by their areas, over the depth of the side at rest; this was tested on
 synthetic files only. In two dimensions the tracks move with $J$ times the speed when \code{UVELMASS} is given. In the ECCO v4r4 state
 estimate $J$ lies between 0.70 and 1.07 in 2010, the small values in shallow cells at high latitudes
 (\srcfile{docs/mitgcm/moving\_layers.md}).
@@ -750,13 +751,17 @@ refused on such layers.
 \section{Depth clamping at the surface and the floor}\label{sec:vert-clamp}
 
 After the vertical position is advanced, the depth is clamped into the admissible range, and the
-limits differ by family. On a z-level mesh the depth is clamped into $[\,z_0,\ d_{\text{nn}}\,]$ --- the
+limits differ by family. On a z-level mesh with velocities at nodes or elements the depth is clamped into $[\,z_0,\ d_{\text{nn}}\,]$ --- the
 surface interface and the per-node sea floor of the nearest node --- and neither $\eta$ nor any
 minimum-thickness parameter enters. On a sigma mesh the depth is clamped into
 $[\,0,\ \max(H_p-z_{0b},\,0)\,]$, with $H_p$ the end-of-step column at the particle and $z_{0b}$ (default
 \SI{0.1}{\metre}) holding the particle a fixed distance above the bed. The clamp is applied at every
 step, so in a passive run a particle that reaches the floor is not removed but tracks along it, in contrast to
 a particle that leaves the horizontal domain, which is flagged and removed (\cref{ch:lifecycle}).
+
+On a side-velocity mesh the depth is held at the surface only. A particle that the flow brings below the floor of its cell stays
+\code{ALIVE} there with zero velocity; where a module adds a velocity or a random kick acts, it is put on the bed of the cell,
+\SI{1}{\milli\metre} above the floor.
 
 On a FESOM2 mesh with ice-shelf cavities the clamp does not know the ice; a rule of its own follows it
 (\cref{sec:vert-ice-shelf}).
@@ -767,14 +772,13 @@ write a vertical velocity or a vertical boundary outcome (\code{velocity.vertica
 \emph{vertical column step} runs immediately after the deterministic step and before the periodic fold
 (\cref{sec:mod-column}). Operating on every \code{ALIVE} particle within the same column bounds as the clamp
 above --- $[z_0, d_{\text{nn}}]$ on z-level meshes and $[0, \max(H_p - z_{0b}, 0)]$ from the end-of-step
-surface on sigma meshes --- the column step advances the depth through $N_{\mathrm{sub}}$ sub-steps of length
+surface on sigma meshes, and on side-velocity meshes from the surface to \SI{1}{\milli\metre} above the floor of the containing cell --- the column step advances the depth through $N_{\mathrm{sub}}$ sub-steps of length
 $\dt_{\mathrm{sub}} = \dt_{\text{step}} / N_{\mathrm{sub}}$, combining the vertical $A_z$ diffusion kick (taken
 over from the integrator step function when active; \cref{sec:diff-vertical}) with the sum of all configured
 \code{vertical\_velocity} module terms (positive down) on top of the ocean vertical advection already applied
 by the integrator. Strict crossings of $z_{\text{top}}$ or $z_{\text{bot}}$ inside a sub-step apply the
 configured surface or bed outcome --- either clamping the particle \code{ALIVE} or proposing \code{SURFACED},
-\code{SETTLED} or \code{RETIRED} to the status resolver (\cref{sec:mod-statuses}) --- and on a sigma mesh a
-\code{SETTLED} particle tracks the moving end-of-step bed depth at every step.
+\code{SETTLED} or \code{RETIRED} to the status resolver (\cref{sec:mod-statuses}) --- and on a sigma mesh and with moving layers a \code{SETTLED} particle tracks the moving end-of-step bed depth at every step.
 
 \codenote{The keys \conf{Dmin} ($D_{\min}$) and \conf{z0b\_min} ($z_{0b}$) are consumed only on sigma
 meshes; the z-level clamp uses neither (nor $\eta$). $z_{0b}$ is a geometric clamp offset, not a
@@ -831,7 +835,8 @@ element with $\depx < a_e$, it is refused as a whole, however low the step of th
 symmetric between any two places, so water at rest stays evenly filled. Neither the part of a kick along the wall nor a particle put on
 a deeper base has this symmetry: the first thins out the water beside a corner of the ice, the second gathers it below the base.
 
-The statuses do not change. A seed inside the ice is put on the base when it is released; the recorded release depth stays
+The statuses do not change. A seed inside the ice is put on the base when it is released, or is \code{OUTSIDE} where
+\conf{mode.max\_levels} keeps no water below the ice; the recorded release depth stays
 the one asked for. The vertical $A_z$ kick (\cref{sec:diff-vertical}) is made after the rule and is reflected at $a_e$, so
 that an evenly filled column below the ice stays even. The rule has no sign of time, but a backward run is not the exact
 reverse of a forward run where the ice held a particle.
@@ -850,7 +855,7 @@ the ice.
 
 \paragraph{What is needed and what is refused.} The mesh file must hold \code{ulevels} and \code{ulevels\_nod2D}, with
 \code{nlevels} or \code{zbar\_e\_bottom}; one of the first two alone is refused. The methods \conf{leastsq} (the
-default) and \conf{idw} of \conf{numerics.w\_interp}, the same of \conf{numerics.sample\_interp} when variables with a depth are
+default) and \conf{idw} of \conf{numerics.w\_interp} (unless \conf{mode.w\_source: zero} is set), the same of \conf{numerics.sample\_interp} when variables with a depth are
 sampled, and velocities on the elements are refused before any output, because
 they take values of neighbours that may lie in the ice: set \conf{barycentric} or \conf{nearest} and use the
 velocities on the nodes. A run of icebergs alone is not refused, because icebergs never come below the ice.

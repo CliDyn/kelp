@@ -222,8 +222,8 @@ runs reproduce the uncut run bit for bit.
     capability row `side_3d_dvm`, with `roms` `side_terrain`, [cgrid_modules.md](../cgrid_modules.md); `Δz_min` is the smallest layer
     thickness over all wet cells, including partial bottom cells), and on
     FESOM-C 3-D sigma meshes (capability row `dvm_sigma`:
-    `"the vertical column step on the end-of-step sigma column"`, with constant
-    `az_const` or no `A_z`). Refused with `numerics.integrator: rk45` (row
+    `"the vertical column step on the end-of-step sigma column"`, with or without
+    vertical mixing). Refused with `numerics.integrator: rk45` (row
     `rk45`).
   - **Backward runs (`mode.time_dir < 0`) are refused** (`backward_policy() =
     BackwardPolicy.REFUSE`:

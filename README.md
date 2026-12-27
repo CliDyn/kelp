@@ -319,6 +319,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `kh_eval_position` | `end` | `split_rk` only: sample Kh at `start` or `end` of the step |
 | `az_enabled` | `false` | vertical Az diffusion (3D only): Itô-drift kick with reflective surface/bottom boundaries |
 | `az_const` | `0.0` | constant vertical diffusivity (m²/s), used when `var_az` unset |
+| `az_dt_sub_max` | `null` | longest sub-step of the vertical kick (s); unset: 300 s with `var_az`, one kick per step with `az_const` |
 | `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av`, FESOM-C `snu`, FVCOM `kh`, ROMS `AKs`/`AKt` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho` (FESOM2 z-level, FESOM-C and FVCOM sigma, NEMO `cgrid` 3-D and ROMS 3-D runs) |
 
 `numerics.beaching` (`enabled: false` → byte-identical to no beaching):
@@ -372,7 +373,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `ncinput_w` | `""` | separate w file (3D); refused for `nemo`, `mitgcm`, `oceananigans`, `mom6` and `roms` (W from continuity) and with `mode.w_source: zero`; HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
 | `ncinput_eta` | `""` | separate SSH store (HEALPix two-store recipes) |
 | `ncinput_scalars` | `""` | HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ROMS, `lonlat_centre`: separate file(s), glob(s), or store(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, and files for `diffusion.var_az` (NEMO `cgrid` `grid_W`, ROMS) |
-| `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec] [weight] [cluster]` per line (the weight only for `statistics.weights`, the cluster id only for `statistics.pairs`) |
+| `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec] [weight] [cluster]` per line (the weight for `statistics.weights` and as the start value of `oil` and `bgc_traits`, the cluster id for `statistics.pairs`; modules read further columns, `seed_column`) |
 | `particle_offset` | `null` | global index of the file's first particle in a sharded release (default: the shard file's header, else 0) |
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |
 | `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set (NEMO means: `centre`), and for FESOM 1.4 (the reader resolves each record's time; refused); `lonlat_centre` requires the other two |
@@ -427,7 +428,7 @@ Unknown keys, wrong types and an explicit `null` are refused at load.
 | `fields`, `references` | `{}` | static gridded scalar fields (for `field_events`, `field_excursions`, `age_moments`, derived band labels and `along_path`) and static mean-velocity references (for `u_eddy`/`v_eddy` in `sums` and `age_moments`) |
 | `derived` | — | scalars computed from `variables`, so far `sigma2_teos10` (TEOS-10 potential density anomaly at 2000 dbar, taking potential temperature and practical salinity under `data.ts_convention: eos80` or Conservative Temperature and Absolute Salinity under `teos10`); usable wherever a variable is |
 | `groups` | — | `{file, var}`: NetCDF file assigning a per-particle integer group for two-pass runs (`by: group` on every dense item) |
-| `weights` | — | `{quantum, units}`: particle weights from the fifth seed column, summed by the items with `weighted: true` |
+| `weights` | — | `{quantum, units}`: particle weights from the fifth seed column, or `{property, quantum, max, units}`: the property of a module, such as `oil_mass`, at every step; summed by the items with `weighted: true` |
 | `pairs` | — | `{max_cluster}`: particle pairs from the sixth seed column (cluster ids; 0 = unpaired) for `pair_separation` items: separations at listed ages, relative dispersion and the finite-size Lyapunov exponent |
 | `classes` | — | `{count, seed}`: hash classes of the particles for `by: class` and the sampling error of an item (`class_spread`) |
 | `end_record` | — | `true`: the end record of every particle (still drifting, stranded or out of the domain; when and where) in the `_set` table |
@@ -557,8 +558,9 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   window after each step (the mesh carries a ghost band past the window; off =
   byte-identical).
 - **Stochastic diffusion** -- horizontal: constant or spatially-varying Kh via
-  Euler-Maruyama / Milstein, with the Ito drift correction (on C-grid meshes in
-  3-D: uniform isotropic Kh with kick rejection at dry cells and below the bed);
+  Euler-Maruyama / Milstein, with the Ito drift correction (in 3-D: uniform Kh at
+  constant depth, a kick that would end below the bed is not made; on C-grid
+  meshes isotropic, with kick rejection at dry cells too);
   vertical (3D): constant-`A_z` Brownian walk with reflective surface/bottom
   boundaries, or a Metropolis-adjusted Langevin step in transformed coordinate
   `s` (Roberts and Tweedie, 1996; Hastings, 1970; Bou-Rabee, Donev and

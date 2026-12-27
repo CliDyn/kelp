@@ -1281,7 +1281,8 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                         capabilities.check_capabilities(facts, names, capability_names={
                             n: parts[n].get("capability_name", n) for n in names})
                     raise ValueError(f"{where}: reads {x}; layer and layer_dz need a 3-D run, "
-                                     "on_bed a 3-D z-level run")
+                                     "on_bed a 3-D run on z-levels or on layers that "
+                                     "follow the bottom")
             for x in kernel.inputs:
                 field = _field_input(x) if hook in _FIELD_HOOKS else None
                 if field is not None and field[0] == "field":

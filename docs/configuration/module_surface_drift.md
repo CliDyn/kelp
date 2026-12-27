@@ -54,14 +54,14 @@ modules:
   - Refused in 2-D runs with `mode.sigma_layer` not null and not `0`, or with
     `mode.sigma_mean: true` (surface-only drag).
   - Refused alongside `modules.stokes` with `source: wind_fraction` (both add
-    a fraction of `U10` along the wind) and alongside pure sea-ice mode
+    a fraction of `U10` along the wind), `modules.oil` (it has its own wind drag), `modules.iceberg` and alongside pure sea-ice mode
     (`modules.sea_ice` with `mode: pure`, `masked_primary_add`). Allowed
     alongside two-state sea ice (`mode: two_state`), where water particles
     receive windage and frozen-in particles discard it.
   - Inherits the `velocity_add` run scope (`docs/aux_streams.md` §9):
     `fesom2`, `healpix` (`dual`), and side-velocity C-grid meshes
     (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `roms` / `lonlat_centre`; [cgrid_modules.md](../cgrid_modules.md)) in
-    2-D and 3-D z-level with `mode.uv_vertical: layer`, `euler`/`rk2`/`rk4`,
+    2-D and 3-D (z-levels or the layers of `roms`) with `mode.uv_vertical: layer`, `euler`/`rk2`/`rk4`,
     linear time reconstruction, diffusion off or `uniform` with `split`
     (isotropic `kh_zonal == kh_meridional` in 3-D on side-velocity meshes;
     in 2-D RK2/RK4 runs on `fesom2`/`healpix` also `em`/`m1` with `split_rk`),
@@ -138,9 +138,9 @@ modules:
     particle under both `on_missing` settings.
   - Inherits the `velocity_add` run scope (`docs/aux_streams.md` §9; on
     side-velocity C-grid meshes such as `mesh.nemo_grid: cgrid` and
-    `mesh.type: mitgcm`, runs in both 2-D and 3-D z-level with `source: waves`,
+    `mesh.type: mitgcm`, runs in 2-D and in 3-D with `source: waves`,
     [cgrid_modules.md](../cgrid_modules.md)) and is
-    refused with pure sea-ice mode (`modules.sea_ice` with `mode: pure`,
+    refused with `modules.iceberg`, with `source: wind_fraction` also with `oil` and `windage`, and with pure sea-ice mode (`modules.sea_ice` with `mode: pure`,
     `masked_primary_add`); allowed alongside two-state sea ice
     (`mode: two_state`), where frozen-in particles discard the Stokes term.
     Backward runs are allowed (`BackwardPolicy.ALLOW`).

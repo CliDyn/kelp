@@ -37,8 +37,7 @@ mapped by \cref{eq:frame-map}. The element centres are rotated as points and not
 rotated nodes, because a centroid computed on the sphere does not commute with the rotation. The
 horizontal velocity components, by contrast, are the components of a \emph{tangent vector} expressed in
 the local east--north frame, and that local frame itself turns from place to place; the velocity must
-therefore be re-expressed in the rotated frame's local east--north basis. With $c$ and $s$ the cosine
-and sine of the local angle through which the unit-east direction turns, the transformed components are
+therefore be re-expressed in the rotated frame's local east--north basis. With $c=\cos\theta$ and $s=\sin\theta$, where $\theta$ is the angle from the rotated east axis, counter-clockwise, to geographic east, the transformed components are
 \begin{equation}\label{eq:vec-rot}
   u' = c\,u - s\,v, \qquad v' = s\,u + c\,v,
 \end{equation}
@@ -62,16 +61,15 @@ same statistics in either frame.
   \def\th{28}
   \draw[-{Stealth[length=5pt]},gray!70,line width=0.8pt] (O)--(2.4,0) node[right,font=\footnotesize,black]{east};
   \draw[-{Stealth[length=5pt]},gray!70,line width=0.8pt] (O)--(0,2.4) node[above,font=\footnotesize,black]{north};
-  \draw[-{Stealth[length=5pt]},lagelem,line width=0.9pt,densely dashed] (O)--(\th:2.4) node[right,font=\footnotesize,lagelem!70!black]{east$'$};
-  \draw[-{Stealth[length=5pt]},lagelem,line width=0.9pt,densely dashed] (O)--({\th+90}:2.4) node[above,font=\footnotesize,lagelem!70!black]{north$'$};
-  \draw[->,black] (1.5,0) arc (0:\th:1.5);
-  \node[font=\footnotesize] at ({\th/2}:1.72) {$\theta$};
-  \draw[-{Stealth[length=6pt]},lagblue,line width=1.3pt] (O)--(62:2.0) node[above right,font=\footnotesize,lagblue!70!black]{$(u,v)$};
-  \node[font=\footnotesize] at (1.0,-0.5) {$u'=c\,u-s\,v,\quad v'=s\,u+c\,v\quad(c=\cos\theta,\ s=\sin\theta)$};
+  \draw[-{Stealth[length=5pt]},lagelem,line width=0.9pt,densely dashed] (O)--(-\th:2.4) node[right,font=\footnotesize,lagelem!70!black]{east$'$};
+  \draw[-{Stealth[length=5pt]},lagelem,line width=0.9pt,densely dashed] (O)--({90-\th}:2.4) node[above,font=\footnotesize,lagelem!70!black]{north$'$};
+  \draw[->,black] (-\th:1.5) arc (-\th:0:1.5);
+  \node[font=\footnotesize] at ({-\th/2}:1.72) {$\theta$};
+  \draw[-{Stealth[length=6pt]},lagblue,line width=1.3pt] (O)--(36:2.0) node[above right,font=\footnotesize,lagblue!70!black]{$(u,v)$};
+  \node[font=\footnotesize] at (1.0,-1.6) {$u'=c\,u-s\,v,\quad v'=s\,u+c\,v\quad(c=\cos\theta,\ s=\sin\theta)$};
 \end{tikzpicture}
 \caption{Rotation of a horizontal velocity into the rotated frame. The velocity $(u,v)$ is a tangent
-vector; its components are re-expressed in the rotated local east--north basis (dashed), turned through
-the local angle $\theta$, by \cref{eq:vec-rot}. The map preserves the speed. Node coordinates and element
+vector; its components are re-expressed in the rotated local east--north basis (dashed) by \cref{eq:vec-rot}. The map preserves the speed. Node coordinates and element
 centres, being points rather than vectors, are instead mapped directly by the rotation.}
 \label{fig:rotation}
 \end{figure}
@@ -103,7 +101,7 @@ FESOM2. The rotated frame has two poles of its own, and the polar pathologies mo
 guards against them: a wet element that straddles a rotated pole is refused with an error that names
 where the poles land, and wet nodes poleward of $88^\circ$ rotated latitude produce a warning. With the
 \conf{fesom2} angles both poles fall on land, and on the global HEALPix products tested the wet nodes stay
-below about $85^\circ$ rotated latitude. In the geographic frame, by contrast, the containment test rejects
+below about $85^\circ$ rotated latitude. In the geographic frame, by contrast, the dual mesh has a hole at each pole: the containment test rejects
 points poleward of the first ring of pixel centres, $\arcsin\bigl(1-1/(3\,n_{\text{side}}^2)\bigr)$ ---
 $84.15^\circ$ at $n_{\text{side}}=8$, $89.91^\circ$ at $n_{\text{side}}=512$ --- so a particle there dies
 as \code{OUTSIDE}; for global HEALPix runs the rotation is the recommended setting.
@@ -123,12 +121,14 @@ discretizations of a chaotic flow; their statistics, not their individual paths,
 Rotation becomes necessary only when the mesh carries wet points close to a geographic pole. The
 FESOM2 reader warns, and suggests the \conf{fesom2} setting, when a mesh extends beyond about
 $\pm 88^{\circ}$ without a rotation, and warns about a node exactly at a pole when rotated; the FESOM-C
-reader warns without the suggestion; the HEALPix reader warns as described in \cref{sec:frame-healpix}.
+reader warns without the suggestion; the HEALPix reader warns as described in \cref{sec:frame-healpix}. The
+readers of FESOM~1.4 and of the NEMO C-grid warn as the FESOM2 reader does. The other C-grid readers refuse a wet cell at a pole of the run's frame and
+name the \conf{fesom2} setting.
 For regional domains away from the poles the geographic frame is appropriate and is the default.
 
 \codeanchor{The maps are \fn{euler\_matrix}, \fn{rotate\_lonlat}/\fn{unrotate\_lonlat} and
 \fn{rotate\_vectors}/\fn{unrotate\_vectors} in \srcfile{core/rotation.py}; the angles and vector factors
-are \fn{rotation\_angles} and \fn{\_vec\_rot\_factors} (\srcfile{core/mesh.py}); the readers apply them
+are the attributes \code{rotation\_angles} and \code{\_vec\_rot\_factors} of the mesh (\srcfile{core/mesh.py}); the readers apply them
 in \fn{\_apply\_mesh\_rotation} (\srcfile{readers/fesom2.py}) and \fn{\_apply\_rotation}
 (\srcfile{readers/healpix.py}); the tracking layer rotates seeds in \fn{\_maybe\_rotate\_seeds},
 un-rotates records in \fn{\_geo\_view\_for\_record} and checks restarts in

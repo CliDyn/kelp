@@ -136,13 +136,15 @@ the first attempt is the whole step, the last substep is clipped to end exactly 
 stage of an accepted substep is reused as the first of the next. Apart from the last one, clipped to the end of the step, a
 substep is never smaller than \conf{rk45\_h\_min} (default $10^{-4}\dt$): a substep at that floor is accepted even above the tolerance,
 and the run warns with the number of such substeps. A failed stage interpolation counts as a rejected
-attempt and retries at a fifth of the substep; only a failure at the floor, or more attempts than
+attempt and retries at a fifth of the substep. Where the plane fit fails at the start or down to the floor, the velocity of the containing
+element is taken for the rest of the step; only a failure with that too, or more attempts than
 $\max(10^4,\ 2\,\dt/h_{\min}+16)$, ends the particle.
 
 The adaptive scheme has a single fused kernel and no unfused twin, and its first version is limited to
 two-dimensional runs with element-layout least-squares interpolation, without the monotone-cubic time
-reconstruction, element tracking, or spatially varying diffusivity; each excluded combination is refused
-before the output file is created. The tolerance, and the floor when it is set, are written to the output
+reconstruction, element tracking, spatially varying diffusivity, or physics modules; each excluded combination is refused
+before the output file is created. One refusal comes at the first step only: HEALPix pixels whose nearest-node search is not proven exact, with
+\conf{mesh.exact\_nearest: false}. The tolerance, and the floor when it is set, are written to the output
 metadata.
 
 \section{Failure within a step}\label{sec:int-failure}

@@ -70,7 +70,7 @@ The output variable `vel_w` is the flow through the layers, positive down. It is
 
 ### Speeds between the centres of the layers
 
-By default `u` and `v` are constant within a layer. `mode.uv_vertical: linear` draws straight lines between the centres of the layers ([vertical.md](../vertical.md) §2.1 says when to
+By default `u` and `v` are constant within a layer. `mode.uv_vertical: linear` draws straight lines between the centres of the layers ([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1 says when to
 take which). It is refused together with `windage`, `stokes` and `oil`. It was not compared on real ROMS files.
 
 ### 2-D runs

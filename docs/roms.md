@@ -39,7 +39,7 @@ result, stands in [roms/hood_canal.md](roms/hood_canal.md) §3.
 
 - Tested on real output of ROMS (Rutgers) and on one idealised CROCO run with a flat bottom and no coast. The UCLA version of ROMS and ROMS-AGRIF were tried on
   synthetic files alone ([roms/files.md](roms/files.md) §2).
-- 3-D runs are refused for cells that fall dry, ice shelves and a bed that moves, and for icebergs ([roms/refusals.md](roms/refusals.md) §9).
+- 3-D runs are refused for cells that fall dry, ice shelves, a bed that moves and output of the non-hydrostatic CROCO (`NBQ_MASS`), and for icebergs ([roms/refusals.md](roms/refusals.md) §9).
 - The files must hold longitudes and latitudes. An idealised box in metres is refused.
 - Sea ice of the model is not read.
 - KELP counts 111 120 m per degree. Where the grid was made for a sphere of 6371.3 km, all tracks are about 0.14 % too fast

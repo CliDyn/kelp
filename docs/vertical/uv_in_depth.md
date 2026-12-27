@@ -16,7 +16,7 @@ vertex, or an element — reads the row of the particle's layer (the layer of
 column), so a particle crossing a level sees the velocity jump. With
 `mode.uv_vertical: linear` the same data are read **linearly in depth** between
 the layer centres instead (on a sigma mesh linearly in the sigma fraction, see
-*Sigma columns* below; on C-grids with levels for every side of a cell, see
+*Sigma columns* below; on C-grids for every side of a cell, see
 *Cell sides*). Inside the engine the choice is a property of the
 field, `VelocityField.uv_vertical`:
 
@@ -262,8 +262,8 @@ with `numerics.uv_interp: barycentric`, and on FESOM2 element-layout u/v
 `barycentric`; the other element-layout geometry, the HEALPix pixel geometry,
 is 2-D only. On FESOM-C sigma meshes the same table of layouts and
 interpolators: element u/v (`u`/`v`) with `leastsq`, `edge_leastsq` or
-`barycentric`, node u/v with `barycentric` (no element bottoms needed). On C-grids
-with levels `uv_interp` is `side`. No mesh takes `linear` together with a module that adds a
+`barycentric`, node u/v with `barycentric` (no element bottoms needed). On C-grids,
+ROMS layers included, `uv_interp` is `side`. No mesh takes `linear` together with a module that adds a
 velocity (`windage`, `stokes`, `oil`, `iceberg`, `sea_ice` with `mode: two_state`). The
 configuration keys and refusals are in `configuration/mode.md` §2.
 

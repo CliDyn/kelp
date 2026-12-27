@@ -143,8 +143,8 @@ statistics:
   `sums` and `z` in `change_sums.products` (a 2-D `change_sums` needs
   `log_properties`).
 - **Periodic windows:** `crossings`, `horizon_crossings`, `field_events`,
-  `field_excursions`, `regions`, `age_moments` and `face_transports` are refused
-  with `numerics.periodic_lon` or `numerics.periodic_lat`.
+  `field_excursions`, `regions`, `age_moments`, `along_path`, `pair_separation` and
+  `face_transports` are refused with `numerics.periodic_lon` or `numerics.periodic_lat`.
 
 ## Checking with `kelp info` and memory sizing
 

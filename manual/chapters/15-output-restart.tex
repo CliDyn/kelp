@@ -90,7 +90,8 @@ the trajectory file, while an explicit \conf{statistics.output\_path} stays wher
 holds. With \conf{all}, the default, it is the file of the run without statistics. With \code{\{every\_nth: N\}}
 it holds the particles whose global index is a multiple of $N$, under their global identifiers, with the global
 attributes \code{statistics\_trajectories = "every\_nth:N"} and \code{n\_particles\_run}, and without an
-embedded checkpoint. With \conf{none} no trajectory file is written at all (\cref{sec:stats-traj}).
+embedded checkpoint. With \code{\{sample: p, seed: s\}} it holds a random share $p$ of the particles, chosen by a hash of
+the identifier, with \code{statistics\_trajectories = "sample:p:s"}. With \conf{none} no trajectory file is written at all (\cref{sec:stats-traj}).
 
 \paragraph{The record time.} The time is stored in seconds since the first record of the forcing time axis
 as it appears in the file --- with the FESOM~1.4 reader or the stamp keys, the first resolved record time ---

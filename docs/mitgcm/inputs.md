@@ -132,7 +132,7 @@ refused. A channel that is periodic in x has open east and west sides after this
   `(u.shape[-2], v.shape[-1])` (not U's extra column or V's extra row in joined
   `mnc` files) and must match U's timestamps record for record. `kelp info`
   lists variables read from `data.ncinput_scalars` under `Separate files:`.
-- **`data.ncinput_w`** is refused: vertical velocity is always computed from
+- **`data.ncinput_w`** is refused: vertical velocity is 0 with `mode.w_source: zero`, else computed from
   the side fluxes ([vertical_and_sampling.md](vertical_and_sampling.md) §4).
 - **Velocity names.** The reader detects `UVEL`, `U`, or `uVeltave` for U and
   `VVEL`, `V`, or `vVeltave` for V (case-insensitive). If a file uses other

@@ -20,12 +20,13 @@ velocity source & layout & admissible \conf{uv\_interp} \\
 \midrule
 FESOM2 \code{u}/\code{v}; FESOM-C element fields; HEALPix pixel geometry & element & \conf{leastsq}, \conf{edge\_leastsq}, \conf{barycentric} \\
 FESOM2 \code{unod}/\code{vnod}; FESOM~1.4 \code{uo}/\code{vo}; FESOM-C node fields; HEALPix dual mesh; NEMO T-point path (C-grid faces averaged to T-points) & node & \conf{barycentric} \\
-NEMO with \conf{mesh.nemo\_grid: cgrid}; MITgcm; Oceananigans; MOM6; ROMS; currents at cell centres (averaged to the sides) & side & \conf{side} \\
+NEMO with \conf{mesh.nemo\_grid: cgrid}; MITgcm; Oceananigans; MOM6; ROMS and CROCO; currents at cell centres (averaged to the sides) & side & \conf{side} \\
 \bottomrule
 \end{tabular}
 \caption{Velocity layouts by source and the interpolation schemes each admits. The layout is detected
 from the field's dimensions; a metadata-only probe before the output file is created and a backstop
-on the first step reject a mismatch with a message naming the fix.}
+on the first step reject a mismatch with a message naming the fix. In three dimensions a FESOM2 mesh with ice-shelf cavities
+takes the velocities on the nodes only (\cref{sec:vert-ice-shelf}).}
 \label{tab:hvel-layouts}
 \end{table}
 
@@ -61,7 +62,7 @@ $R$ the mesh's Earth radius. The weights computed below are ratios of areas in t
 therefore independent of $R$; the radius serves only to keep the coordinates dimensionally
 consistent.
 
-\codeanchor{The projections are performed inline in \fn{\_interp\_leastsq\_core},
+\codeanchor{The projections are performed inline in \fn{\_leastsq\_plane},
 \fn{\_interp\_edge\_leastsq\_core} and \fn{\_interp\_barycentric\_core}
 (\srcfile{numerics/interpolate.py}).}
 
@@ -226,8 +227,7 @@ with the message that node-based velocities require \conf{uv\_interp}${}={}$\con
 check is performed both during a metadata-only probe before any data is read and as a backstop on the
 first step, so the run fails fast and informatively rather than midway through.
 
-\codeanchor{The plane fit is \fn{\_interp\_leastsq\_core}
-(\srcfile{numerics/interpolate.py}); the layout-compatibility check that rejects
+\codeanchor{The plane fit is \fn{\_leastsq\_plane}, called by \fn{\_interp\_leastsq\_core}, which falls back to the containing element (\srcfile{numerics/interpolate.py}); the layout-compatibility check that rejects
 node velocities under both least-squares schemes is \fn{\_validate\_uv\_compat}
 (\srcfile{tracking.py}), fed by each reader's \fn{probe\_uv\_layout}.}
 
@@ -381,7 +381,7 @@ weight stage after containment has been established. The same vertex-count branc
 sampling (\cref{ch:sampling}); the \conf{nearest}, \conf{idw} and \conf{leastsq} options of those
 routines are independent of element shape. Element areas enter only when an element-layout vertex
 value is formed as an area-weighted average (\cref{sec:hvel-bary}). They are read from the model's mesh
-file when it provides them (FESOM2 mesh diagnostics do; ASCII meshes do not); otherwise they are computed on the sphere as the
+file when it provides them (FESOM2 mesh diagnostics and FESOM-C mesh files do; ASCII meshes do not); otherwise they are computed on the sphere as the
 spherical excess of the element's fan of triangles times the square of the mesh radius. Because they
 appear only as ratios, their absolute scale is immaterial.
 
@@ -414,7 +414,8 @@ them, if asked to, but leaves \code{bolus\_u} and \code{bolus\_v} on the axes of
 so. The key \conf{axes} is therefore required: \conf{fesom2} for the default angles of the model (\ang{50}, \ang{15},
 \ang{-90}), three angles from its namelist, or \conf{geographic} for files that were turned. The mean is taken first and turned once at the
 node, because near the pole the axes differ from one triangle to the next. A wrong choice keeps the speed and changes the
-direction, mostly without a message.
+direction. Only a contradiction to the attributes of the files on the rotation of the grid is refused or gives a warning; wrong angles pass
+without a message.
 
 \paragraph{What is still missing.} The model also mixes heat and salt along density surfaces \citep{redi1982oceanic}. A
 random walk with \SI{1000}{\metre\squared\per\second} spreads by $\sqrt{2Kt} \approx \SI{250}{km}$ in a year, so this part is not small;
@@ -431,8 +432,8 @@ piecewise constant in the vertical: each particle reads the layer found in \cref
 scheme is applied to that layer's field without vertical interpolation. With a depth-linear field ---
 \conf{mode.uv\_vertical: linear}, or FESOM~1.4 velocities on the levels --- the order is reversed for
 each member of the stencil: every vertex or element is first evaluated in depth, in its own column, at the
-particle depth (\cref{eq:vert-uv-blend}), and the scheme then combines these values horizontally with its
-unchanged weights, plane fit or ghosts. A member whose sea floor lies above the particle is treated as a
+particle depth, on a sigma mesh at the particle's fraction of the depth of the water (\cref{eq:vert-uv-blend}), and the scheme then combines these values horizontally with its
+unchanged weights, plane fit or ghosts. On a z-level mesh a member whose sea floor lies above the particle is treated as a
 wall, the way each scheme treats the coast: the barycentric schemes leave it out and renormalise the
 remaining weights, the least-squares scheme leaves it out of the plane fit, and the edge least-squares
 scheme replaces it by the ghost of \cref{eq:edge-ghost} (\cref{sec:vert-uvdepth},

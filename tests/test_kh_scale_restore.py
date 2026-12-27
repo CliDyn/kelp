@@ -224,8 +224,8 @@ def test_water_kick_bitwise(tmp_path, mods, integrator, scheme, direction):
 
 def _patch3d():
     """The 7 x 7 node patch (+-0.15 degrees, z-levels 0 ... 200 m) with the bottom at 200 m
-    and 60 m on alternate nodes (a checkerboard), so a kick that changes the nearest node
-    moves a particle at 150 m into a 60 m column and the kick re-clamps its depth."""
+    and 60 m on alternate nodes (a checkerboard): a kick of a particle at 150 m ends at another
+    200 m node, or it is refused at the bed (``tests/test_kick_at_bed.py``)."""
     from tests.test_integrator_dispatch import NX, _mesh
     mesh = _mesh()
     i, j = np.divmod(np.arange(mesh.n_nodes), NX)
@@ -271,12 +271,12 @@ def test_restore_every_array(integrator, uv_interp, family, az):
     bottom, and one at the patch edge; after each of three steps every array of the locked
     particles — position, depth, nearest node, element, status, reason — equals the step
     without diffusion bit for bit, while without the restore (the lock without
-    ``kh_scale``) the kick changes the nearest node, re-clamps a depth to 60 m and puts the
-    edge particle ``OUTSIDE`` (checked, so each mutant shows).  The free particles are
+    ``kh_scale``) the kick changes the nearest node and puts the edge particle ``OUTSIDE``
+    (checked, so each mutant shows); it leaves the depth alone.  The free particles are
     kicked as without the lock.  With the vertical ``A_z`` kick as well (``kh_az``,
     ``A_z = 10^-3`` m2/s) the locked particles equal the step with ``A_z`` alone: the
     ``A_z`` kick runs after the restore, on the restored depth and anchor.  Mutants: the
-    restore skips ``nearest_node`` -> red; skips ``z`` -> red; skips ``status`` /
+    restore skips ``nearest_node`` -> red; skips ``status`` /
     ``failure_reason`` -> red; placed after the ``A_z`` kick -> red (``kh_az``: the
     vertical kick taken back too).  Red on the old source: the locked particles kicked."""
     from tests.test_integrator_dispatch import _rng_field
@@ -328,7 +328,8 @@ def test_restore_every_array(integrator, uv_interp, family, az):
         seen["status"] |= bool(np.any((c1.status[locked] == OUTSIDE)
                                       & (c1.failure_reason[locked] == OOB)))
         a, b = a1, b1
-    assert seen == {"nearest_node": True, "z": True, "status": True}, seen
+    # with A_z the edge particle that is OUTSIDE has no vertical kick; the horizontal one keeps z
+    assert seen == {"nearest_node": True, "z": az, "status": True}, seen
     assert np.all(a.status[locked] == ALIVE)
     if az:
         assert np.all(a.z[:12] != 150.0)             # the vertical kick did act

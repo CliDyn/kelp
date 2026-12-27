@@ -274,7 +274,7 @@ NEMO: its output server XIOS stamps a mean at the \emph{centre} of the averaging
 same convention. Such means need \conf{data.time\_stamp: centre} and \conf{data.time\_window} (for example
 \conf{calendar\_month} or \code{"5 d"}) in place of \conf{time\_averaging}; under \conf{mean} every record lies half a
 window early. The run and \code{kelp info} warn of this (\fn{centred\_mean\_text}) where the time bounds of the
-first file show stamps at the centre or, for files without bounds, where the reader declares it, as the NEMO reader does.
+first file show stamps at the centre or, for files without bounds, where the reader declares it, as the NEMO and ROMS readers do.
 The published means of ECCO v4r4 are stamped at the centre too, although MITgcm itself stamps the end. An MITgcm run without
 \conf{data.time\_averaging} on such files is refused; it needs \conf{time\_stamp: centre} and \conf{time\_window: calendar\_month}.
 
@@ -425,7 +425,7 @@ the engine version, and a \emph{generation}. The generation is the key
 share a namespace, while another job, or a rewritten data file, never reuses a snapshot; without a generation
 the run falls back to local reads. Each process registers itself on start and deregisters when it ends, and a
 new cache removes namespaces whose processes have all ended. Every error of the shared layer falls back to
-local reads with one warning, read-ahead is disabled, and the trajectories are identical with and without the
+local reads with one warning, \conf{prefetch\_size} is set to 1 (\conf{prefetch\_background} stays), and the trajectories are identical with and without the
 cache. Placed on the parallel file system and shared within one node, the cache costs almost nothing; shared
 across nodes it slows every step (\cref{sec:perf-io}). Node-local memory (\code{/dev/shm}) has not been
 measured.
