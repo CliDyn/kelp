@@ -653,7 +653,7 @@ def test_leg_summary():
     assert BgcTraits.parse_config(DRAWN).leg_summary({}) is None
 
 
-_UNITS_VALID = ("valid: K, degC, C, kelvin, Kelvin, deg_C, degree_C, degree_Celsius, "
+_UNITS_VALID = ("valid: K, degC, C, kelvin, Kelvin, deg_C, degree_C, degrees_C, degree_Celsius, "
                 "degrees_Celsius, celsius, Celsius, grad C")
 
 

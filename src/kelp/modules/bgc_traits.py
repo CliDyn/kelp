@@ -144,7 +144,7 @@ RATE_SPELLINGS = MappingProxyType({
 KELVIN_UNITS = ("K", "kelvin", "Kelvin")
 #: the accepted ``units`` spellings of a temperature in degrees Celsius, the ones KELP's derived
 #: density accepts (this module cannot import them)
-CELSIUS_UNITS = ("degC", "deg_C", "degree_C", "degree_Celsius", "degrees_Celsius", "celsius",
+CELSIUS_UNITS = ("degC", "deg_C", "degree_C", "degrees_C", "degree_Celsius", "degrees_Celsius", "celsius",
                  "Celsius", "C", "grad C")
 _UNITS_VALID = "valid: " + ", ".join(dict.fromkeys(("K", "degC", "C") + KELVIN_UNITS
                                                    + CELSIUS_UNITS))

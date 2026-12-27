@@ -9,6 +9,12 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **FVCOM output (`mesh.type: fvcom`)** (`docs/fvcom.md`): tracks on the triangles of the model, in 2-D and in 3-D with its
+  sigma layers and its vertical velocity `omega`, forward and backward, with its vertical diffusivity `kh`, with fields along the tracks, and with settling, lift off
+  the bed and diel vertical migration. Speeds along the axes of a projection are turned to east and north. The mask
+  `dry_nodes` holds particles on tidal flats while these are dry. Example: `examples/config_fvcom.yaml`; skill:
+  `kelp-fvcom`.
+
 - **Particles stay below ice shelves** in 3-D runs on FESOM2 meshes with cavities (`docs/vertical/ice_shelves.md`). The front of a
   shelf is a wall along which the current carries particles on, and a horizontal kick of the random walk that would end in the ice is not
   made. The base of the ice is the upper limit of the water, for the current, the random walks and the physics modules. Rising particles stay alive on the base, there is no wind, no wave and no light under the ice, and
@@ -128,6 +134,8 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **Temperature in `degrees_C`**, the spelling of FVCOM, is accepted as Celsius wherever a unit is read (settling laws,
+  biofouling, oil, icebergs, mortality, `sigma2`).
 - **Background reads with auxiliary streams no longer hold up the next step** (`docs/aux_streams.md` §8): with
   `numerics.prefetch_background: 1` the records of a stream for the next step waited behind the next ocean record, so
   the wait for the ocean record only moved by one step. The streams are now read one step further ahead. Results are

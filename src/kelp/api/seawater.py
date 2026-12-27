@@ -183,7 +183,7 @@ SQRT_PI = 1.7724538509055159         # sqrt(pi)
 #: the ``units`` spellings of a temperature in kelvin (minus 273.15 gives degrees Celsius) ...
 TEMP_KELVIN = ("K", "kelvin", "Kelvin")
 #: ... and in degrees Celsius: the table of the statistics' derived densities
-TEMP_CELSIUS = ("degC", "deg_C", "degree_C", "degree_Celsius", "degrees_Celsius", "celsius",
+TEMP_CELSIUS = ("degC", "deg_C", "degree_C", "degrees_C", "degree_Celsius", "degrees_Celsius", "celsius",
                 "Celsius", "C", "grad C")
 
 

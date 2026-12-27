@@ -15,6 +15,7 @@ Developer notes, level 2 — index: [README.md](README.md).
 | The registry, the interface every reader fulfils (`load_mesh`, `open_dataset`, `read_velocities`, the optional hooks), record times and the clock of a run, reader declarations | [readers/interface.md](readers/interface.md) |
 | `fesom2.py` and `fesomc.py`: mesh forms, vertical velocity, vector frame; reads of pure sea-ice runs (FESOM2 and HEALPix) | [readers/fesom.md](readers/fesom.md) |
 | `fesom14/`: FESOM 1.4, mesh from ASCII files or cell polygons, record times from bounds or schedule | [readers/fesom14.md](readers/fesom14.md) |
+| `fvcom/`: FVCOM, `_sigma.py`: the mean over sigma layers | [readers/fvcom.md](readers/fvcom.md) |
 | `healpix.py`: dual and pixel mesh, vertical axes, separate stores, compact 3-D reads | [readers/healpix.md](readers/healpix.md) |
 | `structured.py`, `_sides.py`, `_raster.py`, `_records.py`, `nemo/`, `mitgcm/`, `oceananigans/`, `lonlat_centre/`: structured grids and C-grids | [readers/cgrid.md](readers/cgrid.md) |
 | `roms/`: ROMS and CROCO, layers that follow the bottom, rivers, the clock of the four families of files | [readers/roms.md](readers/roms.md) |

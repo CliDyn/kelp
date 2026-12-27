@@ -495,7 +495,7 @@ Two sources are selected per run:
 
 - `az_const` (m^2/s): a constant, works with every reader and both vertical
   coordinate systems;
-- `var_az` (dataset variable name, e.g. FESOM2 `Av`, FESOM-C `snu`, NEMO `votkeavt`,
+- `var_az` (dataset variable name, e.g. FESOM2 `Av`, FESOM-C `snu`, FVCOM `kh` (as on FESOM-C), NEMO `votkeavt`,
   `avt`, `difvho`, or ROMS `AKs`, `AKt`): a full 3-D field, supported on **FESOM2 z-level**, **FESOM-C
   sigma**, **NEMO `cgrid` 3-D** and **ROMS 3-D** runs:
   - On **FESOM2**, the reader loads it as a node-based `(K, N)` array on the

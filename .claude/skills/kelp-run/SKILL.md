@@ -6,7 +6,7 @@ description: Use when the user describes a KELP tracking experiment to set up or
 # Setting up and launching a KELP run from a task
 
 From a described experiment to **seeds → config → run command**. The YAML itself is written with the skill
-**kelp-config**; model input is prepared with **kelp-nemo**, **kelp-mitgcm**, **kelp-oceananigans**, **kelp-roms**, and currents at the cell
+**kelp-config**; model input is prepared with **kelp-nemo**, **kelp-mitgcm**, **kelp-oceananigans**, **kelp-roms**, **kelp-fvcom**, and currents at the cell
 centres of a lon-lat grid (Copernicus Marine) with **kelp-lonlat**; what a key means stands in
 `docs/configuration.md`, what a run costs in `docs/performance.md`.
 

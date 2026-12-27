@@ -116,7 +116,7 @@ gradient of the fitted plane should the central difference be unavailable near a
 
 In three dimensions on a z-level, side-velocity, or sigma mesh, a vertical diffusivity $A_z$ adds a vertical
 random walk (\conf{az\_enabled}, with a constant \conf{az\_const} on every reader or a three-dimensional
-interface field \conf{var\_az} on FESOM2 z-level runs, FESOM-C sigma runs, NEMO \conf{cgrid} runs and ROMS runs; HEALPix,
+interface field \conf{var\_az} on FESOM2 z-level runs, FESOM-C and FVCOM sigma runs, NEMO \conf{cgrid} runs and ROMS runs; HEALPix,
 FESOM~1.4, MITgcm, Oceananigans and currents at cell centres support \conf{az\_const} only).
 
 With a constant diffusivity $A_z = \conf{az\_const} > 0$, each kick adds a Brownian increment in positive-down
@@ -179,7 +179,7 @@ mesh, the same bounds as the depth clamp of \cref{sec:vert-clamp}. The vertical 
 \conf{uniform} horizontal scheme; in runs without physics modules it runs inside the step function after the
 deterministic step and the horizontal kick, and with no source configured the facility is dormant.
 
-\paragraph{A field on sigma layers (FESOM-C).} Sigma layers are moving layers too. On the axis $1-\sigma$, from 0 at the
+\paragraph{A field on sigma layers (FESOM-C, FVCOM).} Sigma layers are moving layers too. On the axis $1-\sigma$, from 0 at the
 surface to 1 at the bed, they are at rest in every column, and the stretch is the height $H_p$ of the water at the
 particle at the end of the step, the one from which the bed $H_p - z_{0b}$ is made. The kick is therefore made at
 $\depx/H_p$ with the time $\dt_{\mathrm{sub}}/H_p^2$, and its result is multiplied by $H_p$. An even column stays even while the

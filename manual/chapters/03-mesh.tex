@@ -2,7 +2,7 @@
 
 This chapter describes the static geometry on which the engine operates: the
 unstructured mesh, the quantities a model stores on it, and the conventions under which each source ---
-FESOM2, FESOM~1.4, FESOM-C, HEALPix products and the structured grids of NEMO, MITgcm, Oceananigans, ROMS and cell-centre products --- is read into the \fn{Mesh} structure of
+FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix products and the structured grids of NEMO, MITgcm, Oceananigans, ROMS and cell-centre products --- is read into the \fn{Mesh} structure of
 \cref{sec:arch-data}. We use the triangular FESOM2 \emph{core2} mesh as the worked example and describe
 the other sources where they differ. The localization search of \cref{ch:localization} and every
 interpolation stencil of \crefrange{ch:hvel}{ch:sampling} are expressed in terms of
@@ -129,7 +129,7 @@ The engine treats FESOM2 levels as fixed depths (a \emph{z-level} vertical coord
 everywhere. In FESOM2 itself the interfaces follow the free surface (the zstar coordinate), and the
 recorded depth is therefore the reference depth, within $|\eta|$ of the physical one
 (\cref{sec:vert-wsign}).
-The second family, used by the FESOM-C model, is a
+The second family, used by the models FESOM-C and FVCOM, is a
 terrain-following \emph{sigma} coordinate in which the interface depths are a
 fixed fraction of the local water-column thickness and therefore vary in space and
 with the sea-surface height. The two families differ only in how an interface depth
@@ -264,6 +264,7 @@ source & nodes & elements & velocity layout & vertical & radius (m) \\
 FESOM2 & model nodes & triangles & node or element & z-level & \num{6367500} \\
 FESOM~1.4 & model nodes & triangles, from the mesh files or the cell polygons & node, on the levels & z-level & \num{6367500} \\
 FESOM-C & model nodes & triangles, quadrilaterals & element (node when stored so) & sigma & \num{6400000} \\
+FVCOM & model nodes & triangles & element & sigma & \num{6371000} \\
 HEALPix, dual & wet pixel centres & corner cells: quadrilaterals, some triangles & node & z-level & \num{6371000} \\
 HEALPix, pixel & pixel corners & wet pixels (quadrilaterals) & element & two-dim. & \num{6371000} \\
 NEMO, T-point & wet T-points & quadrilaterals of four wet T-points & node & two-dim. & \num{6371000} \\
@@ -284,6 +285,14 @@ model's single output file, together with the element centres when present and t
 connectivity is sanitised on load: indices are shifted to zero-based, empty and repeated vertices are
 removed, and each row is compacted, so a triangle stored as a quadrilateral with a repeated vertex
 becomes $[a,b,c,-1]$.
+
+\paragraph{FVCOM.} The mesh comes from one output file of FVCOM \citep{chen2003fvcom}: longitude, latitude and depth of the
+nodes, and the triangles \code{nv}, whose indices count from one. The files hold the sigma levels at every node. A
+three-dimensional run takes one table for the whole mesh, so it is refused where the levels differ between nodes by more
+than $10^{-6}$ of the column; one layer in two dimensions still runs. Where the model ran on a plane, its \code{u} and
+\code{v} lie along the axes of the projection. The reader turns them at each element centre with the formula of the model,
+from the \code{x}, \code{y}, longitude and latitude of its three nodes, unless the files hold the turned pair
+\code{u\_EAST}, \code{v\_NORTH}.
 
 \paragraph{HEALPix, dual mesh.} A HEALPix product stores its fields at the centres of equal-area pixels.
 The default \emph{dual} mesh takes the wet pixel centres as nodes and builds one element around each pixel

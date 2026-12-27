@@ -35,8 +35,8 @@ result (`docs/vertical/w.md` §3.1).
 
 | Module | Dimension | Meshes | Backward |
 |---|---|---|---|
-| `buoyancy` | 3-D | z-levels, C-grid, FESOM-C sigma | with `clamp_alive` at both boundaries |
-| `dvm` | 3-D | z-levels, C-grid, FESOM-C sigma | no |
+| `buoyancy` | 3-D | z-levels, C-grid, sigma layers (FESOM-C, FVCOM) | with `clamp_alive` at both boundaries |
+| `dvm` | 3-D | z-levels, C-grid, sigma layers (FESOM-C, FVCOM) | no |
 | `biofouling`, `regulated_sinking` | 3-D | z-levels, C-grid | no |
 | `bgc_traits` | 2-D, 3-D | z-levels, C-grid | weights frozen |
 | `windage`, `stokes` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid (`stokes` `wind_fraction`: 2-D only) | yes |

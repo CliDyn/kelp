@@ -361,7 +361,7 @@ Each step exists because skipping it cost a rerun at least once.
 | `KeyError` opening a multi-year native-name store | reader's broad glob renamed `unod`→`u` because `mode_cfg` wasn't passed | pass `mode_cfg` to `open_dataset` so it assembles by **exact** variable names |
 | run truncates early / wrong years | started before extraction finished; the reader opens once at start | wait until **all years × vars** complete before launch |
 | `OUTSIDE` storm / fails at step 0 | node-layout velocities with `leastsq`, or element-vs-node mismatch | node layout ⇒ `uv_interp: barycentric` (leastsq is element-centre and fails fast) |
-| metric blows up near the pole | geographic lon/lat singularity (`cos(lat)→0`) | `mesh.rotation: fesom2` (every mesh type but `fesomc` and NEMO `tpoint`); output stays geographic |
+| metric blows up near the pole | geographic lon/lat singularity (`cos(lat)→0`) | `mesh.rotation: fesom2` (every mesh type but `fesomc`, `fvcom` and NEMO `tpoint`); output stays geographic |
 | rotated vs unrotated trajectories diverge | usually Lagrangian **chaos** amplifying a discretisation-level seed (verified once by dt convergence) | call it chaos only after a short-leg check passes — both frames converge as `dt` shrinks and the ensemble statistics agree; otherwise keep a frame-bug hypothesis; trust the **statistics**, not individual paths |
 | Zarr write: "chunks overlap multiple dask chunks" | dask chunks not aligned to the zarr encoding chunks | clear inherited `encoding['chunks']` and **rechunk uniformly** before `to_zarr` |
 | chain stalls after a wall-kill | tried to self-resubmit / predict the wall | `afterany` dependency chain + frequent restart instead |

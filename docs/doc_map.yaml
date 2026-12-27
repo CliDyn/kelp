@@ -916,6 +916,11 @@ dev_readers_fesom14:
   - src/kelp/readers/fesom14/
   doc: docs/dev/readers/fesom14.md
   verified_at: a85431d
+dev_readers_fvcom:
+  code:
+  - src/kelp/readers/fvcom/
+  - src/kelp/readers/_sigma.py
+  doc: docs/dev/readers/fvcom.md
 dev_readers_healpix:
   code:
   - src/kelp/readers/healpix.py:HealpixReader
@@ -1568,6 +1573,11 @@ resume:
   - src/kelp/resume.py
   doc: docs/running.md
   verified_at: a85431d
+fvcom:
+  code:
+  - src/kelp/readers/fvcom/
+  - examples/config_fvcom.yaml
+  doc: docs/fvcom.md
 roms:
   code:
   - src/kelp/readers/roms/reader.py:RomsReader

@@ -120,7 +120,7 @@ configuration changes no output or record.
 
 For sampled ocean temperature variables, \fn{seawater.temp\_offset} inspects the NetCDF \code{units}
 attribute at preflight and never guesses: \code{K}, \code{kelvin}, and \code{Kelvin} (\fn{TEMP\_KELVIN})
-subtract \SI{273.15}{K}; \code{degC}, \code{deg\_C}, \code{degree\_C}, \code{degree\_Celsius},
+subtract \SI{273.15}{K}; \code{degC}, \code{deg\_C}, \code{degree\_C}, \code{degrees\_C}, \code{degree\_Celsius},
 \code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C}, and \code{grad C}, which FESOM-C writes (\fn{TEMP\_CELSIUS}), subtract
 \SI{0.0}{K}; any missing or unrecognised attribute is refused before output and in \code{kelp info}.
 Salinity \code{units} attributes are not checked. Inside compiled kernels, \fn{ts\_valid} requires both

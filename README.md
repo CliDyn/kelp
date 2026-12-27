@@ -72,6 +72,7 @@ traps we have already walked into.
 | `kelp-mitgcm` | adapt MITgcm output (joined mnc or xmitgcm files, split grid merging, time stamps, partial cells) to a config |
 | `kelp-oceananigans` | say what an Oceananigans run must write, and adapt its output (moving layers, dates, averages, open boundaries) to a config |
 | `kelp-roms` | adapt ROMS or CROCO output (layers that follow the bottom and the tide, transform of the vertical, rivers, vertical mixing) to a config |
+| `kelp-fvcom` | adapt FVCOM output (sigma layers, projections, tidal flats, files of the surface) to a config |
 | `kelp-lonlat` | download and use currents at the cell centres of a lon-lat grid, such as Copernicus Marine products (time stamps, sea floor, products without w) |
 
 The skills are written for [Claude Code](https://claude.com/claude-code), which
@@ -99,7 +100,7 @@ numerics:
   integrator: rk2                # euler / rk2 / rk4
   temporal_interp: true          # blend velocity between file snapshots
 mesh:
-  type: fesom2                   # fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm / oceananigans / roms / lonlat_centre
+  type: fesom2                   # fesom2 / fesom14 / fesomc / fvcom / healpix / nemo / mitgcm / oceananigans / roms / lonlat_centre
   meshpath: path/to/fesom.mesh.diag.nc   # the mesh — usually a separate
 data:                                      # directory from the velocity data
   ncinput:  path/to/fesom2_output         # file or directory of <var>.fesom.<year>.nc
@@ -259,7 +260,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `Vpuls` | `false` | FESOM-C 2D pulsation velocity |
 | `var_u`, `var_v`, `var_w`, `var_eta` | `null` (auto) | velocity / SSH variable-name overrides (`var_w` 3-D only: FESOM2 tries `w`/`wo`/`wvel`, FESOM-C uses `w` and refuses `w_cart`; both refuse a missing W before any output and in `kelp info`) |
 | `sigma_layer` | `null` | 2D-in-3D-data: track this layer index (`0` = surface) |
-| `sigma_mean` | `false` | FESOM-C: thickness-weighted vertical mean instead |
+| `sigma_mean` | `false` | FESOM-C, FVCOM: thickness-weighted vertical mean instead |
 | `max_levels` | `null` (all) | 3D: keep only the first N vertical interfaces from the surface |
 | `w_positive` | `auto` | sign of the vertical velocity in the FILE: `up` / `down` / `auto` (CF attributes, else the reader default: FESOM2, FESOM-C, HEALPix and `lonlat_centre` `up`) |
 | `uv_vertical` | `layer` | 3-D: how u and v vary in depth, `layer` (one value per layer) / `linear` (straight lines between the centres of the layers; `docs/vertical/uv_in_depth.md` §2.1) |
@@ -317,7 +318,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `kh_eval_position` | `end` | `split_rk` only: sample Kh at `start` or `end` of the step |
 | `az_enabled` | `false` | vertical Az diffusion (3D only): Itô-drift kick with reflective surface/bottom boundaries |
 | `az_const` | `0.0` | constant vertical diffusivity (m²/s), used when `var_az` unset |
-| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av`, FESOM-C `snu`, ROMS `AKs`/`AKt` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho` (FESOM2 z-level, FESOM-C sigma, NEMO `cgrid` 3-D and ROMS 3-D runs) |
+| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av`, FESOM-C `snu`, FVCOM `kh`, ROMS `AKs`/`AKt` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho` (FESOM2 z-level, FESOM-C and FVCOM sigma, NEMO `cgrid` 3-D and ROMS 3-D runs) |
 
 `numerics.beaching` (`enabled: false` → byte-identical to no beaching):
 
@@ -340,8 +341,8 @@ annotated template: [`config.yaml`](config.yaml).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `type` | `fesomc` | **required**: `fesomc` / `fesom2` / `fesom14` / `nemo` / `mitgcm` / `oceananigans` / `roms` / `lonlat_centre` / `healpix` |
-| `meshpath` | `""` | **required**: mesh-diag `.nc` / `.zarr` / ASCII dir (FESOM2); single NetCDF (FESOM-C); ASCII mesh dir, or level-wise data with cell polygons (FESOM 1.4 — the triangles are recovered from the polygons); `mesh_mask.nc`/`domain_cfg.nc` (NEMO); single NetCDF/Zarr grid file with `XG`/`YG`/`hFac*`/`dxG`/`dyG`/`drF`/`rA` (MITgcm — may be the data file itself); an output file with the grid (Oceananigans); a history file or the grid file (ROMS); the static file with `deptho` (`lonlat_centre`, required in 3-D only); the u/v data store itself (HEALPix — the mesh is derived from the data) |
+| `type` | `fesomc` | **required**: `fesomc` / `fesom2` / `fesom14` / `fvcom` / `nemo` / `mitgcm` / `oceananigans` / `roms` / `lonlat_centre` / `healpix` |
+| `meshpath` | `""` | **required**: mesh-diag `.nc` / `.zarr` / ASCII dir (FESOM2); single NetCDF (FESOM-C, FVCOM); ASCII mesh dir, or level-wise data with cell polygons (FESOM 1.4 — the triangles are recovered from the polygons); `mesh_mask.nc`/`domain_cfg.nc` (NEMO); single NetCDF/Zarr grid file with `XG`/`YG`/`hFac*`/`dxG`/`dyG`/`drF`/`rA` (MITgcm — may be the data file itself); an output file with the grid (Oceananigans); a history file or the grid file (ROMS); the static file with `deptho` (`lonlat_centre`, required in 3-D only); the u/v data store itself (HEALPix — the mesh is derived from the data) |
 | `r_earth` | `null` (family default) | Earth radius (m); set only to match a non-default model build |
 | `rotation` | `null` | FESOM2 + HEALPix + FESOM 1.4 + NEMO (`nemo_grid: cgrid`) + MITgcm + Oceananigans + ROMS + `lonlat_centre`: pole-safe rotated frame — `null` / `fesom2` / `[α, β, γ]` (deg) |
 | `nemo_grid` | `tpoint` | NEMO only: `tpoint` (2-D, E/N-aligned grids) / `cgrid` (exact C-grid, 2-D and 3-D, global ORCA; `docs/nemo.md`) |
@@ -469,7 +470,7 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 ## Features
 
 - **2D and 3D tracking**, forward or backward, on FESOM2 meshes (fixed depth
-  levels), FESOM-C meshes (terrain-following sigma layers), FESOM 1.4 output,
+  levels), FESOM-C and FVCOM meshes (terrain-following sigma layers), FESOM 1.4 output,
   HEALPix stores, NEMO, MITgcm, Oceananigans and ROMS C-grid output, and currents at
   the cell centres of a longitude-latitude grid (next bullets). An archive
   without a vertical velocity runs in 3-D with `mode.w_source: zero`

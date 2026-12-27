@@ -32,7 +32,7 @@ from tests import _stats_synth as synth
 KELVIN = 273.15
 DERIVED = {"sigma2": {"formula": "sigma2_teos10", "theta": "thetao", "salinity": "so"}}
 QUANTA = {"sigma2": {"quantum": 1e-5, "max": 50.0}}
-VALID_THETA = ("K", "kelvin", "Kelvin", "degC", "deg_C", "degree_C", "degree_Celsius",
+VALID_THETA = ("K", "kelvin", "Kelvin", "degC", "deg_C", "degree_C", "degrees_C", "degree_Celsius",
                "degrees_Celsius", "celsius", "Celsius", "C", "grad C")
 
 
@@ -197,7 +197,7 @@ def test_theta_units_refused(tmp_path, units, shown):
                         numerics=_numerics(), output_path=str(store))
     msg = str(exc.value)
     assert msg.startswith(f"statistics.derived.sigma2.theta: variable thetao {shown}; "
-                          "valid: K, kelvin, Kelvin, degC, deg_C, degree_C, degree_Celsius, "
+                          "valid: K, kelvin, Kelvin, degC, deg_C, degree_C, degrees_C, degree_Celsius, "
                           "degrees_Celsius, celsius, Celsius"), msg
     assert not store.exists()
     # kelp info refuses it with the same message

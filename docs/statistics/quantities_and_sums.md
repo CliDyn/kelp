@@ -214,8 +214,8 @@ fallbacks give the same bits. What to know before using it:
   2000 dbar lies near or outside it.
 - **Units of theta.** The `units` attribute of the theta variable decides:
   `K`, `kelvin`, `Kelvin` (the value minus 273.15, applied to potential temperature
-  and Conservative Temperature alike) or `degC`, `deg_C`, `degree_C`,
-  `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` (as is). Any other
+  and Conservative Temperature alike) or `degC`, `deg_C`, `degree_C`, `degrees_C`,
+  `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` (as is). Any other
   spelling, or no attribute, is refused before any output, and by `kelp info`
   with the dataset, naming the variable and what it found
   (`statistics.derived.<name>.theta: variable <v> has units '<u>'` or

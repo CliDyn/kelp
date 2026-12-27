@@ -50,7 +50,7 @@ COUNTERS = ("oil_n_entrained", "oil_n_surfaced", "oil_n_beached", "oil_n_sea_sta
             "oil_n_below_pour_point")
 AS_GIVEN = ("vertical", "entrainment", "windage", "stokes_attribution", "mass_max_kg",
             "mass_quantum_kg")
-UNITS_VALID = ("valid: K, kelvin, Kelvin, degC, deg_C, degree_C, degree_Celsius, degrees_Celsius, "
+UNITS_VALID = ("valid: K, kelvin, Kelvin, degC, deg_C, degree_C, degrees_C, degree_Celsius, degrees_Celsius, "
                "celsius, Celsius, C, grad C")
 CAVEAT = ("Wave entrainment is decided once per time step; the time a slick stays at the surface is "
           "biased by about (1/2 to 3/2) dt/tau, tau = 1/Q the entrainment time scale. Keep dt at or "

@@ -26,6 +26,11 @@ it ends in `.zarr` or is a directory containing a `.zattrs` (Zarr v2) or
 - Variables are then resolved by name inside the merged dataset (see
   `mode.var_*` in [§2](mode.md)).
 
+**FVCOM (`mesh.type: fvcom`; user page [fvcom.md](../fvcom.md))** — no directory scanning. `ncinput` is a file, a
+glob or a list, in any order; the files are joined along time, and the first record of a file that repeats the
+last one of the file before is left out. `ncinput_v` and `ncinput_w` are refused: the files hold all variables.
+`mesh.meshpath` is one output file.
+
 **NEMO (`mesh.type: nemo`; user page [nemo.md](../nemo.md))** — no directory scanning. `ncinput`, `ncinput_u`,
 `ncinput_v` each take a file, a glob or a list of files per grid;
 several files of one grid are joined along time (each decoded on its own epoch;

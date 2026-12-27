@@ -44,10 +44,10 @@ numerics:
   #             kh_meridional: 100.0, seed: 42}
 
 mesh:
-  type: fesom2            # fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm / oceananigans / roms / lonlat_centre
+  type: fesom2            # fesom2 / fesom14 / fesomc / fvcom / healpix / nemo / mitgcm / oceananigans / roms / lonlat_centre
   meshpath: path/to/fesom.mesh.diag.nc
   # wet_mask_vars: [uo, vo] # healpix only: build the wet mask from record 0 of meshpath (required for pure sea-ice HEALPix runs)
-  # rotation: fesom2      # default when the release or the expected drift reaches poleward of 60 °N/S (not for fesomc and NEMO tpoint): the lon/lat metric degenerates near the pole; output stays geographic
+  # rotation: fesom2      # default when the release or the expected drift reaches poleward of 60 °N/S (not for fesomc, fvcom and NEMO tpoint): the lon/lat metric degenerates near the pole; output stays geographic
   # grid_hash_cell_size: 0.5   # speed only: nodes per nearest-node hash window — pick with utils/check_grid_hash_cell.py
   # exact_nearest: true        # default true: the anchor is exact for any cell
   # moving_layers: off         # NEMO cgrid and Oceananigans: auto by default; MITgcm 3-D: rstar | off, set it from the namelist; not a key of ROMS (its layers always move)

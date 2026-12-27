@@ -22,7 +22,7 @@ open_dataset(path, v_path=None, w_path=None, mode_cfg=None, **extra) -> xr.Datas
                                                  # run_tracking ALWAYS passes mode_cfg=; extra: diffusion= (fesom2, nemo, roms: active Az), eta_path= (healpix, data.ncinput_eta set),
                                                  # scalar_paths= / scalar_names= (healpix, nemo cgrid, mitgcm, oceananigans, lonlat_centre, roms when data.ncinput_scalars set; readers._scalar_names + var_az where the reader reads it),
                                                  # time_stamp= / time_window= / time_offset= (fesom14, each only when its data.* key is set; other readers: applied after the open, apply_time_options),
-                                                 # dry_mask_var= (fesom14, beaching enabled and beaching.dry_mask_var set)
+                                                 # dry_mask_var= (fesom14, fvcom: `_READER_OPENS_CONSUMED`; beaching enabled and beaching.dry_mask_var set)
 read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None, velocity_float32=False) -> VelocityField
 read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict[str, ndarray]  # optional; node-based, trimmed to mesh.sigma
 probe_uv_layout(ds, mode_cfg, mesh) -> "node" | "element" | "side"  # optional; metadata-only, the pre-writer fail-fast

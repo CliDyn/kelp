@@ -29,7 +29,7 @@ detail only for the task at hand.
 \srcfile{kelp-modules/},
 \srcfile{kelp-experiment/}, \srcfile{kelp-analysis/}, \srcfile{kelp-visualize/},
 \srcfile{kelp-diagnose/}, \srcfile{kelp-bench/}, \srcfile{kelp-nemo/}, \srcfile{kelp-mitgcm/},
-\srcfile{kelp-oceananigans/}, \srcfile{kelp-roms/} and \srcfile{kelp-lonlat/}, each with a \srcfile{SKILL.md}; reference files in
+\srcfile{kelp-oceananigans/}, \srcfile{kelp-roms/}, \srcfile{kelp-fvcom/} and \srcfile{kelp-lonlat/}, each with a \srcfile{SKILL.md}; reference files in
 their \srcfile{references/} subdirectories (the statistics store in
 \srcfile{kelp-analysis/references/in-run-statistics.md}, the leg driver in
 \srcfile{kelp-experiment/references/campaign-templates.md}); the two check scripts in
@@ -93,6 +93,8 @@ the lines for the output writer, the input checklist, a minimal configuration an
 averages, walls and open boundaries) \\
 \code{kelp-roms} & output of ROMS or CROCO is to be tracked, or such a run is refused or warns & the input checklist, a minimal configuration and the
 traps (seeds under a tide, time step, \code{w} of the files, vertical mixing, rivers and open edges) \\
+\code{kelp-fvcom} & output of FVCOM is to be tracked, or such a run is refused or warns & the input checklist, a minimal configuration and the
+traps (projections, thin water, tidal flats, vertical mixing) \\
 \code{kelp-lonlat} & currents at the cell centres of a longitude--latitude grid are to be tracked, such as Copernicus Marine products, or
 such a run is refused or warns & the download commands, the input checklist, a minimal configuration and the traps (time stamps, static
 file, a missing or empty $w$) \\
@@ -111,8 +113,8 @@ that a verbose run prints and compares them with the measured rows of \srcfile{d
 \code{kelp-nemo} adapts NEMO output (variable names, mesh files, halo, fold and crop) before
 \code{kelp-run} sets up the run (\srcfile{docs/nemo.md}); \code{kelp-mitgcm} adapts MITgcm output
 (grid file assembly, \code{xmitgcm} export, variable names and time stamps) before \code{kelp-run}
-(\srcfile{docs/mitgcm.md}). \code{kelp-oceananigans}, \code{kelp-roms} and \code{kelp-lonlat} do the same for Oceananigans output
-(\srcfile{docs/oceananigans.md}), for ROMS and CROCO output (\srcfile{docs/roms.md}) and for currents at cell centres (\srcfile{docs/lonlat\_centre.md}).
+(\srcfile{docs/mitgcm.md}). \code{kelp-oceananigans}, \code{kelp-roms}, \code{kelp-fvcom} and \code{kelp-lonlat} do the same for Oceananigans output
+(\srcfile{docs/oceananigans.md}), for ROMS and CROCO output (\srcfile{docs/roms.md}), for FVCOM output (\srcfile{docs/fvcom.md}) and for currents at cell centres (\srcfile{docs/lonlat\_centre.md}).
 
 \paragraph{In-run statistics in the skills.} Three skills carry the statistics of \cref{ch:stats} in detail. The
 configuration skill has a section on the \conf{statistics} block: when to use it (maps, section crossings,
@@ -170,7 +172,7 @@ statuses of the modules are read.
   \node[sk, below=of dia] (ben) {\code{kelp-bench}\\\footnotesize one machine};
   \node[sk, left=3.5mm of exp] (nem) {\code{kelp-nemo}\\\footnotesize NEMO input};
   \node[sk, below=of nem] (mit) {\code{kelp-mitgcm}\\\footnotesize MITgcm input};
-  \node[sk, below=of mit, text width=32mm] (oth) {\code{kelp-roms}\\\code{kelp-oceananigans}\\\code{kelp-lonlat}\\\footnotesize other input};
+  \node[sk, below=of mit, text width=32mm] (oth) {\code{kelp-roms}\\\code{kelp-fvcom}\\\code{kelp-oceananigans}\\\code{kelp-lonlat}\\\footnotesize other input};
   \node[sk, below=of ben] (mod) {\code{kelp-modules}\\\footnotesize physics of particles};
   \node[doc, text width=39mm, below=13mm of cfg, xshift=-3mm] (d1) {\srcfile{docs/configuration.md}};
   \node[doc, text width=31mm, below=8mm of viz] (d2) {\srcfile{gallery/} helpers};

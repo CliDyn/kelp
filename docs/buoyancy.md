@@ -142,7 +142,7 @@ File metadata cannot reliably distinguish potential temperature / practical sali
 With `temp_var` and `salt_var`, preflight reads the `units` attribute of `temp_var` from the dataset and never guesses:
 
 - **Kelvin spellings** (`K`, `kelvin`, `Kelvin`): `273.15` is subtracted from every sampled temperature before evaluating density and viscosity (`buoyancy_temp_offset = 273.15`).
-- **Celsius spellings** (`degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`): used as is (`buoyancy_temp_offset = 0.0`).
+- **Celsius spellings** (`degC`, `deg_C`, `degree_C`, `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`): used as is (`buoyancy_temp_offset = 0.0`).
 - **Missing or other `units` attribute:** refused before any output and in `kelp info` (`the temperature variable <temp_var> has no units attribute` or `has units '<u>'`).
 
 Salinity `units` attributes are not read. With `fixed_water`, `temp` is always in °C (`buoyancy_temp_offset = 0.0`).

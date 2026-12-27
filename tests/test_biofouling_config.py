@@ -27,7 +27,7 @@ LAWS = ("dietrich1982", "stokes", "cheng2009")
 GROWTHS = {"none": {"growth": "none"}, "npp": {}, "npp_denom": {"npp_denom_vars": ["PhyC"]}}
 NOT_FINITE = "; valid: a finite number"
 STREAM_NAME = "the name of a stream of data.aux_streams"
-TEMP_VALID = ("K, kelvin, Kelvin, degC, deg_C, degree_C, degree_Celsius, degrees_Celsius, celsius, "
+TEMP_VALID = ("K, kelvin, Kelvin, degC, deg_C, degree_C, degrees_C, degree_Celsius, degrees_Celsius, celsius, "
               "Celsius, C, grad C")
 
 

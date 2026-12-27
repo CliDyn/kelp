@@ -87,7 +87,7 @@ This skill is the way to a correct configuration. What a key means, its default 
    FESOM 1.4 → `mesh.type: fesom14`, z-levels, u/v/w on the levels — start from
    `examples/config_fesom14_levelwise.yaml`; FESOM-C → sigma; NEMO → skill
    `kelp-nemo`; MITgcm, ECCO v4 included → `mesh.type: mitgcm`, skill `kelp-mitgcm`;
-   Oceananigans → skill `kelp-oceananigans`; ROMS, CROCO → skill `kelp-roms`; currents at the cell centres of a lon-lat grid, such as
+   Oceananigans → skill `kelp-oceananigans`; ROMS, CROCO → skill `kelp-roms`; FVCOM → sigma, skill `kelp-fvcom`; currents at the cell centres of a lon-lat grid, such as
    Copernicus Marine → `mesh.type: lonlat_centre`, skill `kelp-lonlat`), 2D or 3D, forward or backward, mesh path, velocity
    file(s), particle seed file, run length, output destination. If the data
    is on disk, look at it (`ncdump -h`, `ds.data_vars`) instead of guessing

@@ -255,6 +255,25 @@ def test_dry_nodes(tmp_path):
         _run(config("wet_nodes"))
 
 
+def test_a_flat_that_falls_dry_and_is_flooded_again(tmp_path):
+    """The bed lies 0.5 m above the zero level: dry for the second record alone.  The particle stops there and
+    goes on afterwards.  Mutant: ``use_eta`` off -> it never moves again."""
+    case = Case(bed=lambda x, y: -0.5 + 0 * x, zeta=lambda x, y, t: 0 * x + (0.51 if t == DT else 1.5))
+    wet = np.ones((4, case.lon.size), int)
+    wet[1] = 0
+    case.u[1] = 0.0
+    beaching = dict(enabled=True, criteria=["depth"], depth_min=0.05, rewet_hysteresis=0.02,
+                    dry_mask_var="dry_nodes", resuspension="auto")
+    path = write(tmp_path / "a.nc", case, wet=wet)
+    flooded, never = (_run(_config(path, tmp_path, three_d=False, seeds=((0.011, 0.022, 0.0),), n_steps=17, Dmin=0.05,
+                                   z0b_min=0.02, out=f"{eta}.nc",
+                                   beaching=BeachingConfig(use_eta=eta, **beaching))) for eta in (True, False))
+    status = flooded["status"][0]
+    assert 2 in status and status[0] == status[-1] == 1
+    assert flooded["lon"][0, -1] > flooded["lon"][0, np.argmax(status == 2)] + 100.0 / M
+    assert (never["status"][0] == 2).all()
+
+
 @pytest.mark.parametrize("skip, mode, message", [
     (("omega",), {}, "omega is not in the files.*mode.w_source: zero"),
     (("zeta",), {}, "zeta is not in the files"),
@@ -303,10 +322,23 @@ def test_files_of_another_mesh(tmp_path):
         _run(_config(b, tmp_path, mesh=a))
 
 
-def test_a_sinking_particle(tmp_path):
-    """Modules on sigma layers know no model: 1 mm/s sinks 3.6 m in an hour."""
-    path = write(tmp_path / "a.nc", Case())
-    out = _run(_config(path, tmp_path, n_steps=6, modules={"buoyancy": {
-        "w_sink": {"source": "constant", "value": 1.0e-3}, "surface_outcome": "clamp_alive",
-        "bed_outcome": "clamp_alive"}}))
-    assert out["z"][0, -1] == pytest.approx(7.6, abs=1e-3)
+@pytest.mark.parametrize("modules, depth", [
+    ({"buoyancy": {"w_sink": {"source": "constant", "value": 1.0e-3}, "surface_outcome": "clamp_alive",
+                   "bed_outcome": "clamp_alive"}}, 7.6),
+    ({"dvm": {"rule": "fixed_band", "band": [11.0, 12.0], "w_down": 0.004, "w_up": 0.004}}, None)])
+def test_sinking_and_swimming(tmp_path, modules, depth):
+    """Modules on sigma layers know no model: 1 mm/s sinks 3.6 m in an hour, a swimmer reaches its band."""
+    out = _run(_config(write(tmp_path / "a.nc", Case()), tmp_path, n_steps=6, modules=modules))
+    z = out["z"][0, -1]
+    assert z == pytest.approx(depth, abs=1e-3) if depth else 11.0 - 1e-6 <= z <= 12.0 + 1e-6
+
+
+def test_a_grain_is_lifted_off_the_bed(tmp_path):
+    """It settles in the slack water of the first two records and is in the water again in the current."""
+    case = Case(bed=lambda x, y: 5.0 + 0 * x, u=lambda x, y, s, t: 0 * x + (0.0 if t <= DT else 0.8), step=0.03)
+    out = _run(_config(write(tmp_path / "a.nc", case), tmp_path, n_steps=17, seeds=((0.03, 0.06, 4.0),), modules={
+        "buoyancy": {"w_sink": {"source": "constant", "value": 1.0e-3}, "surface_outcome": "clamp_alive",
+                     "bed_outcome": "to_settled",
+                     "resuspend": {"rate": 1.0, "height": 1.0, "critical_stress": 0.1, "roughness": 4.0e-4}}}))
+    status = list(out["status"][0])
+    assert 7 in status and 1 in status[status.index(7):]

@@ -10,7 +10,7 @@ node can share one copy of each snapshot. The in-memory read-ahead that serves t
 
 \section{The reader layer}\label{sec:input-reader}
 
-A reader is selected by \conf{mesh.type}: \conf{fesom2}, \conf{fesom14}, \conf{fesomc}, \conf{nemo},
+A reader is selected by \conf{mesh.type}: \conf{fesom2}, \conf{fesom14}, \conf{fesomc}, \conf{fvcom}, \conf{nemo},
 \conf{mitgcm}, \conf{oceananigans}, \conf{roms}, \conf{lonlat\_centre} or \conf{healpix}. Each
 provides the mesh, opens the forcing, and reads one snapshot at a time; on its T-point path the NEMO reader
 builds its mesh with the engine's generic builder for structured grids, which turns the wet cell centres of a
@@ -109,6 +109,11 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     files of their own. The model counts seconds: the date of second 0 comes from the global attribute \code{start\_date} or from
     \conf{mesh.time\_origin}, else the run works without dates. In files of averages (\code{AveragedTimeInterval}) the first record is a
     snapshot of the start, not an average, and is left out. \conf{data.ncinput\_w} is refused.
+  \item[FVCOM] (\conf{fvcom}) \conf{mesh.meshpath} is one output file, \conf{data.ncinput} a file, a pattern or a list. A
+    record that two files share is taken once. The times come from the whole days and milliseconds of \code{Itime} and
+    \code{Itime2} where the files hold them, because \code{time} in days is wrong by minutes in single precision. The records are
+    snapshots; files of means are stamped at the end of their window and need \conf{time\_averaging: mean}. For tidal flats the reader makes the
+    mask \code{dry\_nodes}, 1 where \code{wet\_nodes} is 0, for \conf{beaching.dry\_mask\_var}.
   \item[ROMS and CROCO] (\conf{roms}) \conf{mesh.meshpath} is a history file of the run, or its grid file, which then takes the layers from the first
     data file. \conf{data.ncinput} takes a file, a glob or a list and holds \code{u}, \code{v} and \code{zeta}; \conf{data.ncinput\_v} and
     \conf{data.ncinput\_scalars} are for files of their own. A first record that repeats the last one of the file before is left out. An average is stamped at

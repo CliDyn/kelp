@@ -120,7 +120,7 @@ the same flag.
 
 ## 10. Quick checklist for writing a config
 
-1. Pick `mesh.type` (`fesom2`, `fesom14`, `fesomc`, `healpix`, `nemo`, `mitgcm`,
+1. Pick `mesh.type` (`fesom2`, `fesom14`, `fesomc`, `fvcom`, `healpix`, `nemo`, `mitgcm`,
    `oceananigans`, `roms` or `lonlat_centre`) — this fixes the
    vertical coordinate, the default variable names, and the file-discovery rules.
 2. Point `mesh.meshpath` at the mesh; prefer NetCDF mesh-diag or Zarr for
@@ -137,7 +137,7 @@ the same flag.
    unset; the reader resolves the record times from the files (time bounds or
    the raw writer's schedule), and `data.time_stamp` + `data.time_window` say
    what the stamps mean when the files cannot.
-5. 3-D run (FESOM2 `unod`/`vnod` or `u`/`v`, HEALPix, FESOM-C)?
+5. 3-D run (FESOM2 `unod`/`vnod` or `u`/`v`, HEALPix, FESOM-C, FVCOM)?
    Decide `mode.uv_vertical`: `layer` (default) or `linear` in depth (node
    u/v: `uv_interp: barycentric`; element u/v: `leastsq`, `edge_leastsq` or
    `barycentric`, on FESOM2 with a mesh diagnostic that has `nlevels` or

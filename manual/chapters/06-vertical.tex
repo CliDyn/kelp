@@ -7,7 +7,7 @@ containing a particle is found, how the horizontal velocity is read in depth ---
 between its data points --- how $\Wvel$ is interpolated to the particle in the vertical and then
 in the horizontal, how a step advances the depth on a terrain-following mesh, and how a particle is
 held within the water column. On meshes with velocities at nodes or elements there are two families: the fixed depth levels (z-levels) of FESOM2, FESOM~1.4
-and the HEALPix products, and the terrain-following sigma coordinate of FESOM-C; they are implemented by
+and the HEALPix products, and the terrain-following sigma coordinate of FESOM-C and FVCOM; they are implemented by
 \emph{separate} routines throughout, and we give each explicitly. On C-grids the step runs in the layers of the cell, which may move with the
 sea surface or follow the bottom (\cref{sec:vert-moving}). Depth $\depx$ and vertical velocity
 $\Wvel$ are positive downward (\cref{sec:intro-conv}). On a z-level mesh the vertical position update
@@ -62,6 +62,7 @@ producer (reader) & variable & file convention & conversion \\
 \midrule
 FESOM2 (\code{fesom2}) & \code{w} & positive up; in the zstar coordinate the velocity \emph{through} the moving interfaces & negated \\
 HEALPix products (\code{healpix}) & \code{wo}, \code{avg\_wo} & positive up (``upward sea water velocity'') & negated \\
+FVCOM (\code{fvcom}) & \code{omega} & positive up; the flow through the sigma levels in m\,s$^{-1}$; \code{ww} is refused & negated \\
 FESOM-C (\code{fesomc}) & \code{w} & positive up; the flux through the sigma interfaces per unit area, zero at the surface and the bottom & negated \\
 FESOM~1.4 (\code{fesom14}) & \code{wo} & positive up & negated \\
 currents at cell centres (\code{lonlat\_centre}) & \code{wo} & positive up & negated \\

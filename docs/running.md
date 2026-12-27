@@ -126,7 +126,7 @@ forcing. Auxiliary streams repeat with the same period
 Models like FESOM2 write time-averaged output (e.g. monthly means) timestamped at
 the **end** of the averaging window. Set `time_averaging: mean` to shift each
 timestamp to the window midpoint; `instant` for snapshots. If unset, KELP
-warns and suggests a default by mesh type (FESOM2, HEALPix, and MITgcm → `mean`, FESOM-C, NEMO, Oceananigans and ROMS → `instant`; for MITgcm state files and snapshots set `instant`, for averages of Oceananigans `mean`, for averages of ROMS `instant`). `lonlat_centre` requires `time_stamp` and `time_window` instead.
+warns and suggests a default by mesh type (FESOM2, HEALPix, and MITgcm → `mean`, FESOM-C, FVCOM, NEMO, Oceananigans and ROMS → `instant`; for MITgcm state files and snapshots set `instant`, for averages of Oceananigans `mean`, for averages of ROMS `instant`). `lonlat_centre` requires `time_stamp` and `time_window` instead.
 Output whose stamps are not the end of the window — a mean stamped at the START of its day or
 month, as stores written from GRIB with the reference time are (`healpix.md` §2), or at the CENTRE
 of its window, as NEMO (XIOS), CMIP6 and ECCO v4r4 means are (`nemo/inputs_and_layouts.md` §3, `mitgcm/time_stamps.md` §3) — needs

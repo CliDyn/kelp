@@ -40,7 +40,7 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    the model family named in the config — `"fesom2"` (z-level
    coordinates), `"fesom14"` (FESOM 1.4: z-levels, u/v/w on the levels, the mesh
    from ASCII files or from the data's cell polygons; the reader resolves each
-   record's time), `"fesomc"` (sigma coordinates), `"healpix"` (HEALPix products,
+   record's time), `"fesomc"` and `"fvcom"` (sigma coordinates), `"healpix"` (HEALPix products,
    the mesh built from the data store; 2-D and 3-D — `healpix.md`), `"nemo"`
    (NEMO: exact C-grid, or a 2-D T-point path — `nemo.md`), `"mitgcm"`
    (`mitgcm.md`), `"oceananigans"`, `"roms"`, or `"lonlat_centre"` (each `<name>.md`). The reader is a small set of

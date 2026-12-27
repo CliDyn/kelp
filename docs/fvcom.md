@@ -1,0 +1,136 @@
+# FVCOM: tracks on the triangles of a coastal model
+
+> **Covers:** `mesh.type: fvcom`: which files and variables, the shortest way to a run, layers and vertical velocity, times, tidal flats, modules, messages, what was tested.
+> **Does not cover:** every key of the configuration ([configuration.md](configuration.md)), the arithmetic of sigma layers ([vertical/layers.md](vertical/layers.md)), settling and lift-off ([buoyancy.md](buoyancy.md), [sediment.md](sediment.md)).
+> **Code:** `src/kelp/readers/fvcom/reader.py:FvcomReader`, `src/kelp/readers/fvcom/_mesh.py:load`, `src/kelp/readers/fvcom/_declare.py`, `src/kelp/readers/_sigma.py:layer_mean`.
+> **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
+
+**To set up a run:** copy `examples/config_fvcom.yaml`. Set `mesh.meshpath` to one output file and `data.ncinput` to all of them. Then read the lines
+`Velocity:`, `Time range:` and `Seeds:` of `kelp info config.yaml`.
+
+| Question | Section |
+|---|---|
+| Which files and variables? | §1 |
+| Which velocity does a 2-D run take? | §2 |
+| What do depth and vertical velocity mean? Can my run be 3-D? | §3 |
+| Snapshots, means, several files | §4 |
+| Tidal flats, shallow water | §5 |
+| Physics modules, mixing, sampled fields | §6 |
+| A run is refused or warns | §7 |
+| What was tested, what is not there | §8 |
+
+The layers are sigma layers: fixed shares of the water column. KELP treats them as those of FESOM-C, so what the other guides say about
+sigma layers holds here too.
+
+## 1. Files
+
+NetCDF files as the model writes them. One file holds everything, the mesh as well:
+
+| Variable | Place | Needed |
+|---|---|---|
+| `lon`, `lat`, `h`, `nv` (or `grid1`) | nodes, triangles | always, in `mesh.meshpath` |
+| `siglev` | levels, nodes | 3-D, `mode.sigma_mean` |
+| `u`, `v` | centres of the triangles, layers | always; for 2-D see §2 |
+| `omega` | nodes, levels | 3-D |
+| `zeta` | nodes | 3-D |
+| `wet_nodes` | nodes | tidal flats, §5 |
+| `temp`, `salinity`, `kh`, any other variable at the nodes | nodes | when a run asks for it |
+
+- The files must hold longitude and latitude. A run on a plane without a place on the earth is refused.
+- Longitudes from 0 to 360 are fine.
+- **Runs in a projection.** With `CoordinateSystem: Cartesian` in the files, `u` and `v` lie along the axes of the projection, although their names say
+  eastward and northward. KELP then takes `u_EAST` and `v_NORTH` where the files hold them. Else it turns `u` and `v` itself, with the formula of the model, from
+  `x`, `y`, `lon` and `lat` of the nodes. With `GeoReferenced` nothing has to be turned.
+- Variables at the centres of the triangles (the wind of the files, for example) cannot be sampled along the tracks.
+
+## 2. 2-D runs
+
+| Setting | Velocity |
+|---|---|
+| nothing | the top layer of `u`, `v`; in files of the surface alone `u_surface`, `v_surface` |
+| `mode.sigma_layer: k` | layer `k`, from 0 at the surface |
+| `mode.sigma_mean: true` | the mean of the layers, weighted by their thickness |
+| `mode.var_u: ua`, `mode.var_v: va` | the mean over the depth that the model writes. It comes from the external mode and differs a little from the mean of the layers |
+
+## 3. Depth and vertical velocity
+
+- **Depth** `z` of a particle is in metres below the moving surface. A particle that only drifts keeps its share of the water column, so its `z` changes with the tide and over a slope.
+- **Vertical velocity** is `omega`, the flow through the sigma levels. It is positive up and in m/s; the unit `s-1` in the files is wrong (the model's own tracker
+  divides it by the depth). KELP does the same. How it is integrated: [vertical/w.md](vertical/w.md).
+- **`ww` is refused.** It is the vertical velocity in space and holds the motion along the sloping layers, which the step already makes.
+- **Files without `omega`**: `mode.w_source: zero` lets particles keep their layer.
+- **One table of levels.** A 3-D run needs the same `siglev` at all nodes. Some runs of the model have levels that depend on the depth (`GENERALIZED`): there
+  2-D runs work, of one layer or of `ua`, `va`.
+- **A bed that moves** (`h_morpho` in the files) is refused in 3-D.
+
+## 4. Times
+
+- The model writes snapshots, each with its own time: set `data.time_averaging: instant`.
+- **Files of means** (`Average output file!` in the title) are stamped at the END of their window: set `data.time_averaging: mean`. Without it the run warns. Where a record is
+  missing, set `data.time_stamp: end` and `data.time_window` in its place ([io_and_time/time_axis.md](io_and_time/time_axis.md)).
+- Several files: a list or a pattern in `data.ncinput`, in any order. When a file begins with the last record of the one before, this record is taken once.
+- KELP reads `Itime` and `Itime2` where the files hold them. `time` in days in single precision is wrong by minutes.
+- A model clock without a date gives a run without dates; start it with `time.start_time_idx`.
+- With a tide take hourly records or shorter ones.
+
+## 5. Tidal flats and shallow water
+
+- **Dry cells.** The model sets the velocity of a dry triangle to zero, but KELP forms the velocity of a particle from several triangles around it. A particle on a dry
+  flat can therefore creep. To hold it there, use the mask of the model:
+
+```yaml
+numerics:
+  beaching:
+    enabled: true
+    criteria: [depth]
+    use_eta: true                 # the depth with the tide, not the one below the zero level
+    depth_min: 0.05               # MIN_DEPTH of the model
+    rewet_hysteresis: 0.02
+    dry_mask_var: dry_nodes       # made by the reader: 1 where wet_nodes is 0
+    resuspension: auto            # the particle goes on when the water is back
+```
+
+  Without `use_eta` a flat above the zero level of the model counts as dry at high water too ([beaching.md](beaching.md)).
+
+- **Thin water.** The model lets water of a few centimetres flow (`MIN_DEPTH`). KELP takes each column as at least `numerics.Dmin` = 0.5 m deep, and keeps particles
+  `numerics.z0b_min` = 0.1 m above the bed. The run warns when wet nodes have less than `Dmin`. Then set `Dmin` to `MIN_DEPTH` of the model and `z0b_min` below it.
+
+## 6. Modules, mixing, sampled fields
+
+- **3-D:** `buoyancy` (a given speed or a settling law, lift-off from the bed) and `dvm`. **2-D:** also `bgc_traits`. Others are refused ([capabilities.md](capabilities.md)).
+- **Water for settling laws:** `temp_var: temp`, `salt_var: salinity`; keep `data.ts_convention: eos80`.
+- **Vertical mixing of the model:** `numerics.diffusion` with `az_enabled: true` and `var_az: kh`. The model adds a constant background to `kh` when it mixes heat
+  and salt (`UMOL`, 1e-5 m²/s unless its namelist says otherwise); the files do not hold it. Not `km`: it mixes momentum.
+- **Sampled fields:** any variable at the nodes in `mode.sample_vars`, for example `temp`.
+
+## 7. Messages
+
+| Message | What to do |
+|---|---|
+| `the sigma levels of this run of the model differ from node to node` | a 2-D run, §3 |
+| `omega is not in the files` | take files with `omega`, or `mode.w_source: zero` |
+| `ww is the vertical velocity in space` | remove `mode.var_w` |
+| `must hold x and y` | the run was made in a projection: give a mesh file with `x` and `y` of the nodes, §1 |
+| `the files do not say in which coordinates the model ran` (warning) | ask the owner of the run; if it was a projection, the tracks are turned by its angle |
+| `wet_nodes is 1 where it is wet` | `beaching.dry_mask_var: dry_nodes` |
+| `the first record of mesh.meshpath has wet nodes with … m of water` (warning) | `numerics.Dmin`, §5 |
+| `files of another mesh` | `mesh.meshpath` and `data.ncinput` are of two runs |
+
+`mesh.rotation`, `mesh.crop_bbox`, `mode.Vpuls`, `data.ncinput_v`, `data.ncinput_w` and `numerics.diffusion.var_kh_*` are refused.
+
+## 8. What was tested
+
+- **Against FESOM-C.** One flow, with a sloping bed, a rising and tilted surface, shear and a flow through the levels, was written in the layouts of both models. The tracks are the same
+  within 0.1 mm, forward and backward.
+- **By hand.** In a column that deepens from 10 to 12 m along the way a particle ends at the depth the equations give.
+- **On a file of the model:** one hour of the NOAA forecast for Lake Erie (LEOFS): mesh, levels, times and one step. Its `u` and `v` point to the east and to the north: the coefficients
+  of the model's own gradients in the file show it.
+- **Not yet:** tracks over days on real output, real files with tidal flats, runs in a projection, files of means. These cases ran on synthetic files only.
+- **Not there:** 3-D runs with levels that differ between nodes; wind and ice of the files as input of modules.
+
+Tests: `tests/test_fvcom_reader.py`.
+
+## References
+
+- Chen, C., Liu, H., and Beardsley, R. C. (2003): An unstructured grid, finite-volume, three-dimensional, primitive equations ocean model: application to coastal ocean and
+  estuaries. *Journal of Atmospheric and Oceanic Technology*, 20, 159–186.

@@ -50,7 +50,7 @@ UNITS = {"a": "m", "b": "m", "c": "m", "l_p": "m", "rho_p": "kg m-3"}
 FIELDS = {"temp_var": "thetao", "salt_var": "so"}
 FIXED = {"fixed_water": {"temp": 10.0, "salt": 35.0}}
 CLAMP = {"surface_outcome": "clamp_alive", "bed_outcome": "clamp_alive"}
-UNITS_VALID = ("valid: K, kelvin, Kelvin, degC, deg_C, degree_C, degree_Celsius, degrees_Celsius, "
+UNITS_VALID = ("valid: K, kelvin, Kelvin, degC, deg_C, degree_C, degrees_C, degree_Celsius, degrees_Celsius, "
                "celsius, Celsius, C, grad C")
 
 

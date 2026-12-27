@@ -55,8 +55,8 @@ modules:
 - **Temperature units, missing samples, primary scalars, and scope:**
   - When `q10 != 1`, temperature `units` (from the primary dataset variable or
     auxiliary stream override) must be kelvin (`K`, `kelvin`, `Kelvin`,
-    subtracting `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`,
-    `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, offset
+    subtracting `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`, `degrees_C`,
+    `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, offset
     `0.0`); missing or unknown units are refused before any output.
   - A rate field's factor comes from `rate_units` only. If the field (primary
     or auxiliary) has a `units` attribute of the other time unit (`d-1`, `1/d`,

@@ -182,6 +182,7 @@ rotate the geographic vectors into it.
   often **daily**, while element `u`/`v` may be **monthly**; the mesh is a
   FESOM2 `fesom.mesh.diag.nc` (core2/`.comp`/UGRID conventions auto-detected).
   *FESOM-C* is a single coastal NetCDF (sigma coordinates).
+  *FVCOM*: one or more files with all variables and the mesh ([fvcom.md](../fvcom.md) §1).
   *HEALPix twins* (validation-grade): combined one-year stores with daily node
   `uo/vo/wo/ssh/temp/salt`, self-contained incl. the vertical table; the tests that
   use them read the directory from `KELP_TEST_DATA` (see `tests/test_healpix_real_core2.py`).

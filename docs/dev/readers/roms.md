@@ -56,7 +56,7 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
 
 - `_on_time` gives every file the dimension and coordinate `time`: from `ocean_time`, `time` or `scrum_time`, the one with a date
   first. The dimension and the variable may have different names (UCLA: `ocean_time(time)`). Without a date: `mesh.time_origin`.
-- `_once` leaves out the first record of a file that repeats the last time of the file before; `variable_files` does the same, so
+- `_records.once` leaves out the first record of a file that repeats the last time of the file before; `variable_files` does the same, so
   the clocks of modules agree. More records in common are refused by `join`.
 - Averages are stamped at the centre of their window (`set_avg.F`): `stamps_centred`, default `instant`.
   `always_instant`: the remedy in the warning is `instant`, not `time_stamp`, also for one record.
