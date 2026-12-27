@@ -1021,8 +1021,8 @@ def test_a_gap_at_an_open_side_is_refused(tmp_path, regional, capsys):
 
 @pytest.mark.parametrize("three_d", [False, True])
 def test_the_end_counts_the_particles_at_rest(tmp_path, regional, capsys, three_d):
-    """One seed in the water, one on an island and, in 3-D, one below the floor; those outside
-    the mesh are not among them."""
+    """One seed in the water, one on an island, which ends as outside, and, in 3-D, one below the
+    floor; those outside the mesh are not among them."""
     write(tmp_path, "xmitgcm", uniform(0.1, 0.0), regional)
     mesh = _mesh(tmp_path)
     land = int(np.flatnonzero(mesh.sides.cell_levels == 0)[0])
@@ -1031,11 +1031,11 @@ def test_the_end_counts_the_particles_at_rest(tmp_path, regional, capsys, three_
     with pytest.warns(UserWarning):
         _track(_yaml(tmp_path, seeds, three_d=three_d, n_steps=2))
     said = capsys.readouterr().out
-    n = 2 if three_d else 1
-    assert (f"    alive: {n} are on land or below the floor of their cell, "
-            "where the velocity is zero\n") in said
+    assert "1 started in a land cell of the mesh\n" in said
+    assert ("    alive: 1 are below the floor of their cell, where the velocity is zero\n" in said
+            ) == three_d
     _track(_yaml(tmp_path, seeds[:1], tag="wet", three_d=three_d, n_steps=2))
-    assert "are on land" not in capsys.readouterr().out
+    assert "    alive:" not in capsys.readouterr().out
 
 
 def test_what_info_and_the_output_say(tmp_path, regional, capsys):

@@ -2302,12 +2302,11 @@ def _on_land(mesh, lon, lat, nearest_node):
 
 def _end_on_land(before, after, mesh, *, strand=False, crossed=None):
     """End the particles whose step led over land (``crossed``) and, on a mesh with
-    velocities on the cell sides (``mesh.sides``) in a run with physics modules or
-    beaching, those on land.
+    velocities on the cell sides (``mesh.sides``), those on land.
 
-    No current crosses a closed side, but wind, waves and the diffusion kick
-    know of none; a sinking particle on land would settle at the surface, and
-    there is no water to sample.  An ended particle is ``OUTSIDE`` /
+    No current crosses a closed side, but a long step can cut a corner of the coast, and wind,
+    waves and the diffusion kick know of none; a sinking particle on land would settle at the
+    surface, and there is no water to sample.  An ended particle is ``OUTSIDE`` /
     ``OUT_OF_BOUNDS`` at its step-start position, with the anchor of that
     position and its step-start element, as where a step leaves the mesh; with
     ``strand`` it is ``BEACHED`` there, without a reason, and may return.  A
@@ -3745,12 +3744,11 @@ def _run_single_realization(
     if add_drivers or lock_step is not None or field_lock is not None:
         terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator,
                                             init_state.n_particles, active_columns)
-    # velocities on cell sides with physics modules or beaching: a particle that starts on land ends
+    # velocities on cell sides: a particle that starts on land ends
     # before the modules run, one carried there before the column step, which knows no bed
     # there (_end_on_land; with beaching it strands); how many of those that count as outside
     # were pushed and how many started on land in this call
-    coast_rule = mesh.sides is not None and (beach_enabled
-                                             or bool(getattr(modules, "modules", ())))
+    coast_rule = mesh.sides is not None
     on_land = [0, 0]
     # an ice shelf: the particles stay below its base (engine.ceiling), the seeds inside it are
     # put on it.  A run on a mesh without cavities does not come there
@@ -3787,9 +3785,8 @@ def _run_single_realization(
     walk_2d = diff_cfg.enabled and (
         diff_cfg.kh_zonal > 0.0 or diff_cfg.kh_meridional > 0.0
         or bool(diff_cfg.var_kh_zonal or diff_cfg.var_kh_meridional))
-    if ((hold or terms_setup is not None or ice_args is not None
-            or (walk_2d and not (mesh.sides is not None and mode.Fdrift3D)))
-            and (mesh.sides is None or coast_rule)):
+    if (hold or terms_setup is not None or ice_args is not None
+            or (walk_2d and not (mesh.sides is not None and mode.Fdrift3D))):
         from .engine import coast
         # under an ice shelf only the icebergs cannot go
         _closed = shelf if hold else coast.shelf_elements(mesh) if mesh.sides is not None else None
@@ -5209,7 +5206,7 @@ def _run_single_realization(
     for _line in _end_lines(
             state, _done, _planned, coast=not beach_enabled and mesh.sides is None,
             on_land=on_land, forcing_end=_forcing_end,
-            # with modules _end_on_land has ended those on land
+            # _end_on_land has ended those on land; a module brings those below the floor back
             at_rest=(seedcheck.count_at_rest(mesh, state, three_d=bool(mode.Fdrift3D),
                                              stretch=stretch_end)
                      if mesh.sides is not None and modules is None else 0)):
@@ -5434,7 +5431,7 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
     if said:
         lines.append("    outside: " + ", ".join(said))
     if at_rest:
-        lines.append(f"    alive: {at_rest} are on land or below the floor of their cell, "
+        lines.append(f"    alive: {at_rest} are below the floor of their cell, "
                      "where the velocity is zero")
     if forcing_end:
         lines.append(f"  {'Ended early:':<19}{forcing_end}; {done} of {planned} steps made "

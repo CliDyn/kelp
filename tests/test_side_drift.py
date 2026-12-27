@@ -329,19 +329,37 @@ def test_what_an_ended_particle_gets_back(tmp_path, reason):
     assert same is before and none == 0
 
 
-def test_without_modules_the_dry_ring_is_as_before(tmp_path, capsys, monkeypatch):
-    """A run with diffusion alone: a particle kicked onto land stays there, moves on by the
-    kicks and is not counted (``2d_diffusion_uniform`` of the golden runs holds the bytes)."""
-    monkeypatch.setattr(tracking, "_end_on_land", None)
+@pytest.mark.parametrize("three_d", [False, True])
+def test_a_step_of_the_current_alone_onto_land(tmp_path, capsys, three_d):
+    """No module, no beaching: a current of 2 m/s to the west, 0 at the shore, and an Euler step
+    longer than its way there.  The particle ends as in a run with a module, where the step began;
+    one released on land ends at once, one in open water goes on.  Mutants: the rule for runs
+    with modules or beaching only; for 2-D only."""
+    _write(tmp_path, Flow.uniform(-2.0, 0.0), dt_file=SPAN, three_d=three_d)
+    seeds = np.array([[-22.5, 5.5, 1.0], [-23.5, 5.5, 1.0], [15.5, 5.5, 1.0]])
+    x, y, out, log = _run(_config(tmp_path, "bare", seeds if three_d else seeds[:, :2], {},
+                                  n_steps=3, three_d=three_d, integrator="euler"), capsys)
+    _assert_ends(x, y, out, 0, 1)
+    _assert_ends(x, y, out, 1, 1)
+    np.testing.assert_allclose(x[:2, -1], [-22.5, -23.5], rtol=0, atol=1e-9)
+    assert (out["status"][2] == ALIVE).all() and x[2, -1] < 12.0
+    assert ("outside: 1 left the water at the coast in this call (pushed onto or across land), "
+            "1 started in a land cell of the mesh\n") in log
+    assert "alive:" not in log
+
+
+def test_a_kick_onto_land_without_modules(tmp_path, capsys):
+    """A random walk alone in 2-D: whoever is kicked onto land ends where that step began."""
     _write(tmp_path, Flow.uniform(0.0, 0.0), dt_file=SPAN)
     seeds = np.column_stack([np.full(40, -22.9), np.linspace(-15.0, 10.0, 40)])
-    x, _, out, log = _run(_config(tmp_path, "bare", seeds, {}, diffusion={
+    x, y, out, log = _run(_config(tmp_path, "bare", seeds, {}, diffusion={
         "enabled": True, "scheme": "uniform", "kh_zonal": 50.0, "kh_meridional": 50.0,
         "seed": 11}), capsys)
-    assert (out["status"] == ALIVE).all()
-    ashore = x[:, 1] < SHORE
-    assert ashore.sum() > 3 and (np.diff(x[ashore], axis=1) != 0.0).all()
-    assert "the coast" not in log and "outside:" not in log
+    ended = out["status"][:, -1] == OUTSIDE
+    assert 3 < ended.sum() < 40 and (x > SHORE).all()
+    for p in np.flatnonzero(ended):
+        _assert_ends(x, y, out, p, int(np.argmax(out["status"][p] == OUTSIDE)) + 1)
+    assert f"outside: {ended.sum()} left the water at the coast" in log
 
 
 # ---------------------------------------------------------------------------
