@@ -133,7 +133,7 @@ All messages begin with `MOM6 reader:` unless the table shows another beginning.
 | `... lies on the axis ..., the layers of the model itself or of another coordinate` | output on `z_l` (§1) |
 | `... lies on the axis rho2_l, whose first layer is not the surface` | 2-D: `ssu`, `ssv`, or speeds on `z_l` |
 | `... without its interfaces z_i` | keep `z_i` when the files are cut |
-| `... holds ... of ... levels; a 3-D run needs all of them`, `... interfaces from ... to ... m for ... levels` | do not cut in depth |
+| `the levels end at ... m and the sea floor lies at ... m`, `... interfaces from ... to ... m for ... levels` | do not cut in depth |
 | `... is a mass transport (kg s-1), and the reference density ... set mesh.rho0` | §3 |
 | `... is a part of the transport, or one added up over time` | take `umo`, `vmo` |
 | `... does not lie on the cell sides` | speeds on `(yh, xq)` and `(yq, xh)`; no turned, centred or thinned output |

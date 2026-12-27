@@ -177,6 +177,9 @@ def load_grid(path, zw: Optional[np.ndarray] = None) -> Grid:
                 if d in ds.variables and ds[d].ndim == 1}
         rho = next((float(np.ravel(ds[n].values)[0]) for n in ("rhozero", "Rho_0") if n in ds.variables), None)
     (ny, nx), (nyq, nxq) = depth.shape, lon_q.shape
+    if zw is not None and depth.max() > zw[-1] + 0.01:
+        raise ValueError(f"{HEAD}: the levels end at {zw[-1]:g} m and the sea floor lies at {depth.max():g} m; a 3-D "
+                         "run needs all levels: do not cut the files in depth")
     for name, a, want in (("geolat", lat, (ny, nx)), (AREA[0], area, (ny, nx)), ("geolat_c", lat_q, (nyq, nxq)),
                           ("dyCu", width_u, (ny, nxq)), ("dxCv", width_v, (nyq, nx)),
                           ("wet_u", open_u, (ny, nxq)), ("wet_v", open_v, (nyq, nx))):
@@ -189,7 +192,7 @@ def load_grid(path, zw: Optional[np.ndarray] = None) -> Grid:
 
 def levels_of(depth: np.ndarray, zw: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """The wet levels of cells of this depth and the thickness (m) of the lowest one.  A bottom layer
-    thinner than :data:`THIN` of its level is left out, a floor below the last level is raised to it."""
+    thinner than :data:`THIN` of its level is left out."""
     dz = np.diff(zw)
     levels = np.searchsorted(zw[:-1], depth, side="left").astype(np.int32)      # tops above the floor
     low = np.maximum(levels - 1, 0)
