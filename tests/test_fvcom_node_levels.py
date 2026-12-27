@@ -20,6 +20,7 @@ from kelp.statistics.config import parse_statistics
 from tests import _column_runs as cr
 from tests._fvcom_files import M, Case, write
 from tests._gen_golden_stores import _yaml3d
+from tests._info_refusal import refusal
 from tests._node_levels import generalized
 from tests.test_buoyancy_v3_runs import _buoyancy
 from tests.test_fvcom_reader import _config, _run
@@ -374,7 +375,7 @@ def _refused(config, capsys, message):
     """``kelp info`` and ``kelp run`` say the same, and there is no output."""
     assert kelp(["info", str(config)]) != 0
     assert message in capsys.readouterr().err
-    with pytest.raises(ValueError) as said:
+    with refusal() as said:
         kelp(["run", str(config)])
     assert message in str(said.value)
     assert not (config.parent / "out.nc").exists()
