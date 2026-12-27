@@ -206,7 +206,7 @@ def test_reentrainment_owns_surface_hit():
 # ---------------------------------------------------------------------------
 
 _OTHER = ("two-state ice runs on fesom2, on healpix or on meshes with velocities on the cell sides "
-          "(z-levels in 3-D) in this version")
+          "in this version")
 
 
 def test_rows():

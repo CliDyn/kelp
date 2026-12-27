@@ -164,7 +164,7 @@ The following are refused before any output and in `kelp info`:
 
 - `fesomc`, `fesom14`, and `nemo` with `nemo_grid: tpoint` (capability row
   `oil_other`: `"oil runs on fesom2, on healpix or on meshes with velocities on
-  the cell sides (z-levels in 3-D) in this version"`);
+  the cell sides in this version"`);
 - HEALPix `pixel` geometry (`"modules.oil: a once-per-step sample of '<var>'
   from the run's own output is not available on the HEALPix pixel geometry in
   this version; valid: mesh.healpix_geometry: dual, or the module's settings
