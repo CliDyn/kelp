@@ -102,6 +102,12 @@ def test_the_middles_of_the_layers(slope):
     assert np.allclose(ends, [0.0, 1.0], rtol=0, atol=1e-15)
 
 
+@pytest.mark.parametrize("centres", [False, True])
+def test_a_share_outside_the_water_lies_at_its_end(slope, centres):
+    """Mutant: the share not held to 0 … 1."""
+    assert np.array_equal(nominal(slope, _at(slope, [2500.0] * 2), np.array([-0.05, 1.05]), centres=centres), [0, 1])
+
+
 def test_the_layer_and_its_share(slope):
     """Between A and B the layer has the mean share of the nodes, as at the elements of the model
     (``DZ1``): times the depth there 5.625 m, and not 5 m.

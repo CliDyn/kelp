@@ -360,6 +360,26 @@ def test_the_drag_in_water_shallower_than_dmin(whole, tmp_path, capsys):
     assert f"the middle of that layer is {middle:.3g} m above the bed" in capsys.readouterr().out
 
 
+def test_the_drag_beside_dry_land(tmp_path, capsys):
+    """Nodes above the sea, here more than half of them, have no part in the drag that is named.
+
+    Mutant: the median over all nodes."""
+    case = _case(bed=lambda x, y: np.where(x < 0.06, -2.0, _slope(x, y)),
+                 siglev=lambda h: generalized(np.maximum(h, 100.0)))
+    assert np.mean(case.h < 0) > 0.5
+    path = _write(tmp_path / "a.nc", case)
+    assert kelp(["info", str(_yaml_run(tmp_path / "run", path, _seeds(3, lon=(0.07, 0.09)), modules=LIFT))]) == 0
+    assert "in the median node, where the middle of that layer is 2.5 m above the bed" in capsys.readouterr().out
+
+
+def test_a_2d_run_needs_no_levels(whole, tmp_path):
+    """It takes one layer by its number, so a cut of the levels is no matter for it.
+
+    Mutant: the levels of the nodes read in 2-D too."""
+    config = _config(whole[0], tmp_path, three_d=False, mode={"max_levels": 10})
+    assert load_run_mesh(FVCOM, config).sigma_nodes is None
+
+
 def test_the_mixing_in_the_column_step(whole, tmp_path):
     """A module that lets the particles drift takes the mixing into its column step: the same depths.
 
