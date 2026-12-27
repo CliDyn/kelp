@@ -8,6 +8,7 @@ keeps its fraction of the column, does not come back to its depth with the kick 
 """
 from __future__ import annotations
 
+import dataclasses
 import functools
 
 import numpy as np
@@ -194,6 +195,31 @@ def test_a_refused_kick_leaves_the_end_of_the_flow(kind, walk):
                                       err_msg=f"{name}, refused")
         np.testing.assert_array_equal(getattr(end, name)[done], kicked[done],
                                       err_msg=f"{name}, kicked")
+
+
+@pytest.mark.parametrize("step", list(STEPS))
+@pytest.mark.parametrize("kind", ["zlevel", "sigma"])
+def test_a_slick_is_kicked_at_the_surface(kind, step):
+    """``SURFACED`` particles over a slope from 100 m to 10 m: water that sinks 54 m in the step
+    does not take them along, so their kicks are those over water at rest, bit for bit, and none is
+    refused.  The step function sees them as ``ALIVE`` (``_step_mobile``).  Mutant: the bed looked at
+    in the depth that ``w`` of the step gives -> red."""
+    from kelp.tracking import _step_mobile
+    mesh = _valley(kind, deep=100.0, shallow=10.0)
+    rng = np.random.default_rng(4)
+    lon, lat = rng.uniform(-9.0 * KM, 9.0 * KM, 1000), rng.uniform(-2.0 * KM, 2.0 * KM, 1000)
+    start = make_state(lon, lat, np.zeros(1000)).replace(
+        nearest_node=find_nearest_nodes(mesh, lon, lat),
+        status=np.full(1000, ParticleStatus.SURFACED, dtype=np.int8))
+    args = DiffusionStepArgs(scheme="uniform", kh_x=100.0, kh_y=100.0, seed=7, real_id=0, step_i=1)
+    still, sinking = _velocity(mesh), _velocity(mesh)
+    sinking = dataclasses.replace(sinking, w=np.full_like(sinking.w, 0.015))
+    want, got = (_step_mobile(STEPS[step], start, vel, mesh, 3600.0, 1.0, diffusion=args)
+                 for vel in (still, sinking))
+    on = want.status == ParticleStatus.SURFACED
+    assert on.sum() > 900 and np.all(want.lon[on] != start.lon[on])
+    for name in ("lon", "lat", "z", "status", "nearest_node"):
+        np.testing.assert_array_equal(getattr(got, name), getattr(want, name), err_msg=name)
 
 
 @pytest.mark.parametrize("w_interp", ["nearest", "leastsq", "barycentric", "idw"])

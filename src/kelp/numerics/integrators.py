@@ -856,6 +856,9 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     refused = None
     if _is_3d(vel):
         survived = alive_post & ~kick_failed
+        if diffusion.surfaced is not None:      # they lie on the water: w of the step is not theirs
+            top = 0.0 if mesh.vertical_coord == "sigma" else float(_get_z_levels(mesh)[0])
+            z_final = np.where(diffusion.surfaced & survived, top, z_final)
         if np.any(survived):
             H_k = None
             if sigma_col is not None and mesh.vertical_coord == "sigma":
