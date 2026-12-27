@@ -12,7 +12,7 @@
 
 | Module | 3-D | Note |
 |---|---|---|
-| `buoyancy` (a given speed or a settling law) | yes | run on real files, see below; with `resuspend` (lift off the bed) tested on synthetic files only |
+| `buoyancy` (a given speed or a settling law) | yes | run on real files, see below; with `resuspend` (lift off the bed) also run on real files, without waves |
 | `dvm`, `bgc_traits` | yes | run on real files, see [validation.md](validation.md) §10 |
 | `biofouling`, `regulated_sinking` | yes | tested on synthetic files |
 | `windage`, `oil`, `stokes` | yes | `windage` and `oil` run on real files, `stokes` tested on synthetic files; wind and waves come from files on a regular longitude-latitude grid (`reader: cf_latlon`) or on HEALPix (`reader: healpix`, [aux_streams.md](../aux_streams.md)) |
