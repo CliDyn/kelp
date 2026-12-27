@@ -18,7 +18,8 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, set_meshpath
-from .._records import cell_scalars, decode, files, held, join, open_raw_file, open_scalars, with_dims
+from .._records import (cell_scalars, decode, decode_with_bounds, files, held, join, open_raw_file, open_scalars,
+                        with_dims)
 from .._sides import refuse_other_times, vertical_velocity
 from ._grid import HEAD, build_mesh, cell_centres, interfaces, load_triangles
 
@@ -55,7 +56,8 @@ def _open(path) -> xr.Dataset:
         if name in ds.variables:
             var = ds[name]
             values = np.reshape([seconds(x) for x in var.values.astype(np.float64).ravel()], var.shape)
-            ds[name] = (var.dims, values, {**var.attrs, **({"units": since, "calendar": calendar} if name == "time" else {})})
+            said = {"units": since, "calendar": calendar} if name == "time" else {}
+            ds[name] = (var.dims, values, {**var.attrs, **said})
     return ds
 
 
@@ -252,13 +254,7 @@ class IconReader:
         in the order of their times, with openers that keep the bounds of the time: they tell
         the stamps of the model from those of CMIP6."""
         def opener(path, name):
-            opened = _open(path)
-            ds = decode(opened, name, HEAD, TIME_DIMS)
-            bounds = ds["time"].attrs.get("bounds") or ds["time"].encoding.get("bounds")
-            if bounds in opened.variables:
-                ds[bounds] = decode(opened, bounds, HEAD, TIME_DIMS)[bounds]
-            ds.set_close(opened.close)
-            return ds
+            return decode_with_bounds(_open(path), name, HEAD, TIME_DIMS)
 
         for key in ("ncinput", "ncinput_scalars"):
             spec = getattr(config.data, key, "")
