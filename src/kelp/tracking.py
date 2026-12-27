@@ -28,12 +28,12 @@ import numpy as np
 
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
-    az_kick_runs, check_az_dt_sub_max, diffusion_3d_refusal, eddy_velocity_paths,
+    az_kick_runs, check_az_dt_sub_max, eddy_velocity_paths,
     kh_field, kh_kick_runs, refuse_unread_streams, resolve_composition, resolve_n_steps, resolve_time_params,
 )
 from . import seedcheck
 from .numerics.diffusion import DiffusionStepArgs
-from .numerics.integrators import _DL_ELEMENT_UV_INTERP, get_integrator
+from .numerics.integrators import get_integrator
 from .core.geometry import DEG2RAD
 from .core.io import LazyLerpField, VelocityField
 from .core.mesh import (Mesh, find_containing_elements, find_containing_elements_walk,
@@ -48,8 +48,7 @@ from .core.properties import (INT64_EXACT, NC_FILL, WET_STREAK, Extras, Property
 from .core.release import (activate_released, expire_aged, expired_hidden,
                            mask_dormant_for_record, mask_inactive_velocity)
 from .engine.status import IGNORE_PROPOSALS, declared_codes, resolve_state
-from .numerics.vertical_uv import (check_depth_linear_record,
-                                   refuse_elem_cavities)
+from .numerics.vertical_uv import check_depth_linear_record
 from .readers import (EDDY_POSITION, get_reader, extract_time_info, time_axis_epoch,
                       NO_EPOCH_NOTE, _added_read_vars, _apply_max_levels, _open_mode,
                       _describe_record_times, _open_run_dataset, check_az_source,
@@ -67,8 +66,11 @@ from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # no
                       _refuse_discrete_exact_cycle, _snapshot_band, fitting_dt, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
 from .readers._kh import check_kh_source, kh_check, kh_columns
-from .side_checks import (check_layout, ice_shelf_line, kick_size_line, long_step_text, particle_ceiling,
-                          refuse_run, refuse_under_ice, sample_rule, unread_sampling_text)
+from .side_checks import (_LINEAR_UV_INTERP, _UV_VERTICAL_OPTIONS, _check_linear_element_mesh,
+                          _check_uv_vertical_option, _linear_option_layout_error, _uv_vertical_option,
+                          _validate_periodic_windows, _validate_uv_compat, ice_shelf_line, kick_size_line, long_step_text,
+                          particle_ceiling, refuse_run, refuse_run_options, sample_rule,
+                          unread_sampling_text)
 
 
 # ---------------------------------------------------------------------------
@@ -448,117 +450,6 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
 # mode.uv_vertical: layer-centred u/v evaluated linearly in depth
 # ---------------------------------------------------------------------------
 
-#: values of ``mode.uv_vertical`` (== core.config._VALID_UV_VERTICAL_OPTION)
-_UV_VERTICAL_OPTIONS = ("layer", "linear")
-
-#: ``mode.uv_vertical: linear`` on a z-level or sigma mesh: the u/v
-#: interpolators that evaluate a depth-linear field, per u/v layout (the
-#: integrators' entry table, ``integrators._check_depth_linear_entry``;
-#: speeds on the cell sides: ``numerics.side_velocity._side_speed``)
-_LINEAR_UV_INTERP = {"node": ("barycentric",),
-                     "element": _DL_ELEMENT_UV_INTERP,
-                     "side": ("side",)}
-
-
-def _linear_uv_interp_table() -> str:
-    return "; ".join(
-        f"{layout} layout: " + ", ".join(repr(n) for n in names)
-        for layout, names in _LINEAR_UV_INTERP.items())
-
-
-def _linear_option_layout_error(uv_layout, uv_interp=None) -> ValueError:
-    """The refusal of ``mode.uv_vertical: linear`` for a u/v layout outside
-    the table, or (``uv_interp`` given) an interpolator outside the
-    layout's row."""
-    if uv_layout not in _LINEAR_UV_INTERP:
-        return ValueError(
-            "mode.uv_vertical: 'linear' needs node, element or side layout u/v, "
-            f"got uv_layout={uv_layout!r} (drop the option)")
-    return ValueError(
-        f"mode.uv_vertical: 'linear' on {uv_layout} layout u/v (uv_layout="
-        f"{uv_layout!r}) needs numerics.uv_interp "
-        + " or ".join(repr(n) for n in _LINEAR_UV_INTERP[uv_layout])
-        + f", got {uv_interp!r}")
-
-
-def _check_linear_element_mesh(mesh) -> None:
-    """Refuse ``mode.uv_vertical: linear`` on element-layout u/v where a
-    z-level mesh cannot support it: no element bottoms
-    (``mesh.metadata["uv_data_last_elem"]`` / ``["elem_bed"]``, which the
-    FESOM2 reader sets from the mesh diagnostic's ``nlevels`` or
-    ``zbar_e_bottom``), or ice-shelf cavities
-    (``mesh.metadata["elem_ulevels"]`` above 1 anywhere).  The message
-    names the mesh file (``mesh.metadata["meshpath"]``).  A sigma mesh
-    (FESOM-C) passes: every layer of every element is wet, so it needs no
-    element bottoms and has no cavities.
-    """
-    if getattr(mesh, "vertical_coord", "zlevel") == "sigma":
-        return
-    md = getattr(mesh, "metadata", None) or {}
-    meshpath = md.get("meshpath")
-    where = f"mesh {meshpath!r}" if meshpath else "this mesh"
-    missing = [k for k in ("uv_data_last_elem", "elem_bed")
-               if md.get(k) is None]
-    if missing:
-        raise ValueError(
-            "mode.uv_vertical: 'linear' on element-layout u/v needs each "
-            f"element's bottom, and {where} declares none ("
-            + " and ".join(f"mesh.metadata[{k!r}]" for k in missing)
-            + " not set): the mesh diagnostic has neither nlevels nor "
-            "zbar_e_bottom (an ASCII mesh directory never has them); use "
-            "the run's full fesom.mesh.diag.nc, or re-extract the region "
-            "with utils/extract_fesom_region.py, which keeps them")
-    refuse_elem_cavities(mesh)
-
-
-def _check_uv_vertical_option(option: str, *, fdrift3d: bool, mesh, uv_interp,
-                              reader) -> None:
-    """Refuse ``mode.uv_vertical`` where the run's facts rule it out.
-
-    Checked after the mesh is loaded (``run_tracking``) and at the entry of
-    ``run_single_realization``: the value, and for ``"linear"`` 3-D
-    tracking, a z-level or sigma mesh (FESOM-C: the integrators evaluate
-    u/v at the sigma fraction ``s = z / H_p``), a ``numerics.uv_interp`` of
-    the layout table (node layout: ``barycentric``; element layout:
-    ``leastsq``, ``edge_leastsq``, ``barycentric``; cell sides: ``side`` —
-    the interpolators that evaluate depth-linear u/v) and a reader whose u/v are layer-centred (a
-    reader that stores them on levels, ``native_uv_vertical = "level"``, is
-    depth-linear without the option).  The layout itself, its row of the
-    table and a z-level mesh's element bottoms are checked where the layout
-    is known (``_validate_uv_compat``: the pre-writer probe, the entry
-    probe of ``run_single_realization``, the step-0 guard; and the cache
-    marking).
-    """
-    if option not in _UV_VERTICAL_OPTIONS:
-        raise ValueError(
-            f"mode.uv_vertical must be one of {_UV_VERTICAL_OPTIONS}, got "
-            f"{option!r}")
-    if option != "linear":
-        return
-    if not fdrift3d:
-        raise ValueError(
-            "mode.uv_vertical: 'linear' needs 3-D tracking (mode.Fdrift3D: "
-            "true)")
-    coord = getattr(mesh, "vertical_coord", "zlevel")
-    if coord not in ("zlevel", "sigma", "terrain"):
-        raise ValueError(
-            "mode.uv_vertical: 'linear' needs a z-level or sigma mesh or layers that "
-            "follow the bottom, this "
-            f"mesh has vertical_coord {coord!r}")
-    if not any(uv_interp in names for names in _LINEAR_UV_INTERP.values()):
-        raise ValueError(
-            "mode.uv_vertical: 'linear' needs a u/v interpolator that "
-            f"evaluates depth-linear fields ({_linear_uv_interp_table()}), "
-            f"got numerics.uv_interp {uv_interp!r}")
-    if getattr(reader, "native_uv_vertical", "layer") == "level":
-        name = getattr(reader, "__name__", type(reader).__name__)
-        raise ValueError(
-            f"mode.uv_vertical: 'linear' is for layer-centred u/v; reader "
-            f"{name} stores u/v on the levels (native_uv_vertical='level'), "
-            "which are always interpolated linearly in depth — remove the "
-            "option")
-
-
 def _field_is_3d(vel) -> bool:
     """u on depth points and a w field (a lazy blend answers from its
     parents, nothing is blended)."""
@@ -664,11 +555,6 @@ def _mark_depth_linear(vel, option: str, mesh, *, record: str = ""):
 # ---------------------------------------------------------------------------
 # Velocity cache for temporal interpolation
 # ---------------------------------------------------------------------------
-
-def _uv_vertical_option(mode) -> str:
-    """``mode.uv_vertical`` ("layer" when the mode has none, e.g. None)."""
-    return getattr(mode, "uv_vertical", "layer")
-
 
 class _ReadCancel(Event):
     """Include stop requests in the reader's cancellation checks."""
@@ -1913,125 +1799,6 @@ def _statistics_variable_bytes(reader, ds, mesh, mode, index, names, shared, *,
 # Time-averaging midpoint shift
 # ---------------------------------------------------------------------------
 
-def _refuse_run_options(config, reader, mesh, ds, resolved=None) -> None:
-    """The refusals of option combinations a run makes before any output
-    exists, on the loaded mesh and the opened dataset (metadata only): the
-    u/v layout against ``numerics.uv_interp``, spatial Kh on the readers
-    without it and in 3-D, the combined diffusion drift, the periodic windows
-    and the rk45 limits.  ``run_tracking`` and
-    ``kelp.statistics.FlowSampler`` call it, and before it, with the mesh just
-    loaded, ``side_checks.refuse_run`` and, with the dataset just opened,
-    ``readers.check_az_source``.  ``resolved``: the run's ``ResolvedModules``, or None."""
-    # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
-    # The probe is metadata-only (dims/sizes).  Readers without it keep
-    # the step-0 in-loop guard as backstop.
-    probe_fn = getattr(reader, "probe_uv_layout", None)
-    probed = None if probe_fn is None else probe_fn(ds, config.mode, mesh)
-    check_layout(config, mesh, probed)
-    refuse_under_ice(config, mesh, ds, probed, resolved)
-    if probed is not None:
-        # mode.uv_vertical: linear also refuses element u/v on a mesh
-        # without the element bottoms or with ice-shelf cavities here
-        _validate_uv_compat(probed,
-                            config.numerics.uv_interp,
-                            uv_vertical_option=_uv_vertical_option(
-                                config.mode),
-                            mesh=mesh)
-    if (getattr(mesh, "metadata", None)
-            and mesh.metadata.get("healpix_geometry") == "pixel"
-            and config.numerics.diffusion.enabled
-            and config.numerics.diffusion.scheme in ("em", "m1")):
-        # Pre-writer twin of the reader's fail-fast: without it the
-        # NotImplementedError fires on the first velocity read, AFTER
-        # the output file was created (2026-08 review round 3).
-        raise ValueError(
-            "healpix pixel geometry v1 does not support spatial Kh "
-            "fields (em/m1 diffusion) — use the dual geometry or "
-            "uniform Kh.")
-    if (config.mesh.type == "fesom14"
-            and config.numerics.diffusion.enabled
-            and config.numerics.diffusion.scheme in ("em", "m1")):
-        # Same pre-writer rule: the reader never reads diffusivity fields,
-        # so the step would fail on the missing Kh after the output exists.
-        raise ValueError(
-            f"mesh.type 'fesom14': diffusion scheme "
-            f"{config.numerics.diffusion.scheme!r} reads spatial Kh fields "
-            "(diffusion.var_kh_zonal / var_kh_meridional), which FESOM 1.4 "
-            "output does not carry. Use diffusion.scheme: uniform with "
-            "kh_zonal / kh_meridional.")
-    # -- spatially varying Kh in 3-D (pre-writer): the 3-D steps implement
-    # neither the combined nor the split_rk kick; without this the
-    # integrator's refusal fired in step 0, after the writer had created the
-    # output (the integrator check stays as the backstop for direct callers)
-    refusal = diffusion_3d_refusal(config.numerics.diffusion,
-                                   config.numerics.integrator, config.mode)
-    if refusal is not None:
-        raise ValueError(refusal)
-    # -- combined-diffusion x uv_interp fail-fast (pre-writer) --
-    # em/m1 + Euler auto-resolves to composition='combined', whose drift
-    # kernel is element-centre leastsq math; without this guard the
-    # conflict only surfaced inside step 0, AFTER the writer had created
-    # the output file (review 2026-07-02; the run_single_realization /
-    # euler_step check remains as the backstop for direct callers).
-    _diff_pre = config.numerics.diffusion
-    if (_diff_pre.enabled and _diff_pre.scheme in ("em", "m1")
-            and config.numerics.uv_interp != "leastsq"
-            and _resolve_composition(
-                _diff_pre, config.numerics.integrator) == "combined"):
-        raise ValueError(
-            "diffusion scheme 'em'/'m1' with integrator 'euler' resolves "
-            "to composition='combined', whose drift kernel is element-"
-            "centre leastsq math — incompatible with numerics.uv_interp="
-            f"{config.numerics.uv_interp!r}.  Use uv_interp: leastsq, or "
-            "integrator rk2/rk4 with diffusion.composition: split_rk.")
-
-    # -- periodic-window fail-fasts (pre-writer) --
-    # The windows act on MESH-FRAME coordinates; a rotated mesh would
-    # fold rotated longitudes while the user reasons geographically.
-    # The raising sanity checks (window/mesh non-overlap, dateline
-    # straddle) also run here so a typo'd config cannot leave an empty
-    # output file behind; run_single_realization repeats both (with the
-    # ghost-side warnings) as the direct-caller backstop.
-    if (getattr(config.numerics, "periodic_lon", None) is not None
-            or getattr(config.numerics, "periodic_lat", None) is not None):
-        if getattr(mesh, "rotation_angles", None) is not None:
-            raise ValueError(
-                "numerics.periodic_lon/periodic_lat apply to MESH-FRAME "
-                "coordinates and cannot be combined with mesh.rotation "
-                "(the fold would act on rotated longitudes)."
-            )
-        _validate_periodic_windows(
-            mesh, getattr(config.numerics, "periodic_lon", None),
-            getattr(config.numerics, "periodic_lat", None), warn=False)
-
-    # -- rk45 fail-fasts (pre-writer, TODO 2.3) --
-    # The adaptive integrator is v1-narrow: 2-D + leastsq + linear time
-    # interpolation only.  Reject unsupported combinations BEFORE the
-    # writer creates the output file (node-layout + leastsq is already
-    # rejected by the uv-compat probe above).
-    if config.numerics.integrator == "rk45":
-        if config.mode.Fdrift3D:
-            raise NotImplementedError(
-                "integrator 'rk45' is 2-D only (v1); use rk2/rk4 for 3-D "
-                "runs")
-        if config.numerics.uv_interp != "leastsq":
-            raise NotImplementedError(
-                "integrator 'rk45' supports uv_interp='leastsq' only "
-                f"(v1), got {config.numerics.uv_interp!r} — node-layout "
-                "runs need rk2/rk4 + barycentric")
-        if getattr(config.numerics, "temporal_reconstruction",
-                   "linear") == "pchip":
-            raise ValueError(
-                "integrator 'rk45' does not support "
-                "temporal_reconstruction='pchip' (v1) — per-particle "
-                "substep times cannot use the 4-snapshot bundle yet")
-        if getattr(config.numerics, "elem_search", "local") == "walk":
-            raise ValueError(
-                "elem_search='walk' is not supported with integrator "
-                "'rk45' (v1): carried elements would be neither used nor "
-                "updated")
-
-
 def _refuse_run_starts(config, *, start_idx, sim_time_start, file_times,
                        n_time_total, on_exhausted, temporal_interp, dt, cyc,
                        n_steps) -> None:
@@ -2123,130 +1890,7 @@ def _refuse_beaching_inputs(config, ds) -> None:
             "eta-driven drying).")
 
 
-# --- u/v interpolation x layout compatibility (spec 2026-06-06) ---
-def _validate_uv_compat(uv_layout: str, uv_interp: str,
-                        uv_vertical_option: str = "layer", *,
-                        mesh=None) -> None:
-    """leastsq / edge_leastsq are element-centre math and cannot consume
-    node-based velocities — fail with the actionable fix.  With
-    ``mode.uv_vertical: linear`` the layout and the interpolator must be
-    in the layout table (node layout: ``barycentric``; element layout:
-    ``leastsq``, ``edge_leastsq``, ``barycentric``; cell sides: ``side``),
-    and element-layout u/v on a z-level ``mesh`` (when given) need the element bottoms and no
-    ice-shelf cavities (:func:`_check_linear_element_mesh`; a sigma mesh
-    needs neither)."""
-    if (uv_layout == "side") != (uv_interp == "side"):
-        raise ValueError(
-            "numerics.uv_interp 'side' and velocities on the cell sides "
-            f"(uv_layout='side') go together; got uv_layout={uv_layout!r}, "
-            f"uv_interp={uv_interp!r}.")
-    if uv_layout == "node" and uv_interp in ("leastsq", "edge_leastsq"):
-        raise ValueError(
-            "node-based velocities (uv_layout='node', e.g. FESOM2 "
-            "unod/vnod) require numerics.uv_interp: 'barycentric' — "
-            f"{uv_interp!r} interpolates element-centre values.")
-    if uv_vertical_option != "linear":
-        return
-    if uv_interp not in _LINEAR_UV_INTERP.get(uv_layout, ()):
-        raise _linear_option_layout_error(uv_layout, uv_interp)
-    if uv_layout == "element" and mesh is not None:
-        _check_linear_element_mesh(mesh)
-
-
 # --- rotated-frame boundary (spec 2026-06-06: Seeds / Output / Checkpoints) ---
-def _validate_periodic_windows(mesh, periodic_lon, periodic_lat,
-                               warn=True):
-    """Sanity-check periodic windows against the mesh (fail fast on the
-    configs whose failure mode would otherwise be silent).
-
-    Raises
-    ------
-    ValueError
-        * window and mesh extent do not overlap (every fold would land
-          off-mesh — silent mass death);
-        * with ``periodic_lon``: the mesh straddles the ±180 branch cut
-          (the integrators normalize positions to [-180, 180) after
-          every displacement, so a position crossing the cut RELOCATES
-          into the mesh's far side and the fold teleports it — round-2
-          review measured a 340° jump; dateline channels are
-          unsupported with periodic lon windows).
-
-    Warns (``warn=True``)
-    ---------------------
-    RuntimeWarning per window side the mesh does not extend past —
-    particles crossing that side die OUTSIDE before the fold can catch
-    them (the ghost-band contract).
-
-    Longitude comparisons are BRANCH-AWARE: mesh node lons are unwrapped
-    around the window centre first, so a mesh stored in the 0..360
-    branch (e.g. nodes 349..356 with window [-10, -5]) validates
-    correctly (review round 2: raw min/max false-rejected it).
-    """
-    for _axis, _win, _vals in (
-        ("lon", periodic_lon, mesh.nodes_lon),
-        ("lat", periodic_lat, mesh.nodes_lat),
-    ):
-        if _win is None:
-            continue
-        lo, hi = float(_win[0]), float(_win[1])
-        if _axis == "lon":
-            # Window-branch view of the mesh (unwrap around the window
-            # centre — 0..360-branch meshes validate correctly).
-            c = 0.5 * (lo + hi)
-            m = c + ((np.asarray(_vals) - c + 180.0) % 360.0) - 180.0
-            vmin, vmax = float(np.min(m)), float(np.max(m))
-            # SYMMETRIC dateline rule (round-3 review: the previous
-            # wrap-span heuristic caught +180 but not -180): the whole
-            # mesh — channel AND ghost band — must sit strictly inside
-            # (-180, 180) in the window's branch.  The integrators
-            # normalize positions to that branch after every
-            # displacement, so a mesh reaching the cut either gets
-            # crossings RELOCATED into its far side (teleported fold) or
-            # has its ghost band made unreachable (silent mass death at
-            # the seam).  Global meshes wrap natively at ±180 and need
-            # no periodic window — also rejected here.
-            if vmin <= -180.0 or vmax >= 180.0:
-                raise ValueError(
-                    "numerics.periodic_lon: the mesh (in the window's "
-                    "branch) touches or crosses the ±180 cut — tracking "
-                    "normalizes positions to [-180, 180) after every "
-                    "displacement, which would teleport folds or make "
-                    "the ghost band unreachable. The channel INCLUDING "
-                    "its ghost band must lie strictly inside (-180, "
-                    "180); global meshes wrap natively and need no "
-                    "periodic window."
-                )
-        else:
-            vmin = float(np.min(_vals))
-            vmax = float(np.max(_vals))
-        if vmax <= lo or vmin >= hi:
-            raise ValueError(
-                f"numerics.periodic_{_axis} window [{lo}, {hi}] does "
-                f"not overlap the mesh extent [{vmin}, {vmax}] — "
-                f"every fold would land off-mesh."
-            )
-        if not warn:
-            continue
-        if vmin >= lo:
-            warnings.warn(
-                f"mesh does not extend past the WEST/SOUTH side of "
-                f"the periodic_{_axis} window [{lo}, {hi}] (mesh "
-                f"{_axis} min = {vmin}): particles crossing that "
-                f"side die OUTSIDE before the fold — add a ghost "
-                f"band there if that side is reachable.",
-                RuntimeWarning,
-            )
-        if vmax <= hi:
-            warnings.warn(
-                f"mesh does not extend past the EAST/NORTH side of "
-                f"the periodic_{_axis} window [{lo}, {hi}] (mesh "
-                f"{_axis} max = {vmax}): particles crossing that "
-                f"side die OUTSIDE before the fold — add a ghost "
-                f"band there if that side is reachable.",
-                RuntimeWarning,
-            )
-
-
 def _apply_periodic_wrap(state, mesh, periodic_lon, periodic_lat,
                          include_dormant=False):
     """Fold the particles still drifting (the mobile set: alive or
@@ -7430,7 +7074,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
 
     # the option, layout, periodic-window and rk45 refusals, before any
     # output exists (one function with kelp.statistics.sample_velocity)
-    _refuse_run_options(config, reader, mesh, ds, run_modules)
+    refuse_run_options(config, reader, mesh, ds, run_modules)
     if config.numerics.uv_interp != "leastsq":
         print(f"  uv_interp:         {config.numerics.uv_interp}")
     if config.numerics.uv_interp == "edge_leastsq":

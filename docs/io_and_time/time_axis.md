@@ -33,6 +33,11 @@ returned when the spacing between records is regular to within a small tolerance
 file step exists. `cftime` axes are differenced in their own calendar (noleap,
 360_day, …), and `datetime64` keeps sub-second steps.
 
+Dates written as numbers (`units: day as %Y%m%d.%f`, where 20100201.5 is noon of 1 February 2010),
+which `cdo -a` writes, are no time since a date. They are refused, in the files of the currents and in
+those of an auxiliary stream; `cdo -r copy in.nc out.nc` converts them. The ICON reader reads the
+form with days itself ([icon.md](../icon.md)).
+
 When `temporal_interp` is requested and no physical axis can be decoded (and no
 `numerics.file_dt` declares the interval), the run stops before the output is
 created.

@@ -2352,7 +2352,8 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
     ``theta_offset`` is 273.15 when the theta variable's ``units`` attribute
     is one of :data:`THETA_KELVIN` and 0.0 when it is one of
     :data:`THETA_CELSIUS`; any other spelling, or no attribute, is refused.
-    The salinity's units are not read: practical salinity is assumed.
+    A salinity in kg/kg is refused (:func:`kelp.api.seawater.check_salinity`);
+    any other units are taken as practical salinity.
 
     Raises
     ------
@@ -2360,6 +2361,7 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
         ``statistics.derived.<name>.theta: variable <v> has units '<u>'``
         (or ``has no units attribute``), with the valid spellings.
     """
+    from ..api.seawater import check_salinity
     out: Dict[str, Tuple[str, str, float]] = {}
     for name, spec in stats.derived.items():
         theta = str(spec["theta"])
@@ -2379,6 +2381,12 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
                 f"{', '.join(THETA_KELVIN + THETA_CELSIUS)} (a temperature in kelvin or in "
                 "degrees Celsius: potential temperature, or Conservative Temperature with "
                 "data.ts_convention: teos10)")
+        salinity = str(spec["salinity"])
+        if ds is not None and salinity in ds:
+            try:
+                check_salinity((getattr(ds[salinity], "attrs", None) or {}).get("units"), salinity)
+            except ValueError as exc:
+                raise ValueError(f"statistics.derived.{name}.salinity: {exc}") from None
         out[str(name)] = (theta, str(spec["salinity"]), float(offset))
     return out
 

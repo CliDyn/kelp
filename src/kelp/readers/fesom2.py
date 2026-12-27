@@ -1751,6 +1751,9 @@ def _eddy_of_record(ds, timestep: int, mesh, mode_cfg, layout: str, dtype, u, u_
 class Fesom2Reader:
     """Reader for FESOM2 meshes and velocity output."""
 
+    one_path = ("one file or Zarr store, or as data.ncinput a directory with u*.nc and v*.nc or with "
+                "<variable>.fesom.<year>.nc")
+
     @staticmethod
     def load_mesh(mesh_cfg) -> Mesh:
         """Load FESOM2 mesh from a directory, NetCDF, or Zarr file.
@@ -1886,10 +1889,8 @@ class Fesom2Reader:
             directory is read only in the yearly layout, each name assembled
             like ``mode.sample_vars``, with consecutive years for ``var_u``,
             ``var_v`` and these names (else refused before the broad glob:
-            :data:`_PURE_ICE_LAYOUT`); a separate ``v_path`` file of a single
-            file or store is attached as ``mode.var_v`` (that variable of the
-            file; refused when it has none), not as ``v``.  Empty (every other
-            run): the rules above, unchanged.
+            :data:`_PURE_ICE_LAYOUT`).  Empty (every other run): the rules
+            above, unchanged.
 
         Returns
         -------
@@ -1968,11 +1969,12 @@ class Fesom2Reader:
                 for alias, std in renames.items():
                     ds_u[std].attrs["name_in_files"] = alias
 
-            # pure ice: the separate v file holds mode.var_v (e.g. vice),
-            # attached under its own name — the u file may hold an ocean v
-            var_v = ((getattr(mode_cfg, "var_v", None) if mode_cfg else None)
-                     or "v")
-            if pure_ice and v_path is not None and var_v not in ds_u:
+            # mode.var_v names the variable of the separate v file (e.g. vnod;
+            # pure ice: vice), attached under its own name — the u file may
+            # hold another v
+            var_v = _resolve_uv_names(ds_u, mode_cfg)[1]
+            named = pure_ice or var_v != "v"
+            if named and v_path is not None and var_v not in ds_u:
                 vp = Path(v_path).expanduser()
                 ds_v = xr.open_dataset(vp, engine=_detect_engine(vp))
                 try:
@@ -1989,7 +1991,7 @@ class Fesom2Reader:
                     ds_u.close()
                     raise
             # Merge separate v file if provided
-            elif not pure_ice and v_path is not None and "v" not in ds_u:
+            elif not named and v_path is not None and "v" not in ds_u:
                 vp = Path(v_path).expanduser()
                 ds_v = xr.open_dataset(vp, engine=_detect_engine(vp))
                 try:

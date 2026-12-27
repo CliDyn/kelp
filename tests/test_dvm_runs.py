@@ -30,6 +30,7 @@ of the source that turns it red.
 from __future__ import annotations
 
 import math
+import re
 import warnings
 from pathlib import Path
 
@@ -42,6 +43,7 @@ from kelp.core.particles import StatusReason as R
 from kelp.engine.solar_time import days_since_j2000
 from kelp.modules import dvm
 from tests import _column_mesh as cm
+from tests._info_refusal import refusal
 
 ALIVE, SURFACED, SETTLED = int(S.ALIVE), int(S.SURFACED), int(S.SETTLED)
 SURFACE_HIT, BOTTOM_HIT = int(R.SURFACE_HIT), int(R.BOTTOM_HIT)
@@ -398,11 +400,10 @@ def test_preflight_answers(tmp_path):
             doc["mode"]["time_dir"] = -1.0
             doc["time"]["start_time_idx"] = 2
             cfg.write_text(yaml.safe_dump(doc, sort_keys=False))
-        for call in (lambda: run_tracking(load_config(str(cfg))),
-                     lambda: main(["run", str(cfg)])):
-            with pytest.raises(ValueError) as exc:
-                call()
-            assert want in str(exc.value), str(exc.value)
+        with pytest.raises(ValueError, match=re.escape(want)):
+            run_tracking(load_config(str(cfg)))
+        with refusal(match=re.escape(want)):
+            main(["run", str(cfg)])
         assert sorted(p.name for p in cfg.parent.iterdir()) == ["config.yaml", "seeds.dat"]
 
 

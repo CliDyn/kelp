@@ -1135,7 +1135,7 @@ dev_tracking_options:
   code:
   - src/kelp/tracking.py:_mark_depth_linear
   - src/kelp/readers/__init__.py:_apply_max_levels
-  - src/kelp/tracking.py:_check_linear_element_mesh
+  - src/kelp/side_checks.py:_check_linear_element_mesh
   - src/kelp/tracking.py:_apply_beaching_hook
   doc: docs/dev/tracking/options.md
   verified_at: c0d262c0

@@ -16,6 +16,7 @@ from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig, Num
 from kelp.readers import get_reader
 from kelp.statistics import FlowSampler, open_statistics
 from kelp.writers import load_trajectories
+from tests._info_refusal import refusal
 from tests import test_mitgcm_reader as mit
 from tests import test_uv_vertical_elements_run as fesom2
 from tests._mitgcm_files import make, save
@@ -322,11 +323,11 @@ def test_refused_by_the_mode():
 
 def _refused_alike(path, text):
     """``kelp run``, ``kelp info`` and ``FlowSampler``, before any output."""
-    said = []
-    for call in (lambda: kelp("run", path), lambda: FlowSampler(str(path))):
-        with pytest.raises(ValueError) as err:
-            call()
-        said.append(str(err.value))
+    with refusal() as run:
+        kelp("run", path)
+    with pytest.raises(ValueError) as sampler:
+        FlowSampler(str(path))
+    said = [str(run.value), str(sampler.value)]
     info = kelp("info", path)
     assert info.code == 1 and info.err.strip().splitlines()[-1] == f"error: {text}"
     assert said == [text] * 2
@@ -361,7 +362,7 @@ def test_resume_with_another_value(tmp_path, full_shelf):
         patch.setattr(WallBudget, "should_stop", lambda self, g: int(g) == 2)
         assert kelp("run", path, "--resume", "--max-wall", "600m").code == 75
     path.write_text(text.replace("w_source: zero", "w_source: null"))
-    with pytest.raises(ValueError, match="at run.mode.w_source: 'zero' in the checkpoint"):
+    with refusal(ValueError, match="at run.mode.w_source: 'zero' in the checkpoint"):
         kelp("run", path, "--resume")
     path.write_text(text)
     assert jobs(path, ()) == [0]

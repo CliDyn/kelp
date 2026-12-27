@@ -53,7 +53,7 @@ must have depth `0`; `vertical: true` needs `z_levels[0] == 0`; beaching with
 `vertical: false` (weathering frozen). Provide either
 `rho_kgm3`/`mu_pas`/`sigma_ow` or an `adios_db`-schema JSON `record:` file (not
 bundled; user downloads from the NOAA ADIOS Oil Database and checks its
-licence; relative paths resolve against the config folder). Always set `temp_var` (kelvin/Celsius `units` required) and `salt_var`, plus
+licence; relative paths resolve against the config folder). Always set `temp_var` (kelvin/Celsius `units` required) and `salt_var` (kg/kg refused), plus
 `f_max` with `fingas_log` or `medslik`. Take `evaporation: fractions` when
 wind, water temperature, and slick thickness should matter and the oil record
 has mass- or volume-fraction distillation cuts (`record`, `film_m`, and

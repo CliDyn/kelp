@@ -69,7 +69,7 @@ modules:
 |---|---|---|
 | `record` | *(unset)* | Path to an `adios_db`-schema JSON oil record file (resolved relative to the config folder via `PATH_KEYS`; tilde expanded). KELP bundles no records; download one from the NOAA ADIOS Oil Database and check its licence. Refused alongside `rho_kgm3`, `mu_pas`, or `sigma_ow`. |
 | `rho_kgm3`, `mu_pas`, `sigma_ow` | *(required without `record`)* | Fixed oil density in `(600, 1100)` kg m-3, dynamic viscosity `> 0` Pa s, and interfacial tension in `(0.001, 0.1)` N m-1. Refused when `record` is set. |
-| `temp_var`, `salt_var` | *(required)* | Variable names in the run's own ocean dataset (sampled once per step; `temp_var` requires kelvin or Celsius `units`; respects `data.ts_convention`). |
+| `temp_var`, `salt_var` | *(required)* | Variable names in the run's own ocean dataset (sampled once per step; `temp_var` requires kelvin or Celsius `units`, `salt_var` in kg/kg is refused; respects `data.ts_convention`). |
 | `evaporation` | `fingas_log` | `fingas_log` (Fingas logarithmic law), `medslik` (wind-driven bulk law), `fractions` (seven boiling-point fractions from a record's distillation cuts; requires `record`, `film_m`, and `atmos_stream`), or `none`. Choice between laws: `docs/oil/physics.md` §2.2. |
 | `pct_d` | from `record` (required for `fingas_log` without `record`) | Mass percentage distilled at 180 degC in `[0, 100]`. Overrides a record's distillation cuts when set. Refused with `evaporation: fractions`. |
 | `f_max` | *(required with `fingas_log` and `medslik`)* | Maximum evaporable mass fraction in `(0, 1]`. Refused with `evaporation: fractions`. |

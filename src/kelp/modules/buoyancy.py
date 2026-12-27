@@ -1989,6 +1989,7 @@ class Buoyancy:
         constants.update(self._lift_constants(context))
         constants["teos10"] = 1.0 if context.ts_convention == "teos10" else 0.0
         if law.fixed_water is None:
+            seawater.check_salinity(context.field_units("primary", "salt"), law.salt_var)
             units = context.field_units("primary", "temp")
             try:
                 constants["temp_offset"] = seawater.temp_offset(units)

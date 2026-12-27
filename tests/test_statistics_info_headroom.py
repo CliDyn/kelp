@@ -18,6 +18,7 @@ import pytest
 import xarray as xr
 import yaml
 
+from tests._info_refusal import refusal
 from tests import test_statistics_info_keys as info_keys
 
 #: A sums item of a drift quantity: ``delta_sigma2`` with the quantum of
@@ -57,7 +58,7 @@ def _run_refusal(yml: Path) -> str:
     before any output)."""
     from kelp.cli.main import main
 
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         main(["run", str(yml)])
     return str(exc.value)
 

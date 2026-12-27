@@ -300,9 +300,8 @@ class TestCliInfo:
         captured = capsys.readouterr()
         assert captured.err == f"error: {msg}\n"
         assert captured.out == ""
-        # kelp run keeps raising the refusal
-        with pytest.raises(ValueError, match="^" + msg[:20]):
-            cli_main(["run", str(cfg)])
+        assert cli_main(["run", str(cfg)]) == 1             # as kelp run says it
+        assert capsys.readouterr().err.splitlines()[-1] == f"error: {msg}"
 
     def test_info_config_refusal_prints_no_traceback(self, tmp_path):
         """In a fresh interpreter, ``kelp info`` on a refused config exits

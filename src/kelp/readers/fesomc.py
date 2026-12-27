@@ -341,6 +341,8 @@ def _normalize_interface_field(arr, n_sigma, n_items, name, dims=None):
 
 @register("fesomc")
 class FesomCReader:
+    one_path = "one file or Zarr store"
+
     @staticmethod
     def load_mesh(mesh_cfg):
         # Coordinate-frame rotation is not supported by the FESOM-C reader (FESOM2/HEALPix support it) by design; silently

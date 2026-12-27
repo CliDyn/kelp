@@ -37,6 +37,7 @@ import yaml
 
 from kelp.core.config import load_config
 from kelp.core.particles import ParticleStatus
+from tests._info_refusal import refusal
 from tests import _column_mesh as cm
 from tests import _column_runs as cr
 from tests import _resume_helpers as rh
@@ -545,7 +546,7 @@ def test_convention_flip_refused(kind, column, tmp_path):
     before = record()
     _edit(legs, flipped)
     if reads:
-        with pytest.raises(ValueError, match=r"data\.ts_convention"):
+        with refusal(ValueError, match=r"data\.ts_convention"):
             _cli(legs, "--resume")
     else:
         assert _cli(legs, "--resume")[0] == 0

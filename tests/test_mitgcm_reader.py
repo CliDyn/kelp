@@ -22,6 +22,7 @@ from kelp.readers.mitgcm._grid import build_mesh, load_grid
 from kelp.readers.mitgcm.reader import MitgcmReader
 from kelp.statistics import FlowSampler, open_statistics
 from kelp.writers import load_trajectories
+from tests._info_refusal import refusal
 from tests import _surface_drift_synth as sd
 from tests._interval_warning import interval_warnings
 from tests._mitgcm_files import DZ, FORMS, M, ZW, around, box, cell_mark, make, save, uniform, write
@@ -73,9 +74,8 @@ def _refused(path, capsys, *texts):
     capsys.readouterr()
     assert kelp(["info", str(path)]) == 1
     said = capsys.readouterr().err
-    with pytest.raises(Exception) as err:
+    with refusal(Exception) as err:
         kelp(["run", str(path)])
-        raise SystemExit("the run was not refused")
     for text in texts:
         assert text in said and text in str(err.value)
     assert not path.with_suffix(".zarr").exists()
@@ -1015,7 +1015,7 @@ def test_a_gap_at_an_open_side_is_refused(tmp_path, regional, capsys):
         if record == 0:
             _refused(path, capsys, text)
         else:
-            with pytest.raises(ValueError, match=text):
+            with refusal(ValueError, match=text):
                 kelp(["run", str(path)])
 
 

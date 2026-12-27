@@ -31,6 +31,11 @@ Finish a chain of jobs with the version that began it.
   physics module such a particle stood on land with speed 0 and the status `alive`, and in a random walk it could come back to the water. Now it ends where that step began, and the end of the run
   counts it. On published monthly means of ICON-O, 21 of 5000 particles released beside the coast end so in 30 days with a step of one hour, 5 with 15 minutes. The tracks of all other
   particles are the same. `numerics.beaching` with `on_failure` strands it as before.
+- **A run that KELP refuses ends with one line** `error: ...` and exit status 1, as `kelp info` does, in place of a Python
+  traceback (`docs/running.md`). A failure keeps its traceback, and `run_tracking` called from Python raises as before.
+- **`kelp info` refuses options that do not go with the mesh or the layout of u and v** as a run does, with the same text,
+  for example currents on the nodes with the default `numerics.uv_interp`. `rk45` on HEALPix pixels with
+  `mesh.exact_nearest: false` is refused before the output file is made.
 - **Temperature in `degrees_C`**, the spelling of FVCOM, is accepted as Celsius wherever a unit is read (settling laws,
   biofouling, oil, icebergs, mortality, `sigma2`).
 
@@ -45,6 +50,17 @@ Finish a chain of jobs with the version that began it.
   the section, and a particle that starts on a line crosses it only when it leaves to the west or south. So `crossings` on the release section missed the water that went to the
   east or north; with `mesh.rotation` the rounding decided. Each seed now stands 1 cm before the section, on the side it comes from. Crossings of other lines were right, and
   the weights are the same. Write the seed file again when you count on the release section itself.
+- **Times written as dates** (`units: day as %Y%m%d.%f`, from `cdo -a`) were passed over without a word in a run record by
+  record. They are refused now, with the command that converts them (`cdo -r copy`), in the files of the currents and of an auxiliary
+  stream, also where `numerics.file_dt` gives the interval. ICON-O files are read as before (`docs/io_and_time/time_axis.md`).
+- **Salinity in kg/kg** (0.035 in place of 35, told by its `units`) gave wrong densities, viscosities and freezing points without a
+  word in settling laws, `biofouling`, `oil`, `iceberg` and `sigma2` of `statistics.derived`. It is refused there; storing it along
+  the tracks is still allowed.
+- **HEALPix: a separate store of v, w or scalars on other levels** than the run was read at wrong depths. Where the store carries its
+  interface depths, other depths than those of the run are refused (`docs/healpix.md` §2).
+- **FESOM2: `mode.var_v: vnod` with a file of its own in `data.ncinput_v`** stopped at the first record with a `KeyError`; it runs now.
+- **A list in `data.ncinput`, `ncinput_v`, `ncinput_w` or `ncinput_eta`** for FESOM2, FESOM-C, FESOM 1.4 and HEALPix, which take one
+  path, is refused with the key and what is valid.
 - **FESOM-C: `mode.sigma_mean: true` with a `mode.max_levels` that cuts the column** stopped a 2-D run after the output file was
   made, with an unclear message. It is now refused before, also by `kelp info`: the mean is taken over all layers.
 - **Random walk with wind, waves, oil or sea ice in 3-D on C-grid meshes** (`scheme: uniform` with `modules.windage`, `stokes`, `oil`,

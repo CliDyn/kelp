@@ -109,7 +109,7 @@ detected from the path:
   attributes, and the same cells (`healpix_index` in both and equal, or in
   neither). Its variable is joined to the dataset (replacing one of the same
   name in `ncinput`; a vertical dimension of another size is renamed, e.g. to
-  `level_w`) and its level axis is checked against the interface table like
+  `level_w`), a store with other interface depths of its own is refused, and its level axis is checked against the interface table like
   any other. A joined variable that has no data at a record the run reaches is
   refused at that record, not zeroed. `kelp info` names the store of every
   variable the run reads. `mesh.meshpath` may be u's store without v (the wet
@@ -168,12 +168,15 @@ never by their names:
   is more (float32 coordinates near 180°: 3.05e-5°, still far below the
   distance between two nodes).
 
-**FESOM2 (`mesh.type: fesom2`), `ncinput` is a file or Zarr store:**
+**FESOM2 (`mesh.type: fesom2`), `ncinput` is a file or Zarr store** (one
+path; a list is refused, as on FESOM-C, HEALPix and FESOM 1.4)**:**
 
 - The file is opened directly; aliases `ua`/`u_vel` → `u`, `va`/`v_vel` → `v`
   are renamed when the standard name is absent.
-- `ncinput_v`, when set and `v` is not already present: its `v` variable (or,
-  failing that, its **first data variable, whatever it is**) becomes `v`.
+- `ncinput_v`, when set and `v` is not already present: the variable that
+  `mode.var_v` names (e.g. `vnod`; refused when the file has none), under that
+  name. Without `mode.var_v` its `v` variable (or, failing that, its **first
+  data variable, whatever it is**) becomes `v`.
 - `ncinput_w`, when set and `w` absent: same rule (`w` or first data variable).
 - An attached `ncinput_v` / `ncinput_w` is matched to `ncinput` record by
   record, by instant (datetime64 and standard-calendar cftime compare equal;
@@ -268,7 +271,8 @@ whatever was actually opened -- use it to verify a config before running. It
 prints the `Run:` line of the run ([running.md](../running.md)) and refuses, with the message
 of the run and exit status 1, a seed file that does not exist, a `start_date`
 outside the records, a `dt` unlike the records in discrete mode and one that
-misses them in an interpolated RK run. It
+misses them in an interpolated RK run, and options that do not go with the mesh or with the
+layout of u and v (`uv_interp`, `uv_vertical`, `integrator`). It
 opens the data as a run does, through the same helper: `ncinput` with
 `ncinput_v`/`ncinput_w`, `ncinput_eta`, `ncinput_scalars` (HEALPix, NEMO
 `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_kh` with `hastings1970` and `var_az` on

@@ -145,7 +145,7 @@ With `temp_var` and `salt_var`, preflight reads the `units` attribute of `temp_v
 - **Celsius spellings** (`degC`, `deg_C`, `degree_C`, `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`): used as is (`buoyancy_temp_offset = 0.0`).
 - **Missing or other `units` attribute:** refused before any output and in `kelp info` (`the temperature variable <temp_var> has no units attribute` or `has units '<u>'`).
 
-Salinity `units` attributes are not read. With `fixed_water`, `temp` is always in °C (`buoyancy_temp_offset = 0.0`).
+A salinity whose `units` say kg/kg (values near 0.035) is refused; no other text is checked, since models write practical salinity as `psu`, `1`, `1e-3`, `g/kg` or without units. With `fixed_water`, `temp` is always in °C (`buoyancy_temp_offset = 0.0`).
 
 ---
 

@@ -53,6 +53,7 @@ from kelp.core.config import load_config
 from kelp.core.particles import ParticleStatus as S
 from kelp.core.particles import StatusReason as R
 from kelp.modules import buoyancy as bu
+from tests._info_refusal import refusal
 from tests import _column_mesh as cm
 
 REPO = Path(__file__).resolve().parents[1]
@@ -739,7 +740,7 @@ def test_resumed_job_with_another_tau_refused(tmp_path):
     doc = yaml.safe_load(cfg.read_text(encoding="utf-8"))
     doc["modules"]["buoyancy"]["reentrain"]["tau"] = 2.0 * TAU_TIER
     cfg.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    with pytest.raises(ValueError, match=r"at modules\.buoyancy\.config\.reentrain"):
+    with refusal(ValueError, match=r"at modules\.buoyancy\.config\.reentrain"):
         main(["run", str(cfg), "--resume", "--stop-every", str(CUT_TIER)])
     assert {str(p): p.stat().st_mtime_ns for p in outs} == before
 

@@ -24,6 +24,7 @@ from kelp.readers._sides import (cell_stretch, close_surface, side_stretch, surf
                                  w_from_side_fluxes)
 from kelp.statistics import open_statistics
 from kelp.writers import load_trajectories
+from tests._info_refusal import refusal
 from tests._resume_helpers import assert_runs_equal, jobs, move_outputs
 from tests._shelf_case import kelp
 from tests._terrain_case import (DECLARATION, D, M, TerrainReader, grid, layers, mesh_of, on_sides,
@@ -501,7 +502,7 @@ def test_kicks_leave_a_mixed_basin_mixed(tmp_path):
 def test_refused_before_any_output(basin, sections, text):
     folder, seeds = basin
     path = _run(folder, seeds[:3], "no", start=False, steps=2, **sections)
-    with pytest.raises((ValueError, NotImplementedError), match=text):
+    with refusal((ValueError, NotImplementedError), match=text):
         kelp("run", path)
     told = kelp("info", path)
     assert told.code != 0 and re.search(text, told.out + told.err), told
@@ -514,7 +515,7 @@ def test_a_reader_that_does_not_say_so_is_refused(basin, monkeypatch):
     monkeypatch.setitem(readers._DECLARATIONS, "slope",
                         DECLARATION.__class__(velocity_layout=lambda options: "side"))
     path = _run(folder, seeds[:3], "no", start=False, steps=2)
-    with pytest.raises(ValueError, match="the reader's declaration says 'z_level'"):
+    with refusal(ValueError, match="the reader's declaration says 'z_level'"):
         kelp("run", path)
 
 

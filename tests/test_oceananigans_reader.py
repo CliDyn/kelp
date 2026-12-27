@@ -20,6 +20,7 @@ from kelp.core.side_grid import E, N, S, W
 from kelp.readers import _open_run_dataset, load_run_mesh
 from kelp.readers.oceananigans.reader import OceananigansReader as Reader
 from kelp.writers import load_trajectories
+from tests._info_refusal import refusal
 from tests._oceananigans_files import (DEL, ETA, LAT_C, LON_C, LON_F, PHI, Box, make, model_w,
                                        stretches)
 
@@ -325,7 +326,7 @@ def test_the_speeds_of_the_ice_are_refused(tmp_path, capsys):
     why = "the speeds of the sea ice cannot be the velocity of the run"
     assert kelp(["info", str(path)]) == 1
     assert why in capsys.readouterr().err
-    with pytest.raises(ValueError, match=why):
+    with refusal(ValueError, match=why):
         kelp(["run", str(path)])
 
 
@@ -410,7 +411,7 @@ def test_a_clock_without_a_date(tmp_path):
     time = _clock(tmp_path, start=None)
     np.testing.assert_array_equal(time, [0.0, 3600.0, 7200.0])
     _track(_yaml(tmp_path, n_steps=2))
-    with pytest.raises(ValueError, match="start_date"):
+    with refusal(ValueError, match="start_date"):
         kelp(["run", str(_yaml(tmp_path, tag="date", time={"start_date": "2024-01-01T00:00",
                                                           "start_time_idx": "unset"}))])
 
@@ -581,9 +582,8 @@ def _refused(folder, capsys, *texts, name="a.nc", three_d=True, change=None, flo
     capsys.readouterr()
     assert kelp(["info", str(path)]) == 1
     said = capsys.readouterr().err
-    with pytest.raises(Exception) as err:
+    with refusal(Exception) as err:
         kelp(["run", str(path)])
-        raise SystemExit("the run was not refused")
     for text in texts:
         assert text in said, said
         assert text in str(err.value)

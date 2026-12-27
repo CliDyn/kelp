@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests._info_refusal import refusal
 from tests import _stats_synth as synth
 
 REPO = Path(__file__).resolve().parents[1]
@@ -603,7 +604,7 @@ def test_cli_output_override_moves_the_default_store(tmp_path, monkeypatch):
     # an explicit store on the overridden trajectory path: refused, nothing written
     yml = _yaml_config(tmp_path / "x", _section(output_path=str(tmp_path / "x" / "other.zarr")))
     before = set(os.listdir(tmp_path / "x"))
-    with pytest.raises(ValueError, match="same path"):
+    with refusal(ValueError, match="same path"):
         main(["run", str(yml), "-o", str(tmp_path / "x" / "other.zarr")])
     assert sorted(set(os.listdir(tmp_path / "x")) - before) == []
 

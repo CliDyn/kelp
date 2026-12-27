@@ -36,6 +36,7 @@ import yaml
 
 from kelp.core.geometry import METERS_PER_DEG_LAT
 from kelp.core.particles import FailureReason, ParticleStatus
+from tests._info_refusal import refusal
 
 H = 3600.0
 ORIGIN = "seconds since 2005-01-01 00:00:00"
@@ -555,7 +556,7 @@ def _refused_everywhere(cfg, message):
                                             f"error: {message.split(': ', 1)[1]}"
                                             if message.startswith("modules: ") else ""), err
     assert message in err
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         _cli_raise(["run", cfg])
     assert message in str(exc.value)
     assert not (Path(cfg).parent / "out.nc").exists()

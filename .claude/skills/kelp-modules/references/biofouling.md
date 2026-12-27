@@ -36,7 +36,7 @@ modules:
   refused). Records further apart than `max_bgc_interval_s` (default `432000.0`, 5 d) give a
   warning; monthly BGC runs with that warning.
 - `temp_var`/`salt_var` come from the run's own output, with kelvin or Celsius `units` on
-  `temp_var`; the density follows `data.ts_convention`.
+  `temp_var` and a salinity that is not in kg/kg; the density follows `data.ts_convention`.
 - Algae and NPP come from the run's own output (one variable per key) or from `bgc_stream`
   (lists allowed; the members must agree in units unless the stream sets `units:`; one
   variable may serve both `algae` and `npp_denom`).

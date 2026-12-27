@@ -23,6 +23,7 @@ import yaml
 
 from kelp.engine.preflight import CORE_ATTRIBUTES
 from kelp.writers import load_trajectories
+from tests._info_refusal import refusal
 from tests import _cavity_case as cavity
 from tests import _shelf_case as shelf_case
 from tests._eddy_case import add_eddy, eddy
@@ -484,7 +485,7 @@ def test_resume_refuses_another_eddy_velocity(slow, tmp_path):
     assert shelf_case.kelp("run", write(slow.block), "--resume", "--stop-every", "6").code == 75
     for block, key in (({**slow.block, "axes": "geographic"}, r"eddy_velocity\.axes"),
                        (None, "eddy_velocity")):
-        with pytest.raises(ValueError, match=rf"run\.data\.{key}"):
+        with refusal(ValueError, match=rf"run\.data\.{key}"):
             shelf_case.kelp("run", write(block), "--resume")
     assert shelf_case.kelp("run", write(slow.block), "--resume").code == 0
 
@@ -568,7 +569,7 @@ def test_an_empty_first_record_is_refused_alike(tmp_path):
     files = add_eddy(shelf, np.full((1, N_LAYERS, N_ELEMENTS), np.nan), stamps=FOUR_DAYS[:1],
                      folder=tmp_path / "eddy")
     path = _yaml(shelf, tmp_path / "run", eddy(path=str(files)), n_steps=2)
-    with pytest.raises(ValueError, match="^data.eddy_velocity: 'bolus_u' has no value") as said:
+    with refusal(ValueError, match="^data.eddy_velocity: 'bolus_u' has no value") as said:
         shelf_case.kelp("run", path)
     info = shelf_case.kelp("info", path)
     assert info.code == 1 and info.err.splitlines()[-1] == f"error: {said.value}"

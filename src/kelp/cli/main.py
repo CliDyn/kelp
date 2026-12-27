@@ -12,6 +12,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import dis
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -27,7 +28,20 @@ def _cmd_run(args: argparse.Namespace) -> int:
     --resume`` continues it).  With a wall budget (``--max-wall`` or
     ``numerics.max_wall_minutes``) the budget counts from the start of this
     function, and SIGTERM asks the run to stop at the next step boundary.
+    A refusal (:func:`_refused_by_kelp`) is one line ``error: ...`` on stderr
+    and 1, as in ``kelp info``; every other error keeps its traceback.
     """
+    try:
+        return _run(args)
+    except (KeyError, NotImplementedError, ValueError) as exc:
+        if not _refused_by_kelp(exc):
+            raise
+        print(f"error: {_message(exc)}", file=sys.stderr)
+        return 1
+
+
+def _run(args: argparse.Namespace) -> int:
+    """The run of :func:`_cmd_run`, its refusals still raised."""
     import time
     t0 = time.monotonic()           # the wall budget counts from here
     from ..core.config import load_config
@@ -840,14 +854,21 @@ def _names_data(exc: Exception) -> bool:
 
 def _refused_by_kelp(exc: Exception) -> bool:
     """The error is a sentence of KELP, not of a library that could not read a file: it says itself
-    what is wrong with the configuration or the files."""
+    what is wrong with the configuration or the files.  It comes from a ``raise`` in KELP's source;
+    one that NumPy or a compiled kernel raised there has no frame of its own and is a failure."""
     if (not isinstance(exc, (ValueError, NotImplementedError, KeyError)) or " " not in str(exc)
             or isinstance(exc.__cause__, OSError)):
         return False
     tb = exc.__traceback__
     while tb is not None and tb.tb_next is not None:
         tb = tb.tb_next
-    return tb is not None and tb.tb_frame.f_globals.get("__name__", "").startswith("kelp.")
+    return (tb is not None and tb.tb_frame.f_globals.get("__name__", "").startswith("kelp.")
+            and dis.opname[tb.tb_frame.f_code.co_code[tb.tb_lasti]] == "RAISE_VARARGS")
+
+
+def _message(exc: Exception) -> str:
+    """The text of an error; that of a ``KeyError`` without the quotes ``str`` puts around it."""
+    return str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
@@ -964,11 +985,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
     if layout is not None:
         print(f"    mesh layout: {layout}")
     from ..core.config import diffusion_3d_refusal, resolve_composition
-    from ..numerics.ceiling import ceiling_of
-    from ..side_checks import (check_layout, ice_shelf_line, long_step_text, refuse_run,
-                               refuse_under_ice, unread_sampling_text)
+    from ..side_checks import (_check_uv_vertical_option, ice_shelf_line, long_step_text,
+                               refuse_run, refuse_run_options, unread_sampling_text)
     try:
         refuse_run(config, reader, mesh)
+        _check_uv_vertical_option(config.mode.uv_vertical, fdrift3d=bool(config.mode.Fdrift3D),
+                                  mesh=mesh, uv_interp=config.numerics.uv_interp, reader=reader)
         # the diffusion: spatially varying Kh in 3-D, then the scheme, integrator
         # and composition, by the run's own rules
         diffusion = config.numerics.diffusion
@@ -1040,16 +1062,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
                 return 1
         if (text := exchanged_uv_text(reader, ds, config)) is not None:
             print(f"warning: {text}", file=sys.stderr)
-        if (mesh.sides is not None or config.numerics.uv_interp == "side"
-                or ceiling_of(mesh) is not None):
-            probe = getattr(reader, "probe_uv_layout", None)
-            try:
-                probed = probe and probe(ds, config.mode, mesh)
-                check_layout(config, mesh, probed)
-                refuse_under_ice(config, mesh, ds, probed, resolved)
-            except ValueError as exc:
-                print(f"error: {exc}", file=sys.stderr)
-                return 1
+        # the options against the mesh and the layout of the currents, as the run refuses them
+        try:
+            refuse_run_options(config, reader, mesh, ds, resolved)
+        except (KeyError, NotImplementedError, ValueError) as exc:
+            print(f"error: {_message(exc)}", file=sys.stderr)
+            return 1
         # the source of the vertical A_z kick, refused as the run refuses it
         try:
             check_az_source(config, reader, mesh, ds)

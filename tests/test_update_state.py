@@ -23,6 +23,7 @@ import pytest
 import xarray as xr
 import yaml
 
+from tests._info_refusal import refusal
 from tests import _column_runs as cr
 from tests import _resume_helpers as rh
 from tests._stage2_modules import BedProbe, FieldReader, PhaseModule
@@ -608,7 +609,7 @@ def test_integer_record_cf_fill_reuse_refused(tmp_path, modules):
     n_before = int(g["lon"].shape[1])
     with redirect_stdout(io.StringIO()), warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        with pytest.raises(ValueError, match=r"dvm_phase.*_FillValue"):
+        with refusal(ValueError, match=r"dvm_phase.*_FillValue"):
             main(["run", str(cfg), "--resume", "--max-wall", "600m"])
     assert int(zarr.open_group(str(store), mode="r")["lon"].shape[1]) == n_before
 

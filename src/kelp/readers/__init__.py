@@ -308,6 +308,19 @@ def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
                   f"(max depth {mesh.sigma[-1]:.1f}m)")
 
 
+def _refuse_lists(reader, config) -> None:
+    """Refuse a list in ``data.ncinput*`` for a reader that takes one path in each
+    (``one_path`` of the reader class: what that path may be)."""
+    valid = getattr(reader, "one_path", None)
+    if valid is None:
+        return
+    for key in ("ncinput", "ncinput_v", "ncinput_w", "ncinput_eta"):
+        given = getattr(config.data, key, "")
+        if isinstance(given, (list, tuple)):
+            raise ValueError(f"data.{key} takes {valid} (mesh.type {config.mesh.type!r}), got a list "
+                             f"({list(given)!r})")
+
+
 def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
                       extra_vars: Sequence[str] = (),
                       passive_vars: Sequence[str] = ()):
@@ -381,8 +394,10 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         The rules of :func:`_time_option_kwargs`; a refusal of
         :func:`apply_time_options` (the dataset is closed first);
         ``data.ncinput_scalars`` for a reader that takes no such files;
-        ``data.ncinput_u`` for a reader whose ``open_dataset`` has no ``u_path``.
+        ``data.ncinput_u`` for a reader whose ``open_dataset`` has no ``u_path``;
+        a list of paths for a reader that takes one.
     """
+    _refuse_lists(reader, config)
     scalar_paths = getattr(config.data, "ncinput_scalars", "")
     if scalar_paths:
         from ._declare import declaration
@@ -494,6 +509,23 @@ _TIME_UNIT_SECONDS = {
 }
 
 
+def refuse_dates_as_numbers(units, where: str = "the time axis of the data") -> None:
+    """Refuse a time whose numbers are dates (units like ``day as %Y%m%d.%f``, which
+    ``cdo -a`` writes): 20100201.0 is no count of days or seconds since a date.
+
+    ``units`` is the attribute of the time variable, ``where`` the start of the message.
+
+    Raises
+    ------
+    ValueError
+        The units hold ``as %``.
+    """
+    if " as %" in str(units):
+        raise ValueError(
+            f"{where} holds dates written as numbers (units {str(units)!r}), not a time since a "
+            "date; convert the files with 'cdo -r copy in.nc out.nc'")
+
+
 def extract_time_info(ds) -> Tuple[Optional[np.ndarray], Optional[float]]:
     """Extract time coordinate and compute file dt from a dataset.
 
@@ -509,11 +541,17 @@ def extract_time_info(ds) -> Tuple[Optional[np.ndarray], Optional[float]]:
         or None if the time coordinate cannot be interpreted.
         ``file_dt`` — time step between consecutive records in seconds,
         or None if there are fewer than 2 timesteps or times are irregular.
+
+    Raises
+    ------
+    ValueError
+        :func:`refuse_dates_as_numbers`.
     """
     if "time" not in ds.dims:
         return None, None
 
     time_var = ds["time"]
+    refuse_dates_as_numbers(time_var.attrs.get("units"))
     n = ds.sizes["time"]
 
     # Skip auto-generated integer indices (0, 1, 2, ...) — not real time —
@@ -1196,11 +1234,14 @@ def apply_time_options(ds, data_cfg, mesh_type: str) -> xr.Dataset:
         The rules of :func:`_check_time_options`; no ``time`` dimension; an
         axis without calendar dates (numeric, an index); a stamp off the
         convention, a gap, an overlap or a broken cadence (the messages
-        start with the label of :func:`_time_axis_label`).
+        start with the label of :func:`_time_axis_label`);
+        :func:`refuse_dates_as_numbers`.
     """
     opts = _check_time_options(data_cfg, mesh_type)
     if opts is None:
         return ds
+    if "time" in ds.variables:
+        refuse_dates_as_numbers(ds["time"].attrs.get("units"))
     from datetime import datetime
 
     import cftime

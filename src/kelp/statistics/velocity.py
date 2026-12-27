@@ -106,15 +106,14 @@ from ..core.release import resolve_max_age_steps
 from ..numerics.ceiling import ceiling_of, tops_at
 from ..numerics.integrators import _sigma_col_H, _sigma_stage_field
 from ..numerics.side_velocity import cell_floor
-from ..side_checks import refuse_run
+from ..side_checks import (_check_uv_vertical_option, _uv_vertical_option, _validate_uv_compat, refuse_run,
+                           refuse_run_options)
 from ..tracking import (_apply_periodic_wrap, _build_vel_payload, _check_discrete_dt,
-                        _check_uv_vertical_option, _eta_at_time, _index_to_sim_time,
-                        _maybe_rotate_seeds, _probe_scalars, _refuse_beaching_inputs,
-                        _refuse_discrete_exact_cycle, _refuse_run_options,
+                        _eta_at_time, _index_to_sim_time, _maybe_rotate_seeds,
+                        _probe_scalars, _refuse_beaching_inputs, _refuse_discrete_exact_cycle,
                         _refuse_run_starts, _release_date_offsets, _resolve_composition,
                         _resolve_recon_stencil, _resolve_time_bracket, _snapshot_band,
-                        _step_end_on_record, _uv_vertical_option, _validate_uv_compat,
-                        _VelCache)
+                        _step_end_on_record, _VelCache)
 from .base import Bracket, StepFields
 from .sampler import EndpointSampler
 
@@ -297,7 +296,7 @@ class FlowSampler:
             if mode.sample_vars:
                 _probe_scalars(reader, ds, mesh, mode, start_idx, n_time,
                                list(mode.sample_vars))
-            _refuse_run_options(cfg, reader, mesh, ds)
+            refuse_run_options(cfg, reader, mesh, ds)
             beach = getattr(num, "beaching", None)
             if beach is not None and beach.enabled:
                 _refuse_beaching_inputs(cfg, ds)

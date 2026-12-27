@@ -43,6 +43,7 @@ from kelp.core.particles import ParticleStatus as S
 from kelp.core.particles import StatusReason as R
 from kelp.engine import registry
 from tests import _resume_helpers as rh
+from tests._info_refusal import refusal
 from tests._module_probe import Outcomes, inject_statuses
 from tests._status_stats import ALL_THREE, GRID, SURFACED_ONLY
 
@@ -973,8 +974,8 @@ def test_resume_refuses_other_modules(tmp_path):
 
     def resume():
         return main(["run", str(cfg), "--resume", "--max-wall", "600m"])
-    with pytest.raises(ValueError, match=r"^resume: this run differs from the checkpoint .* at "
-                                         r"modules\.outcomes\.config\."):
+    with refusal(match=r"^resume: this run differs from the checkpoint .* at "
+                       r"modules\.outcomes\.config\."):
         _with_rules(resume, rules=[("surfaced", _never)])
     assert snapshot() == before
 

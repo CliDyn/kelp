@@ -31,6 +31,7 @@ prepare(mesh, ds[, *, mode_cfg=None, keep_gaps=False]) -> None  # optional; run 
 check_var_az(mesh, ds, var_az, records) -> None  # optional; called by check_az_source before any output (fesom2, fesomc: the dimensions; nemo, roms: the W axis, and the records are read)
 ice_read_kwargs(*, conc_var, floor, scale, thick_var=None, thick_is_volume=False) -> dict  # optional (fesom2); extra keywords of read_velocities in a pure-ice run
 module_read_kwargs(names) -> dict                # optional (fesom2); extra keywords of read_velocities for the scalars the modules read
+one_path = "one store"                           # optional class attribute: what a path in data.ncinput* may be; with it a list there is refused (readers._refuse_lists)
 native_uv_vertical = "layer" | "level"           # optional class attribute (2026-10); default "layer"
 # data.eddy_velocity: a reader that declares ReaderDeclaration.eddy_velocity has these three
 open_eddy_velocity(spec, paths, mesh, mode_cfg, currents) -> (xr.Dataset, SourceVar)   # opens and checks; reads no record

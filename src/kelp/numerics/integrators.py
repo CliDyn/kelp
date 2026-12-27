@@ -57,7 +57,7 @@ from .interpolate import (
     _interp_leastsq_core_dl,
     get_interpolator, UV_INTERP_USES_ELEMS, _reject_depth_linear, _DL_LAYOUT,
 )
-from .vertical_uv import depth_points
+from .vertical_uv import DL_ELEMENT_UV_INTERP as _DL_ELEMENT_UV_INTERP, depth_points
 from ..core.mesh import (
     Mesh, find_nearest_nodes, find_containing_elements,
     find_containing_elements_walk, grid_hash_dense_for_elements,
@@ -1336,10 +1336,6 @@ def _raise_step_mixture(where: str, named) -> None:
         f"{where}: uv_vertical mismatch between the fields of one step: "
         + ", ".join(f"{name}={getattr(f, 'uv_vertical', 'layer')!r}"
                     for name, f in named))
-
-
-#: the interpolators that evaluate a depth-linear element-layout field
-_DL_ELEMENT_UV_INTERP = ("leastsq", "edge_leastsq", "barycentric")
 
 
 def _check_depth_linear_entry(vel, mesh, uv_interp: str, integrator: str, *,

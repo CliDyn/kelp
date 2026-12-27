@@ -946,6 +946,7 @@ class Biofouling:
         factors = {role: self._factor(context, role) for role in self._bgc_roles()}
         temp_units = context.field_units(PRIMARY, "temp")
         temp_offset = self._temp_offset(temp_units)
+        seawater.check_salinity(context.field_units(PRIMARY, "salt"), s["salt_var"])
         for role in ("temp", "salt") + self._bgc_roles():
             if not context.field_has_depth(self._source(role)[0], role):
                 raise ValueError(

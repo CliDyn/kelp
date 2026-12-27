@@ -23,6 +23,7 @@ from kelp.modules import buoyancy as bu
 from kelp.numerics import side_velocity as sv
 from kelp.numerics.side_velocity import BED_GAP
 from kelp.writers import load_trajectories
+from tests._info_refusal import refusal
 from tests import _column_runs as cr, _surface_drift_synth as sd
 from tests import test_buoyancy_resuspend as base, test_buoyancy_resuspend_waves as wave
 from tests._shelf_case import kelp
@@ -377,7 +378,7 @@ def test_what_is_refused(tmp_path, block, more, text):
     ponds = Ponds(tmp_path, [1.0, 4.0], SHEAR)
     path = _path(tmp_path, ponds.seeds([0, 1]), "no", steps=2, dt=600.0, **more,
                  **_module(base._resuspend(0.12, **block)))
-    with pytest.raises(ValueError) as stopped:
+    with refusal(ValueError) as stopped:
         kelp("run", path)
     told = kelp("info", path)
     assert told.code != 0 and text in str(stopped.value)

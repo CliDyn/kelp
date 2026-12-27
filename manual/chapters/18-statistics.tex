@@ -736,8 +736,8 @@ attribute, is refused before any output exists, and by \code{kelp info}, with a 
 \code{statistics.derived.sigma2.theta: variable thetao has units 'F'} followed by the valid spellings and
 \code{(a temperature in kelvin or in degrees Celsius:} \code{potential temperature, or Conservative Temperature}
 \code{with data.ts\_}\allowbreak\code{convention: teos10)}.
-The units of \conf{salinity} are not checked: under \code{eos80} it is taken as practical salinity, and under
-\code{teos10} it is taken as Absolute Salinity in \si{g\,kg^{-1}}.
+A \conf{salinity} whose \code{units} say \si{kg\,kg^{-1}} is refused; with any other text it is taken as practical
+salinity under \code{eos80}, and as Absolute Salinity in \si{g\,kg^{-1}} under \code{teos10}.
 
 \paragraph{The formula.} With $t$ and $S$ the endpoint samples of the two inputs (each blended in
 time by \cref{eq:stats-blend} before the formula is applied), the temperature in degrees Celsius is
@@ -4151,8 +4151,8 @@ Five groups of tests carry the claims of this chapter:
   \item Under \conf{data.ts\_convention: eos80} the derived $\sigma_2$ uses Reference Salinity in place of
     Absolute Salinity (up to about \SI{0.007}{kg\,m^{-3}} in the Southern Ocean); under \code{teos10} it takes
     Conservative Temperature and Absolute Salinity directly. Either way it uses one equation of state for every
-    model and evaluates the 75-term polynomial outside its funnel without a warning; salinity units are not
-    checked, so \conf{data.ts\_convention} must be set from the model run's namelist or documentation
+    model and evaluates the 75-term polynomial outside its funnel without a warning; the units of the
+    salinity do not tell the convention, so \conf{data.ts\_convention} must be set from the model run's namelist or documentation
     (\cref{sec:stats-derived}).
   \item The interval state of \conf{log\_instants} and \conf{change\_sums} is dense: $(48+8\,n_{\mathrm{p}})\,E\,K$
     bytes per particle, twice with the checkpoint copy; a field of 17 entries with one level and two properties

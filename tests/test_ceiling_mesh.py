@@ -8,6 +8,7 @@ import pytest
 import xarray as xr
 
 from kelp.readers import _apply_max_levels, get_reader
+from tests._info_refusal import refusal
 from tests import _cavity_case as cavity
 from tests import _shelf_case as case
 from tests._cavity_case import FRONT, LEVELS, RAMP
@@ -178,7 +179,7 @@ def test_scalar_just_below_the_ice(tmp_path):
 
 def _refused(cfg, *parts):
     """``kelp run`` stops and ``kelp info`` returns 1 with the same text; nothing is written."""
-    with pytest.raises(ValueError) as stopped:
+    with refusal(ValueError) as stopped:
         case.kelp("run", cfg)
     told = case.kelp("info", cfg)
     assert told.code == 1, told.out
@@ -403,7 +404,7 @@ def test_a_gap_of_the_ice_is_not_to_be_filled(tmp_path):
 
     Old source: "fill the gap in the file" alone."""
     c = _without_levels(cavity.build(tmp_path, FRONT))
-    with pytest.raises(ValueError, match="no value inside the water") as told:
+    with refusal(ValueError, match="no value inside the water") as told:
         case.kelp("run", case.config(c.shelf, tmp_path / "r", [[*OPEN, 50.0]]))
     for part in ("ice shelf, do not fill the gap", "no ulevels and ulevels_nod2D"):
         assert part in str(told.value)
@@ -416,7 +417,7 @@ def test_a_gap_of_the_ice_is_not_to_be_filled(tmp_path):
         ds["unod"][:, row, 40] = np.nan
         path.unlink()
         ds.to_netcdf(path, encoding={"time": {"units": "seconds since 2010-01-01"}})
-        with pytest.raises(ValueError, match="no value inside the water") as told:
+        with refusal(ValueError, match="no value inside the water") as told:
             case.kelp("run", case.config(shelf, tmp_path / name / "r", [[*OPEN, 50.0]]))
         assert "ice shelf" not in str(told.value)
 

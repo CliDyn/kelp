@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests._info_refusal import refusal as run_refusal
 from tests import _iceberg_case as ic
 from tests import _oil_case as oc
 from tests import _resume_helpers as rh
@@ -228,12 +229,12 @@ def test_another_map_is_not_resumed(whole, tmp_path):
                       (r"run\.data\.maps", {"data": {}, "berg": {}}),
                       (r"run\.data\.maps\.bed\.positive", _with_map(path, positive="up"))):
         _again(whole, tmp_path, statistics=None, **kw)
-        with pytest.raises(ValueError, match=named):
+        with run_refusal(ValueError, match=named):
             oc.kelp("run", cfg, "--resume")
     _again(whole, tmp_path, statistics=None, **_with_map(path))
     write(path, centres(-60, -40, 0.05), centres(-70, -60, 0.05),
           lambda lon, lat: _relief(lon, lat) + 1.0)
-    with pytest.raises(ValueError, match=r"data_stat\.maps\.bed"):
+    with run_refusal(ValueError, match=r"data_stat\.maps\.bed"):
         oc.kelp("run", cfg, "--resume")
 
 
@@ -251,7 +252,7 @@ def test_a_store_written_again_is_not_resumed(whole, tmp_path):
     cfg = _again(whole, tmp_path, statistics=None, **_with_map(path))
     assert oc.kelp("run", cfg, "--resume", "--stop-every", 5)[0] == 75
     (bed[["z"]].drop_vars(["lon", "lat"]) + 1.0).to_zarr(path, mode="r+")
-    with pytest.raises(ValueError, match=r"data_stat\.maps\.bed"):
+    with run_refusal(ValueError, match=r"data_stat\.maps\.bed"):
         oc.kelp("run", cfg, "--resume")
 
 

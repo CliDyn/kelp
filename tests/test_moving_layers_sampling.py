@@ -25,6 +25,7 @@ from kelp.engine.velocity_terms import (ColumnSource, _stage_columns, column_pay
                                         column_stretch, column_table_of, sample_columns)
 from kelp.statistics import FlowSampler, open_statistics
 from kelp.writers import load_trajectories
+from tests._info_refusal import refusal
 from tests import _physics_column_probe as draft
 from tests import _primary_probe as primary
 from tests._moving_layers import D, DZ, K, NX, NY, ZW, _box, nemo_files
@@ -304,7 +305,7 @@ def test_w_is_refused(tmp_path, capsys):
     seed = [[0.25, 0.25, 12.0]]
     path = _yaml(files, "up", seed, **W_SUM)
     text = "w is refused where the layers move with the sea surface"
-    with pytest.raises(ValueError, match=text):
+    with refusal(ValueError, match=text):
         kelp(["run", str(path)])
     capsys.readouterr()
     assert kelp(["info", str(path)]) == 1 and text in capsys.readouterr().err

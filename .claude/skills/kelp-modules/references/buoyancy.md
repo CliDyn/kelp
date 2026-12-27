@@ -60,7 +60,7 @@ small. With `law:` (`stokes`, `cheng1997`, `cheng2009`, `zhiyao2008`,
 `dietrich1982`, `francalanci2021`, `maggi2013`, `waldschlager2019_symmetric`,
 `waldschlager2019_original`), provide `particle.<p>` (`constant` or
 `seed_column` `>= 7`) and either `temp_var` + `salt_var` (strict kelvin or
-Celsius `units` on `temp_var`; primary passive samples refuse PCHIP and
+Celsius `units` on `temp_var`, a salinity in kg/kg refused; primary passive samples refuse PCHIP and
 HEALPix pixel geometry; writes 1-D `int32` trajectory counters
 `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` plus a leg
 summary) or `fixed_water: {temp, salt}` (no counters); set `data.ts_convention`

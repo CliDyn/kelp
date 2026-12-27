@@ -19,6 +19,7 @@ import xarray as xr
 
 from kelp.core.config import AppConfig, DataConfig, MeshConfig
 from kelp.readers.fesom2 import Fesom2Reader
+from tests._info_refusal import refusal
 from tests import _shelf_case as shelf_case
 from tests._eddy_case import add_eddy, eddy
 
@@ -391,7 +392,7 @@ def shelf(tmp_path_factory):
 def _run_and_info(path):
     """The one refusal of ``kelp run`` and ``kelp info``; no output file."""
     from kelp.cli.main import main
-    with pytest.raises(ValueError) as said, warnings.catch_warnings():
+    with refusal(ValueError) as said, warnings.catch_warnings():
         warnings.simplefilter("ignore")
         main(["run", str(path)])
     info = shelf_case.kelp("info", path)

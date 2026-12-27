@@ -295,6 +295,10 @@ def _missing_elem_bottoms(mesh: Mesh, no_decl: bool,
         + " and no ".join(missing))
 
 
+#: the interpolators that evaluate a depth-linear element-layout field
+DL_ELEMENT_UV_INTERP = ("leastsq", "edge_leastsq", "barycentric")
+
+
 def refuse_elem_cavities(mesh: Mesh) -> None:
     """Refuse depth-linear u/v on element layout under ice-shelf cavities.
 

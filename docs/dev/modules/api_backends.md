@@ -52,7 +52,7 @@
   specific-volume and potential-enthalpy polynomials shared with
   `statistics/eos.py`, Sharqawy viscosity, `state`, `ts_valid`, `excess_density`,
   `d_equi`, `csf`, nine published settling laws `w_<law>`, `KERNEL_NAMES`,
-  `KERNEL_CONSTANTS`, and host-only `temp_offset` / `TEMP_KELVIN` /
+  `KERNEL_CONSTANTS`, and host-only `check_salinity` / `temp_offset` / `TEMP_KELVIN` /
   `TEMP_CELSIUS`); imports only `kelp.api.ops` and is enrolled in
   `tests/test_physics_ast.py`. Trap: editing the polynomials requires wiping
   `src/**/__pycache__` and `NUMBA_CACHE_DIR` because `statistics/eos.py`'s

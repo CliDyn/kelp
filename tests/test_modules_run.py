@@ -27,6 +27,7 @@ import yaml
 
 from kelp.core.properties import PropertySpec
 from kelp.engine import registry
+from tests._info_refusal import refusal
 from tests import _resume_helpers as rh
 from tests import _stats_synth as synth
 from tests._module_probe import Echo, Probe, make_module, register_probe_code, with_modules
@@ -204,18 +205,18 @@ def test_changed_module_config_refused_before_output(tmp_path, probe):
     outs = _outputs(tmp_path, ".zarr")
     before = _all_mtimes(outs)
     _edit_level(cfg, 0.75)
-    with pytest.raises(ValueError, match=r"at modules\.probe\.config\.level: 0\.5 in the "
+    with refusal(ValueError, match=r"at modules\.probe\.config\.level: 0\.5 in the "
                                          r"checkpoint, 0\.75 now"):
         main(["run", str(cfg), "--resume"])
     assert _all_mtimes(outs) == before
     _edit_level(cfg, 0.5)
     probe.setattr(Probe, "version", "1.1")
-    with pytest.raises(ValueError, match=r"at modules\.probe\.version: "):
+    with refusal(ValueError, match=r"at modules\.probe\.version: "):
         main(["run", str(cfg), "--resume"])
     assert _all_mtimes(outs) == before
     probe.setattr(Probe, "version", "1.0")
     _drop_modules(cfg)
-    with pytest.raises(ValueError, match=r"at modules: "):
+    with refusal(ValueError, match=r"at modules: "):
         main(["run", str(cfg), "--resume"])
     assert _all_mtimes(outs) == before
 
@@ -226,7 +227,7 @@ def test_changed_module_config_refused_before_output(tmp_path, probe):
     outs2 = _outputs(other, ".zarr")
     before2 = _all_mtimes(outs2)
     with_modules(cfg2, {"probe": {}})
-    with pytest.raises(ValueError, match=r"at modules: "):
+    with refusal(ValueError, match=r"at modules: "):
         main(["run", str(cfg2), "--resume"])
     assert _all_mtimes(outs2) == before2
 
@@ -244,7 +245,7 @@ def test_changed_module_config_refused_without_statistics(tmp_path, probe, ext):
     assert not (tmp_path / "out_stats.zarr").exists()
     before = _all_mtimes(outs)
     _edit_level(cfg, 0.75)
-    with pytest.raises(ValueError, match=r"at modules\.probe\.config\.level: 0\.5 in the "
+    with refusal(ValueError, match=r"at modules\.probe\.config\.level: 0\.5 in the "
                                          r"checkpoint, 0\.75 now"):
         main(["run", str(cfg), "--resume"])
     assert _all_mtimes(outs) == before
@@ -262,7 +263,7 @@ def test_complete_run_with_changed_modules_is_refused(tmp_path, probe, capsys):
     assert main(["run", str(cfg), "--resume"]) == 0
     assert "nothing to do" in capsys.readouterr().out
     _edit_level(cfg, 0.75)
-    with pytest.raises(ValueError, match=r"modules\.probe\.config\.level"):
+    with refusal(ValueError, match=r"modules\.probe\.config\.level"):
         main(["run", str(cfg), "--resume"])
     assert "nothing to do" not in capsys.readouterr().out
     assert _all_mtimes(outs) == before
@@ -281,7 +282,7 @@ def test_properties_checked_before_the_store_is_reopened(tmp_path, probe):
     own = Probe.properties
     probe.setattr(Probe, "properties",
                   lambda self: own(self) + (PropertySpec("probe_extra", "int8", to_write=False),))
-    with pytest.raises(ValueError, match=(
+    with refusal(ValueError, match=(
             r"resume: the checkpoint .*_restart\.nc carries the properties probe_count "
             r"int32, probe_flag uint8, probe_level float64, the run declares probe_count "
             r"int32, probe_extra int8, probe_flag uint8, probe_level float64")):
@@ -610,7 +611,7 @@ def test_module_bool_to_int_refused_on_a_cut_run(tmp_path, echo, ext):
     assert not (tmp_path / "out_stats.zarr").exists()
     before = _all_mtimes(outs)
     _edit_echo(cfg, [1])
-    with pytest.raises(ValueError, match=r"at modules\.echo\.config\.value: \[True\] in the "
+    with refusal(ValueError, match=r"at modules\.echo\.config\.value: \[True\] in the "
                                          r"checkpoint, \[1\] now"):
         main(["run", str(cfg), "--resume"])
     assert _all_mtimes(outs) == before
@@ -627,7 +628,7 @@ def test_module_bool_to_int_refused_on_a_complete_run(tmp_path, echo, capsys):
     outs = _outputs(tmp_path, ".zarr")
     before = _all_mtimes(outs)
     _edit_echo(cfg, [1])
-    with pytest.raises(ValueError, match=r"modules\.echo\.config\.value"):
+    with refusal(ValueError, match=r"modules\.echo\.config\.value"):
         main(["run", str(cfg), "--resume"])
     assert "nothing to do" not in capsys.readouterr().out
     assert _all_mtimes(outs) == before

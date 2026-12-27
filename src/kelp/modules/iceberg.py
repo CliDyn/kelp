@@ -1482,7 +1482,8 @@ class Iceberg:
 
     def _temp_offset(self, context) -> float:
         """What to subtract from the temperature to get degC; refuses temperature or salinity
-        without layers where the settings need them, and an unknown unit."""
+        without layers where the settings need them, an unknown unit of the temperature and a
+        salinity in kg/kg."""
         if not self.settings["decay"]:
             return 0.0
         asked = {req.var for req in self.required_fields()}
@@ -1498,6 +1499,10 @@ class Iceberg:
             if role in asked and not context.field_has_depth("primary", role):
                 raise ValueError(f"{setting} reads {self.settings[key]} below the surface, and the "
                                  f"variable has no layers; valid: a {key} with layers, or {other}")
+        salt = next((role for role in ("s_top", "s_keel", "s_mean") if role in asked), None)
+        if salt is not None:
+            seawater.check_salinity(context.field_units("primary", salt),
+                                    self.settings["salt_var"])
         units = context.field_units("primary", "t_top")
         try:
             return seawater.temp_offset(units)

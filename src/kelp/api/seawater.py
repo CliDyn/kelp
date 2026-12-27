@@ -11,8 +11,8 @@ A physics module calls these functions from its kernels as
 
 A kernel may call the names of :data:`KERNEL_NAMES` and load those of
 :data:`KERNEL_CONSTANTS`; the temperature units (:data:`TEMP_KELVIN`,
-:data:`TEMP_CELSIUS`, :func:`temp_offset`) are for a module's host code (its
-``preflight``).  The functions follow the rules of module kernels: scalars,
+:data:`TEMP_CELSIUS`, :func:`temp_offset`) and :func:`check_salinity` are for a
+module's host code (its ``preflight``).  The functions follow the rules of module kernels: scalars,
 arithmetic and ``ops`` only, both branches of every ``ops.select`` finite.
 
 Units are SI.  Temperatures are in degrees Celsius, salinities in g/kg
@@ -71,7 +71,7 @@ from kelp.api import ops
 
 __all__ = [
     "KERNEL_CONSTANTS", "KERNEL_FUNCTIONS", "KERNEL_NAMES", "TEMP_CELSIUS", "TEMP_KELVIN",
-    "temp_offset", "G", "T_SAFE", "S_SAFE",
+    "temp_offset", "check_salinity", "G", "T_SAFE", "S_SAFE",
     "pot_enthalpy", "specvol_poly", "ct_from_pt", "theta_from_ct", "mu_water", "mu_seawater",
     "state", "ts_valid", "excess_density", "d_equi", "csf",
     "w_stokes", "w_cheng1997", "w_cheng2009", "w_zhiyao2008", "w_dietrich1982",
@@ -214,6 +214,21 @@ def temp_offset(units) -> float:
     if units in TEMP_CELSIUS:
         return 0.0
     raise ValueError(f"temperature units {units!r}; valid: {', '.join(TEMP_KELVIN + TEMP_CELSIUS)}")
+
+
+def check_salinity(units, variable: str) -> None:
+    """Refuse a salinity in kg/kg (0.035 where the laws of sea water take 35), by the ``units``
+    attribute of its ``variable``.
+
+    Host code, for everything that computes with a salinity.  Any other text passes, and so does
+    None: models write practical salinity as ``psu``, ``1``, ``1e-3``, ``0.001``, ``g/kg`` or with
+    no units.
+    """
+    text = " ".join(str(units or "").replace("**", "").replace("^", "").replace(".", " ").split())
+    if text.lower() in ("kg/kg", "kg kg-1"):
+        raise ValueError(f"the salinity variable {variable} has units {units!r}, so its values are "
+                         "near 0.035; valid: practical salinity or g/kg (near 35): multiply the "
+                         "variable by 1000 and set its units to g/kg")
 
 
 # ---------------------------------------------------------------------------

@@ -17,6 +17,7 @@ import yaml
 from kelp import seedcheck
 from kelp.core.config import AppConfig, load_config, unknown_keys
 from kelp.core.particles import ParticleStatus as S, StatusReason as R, describe_statuses
+from tests._info_refusal import refusal
 from tests import _shelf_case as shelf
 from tests._shelf_case import kelp, line
 
@@ -45,7 +46,7 @@ def _about(warned, word):
 
 def test_negative_depths_are_refused_before_any_output(flat, tmp_path):
     cfg = shelf.config(flat, tmp_path, [[*IN, 5.0], [*IN, -20.0], [*IN, -30.0]])
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         kelp("run", cfg)
     text = str(exc.value)
     assert "2 of 3 release depths are negative, the first in row 2 (-20 m)" in text
@@ -450,7 +451,7 @@ def test_info_refuses_the_clock_and_the_seeds_of_the_run(flat, tmp_path, case):
         doc = yaml.safe_load(cfg.read_text())
         del doc["time"]["start_time_idx"]
         cfg.write_text(yaml.safe_dump(doc))
-    with pytest.raises((ValueError, OSError)) as exc:
+    with refusal((ValueError, OSError)) as exc:
         kelp("run", cfg)
     assert want in str(exc.value)
     info = kelp("info", cfg)
@@ -467,7 +468,7 @@ def test_a_start_in_the_first_half_window(flat, tmp_path, on_exhausted):
     doc = yaml.safe_load(cfg.read_text())
     del doc["time"]["start_time_idx"]
     cfg.write_text(yaml.safe_dump(doc))
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         kelp("run", cfg)
     text = str(exc.value)
     assert "time_averaging" not in text
@@ -773,7 +774,7 @@ def test_a_section_line_round_the_earth_in_one_edge(flat, tmp_path):
     items = [{"name": "s60", "type": "crossings", "by": ["line"],
               "lines": {"inline": [{"name": "ring", "coords": [[-180, -60], [180, -60]]}]}}]
     cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], top={"statistics": {"items": items}})
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         kelp("run", cfg)
     info = kelp("info", cfg)
     assert info.code == 1 and info.err.strip() == f"error: statistics: {exc.value}"

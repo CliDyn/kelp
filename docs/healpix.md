@@ -172,8 +172,11 @@ main store (plus the eta store), and runs are unchanged. The rules:
   dimension already present with another size is refused, naming store,
   variable, dimension and both sizes. The level axes are then checked by length
   against the interface table like those of the main store (the table above),
-  and the messages name the store of a joined variable. The depths a separate
-  store may carry (such as `level_w_depth`) are not read.
+  and the messages name the store of a joined variable. Where a separate store
+  carries its interface depths (`level_interfaces_m`, or `level_w_depth` of a
+  reconstructed w), they are compared with the table of the run, and other
+  depths are refused with the first interface that differs; differences of the
+  size of float32 rounding pass.
 - *Empty records.* A joined variable with no finite value at the tracked node
   columns at a record is refused at that read, naming store, variable and
   record. A w store reconstructed for part of the period has such records, and

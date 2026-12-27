@@ -18,6 +18,7 @@ from kelp.core.config import AppConfig, MeshConfig, ModeConfig, NumericsConfig, 
 from kelp.core.properties import WET_STREAK, check_property_specs, written_properties
 from kelp.engine import registry
 from kelp.engine.capabilities import RunFacts, run_facts
+from tests._info_refusal import refusal
 from tests._module_probe import Probe, make_module
 
 #: the interfaces of the one-column case, m
@@ -65,7 +66,7 @@ def _assert_refused(cfg, run_dir, want):
         load_config(str(cfg))
     assert str(exc.value) == want
     assert info_error(cfg) == want
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         main(["run", str(cfg)])
     assert str(exc.value) == want
     assert sorted(p.name for p in run_dir.iterdir()) == before

@@ -24,7 +24,7 @@ modules:
     thickness_m: {source: seed_column, column: 9}  # m, the whole thickness, not the draft
     scale: {source: seed_column, column: 10}       # bergs per particle (default 1.0)
     temp_var: temp              # the run's own output, K or degC
-    salt_var: salt
+    salt_var: salt              # kg/kg is refused
     atmos_stream: atmos         # u10, v10 (cf_latlon or healpix); 6-hourly or finer where it exists
     ice_stream: ice             # conc, u, v, volume (per area, e.g. m_ice, sivol, SIheff) or thickness (sithick + thickness_source: thickness); daily where it exists
     breakup: none               # none | england2020 (rate/modulus/seed) | huth2022 (modulus/yield_stress, needs decay)

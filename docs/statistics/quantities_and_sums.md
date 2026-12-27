@@ -221,9 +221,10 @@ fallbacks give the same bits. What to know before using it:
   (`statistics.derived.<name>.theta: variable <v> has units '<u>'` or
   `has no units attribute`, followed by the valid spellings and
   `(a temperature in kelvin or in degrees Celsius: potential temperature, or Conservative Temperature with data.ts_convention: teos10)`).
-- **Units of salinity are not read.** Salinity units are not checked: under `eos80`
-  the variable is taken as practical salinity (whether `units` is `1e-3`, `psu` or
-  absent), and under `teos10` it is taken as Absolute Salinity in `g/kg`.
+- **Units of salinity.** A salinity whose `units` say kg/kg (values near 0.035) is
+  refused: multiply it by 1000. Any other text passes: under `eos80` the variable is
+  taken as practical salinity (whether `units` is `1e-3`, `psu` or absent), and under
+  `teos10` as Absolute Salinity in `g/kg`.
 - **NaN.** A temperature or salinity that is not finite gives NaN, and so does any
   negative salinity (practical or Absolute).
 

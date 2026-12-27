@@ -19,6 +19,7 @@ from kelp.core.config import (DiffusionConfig, kh_field, kh_kick_runs, load_conf
 from kelp.resume import run_sections
 from kelp.statistics import FlowSampler
 from kelp.tracking import _shared_fields_tag, run_tracking
+from tests._info_refusal import refusal
 from tests import _column_runs as cr
 
 HASTINGS = {"enabled": True, "scheme": "hastings1970"}
@@ -60,7 +61,7 @@ def _refused(path, capsys, error=ValueError):
     capsys.readouterr()
     assert kelp(["info", str(path)]) == 1
     said = capsys.readouterr().err
-    with pytest.raises(error) as err:
+    with refusal(error) as err:
         kelp(["run", str(path)])
     assert f"error: {err.value}" in said
     assert {p.name for p in path.parent.iterdir()} == {"config.yaml", "seeds.dat"}

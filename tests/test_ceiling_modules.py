@@ -17,6 +17,7 @@ import xarray as xr
 from kelp.backends.numba.hook_drivers import (ColumnDriver, PostDriver, layout_of,
                                               render_column_driver, render_post_driver)
 from kelp.core.particles import ParticleStatus as S
+from tests._info_refusal import refusal
 from tests import _cavity_case as cavity
 from tests import _physics_post as post_kernels
 from tests import _shelf_case as case
@@ -475,7 +476,7 @@ def test_a_field_with_a_depth_is_left_under_ice(tmp_path, monkeypatch, deep):
          numerics={"sample_interp": "barycentric" if deep else "leastsq"})
     assert len(sampled) == 2
     if deep:
-        with pytest.raises(ValueError, match="numerics.sample_interp 'leastsq'.*green.chl"):
+        with refusal(ValueError, match="numerics.sample_interp 'leastsq'.*green.chl"):
             _run(cavity.build(tmp_path / "far", FRONT), tmp_path / "far" / "r",
                  _seeds(200.0, UNDER, OPEN), n_steps=2, modules={"dvm": section},
                  data={"aux_streams": {"green": sd.stream(tmp_path / "chl.nc", {"chl": "chl"},

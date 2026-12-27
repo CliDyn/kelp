@@ -270,7 +270,8 @@ Because of this, `leastsq` on node-layout velocity is **rejected fail-fast**.
 The tracking layer validates the combination (`_validate_uv_compat`): node
 layout with `uv_interp = "leastsq"` raises a `ValueError` before any tracking
 work, with a message directing the user to `uv_interp: barycentric`. The check
-runs twice — once as a metadata-only probe before the output writer is created,
+runs twice — once as a metadata-only probe before the output writer is created
+(also in `kelp info`),
 and once as a step-0 backstop inside the realization loop for callers that
 bypass the probe. Where and how the layout is detected from the input files is
 covered in `io_and_time.md` and `configuration.md`.

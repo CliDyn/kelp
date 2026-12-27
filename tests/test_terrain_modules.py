@@ -17,6 +17,7 @@ from kelp.core.particles import ParticleStatus
 from kelp.numerics.side_velocity import BED_GAP
 from kelp.writers import load_trajectories
 from kelp.numerics.diffusion import _loop_az_kick_sub_steps
+from tests._info_refusal import refusal
 from tests import _oil_reference as oil_ref, _surface_drift_synth as sd
 from tests._shelf_case import kelp
 from tests._terrain_case import DECLARATION, D, M, TerrainReader, grid, mesh_of, write
@@ -462,7 +463,7 @@ def test_what_stays_refused(bay, ice, modules, words):
     streams = {**_forced(bay, "no", (6.0, 0.0), (0.0, 0.06, 2.0, 6.0))["aux_streams"], **ice["aux_streams"]}
     data = {"aux_streams": {n: s for n, s in streams.items() if n in str(modules)}}
     path = _path(bay.folder, seeds, "no", steps=2, dt=600.0, modules=modules, data=data)
-    with pytest.raises(ValueError) as stopped:
+    with refusal(ValueError) as stopped:
         kelp("run", path)
     told = kelp("info", path)
     assert told.code != 0

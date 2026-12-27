@@ -23,7 +23,7 @@ from tests import _oil_reference as ref
 from tests import _resume_helpers as rh
 from tests import _surface_drift_synth as sd
 from tests._bitwise import assert_bitwise
-from tests._info_refusal import info_error
+from tests._info_refusal import info_error, refusal
 from tests._interval_warning import interval_warnings, long_interval
 from tests._oil_case import (ALIVE, BEACHED, CURRENT, DT, H, HS, NOT_RELEASED, OUTSIDE, SALT,
                              SURFACED, TP, UST, WIND)
@@ -434,7 +434,7 @@ def test_convention_flip_oil(storm, tmp_path):
     legs = config("legs")
     assert oc.kelp("run", legs, "--resume", "--stop-every", 4)[0] == 75
     oc.edit(legs, flip)
-    with pytest.raises(ValueError, match=r"data\.ts_convention"):
+    with refusal(ValueError, match=r"data\.ts_convention"):
         oc.kelp("run", legs, "--resume")
 
     parts = oc.split(config("whole"), tmp_path / "shards", 2, lambda k, doc: k and flip(doc))

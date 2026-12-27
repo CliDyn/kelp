@@ -36,6 +36,7 @@ from kelp.core.particles import StatusReason, make_state
 from kelp.engine import registry
 from kelp.engine.capabilities import RunFacts
 from kelp.resume import effective_track_failure_reason
+from tests._info_refusal import refusal
 from tests import _resume_helpers as rh
 from tests import _stats_synth as synth
 from tests._module_probe import (Outcomes, Probe, inject_statuses, outcomes_resolved,
@@ -350,7 +351,7 @@ def test_resume_names_the_changed_module_setting(tmp_path, sandbox):
     assert main(["run", str(cfg), "--resume", "--max-wall", "600m"]) == kelp.resume.EXIT_BUDGET
     before = sorted(p.name for p in tmp_path.iterdir())
     with_modules(cfg, {"outcomes": {"surface": "clamp_alive"}})
-    with pytest.raises(ValueError, match=r"at modules\.outcomes\."):
+    with refusal(ValueError, match=r"at modules\.outcomes\."):
         main(["run", str(cfg), "--resume", "--max-wall", "600m"])
     assert sorted(p.name for p in tmp_path.iterdir()) == before
 

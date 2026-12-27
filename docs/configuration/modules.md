@@ -230,7 +230,7 @@ modules:
   `error: <message>` on stderr, and a preflight refusal prints
   `error: <message>`, with `modules: ` in front of a message that does not
   start with `modules` or `data.aux_streams`; both exit with code 1 and no
-  traceback.
+  traceback, as `kelp run` does (without the added `modules: `).
   Direct Python callers of `run_single_realization` with modules that have an
   `init_particles`, `update_state`, `velocity_add`, `velocity_lock`,
   `post_step`, or `post_resolve` kernel, a

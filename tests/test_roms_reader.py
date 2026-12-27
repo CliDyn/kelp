@@ -17,6 +17,7 @@ from kelp.core.side_grid import E, N, S, W
 from kelp.readers import _open_run_dataset, load_run_mesh
 from kelp.readers.roms.reader import RomsReader as Reader
 from kelp.writers import load_trajectories
+from tests._info_refusal import refusal
 from tests._roms_files import Case, make
 
 HOUR = 3600.0
@@ -501,9 +502,8 @@ def _refused(folder, capsys, *texts, family="rutgers", change=None, scalars=None
     capsys.readouterr()
     assert kelp(["info", str(path)]) == 1
     said = capsys.readouterr().err
-    with pytest.raises(Exception) as err:
+    with refusal(Exception) as err:
         kelp(["run", str(path)])
-        raise SystemExit("the run was not refused")
     for text in texts:
         assert text in said, said
         assert text in str(err.value)

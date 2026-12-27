@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from kelp.core.config import AppConfig, DataConfig, MeshConfig, load_config
+from tests._info_refusal import refusal
 from tests import _shelf_case as shelf_case
 from tests._iceberg_case import SIZE_COLUMNS
 
@@ -232,7 +233,7 @@ def test_accepted_runs(shelf, tmp_path, change, named):
 def _run_and_info(path):
     """The refusals of ``kelp run`` and ``kelp info``, and what both warn of; no output file."""
     ran = {}
-    with pytest.raises(ValueError) as said, warnings.catch_warnings(record=True) as caught:
+    with refusal(ValueError) as said, warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         from kelp.cli.main import main
         main(["run", str(path)])
