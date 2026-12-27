@@ -101,22 +101,29 @@ def first_records(config, ds) -> List[int]:
     """The records of the velocity that the first step of every realization reads: with
     interpolation in time both ends of its interval, without it the record and the next one; with
     ``temporal_reconstruction: pchip`` one more on each side."""
-    from . import _realization_starts, exact_cycle, run_clock_start
+    from . import _cycle_period, _realization_starts, exact_cycle, run_clock_start
     n = int(ds.sizes["time"]) if "time" in ds.dims else 1
     num, t = config.numerics, config.time
     dt = 1.0 if num.dt is None else abs(float(num.dt))
     times, start_idx, sim_time_start, _ = run_clock_start(config, ds, dt=dt)
     cycle = t.on_exhausted == "cycle"
+    cyc = exact_cycle(ds, times, n) if cycle else None
     onward = -1 if config.mode.time_dir < 0 else 1
+    at = None if times is None else np.asarray(times[:n], dtype=np.float64)
+    if cycle and at is not None:                # the first record of the next pass after the last
+        period = _cycle_period(at, n, cyc)
+        at = np.append(at, at[0] + period)
     out = []
     for index, clock in _realization_starts(
             start_idx, sim_time_start, num_runs=t.num_runs, run_interval=t.run_interval,
             file_times=times, n_time_total=n, on_exhausted=t.on_exhausted, dt=dt,
-            cyc=exact_cycle(ds, times, n) if cycle else None):
+            cyc=cyc):
         ends = (index, index + onward)
-        if clock is not None and num.temporal_interp and times is not None and not cycle:
-            near = int(np.argmin(np.abs(np.asarray(times[:n]) - clock)))
-            off = clock - times[near]
+        if clock is not None and num.temporal_interp and at is not None:
+            if cycle:
+                clock = at[0] + (clock - at[0]) % period
+            near = int(np.argmin(np.abs(at - clock)))
+            off = clock - at[near]
             ends = (near, near + onward) if abs(off) <= 1e-6 else (near, near + (1 if off > 0 else -1))
         if num.temporal_reconstruction == "pchip":
             ends = range(min(ends) - 1, max(ends) + 2)
@@ -155,16 +162,16 @@ def check_kh_source(config, reader, mesh, ds) -> Optional[float]:
     if name not in ds:
         raise ValueError(f"{_KEY}: {name!r} is not in the files (variables: "
                          f"{', '.join(sorted(map(str, ds.data_vars)))})")
-    check, most = kh_check(name, mesh, ds), 0.0
+    check, most, layered = kh_check(name, mesh, ds), 0.0, False
     for record in first_records(config, ds):
         try:
             values = reader.read_scalar_fields(ds, record, mesh, [name], config.mode)[name]
         except (ValueError, NotImplementedError) as exc:
             raise named_error(exc, name) from exc
-        most = max(most, check(values, record))
+        most, layered = max(most, check(values, record)), layered or kh_layers(values, name, mesh).shape[0] > 1
     from . import _levels_end
     end = _levels_end(mesh)
-    if end is not None:
+    if end is not None and layered:
         warnings.warn(f"mode.max_levels: {config.mode.max_levels} with diffusion.var_kh: the field ends "
                       f"at {end}; below it a particle has the value of the last layer that is kept. Keep "
                       "the levels down to the depths the particles reach", RuntimeWarning, stacklevel=2)

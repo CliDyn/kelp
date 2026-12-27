@@ -4,6 +4,8 @@ records looked at before a run, later records, and what else reads the same vari
 The files are those of ``tests/_kh_cases.py``.  Each test names the change of the source (mutant) that
 turns it red.
 """
+import warnings
+
 import numpy as np
 import pytest
 
@@ -81,13 +83,29 @@ def test_what_the_readers_declare():
     ({"start_date": "2001-01-31T02:40:00"}, {}, {}, {2, 3}),
     ({"start_date": "2001-01-31T02:00:00"}, {}, {}, {2, 3}),
     ({"start_date": "2001-01-31T02:00:00"}, {}, {"time_dir": -1.0}, {2, 1}),
+    ({"start_date": "2001-01-31T01:20:00", "on_exhausted": "cycle"}, {}, {"time_dir": -1.0}, {1, 2}),
+    ({"start_date": "2001-01-31T01:20:00", "on_exhausted": "cycle"}, {"temporal_reconstruction": "pchip"},
+     {"time_dir": -1.0}, {0, 1, 2, 3}),
+    ({"start_date": "2001-01-31T04:20:00", "on_exhausted": "cycle", "num_runs": 3, "run_interval": 1}, {}, {},
+     {4, 5, 0, 1}),                                                          # over the seam
 ])
 def test_the_records_of_the_first_step(tmp_path, time, numerics, mode, want):
     """Mutants: only the start itself; the next record in time also of a backward run; the start of
-    the first realization alone."""
+    the first realization alone; with ``cycle`` the records beside the start index."""
     path, _, _ = kc.write(tmp_path, "fesom2", times=(1.0,) * 6, time=time, numerics=numerics, mode=mode)
     config, _, _, ds = _opened(path)
     assert set(first_records(config, ds)) == want
+
+
+@pytest.mark.parametrize("layers", [True, False])
+def test_a_cut_of_the_levels_warns_of_a_field_with_layers(tmp_path, layers):
+    """One value per column is not cut by ``mode.max_levels``.  Mutant: the warning for both."""
+    path, _, _ = kc.write(tmp_path, "fesom2", layers=layers, mode={"max_levels": 3})
+    opened = _opened(path)
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        check_kh_source(*opened)
+    assert any("mode.max_levels: 3 with diffusion.var_kh" in str(w.message) for w in said) == layers
 
 
 @pytest.mark.parametrize("window", [1, 2])

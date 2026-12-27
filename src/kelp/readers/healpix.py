@@ -2863,7 +2863,8 @@ class HealpixReader:
         """
         from . import _resolve_kh_var_name, _DEFAULT_KH_X_NAMES, \
             _DEFAULT_KH_Y_NAMES
-        if diffusion is None or not getattr(diffusion, "enabled", False):
+        if (diffusion is None or not getattr(diffusion, "enabled", False)
+                or diffusion.scheme == "hastings1970"):     # its one field is var_kh
             return None
         name_x = _resolve_kh_var_name(
             ds, getattr(diffusion, "var_kh_zonal", None),

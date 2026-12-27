@@ -67,6 +67,24 @@ def test_only_the_layer_with_mixing_moves(tmp_path, reader, direction):
                                rtol=0.35)
 
 
+@pytest.mark.parametrize("reader", ["fesom2", "healpix"])
+def test_fields_of_another_scheme_in_the_files_are_left_alone(tmp_path, reader):
+    """Files with ``Kh`` and ``Kh_meridional``, default names of the 2-D schemes ``em`` and ``m1``: the
+    tracks are those without the second one.  Mutant: the pair is read in every run with diffusion."""
+    path, _, _ = kc.write(tmp_path, reader)
+    alone = _run(path)
+    data = yaml.safe_load(path.read_text())["data"]["ncinput"]
+    with xr.open_dataset(data, decode_times=False) as ds:
+        more = ds[["Kh"]].rename(Kh="Kh_meridional").load() * np.nan
+    if data.endswith(".zarr"):
+        more.drop_vars(more.coords).to_zarr(data, mode="a")
+    else:
+        more.drop_vars(more.coords).to_netcdf(data, mode="a")
+    both = _run(path)
+    for name in ("lon", "lat", "z"):
+        np.testing.assert_array_equal(both[name], alone[name])
+
+
 @pytest.mark.parametrize("reader", ["fesom14", "nemo"])
 def test_a_field_without_depth_moves_every_layer(tmp_path, reader):
     """One value per column.  Mutant: the field read as the first layer."""

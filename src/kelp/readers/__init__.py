@@ -2697,8 +2697,8 @@ def _read_kh_fields(ds, timestep, mesh, diffusion):
     """
     if diffusion is None:
         return None
-    if not getattr(diffusion, "enabled", False):
-        return None
+    if not getattr(diffusion, "enabled", False) or diffusion.scheme == "hastings1970":
+        return None                             # (hastings1970 has its one field, var_kh)
 
     name_x = _resolve_kh_var_name(
         ds, getattr(diffusion, "var_kh_zonal", None), _DEFAULT_KH_X_NAMES
