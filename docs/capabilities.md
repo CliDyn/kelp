@@ -152,6 +152,4 @@ module that runs on `fesom2` in 3-D runs there.
 | default | any | any | any | any | any | any | yes | the fixed-step Euler, RK2 and RK4 paths |
 
 The first matching row decides.
-
-The first matching row decides.
 <!-- end of capability-matrix -->
