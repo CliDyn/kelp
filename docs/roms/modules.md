@@ -15,7 +15,7 @@
 | `buoyancy` (a given speed or a settling law) | yes | run on real files, see below |
 | `dvm`, `bgc_traits` | yes | run on real files, see [validation.md](validation.md) §10 |
 | `biofouling`, `regulated_sinking` | yes | tested on synthetic files |
-| `windage`, `oil`, `stokes` | yes | `windage` and `oil` run on real files, `stokes` tested on synthetic files; wind and waves come from files on a regular longitude-latitude grid (`reader: cf_latlon`, [aux_streams.md](../aux_streams.md)) |
+| `windage`, `oil`, `stokes` | yes | `windage` and `oil` run on real files, `stokes` tested on synthetic files; wind and waves come from files on a regular longitude-latitude grid (`reader: cf_latlon`) or on HEALPix (`reader: healpix`, [aux_streams.md](../aux_streams.md)) |
 | beaching (`numerics.beaching`, `criteria: [on_failure]`) | yes | `depth`, `use_eta` and `dry_mask_var` are refused: no cell falls dry in a 3-D run |
 | `iceberg` | **no** | it needs means over the water column, which are not there on these layers |
 | `sea_ice` | **no** | the reader gives no stream of the sea ice of the model |

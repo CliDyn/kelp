@@ -254,6 +254,8 @@ pulse is refused, shard 0 included (`configuration/data.md` §5).
   the line ends with "(floor of the layers in the first record)": the floor counts from the sea surface in the first record of the run, and the warning says how many seeds lie below it only because the surface stands low then, those written at the depth at rest among them, whatever the rounding (1 cm): [nemo/moving_layers.md](nemo/moving_layers.md), [roms/layers.md](roms/layers.md) §4); in a run with physics modules
   or beaching, one on land ends as `outside` and a module brings one below the
   floor back to it or above it (`cgrid_modules.md`, `beaching.md` §6).
+- **Inside the ice** (a run with ice shelves): between the sea surface and the base of the shelf. The particle is
+  put on the base ([vertical/ice_shelves.md](vertical/ice_shelves.md)); the line says `inside the ice, put on its base`.
 - **A line that is no numbers** (a header line, commas between the columns) is refused with
   the file, the line and the way out: `remove the header line or start it with #`.
 - **A negative depth** is refused (`configuration/data.md` §5, `inicloud`), except when a

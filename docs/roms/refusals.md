@@ -12,7 +12,7 @@ for names and numbers.
 
 ### The run of the model
 
-These are refused in 3-D. In a 2-D run (`mode.Fdrift2D: true`, the top layer) all of them but the last two are accepted.
+These are refused in 3-D. In a 2-D run (`mode.Fdrift2D: true`, the top layer) all of them but the last three are accepted.
 
 | Message | Cause | What to do |
 |---|---|---|
@@ -66,6 +66,7 @@ These are refused in 3-D. In a 2-D run (`mode.Fdrift2D: true`, the top layer) al
 | `AKt ... lies on the interfaces of the layers ...; only variables at the rho points can be sampled` | take it out of `mode.sample_vars` |
 | `module 'iceberg' is not supported ... row 'side_terrain_other' ...` | icebergs do not run on these layers ([modules.md](modules.md) §7) |
 | `data.aux_streams...: reader 'roms' is not a stream reader in this version` | the ice of the model cannot be read |
+| `data.eddy_velocity: the reader of mesh.type 'roms' adds no eddy-induced velocity ...` | remove the key ([eddy_velocity.md](../eddy_velocity.md)) |
 
 Refused on every C-grid: `rk45`, `temporal_reconstruction` other than `linear`, the diffusion schemes `em` and `m1`, `kh_zonal` other than `kh_meridional` in 3-D, `mode.max_levels` in 3-D, and beaching with `depth`,
 `use_eta`, `dry_mask_var` or `zone_depth`.

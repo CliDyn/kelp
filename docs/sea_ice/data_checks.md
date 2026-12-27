@@ -34,7 +34,8 @@ past the run's last record), stopping at the first deciding record:
   start dates needs no other set-up), and the files that do hold ice must agree
   with it.
 - **Across files (multi-year FESOM2):** the first file must decide fraction or
-  percent (`"ambiguous"` or, without declared units, `"none"` there is refused). Every later file the
+  percent. If it holds no ice (`"none"`), the declared units are taken; if it is `"ambiguous"`, only
+  declared `"%"` is taken; otherwise the run is refused. Every later file the
   run reaches is checked too: it passes when it decides the same units, when
   it holds no ice (`"none"`, valid in both fraction and percent runs — e.g. an
   ice-free year in a regional crop), or when it is `"ambiguous"` in a percent
@@ -147,10 +148,11 @@ opened, except the HEALPix 5 % guard, which runs when each record is read:
 - **Units from values:** concentration units (fraction vs percent) are decided
   from the concentration values by the same scan as pure mode (§7), per source
   file in travel order across the union of all realizations' read records.
-  **The first file of the ice stream must contain some ice** (at least one
-  finite value `> 0` that decides fraction or percent); if the first file has
-  no ice or stays in the ambiguous band `(1.01, 15]`, its units cannot be
-  decided and the run is refused. The decision is stamped in the core global
+  **If the first file of the ice stream holds no ice, declare the units** in the
+  `variables` of the stream (`conc: {name: a_ice, units: "1"}` or `"%"`);
+  without them the run is refused, because a field of zeros decides no units.
+  A first file that stays in the ambiguous band `(1.01, 15]` is accepted only
+  with declared `"%"`. The decision is stamped in the core global
   attribute `ice_conc_units_decision` (naming the deciding file by its base
   name) and, when the variable carries a `units` attribute,
   `ice_conc_units_attribute`.
