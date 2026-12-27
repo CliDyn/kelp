@@ -123,14 +123,15 @@ convention of lon-lat grids with the half-step example of \cref{sec:stats-where}
 three-dimensional run, the refusal of crossing items with periodic windows, the whole-step ages of a
 \code{snapshots} item, the particle weights with their fifth seed column and the choice of the quantum, the
 striping of \conf{every\_nth} on a gridded seed file, the destination of the store and its restart, and
-\code{kelp info} as the check. The analysis skill has a reference file on reading a statistics
-store: when the store and when the trajectories answer a question, the denominators (\code{steps\_in\_window},
+\code{kelp info} as the check. The rules of the section are in reference files, one per topic. The analysis skill has
+reference files on reading a statistics store: when the store and when the trajectories answer a question, the denominators (\code{steps\_in\_window},
 per cohort from its release, particle-samples, the \code{outside} counter, the row sum of the particles at an
 age, the decoded weight sums), age bins and calendar days, net against gross crossing counts and the reason to
 report net counts from diffusive runs, censoring of the per-particle tables, and merged stores keyed by job and
-particle. The experiment skill's leg
-driver builds a statistics set for every leg, reads the weight column again on every leg when the run sums
-weights, writes one store per leg next to the segments, carries the statistics state through the numbered
+particle. The experiment skill chains the jobs of a long run by default with \code{kelp run --resume}, which continues one store, so that
+nothing has to be merged. Its leg driver, for chains that need separate segments and numbered restarts, builds a statistics set for every
+leg, reads the weight column again on every leg when the run sums weights that do not change (weights from a particle property need no
+column), writes one store per leg next to the segments, carries the statistics state through the numbered
 restarts, and leaves the legs to be merged with
 \code{utils/concat\_statistics.py --kind legs}; its sharding reference merges the stores of the shards
 with \code{--kind shards}, its load probe adds the \code{stat=} phase to the steady step and the
@@ -141,8 +142,9 @@ configuration skill's continuation and beaching references say what a resume kee
 \code{failures} item adds.
 
 \paragraph{Physics modules in the skills.} \code{kelp-modules} covers the physics-module layer of \cref{ch:modules}.
-Its entry file has three tables: which module fits which kind of particle, in which dimension, on which meshes and in which
-time direction each runs, and which run together. Each module then has one reference file with its keys, a template, the
+Its entry file has two tables, which module fits which kind of particle, and in which dimension, on which meshes and in which
+time direction each runs, and a list of the modules that run together. Reference files, one per topic (\code{windage} and \code{stokes} share
+one, sediment has its own), hold for each module its keys, a template, the
 values that are the owner's choice, the refusals and the output variables. \code{kelp-run} sends every description of
 particles that are more than passive water to it, \code{kelp-config} sends the \conf{modules} section, and
 \code{kelp-analysis} documents how written module properties, the velocities of \code{SURFACED} particles and the
@@ -188,10 +190,14 @@ statuses of the modules are read.
   \draw[lk] (req.south) -- ++(0,-3mm) -| ([xshift=-4.5mm]nem.west) |- (oth.west);
   \draw[lk] (oth.east) -- ++(0.9mm,0) |- ([yshift=-1.5mm]run.west);
   \draw[lk] (ana) -- (viz);
+  \draw[lk] (req.south) -- ++(0,-3mm) -| ([xshift=-3.5mm]dia.west) |- (ben.west);
+  \draw[lk] (req.south) -- ++(0,-3mm) -| ([xshift=-3.5mm]dia.west) |- (mod.west);
+  \draw[lk] ([xshift=8mm]cfg.south) -- ++(0,-5mm) -| (mod.south);
   \draw[lk,dashed] (cfg.south) -- (cfg.south |- d1.north); \draw[lk,dashed] (viz) -- (d2); \draw[lk,dashed] (ben.east) -- ++(3mm,0) coordinate (q) -- (q |- d4.north);
   \draw[lk,dashed] (dia.east) -- ++(8mm,0) |- (d3.east);
   \draw[lk,dashed] (exp.east) -- ++(4.5mm,0) |- (d3.west);
   \draw[lk,dashed] ([yshift=-2mm]nem.west) -- ++(-2.9mm,0) |- ([yshift=-1mm]d5.west);
+  \draw[lk,dashed,-] ([yshift=-2mm]mit.west) -- ++(-2.9mm,0);
   \draw[lk,dashed] (oth.south) |- ([yshift=1mm]d5.west);
 \end{tikzpicture}
 \caption{How requests reach the skills. A request is matched against the skills' descriptions; the
@@ -227,9 +233,9 @@ confirmation of that command; a request that merely describes the run (``run it 
 not a confirmation. The last line of their handback states that nothing was run.
 
 \paragraph{Checks keyed to their condition.} A pre-launch check applies where its stated condition
-holds: the vertical-velocity sign check for a three-dimensional run on a velocity not used before,
-the record-0 check for a dataset not used before, the grid-hash cell check for a release in a
-refined region of a non-uniform mesh. A check whose condition does not hold is skipped, with one
+holds: the vertical-velocity sign check for a three-dimensional run that reads a vertical velocity not used before,
+the record-0 check for a dataset not used before, the grid-hash cell check, which is optional because the run chooses the
+cell itself, for a release in a refined region of a non-uniform mesh. A check whose condition does not hold is skipped, with one
 line saying why; the launch gate holds for every run.
 
 \paragraph{Runnable code, no example numbers as answers.} Code blocks in the skills are complete
@@ -256,16 +262,17 @@ velocity is the file's own value (\cref{sec:vert-wsign}); it averages the file's
 from \ang{2}\,S to \ang{2}\,N and from \ang{150}\,W to \ang{100}\,W, at the level nearest \SI{50}{m}, over records 1--30, and prints the mean with the sign
 it implies. Equatorial upwelling makes the sign unambiguous there: a positive mean means the file
 stores upward velocity. A store that does not cover this box stops with a request for another region
-of known up- or downwelling. The configuration keeps \conf{w\_positive: auto} until the printed value
+of known up- or downwelling. Where the run reads no vertical velocity (\conf{mode.w\_source: zero}, and readers that compute
+it from the flow through the sides) the script says that there is no sign to check, and \conf{w\_positive} stays unset. Otherwise the configuration keeps \conf{w\_positive: auto} until the printed value
 is written in, and the run script refuses \code{auto} for such a run.
 
 \paragraph{Record 0.} \srcfile{record0.py} prints the fraction of exactly zero surface elevation at
 the first, middle and last record. A model archive whose first record is the initial state of a cold
 start shows a fraction near one there; the run then starts after the spin-up, which a periodic
-forcing signal needs hours of records to develop --- skipping one record is not a spin-up.
+forcing signal needs hours of records to develop --- skipping one record is not a spin-up. For data without a surface elevation the script prints the speeds of the three records instead.
 
 \codeanchor{\srcfile{.claude/skills/kelp-run/scripts/w\_sign.py} and \srcfile{record0.py}; both use
-\fn{load\_config}, \fn{get\_reader} and the reader's \fn{load\_mesh}, \fn{open\_dataset} and
+\fn{load\_config}, \fn{get\_reader}, \fn{load\_run\_mesh}, \fn{\_open\_run\_dataset}, \fn{\_prepare\_dataset} and the reader's
 \fn{read\_velocities}; \code{w\_sign.py} also uses \fn{unrotate\_lonlat} for a rotated mesh.}
 
 \section{Skills and the documentation}\label{sec:skills-docs}
