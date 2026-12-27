@@ -594,8 +594,8 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
 - **No period of its own:** under `time.on_exhausted: cycle` a stream repeats with
   the period of the ocean records (§4), not with another one.
 - **Scope with `velocity_add` kernels:** supported on `fesom2`, `healpix`
-  (`dual`), and side-velocity C-grid meshes (`mesh.nemo_grid: cgrid` or
-  `mesh.type: mitgcm`, `cgrid_modules.md`) in 2-D and 3-D z-level with
+  (`dual`), and side-velocity C-grid meshes (every reader of
+  `cgrid_modules.md`) in 2-D and 3-D (z-levels, or the layers of `roms`) with
   `mode.uv_vertical: layer`, with integrators `euler`/`rk2`/`rk4`,
   `temporal_reconstruction: linear`, and diffusion off or `split`/`split_rk`
   (`uniform` only on side-velocity meshes, isotropic `kh_zonal == kh_meridional`
@@ -614,7 +614,7 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
 
 ## 10. For module authors: requirements, `update_state`, and `velocity_add`
 
-Physics modules interact with auxiliary streams and the two new driven hooks
+Physics modules interact with auxiliary streams and the two driven hooks
 through `kelp.api` (full developer contracts, signatures, and traps live in
 [`docs/dev/engine.md`](dev/engine.md), [`docs/dev/integrators.md`](dev/integrators.md),
 and [`docs/dev/readers.md`](dev/readers.md)):
@@ -627,10 +627,10 @@ and [`docs/dev/readers.md`](dev/readers.md)):
   held over the whole step) or `"active_stage"` (Stage 3, every RK stage). On
   `stream="primary"`, `source_var` reads a scalar from the run's own ocean
   output (at the particle's depth or at a `float64` property named by
-  `depth_from`). Four evaluators read the run's own output over a depth or at it:
+  `depth_from`). Five evaluators read the run's own output over a depth or at it:
   `column_mean` gives the mean of the velocity or of a scalar from the surface
   down to `depth_from`, `column_anomaly` the mean of the velocity minus its top
-  layer, `column_at` the velocity of the layer that holds `depth_from`, and `column_top` the velocity of the top layer (`dev/engine.md`,
+  layer, `column_at` the velocity of the layer that holds `depth_from`, `column_bottom` the velocity of the last layer above the bed, and `column_top` the velocity of the top layer (`dev/engine.md`,
   `dev/numerics.md`). Every declared requirement must
   be read by at least one kernel of the module (`field.<v>` and `field_ok.<v>`,
   or `field_ok.<v>` alone). The driver guarantees finite values: where a sample

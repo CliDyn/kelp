@@ -79,8 +79,9 @@ Rules enforced by `load_config` (verified against the code):
 4. **Relative paths are resolved relative to the config file's directory**,
    not the current working directory. `~` is expanded. Applies to
    `mesh.meshpath`, `mesh.levels` (when it is a path), `data.ncinput`,
-   `data.ncinput_v`, `data.ncinput_w`, `data.ncinput_eta`,
-   `data.ncinput_scalars`, `data.eddy_velocity.path`, `data.inicloud`, `data.output_path`. `numerics.shared_fields_dir` is NOT resolved: a
+   `data.ncinput_u`, `data.ncinput_v`, `data.ncinput_w`, `data.ncinput_eta`,
+   `data.ncinput_scalars`, `data.eddy_velocity.path`, `data.inicloud`, `data.output_path`, the `path` of every
+   auxiliary stream and map, and the path settings of the modules. `numerics.shared_fields_dir` is NOT resolved: a
    relative value is taken from the current working directory (`~` is
    expanded, since 2026-11).
 5. Validation of values (allowed enum strings, ranges) happens at load time in
@@ -109,7 +110,13 @@ Rules enforced by `load_config` (verified against the code):
 | `--temporal-interp` | `numerics.temporal_interp` (only forces *on*; absence keeps the YAML value) |
 | `--seed N` | `numerics.diffusion.seed` (re-validated) |
 | `--flush-every N` | `numerics.output_flush_every` (NetCDF only; re-validated) |
+| `--resume` | `numerics.resume: auto`: continue from the last checkpoint ([running.md](running.md)) |
+| `--max-wall TIME` | `numerics.max_wall_minutes`: `55m`, `1.5h` or plain minutes |
+| `--stop-every N` | `numerics.stop_every` |
 | `-v / --verbose` | progress + per-step timing |
+
+`kelp info config.yaml` takes `--temporal-interp` and `--resume`: it then describes the run that `kelp run` makes with
+the same flag.
 
 ## 10. Quick checklist for writing a config
 

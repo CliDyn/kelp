@@ -30,9 +30,11 @@ scope and the step length (`statistics.headroom` or the seed file, `statistics/m
   where vertical velocity is a dia-sigma flux) and in a run whose layers move
   with the sea surface (there it is the flux through the moving layers;
   `mesh.moving_layers: off` allows it);
-- in a sea-ice run (`modules.sea_ice`, pure or two-state mode), any item type
-  not extended for module statuses (`field_events`, `field_excursions`,
-  `regions`, `age_moments`, `along_path`, `pair_separation`), and any
+- in a run whose modules declare one of the statuses `surfaced`, `settled` and `retired`, any item type
+  not extended for them (`field_events`, `field_excursions`,
+  `regions`, `age_moments`, `along_path`, `pair_separation`);
+- in a run whose modules change the horizontal velocity of the particles (`windage`, `stokes`, `oil`,
+  `iceberg`, `sea_ice`), any
   horizontal-velocity quantity (`u`, `v`, `u_eddy`, `v_eddy` and their
   `delta_`/`change_` forms in `sums`, `log_properties` or `along_path`
   `extrema`, `age_moments` with `velocity` or `davis`, `statistics.references`,
@@ -40,6 +42,8 @@ scope and the step length (`statistics.headroom` or the seed file, `statistics/m
   `kelp info` and run start; in a run with a `velocity_lock` writer the
   refusal states `the run locks particles to the ice velocity, so <item> would
   report another velocity than the run's`; `sea_ice/output.md` §8, §10.6);
+- a weighted item with `every_steps` above 1 when `statistics.weights.property` holds the amount of one step
+  (the meltwater of `modules.iceberg`): the steps between would be left out;
 - `change_sums` without `log_properties` or `z` in `change_sums.products`, and
   `delta_z` in `sums`, in a 2-D run;
 - a `crossings`, `horizon_crossings`, `field_events`, `regions`, `age_moments`,

@@ -76,9 +76,10 @@ modules:
 ```
 
 - **Where it runs:** `fesom2` (node or element velocities), `healpix` (`dual`),
-  and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`),
+  and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `lonlat_centre`),
   2-D or 3-D z-levels, forward in
-  time. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
+  time; `mesh.type: roms` in 2-D only. Sea ice (`ice_stream`) is read with `fesom2`, `healpix`, `nemo` and `mitgcm`; on
+  the other meshes set `lock: false`. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
   `local` or `walk` ([localization.md](../localization.md) section 7); `numerics.temporal_reconstruction: linear`; `mode.uv_vertical: layer`;
   `time.on_exhausted` `stop` or `cycle` (wind and ice repeat with the ocean,
   [aux_streams/repeating.md](../aux_streams/repeating.md)). On `fesom2` and
@@ -96,7 +97,7 @@ modules:
 - **Regional meshes and open edges:** on `fesom2` and `healpix` (a regional extract,
   `mesh.crop_bbox`, or less than 55 % of the globe) `boundaries_as_coast: true` is
   required; every edge of the mesh then acts as a coast, also the open ones. On
-  C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`), closed sides and
+  C-grid meshes, closed sides and
   open edges are distinguished by the mesh itself: bergs slide along closed sides
   (`berg_n_slid`), are held where no motion along the coast remains (`berg_n_held`),
   and leave through open edges as `OUTSIDE` (`OUT_OF_BOUNDS`), so regional boxes need

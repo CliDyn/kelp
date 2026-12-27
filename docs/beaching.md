@@ -119,9 +119,8 @@ the coast; see §6):
 field can be supplied (a node-based field where a value above 0.5 marks a dry
 node); when present it is OR-ed into the depth test, so a particle over an
 explicitly dry node strands regardless of `H_raw` — and the same mask vetoes
-resuspension (§3): a masked node is never wet, whatever its nominal depth
-(until 2026-09-23 a permanently masked deep node released its particle every
-step). On HEALPix the mask variable may come from a store of its own
+resuspension (§3): a masked node is never wet, whatever its nominal depth.
+On HEALPix the mask variable may come from a store of its own
 (`data.ncinput_scalars`, `healpix.md` §2).
 
 **`coastal_element`** — strand the particle when the mesh element it currently sits
@@ -246,7 +245,7 @@ built-in `sea_ice` module (`modules.sea_ice` with `landfast: true`) sets
 (`sea_ice/pure.md` §5).
 
 
-**failure_reason interplay** (2026-08-16): the `on_failure` remap turns a
+**With failure reasons:** the `on_failure` remap turns a
 freshly-killed OUTSIDE particle into a *reversible* BEACHED one — when the
 run tracks `failure_reason`, the code the integrator just stamped is
 CLEARED on the remap, when a `SURFACED` particle beaches (a stranding is not a
@@ -336,9 +335,8 @@ If the context is coastal — shallow or in an element at the edge — the parti
 remapped OUTSIDE → BEACHED. Otherwise it stays OUTSIDE. The elements with a corner on the
 coast count because half of the water next to a coast lies in them; `coastal_element` and
 `stochastic` keep to the elements with a side on it. The test is on anchor
-*context* rather than on the failure code by design: the gate predates the failure
-codes of the fused kernels (every path records them since 2026-08, and they are
-opt-in). On a global mesh every edge is a shore; on a regional mesh the elements along
+*context*, not on the failure code, because the failure codes are recorded only when the run
+asks for them. On a global mesh every edge is a shore; on a regional mesh the elements along
 the open boundary are boundary elements as well, and an exit there is remapped too.
 
 **Phase 2 — criteria and resuspension.** The hook then calls `evaluate_beaching` on
@@ -368,9 +366,7 @@ state unchanged (the resolution rules live in [dev/engine.md](dev/engine.md)).
 Two practical notes:
 
 - **The coastal-flag topology is built only when it is needed** — that is, when
-  `coastal_element`, `stochastic` or `on_failure` is among the chosen criteria (before
-  version 1.4.0 not for `on_failure`, alone or with `depth`, which therefore stranded
-  particles in water shallower than `zone_depth` only). The containing-element
+  `coastal_element`, `stochastic` or `on_failure` is among the chosen criteria. The containing-element
   lookup that the criteria need is, in turn, computed only for the particles that
   actually consume it (the ALIVE, BEACHED, and just-failed ones; with `on_failure` alone
   the just-failed ones), so a run with most

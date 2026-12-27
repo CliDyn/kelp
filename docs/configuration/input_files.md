@@ -81,7 +81,8 @@ detected from the path:
   missing-chunk semantics. Anything else follows the usual Zarr/NetCDF
   detection.
 - Variables resolve by `mode.var_*` override first, then aliases
-  (`avg_uoe`/`uo`/`u`, `avg_von`/`vo`/`v`, `avg_zos`/`zos`/`ssh`).
+  (`avg_uoe`/`uo`/`uos`/`u`, `avg_von`/`vo`/`vos`/`v`, `avg_wo`/`wo`/`w`/`wvel`,
+  `avg_zos`/`zos`/`ssh`/`eta`/`sossheig`).
 - If `ncinput` lacks an ssh variable: `ncinput_eta` is opened when set, else
   a `3D`→`2D` filename sibling is tried, else eta = 0 (one warning). The two
   stores must share the exact time axis.

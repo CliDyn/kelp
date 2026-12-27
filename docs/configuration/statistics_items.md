@@ -189,7 +189,7 @@ the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
   the distinct level-set values `levels[k]` and `levels[k] ± D` (formed in exact
   decimal arithmetic) may not exceed 32,766.
 - `holds` (field_events): 1 to 16 entries `{offset: D, days: T, hold: side |
-  offset, candidate: first | any, log: true | false}` (`offset >= 0`, `days >= 0`;
+  offset | home, candidate: first | any, log: true | false}` (`offset >= 0`, `days >= 0`;
   defaults `hold: side`, `candidate: first`, `log: true`). Refused: two entries
   equal in `(offset, days, hold, candidate)`, `hold: offset` with `offset: 0`, or
   `candidate: any` with `hold: side` or `hold: home`. Set `log: false` on `days: 0` sensitivity

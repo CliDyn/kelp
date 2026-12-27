@@ -311,8 +311,9 @@ modules:
     (including MITgcm) it is refused before output by `readers.check_az_source`,
     so use `az_const` there. Refused with `numerics.integrator: rk45`.
   - With `resuspend`: z-level meshes, 3-D side-velocity meshes and FESOM-C sigma meshes (rows
-    `default`, `side_3d_buoyancy_resuspend` and `buoyancy_resuspend_sigma`); refused in 2-D
-    (`buoyancy_2d`), with `temporal_reconstruction: pchip`, with
+    `default`, `side_3d_buoyancy_resuspend` and `buoyancy_resuspend_sigma`); refused on layers that follow the
+    bottom (`mesh.type: roms`, row `side_terrain_other`), in 2-D (`buoyancy_resuspend_2d`), with
+    `data.eddy_velocity`, with `temporal_reconstruction: pchip`, with
     `uv_interp` other than `barycentric` or `leastsq`, and with the HEALPix pixel geometry.
   - **Backward 3-D runs (`mode.time_dir < 0`)** are allowed only when both
     `surface_outcome` and `bed_outcome` are `clamp_alive` (and therefore without

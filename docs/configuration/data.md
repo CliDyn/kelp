@@ -99,7 +99,7 @@ The parser is strict: an unknown key is refused naming the valid keys (`path, va
 
 | Key | Default | Meaning |
 |---|---|---|
-| `path` | required | One NetCDF file, Zarr store, or kerchunk reference (`.json`, `.parq`, `.parquet`). Relative paths are resolved against the folder of the configuration file and `~` is expanded. A list of paths, a glob pattern (`*`, `?`, `[`), and a GRIB file (suffix `.grib`, `.grb`, `.grib2`, `.grb2`, or first four bytes `GRIB`) are refused. |
+| `path` | required | One NetCDF file, Zarr store, or kerchunk reference (`.json`, `.parq`, `.parquet`). Relative paths are resolved against the folder of the configuration file and `~` is expanded. A list of paths, a glob pattern (`*`, `?`, `[`), and a GRIB file (suffix `.grib`, `.grb`, `.grib2`, or first four bytes `GRIB`) are refused. |
 | `variable` | required | Name of one 2-D variable in the file, on latitude and longitude in either dimension order (`(lat, lon)` or `(lon, lat)`). |
 | `positive` | `null` | Sign convention when the map is read as a sea bed: `up` (heights above mean sea level, sea bed negative, as in ETOPO and GEBCO) or `down` (depths positive downward). When omitted, KELP reads the variable's `positive` attribute (case-insensitive). When set and different from the attribute, the configuration wins with a `UserWarning`. |
 | `units` | `null` | Units text when the variable lacks a `units` attribute or has a wrong one. For a sea bed, accepted spellings are `m`, `meter`, `metre`, `meters`, and `metres`. KELP converts no units. When set to a different unit class than the attribute, the configuration wins with a `UserWarning`; another spelling of metres (such as `units: m` over `meters`) draws no warning. |
