@@ -2290,8 +2290,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
                 raise ValueError(
                     f"{p}.{key}: w is refused where the layers move with the sea surface: the "
                     "vertical velocity there is the flux through the moving layers, not that of "
-                    "a particle; valid: the names without w, or, with a reader that has the key, "
-                    "mesh.moving_layers: off")
+                    "a particle; valid: the names without w, or mesh.moving_layers: off")
     # a reference is stored as int32: the bounds of u and v need i_max < 2**31 - 1;
     # age_moments release velocities are int32 with two reserved values (same limit)
     need_q_uv = bool(stats.references) or any(
