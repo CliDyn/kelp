@@ -17,6 +17,10 @@
 | `kh_zonal != kh_meridional` in 3-D (`"kh_zonal != kh_meridional in 3-D (...; give both the same value)"`), 3-D diffusion with `nemo_partial_cells: porous` (`"diffusion in 3-D with the depth of partial cells on the full layer (cell_metres 'porous')"`), `beaching.criteria` without `on_failure` or with `depth` (`"beaching.criteria ... (give on_failure, which strands a step that ends on land, alone or with coastal_element or stochastic; the criterion depth is for cells that fall dry, which these runs do not have)"`), `beaching.use_eta` / `dry_mask_var` / `zone_depth` (`"beaching.use_eta, dry_mask_var and zone_depth (no cell falls dry in these runs)"`) | same |
 | `diffusion.var_az` with `nemo_grid: tpoint` (`"diffusion.var_az: mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the constant az_const"`), `diffusion.az_enabled` in 2-D, `var_az` absent from dataset, `var_az` not on W points (`"diffusion.var_az='...' ...; A_z must be given at the layer interfaces (the W points: votkeavt, avt, difvho)"`), or missing values at wet interfaces above the sea floor (`"diffusion.var_az='...': <n> wet cells have no value at an interface above their sea floor in ..."`) | `readers.check_az_source` / `NemoReader.check_var_az` (also in `kelp info` and `FlowSampler`) |
 | `data.ncinput_scalars` with `nemo_grid: tpoint` (`"data.ncinput_scalars: the reader of mesh.type 'nemo' with nemo_grid 'tpoint' takes no separate files for scalars"`), or scalar files whose horizontal size or timestamps differ from grid_U | `readers._open_run_dataset` / `NemoReader.open_dataset` |
+| `data.ncinput_w`, `mode.w_source: file` (W is computed), `mode.sigma_mean: true`, `mode.sigma_layer` other than `null` or 0 | reader, `side_checks.refuse_run` |
+| velocities whose longitudes and latitudes are 1-D axes (cell-centre currents: `mesh.type: lonlat_centre`) | reader |
+| a grid periodic from north to south (`Jperio = 1`) | reader |
+| `buoyancy.resuspend.waves`, and `utils/seed_by_transport.py` in 3-D, with `nemo_partial_cells: porous` | module, tool |
 | `mesh.moving_layers` or `mesh.nemo_side_thickness` other than their defaults with `nemo_grid: tpoint` | reader (`load_mesh`) |
 | a wet cell without a thickness above 0 in `e3t`, when the layers may move (`"moving layers: <n> wet cells have no thickness above 0 in e3t of the record of ..."`) | reader, when the record is read (up to six of them before any output, also in `kelp info`) |
 | the statistic `w` in `sums`, `log_properties` or `extrema` when the layers move | statistics, before any output ([statistics/limits.md](../statistics/limits.md)) |
@@ -33,6 +37,7 @@ a side rule that does not fit the output or columns that are not stretched evenl
 (all messages of moving layers: [moving_layers.md](moving_layers.md) §4a), output with
 moving layers and `mesh.moving_layers: off` (the transports are off by about
 eta/H), cells above about 88 N without `mesh.rotation` ([nemo.md](../nemo.md) §1),
+a time step in which particles cross whole cells, `data.time_averaging: mean` (NEMO stamps its means at the centre),
 and an unset `data.time_averaging` (`instant` is assumed, [running.md](../running.md)).
 
 ## 8. Known limitations and follow-ups

@@ -144,8 +144,8 @@ increases by roughly \SIrange{4.1}{4.7}{kg\,m^{-3}} per \SI{1000}{m} from compre
 \section{Buoyancy with a Settling Law}\label{sec:col-buoyancy}
 
 Prescribed-speed \conf{modules.buoyancy} (\cref{sec:mod-buoyancy}) fixes \code{w\_sink} once at release.
-Setting \conf{modules.\allowbreak buoyancy.law} selects a mutually exclusive settling-law mode (capability name
-\code{buoyancy/v3}; refused alongside \conf{w\_sink} or \conf{reentrain}) in which \code{w\_sink}
+Setting \conf{modules.\allowbreak buoyancy.law} selects a mutually exclusive settling-law mode (capability name \code{buoyancy/v3}, with \conf{resuspend}
+\code{buoyancy/resuspend}; refused alongside \conf{w\_sink} or \conf{reentrain}) in which \code{w\_sink}
 (\si{m\,s^{-1}}, positive down) is recomputed once at the start of every step for each \code{ALIVE}
 particle in Stage~2 (\code{update\_state}) from particle geometry, particle density, and local seawater
 $(\rho_w, \nu)$. Particles in \code{SURFACED}, \code{SETTLED}, \code{RETIRED}, or \code{BEACHED} keep
@@ -609,8 +609,8 @@ Every configuration selects exactly one of three mutually exclusive mortality so
     \conf{rate\_units}):} reads a time-varying mortality field from the primary dataset (\conf{rate\_var})
     or an auxiliary stream role \code{rate} (\conf{rate\_stream}), multiplying by $1.0$ (\code{s-1}) or
     $1/86400$ (\code{d-1}). The configured \conf{rate\_units} always governs; if the variable's NetCDF
-    \code{units} attribute names the opposite time unit (\code{s-1}, \code{1/s}, \code{s\^{}-1} versus
-    \code{d-1}, \code{1/d}, \code{day-1}, \code{1/day}, \code{d\^{}-1}), \code{kelp run} and
+    \code{units} attribute names the opposite time unit (\code{s-1}, \code{1/s} and the like versus
+    \code{d-1}, \code{day-1}, \code{1/day}), \code{kelp run} and
     \code{kelp info} emit a \code{UserWarning} without refusing.
 \end{enumerate}
 
@@ -951,7 +951,7 @@ converted to \code{bf\_w} for the vertical column step. Side boxes show the two 
 Every forcing variable of \conf{biofouling} must carry a vertical dimension
 (\fn{PreflightContext.\allowbreak field\_has\_depth}); 2-D column integrals (such as \code{NPPd}) and
 \code{cf\_latlon} stream roles are refused before output.
-Biogeochemical units are recognised from \code{units} attributes (\code{mmol/m3}, \code{mmol m-3},
+Biogeochemical units are recognised from \code{units} attributes (for example \code{mmol/m3}, \code{mmol m-3},
 \code{mol/m3}, \code{mol m-3} for concentrations; \code{mmol/m3/s}, \code{mol/m3/s}, \code{molC/m3/s} for
 production) or overridden explicitly via \conf{algae\_units} and \conf{npp\_units} (required for per-day
 production such as REcoM \code{mmol\_m3\_d}); members of a summed stream list must share one \code{units}
@@ -1208,8 +1208,8 @@ water-column modules (\srcfile{engine/capabilities.py}, \srcfile{engine/resource
 Property & \code{buoyancy} (\conf{law}) & \code{bgc\_traits} & \code{biofouling} & \code{regulated\_}\allowbreak\code{sinking} \\
 \midrule
 Dimensions & 3-D only, z-level, sigma or ROMS layers & 2-D and 3-D, z-level or ROMS layers & 3-D only, z-level or ROMS layers & 3-D only, z-level or ROMS layers \\
-Meshes & FESOM2, FESOM~1.4, FESOM-C, HEALPix (\code{dual}; \code{pixel} if \conf{fixed\_water}), 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, 2-D FESOM-C, 2-D and 3-D side-velocity meshes; without a primary scalar also HEALPix \code{pixel} & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes \\
-Refused setups & 2-D, \code{rk45}, \code{pchip} (if sampled) & FESOM-C sigma, \code{rk45}; with a primary scalar also \code{pchip}, \code{pixel} & 2-D, FESOM-C sigma, \code{rk45}, \code{pchip}, \code{pixel}, 2-D fields & 2-D, FESOM-C sigma, \code{rk45}, \code{pchip} (primary), \code{pixel}, 2-D fields \\
+Meshes & FESOM2, FESOM~1.4, FESOM-C, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, 2-D FESOM-C, 2-D and 3-D side-velocity meshes; in 2-D without a primary scalar also HEALPix \code{pixel} & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes \\
+Refused setups & 2-D, \code{rk45}, \code{pixel}, \code{pchip} (if sampled) & FESOM-C sigma, \code{rk45}; with a primary scalar also \code{pchip}, \code{pixel} & 2-D, FESOM-C sigma, \code{rk45}, \code{pchip}, \code{pixel}, 2-D fields & 2-D, FESOM-C sigma, \code{rk45}, \code{pchip} (primary), \code{pixel}, 2-D fields \\
 \conf{on\_exhausted:}\allowbreak\code{ cycle} & Allowed & Allowed & Allowed (seam checked) & Allowed (seam checked) \\
 Backward (\code{time\_dir} $<0$) & Allowed only if both outcomes \code{clamp\_alive} & \code{FREEZE\_STATE} (refused with \conf{retire\_below}) & Refused & Refused \\
 \fn{reads\_ts\_}\allowbreak\fn{convention} & \code{True} & \code{False} & \code{True} & \code{False} \\

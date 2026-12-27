@@ -17,8 +17,8 @@
 
 ## Declared status and reason codes
 
-- `DeclaredCodes` (frozen dataclass): holds sorted, unique `int` tuples `statuses` and `reasons` representing the codes a run can produce and write.
-- `declared_codes(max_age, extra_statuses=(), extra_reasons=()) -> DeclaredCodes`:
+- `DeclaredCodes` (frozen dataclass): holds sorted, unique `int` tuples `statuses` and `reasons` representing the codes a run can produce and write, and `releases_settled` (a module lets a `SETTLED` particle move again).
+- `declared_codes(max_age, extra_statuses=(), extra_reasons=(), releases_settled=False) -> DeclaredCodes`:
   - Base statuses: `(1, 2, 3, 4)` (`ALIVE`, `BEACHED`, `OUTSIDE`, `NOT_RELEASED`), plus `5` (`EXPIRED`) when `max_age` is true (`time.max_age_days`).
   - Base reasons: `(0, 1, 2, 3, 4)` (`NONE`, `INTERPOLATION_FAILED`, `OUT_OF_BOUNDS`, `SURFACE_HIT`, `BOTTOM_HIT`).
   - Optional `extra_statuses` and `extra_reasons` are validated and merged into the sorted, unique tuples. Each extra must be an integer (`numbers.Integral`, with `bool` and `np.bool_` explicitly refused rather than converted) and a valid member of `ParticleStatus` or `StatusReason`; otherwise `ValueError` is raised naming the argument (`extra_statuses` or `extra_reasons`) and the offending value.

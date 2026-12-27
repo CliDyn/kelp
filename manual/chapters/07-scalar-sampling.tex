@@ -20,7 +20,7 @@ field that is absent, or that is stored at element centres rather than nodes, ra
 error immediately rather than failing midway through a run. Each reader prepares the fields in its own
 way: the FESOM2 reader recognises mid-layer and interface fields by their vertical dimension and picks
 the tracked level in a two-dimensional run; the FESOM-C reader reduces sigma-layered fields to two
-dimensions with a node-aware reduction in a two-dimensional run; the HEALPix reader compacts pixels to nodes and fills each
+dimensions with a node-aware reduction in a two-dimensional run; the FESOM~1.4 reader continues each column below the bed with its last value; the HEALPix reader compacts pixels to nodes and fills each
 column downward from its deepest valid value, so that the bottom clamp reads bottom water, never a
 missing value (pixel geometry does not support sampling); the NEMO reader samples T-point fields
 only, on the T-point path at the surface; on the C-grid path and on every other side-velocity mesh (\cref{sec:mesh-sides}) a value is taken
@@ -44,9 +44,9 @@ the units and long name of the source variable, the positions as its coordinates
 sampling instant; names that collide with the output's own variables, the release variables included, are
 refused. Checkpoints do not
 store sampled values. A field read internally for beaching (\cref{ch:lifecycle}) is written only when it
-is also listed in \conf{sample\_vars}. On a rotated mesh (\cref{ch:frame}) scalars are sampled in the
-rotated frame and written as they are, which is correct for scalars; a vector component listed as a
-sample stays in the rotated frame.
+is also listed in \conf{sample\_vars}. On a rotated mesh (\cref{ch:frame}) scalars are interpolated on the
+rotated mesh and written as they are, which is correct for scalars. A vector component listed as a sample is not rotated: it keeps the
+axes of the files, and near a pole its interpolation mixes directions.
 
 \section{Vertical placement by field shape}\label{sec:samp-shape}
 
@@ -87,9 +87,10 @@ the column of its own surface, and the two values are then blended in time.
 On a side-velocity mesh (\cref{sec:mesh-sides,sec:mod-sides}), a scalar of the run's own output read by a
 physics module, like a variable of \conf{mode.sample\_vars} or \conf{statistics.variables}, belongs to the containing
 cell; there is no interpolation between cells. In three dimensions a variable on the layers is linear in depth between
-the centres of the layers of this cell, with the thickness of its own lowest layer, and constant above the first and below the
+the centres of the layers of this cell, with the thicknesses this cell has (its own partial lowest layer, layers that
+follow the bottom, layers that move with the sea surface), and constant above the first and below the
 last centre; when the next layer has no number, the value of the particle's own layer is used.
-\conf{numerics.sample\_interp: nearest} gives the value of the layer instead, as version 1.5.0 and earlier did; every other name
+\conf{numerics.sample\_interp: nearest} gives the value of the layer instead; every other name
 means linear in depth, and \conf{barycentric} and \conf{idw} give a warning, because nothing is interpolated between
 cells. A variable on one level, and every variable of a two-dimensional run, gives the value of the cell. The output
 attribute \code{sample\_interp} of a three-dimensional run names the rule (\code{linear in depth} or \code{cell and layer
@@ -108,9 +109,10 @@ The horizontal combination offers the same four methods as the vertical velocity
 behaviour with respect to the mesh. As with the vertical velocity, only the
 \conf{barycentric} method depends on the element type, using the Wachspress weights of
 \cref{sec:hvel-quad} on a quadrilateral and the triangular weights on a triangle; the
-other three combine surrounding node values irrespective of element shape. Each method
-falls back to the nearest node's value when its stencil is unusable. A particle that is not alive
-(including a beached or a not-yet-released one) and a particle without a nearest node are recorded as
+other three combine surrounding node values irrespective of element shape. On a FESOM2 mesh with ice-shelf cavities a variable with a
+depth takes \conf{barycentric} or \conf{nearest} in three dimensions (\cref{sec:vert-ice-shelf}). Each method
+falls back to the nearest node's value when its stencil is unusable. A particle that is neither alive nor
+floating at the surface as \code{SURFACED} (a beached, settled or not-yet-released one, for example) and a particle without a nearest node are recorded as
 missing.
 
 Model fields often carry fill values at coastal or below-bottom nodes, and a linear combination would

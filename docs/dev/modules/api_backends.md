@@ -111,7 +111,7 @@
   passes repeating the reference kernel's expressions, bit for bit with zero
   terms and unlocked particles), the unfused function with the terms (and
   `_LockHooks` when locked) as hooks, the `"side_3d"` family via
-  `numerics/side_velocity.py:side_step_3d` with `stage_hook` (velocity locks
-  refused), and refusals for the other families.
+  `numerics/side_velocity.py:side_step_3d` with `stage_hook` (both
+  kinds of velocity lock), and refusals for the other families.
   Imported only by `numerics/integrators.py:_run_generic`. Notes:
   [integrators.md](../integrators.md), [backends.md](../backends.md).

@@ -323,6 +323,8 @@ without vertical mixing, which gives practically the 2-D tracks;
   stages lie slightly below the surface; `ALIVE` particles below `D` get no
   windage and depth-attenuated Stokes drift `u_s0 · F(d)`; `SETTLED` particles
   get neither term and are not counted in `stokes_missing_steps`.
+- **`data.eddy_velocity`:** a warning. The eddy-induced velocity moves the properties of the
+  water, not bodies at the surface, but particles with `windage` or `stokes` get it too.
 - **`dvm`:** allowed; both horizontal terms act at each particle's current
   depth.
 - **`oil`:** `windage` + `oil` is refused (rule `oil_windage`: `oil` carries its

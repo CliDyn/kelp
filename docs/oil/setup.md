@@ -143,7 +143,7 @@ output records the value for wind and waves.
 
 ### 6.4 2-D and 3-D scope
 
-`oil` runs in 2-D and 3-D z-level runs (`mode.uv_vertical: layer`) on:
+`oil` runs in 2-D and in 3-D, on z-levels or the layers of `roms` (`mode.uv_vertical: layer`), on:
 
 - `mesh.type: fesom2` (capability rows `oil_fesom2_2d`, `oil_fesom2_z`),
 - `mesh.type: healpix` with `mesh.healpix_geometry: dual` (`oil_healpix_2d`,
@@ -164,7 +164,7 @@ The following are refused before any output and in `kelp info`:
 
 - `fesomc`, `fesom14`, and `nemo` with `nemo_grid: tpoint` (capability row
   `oil_other`: `"oil runs on fesom2, on healpix or on meshes with velocities on
-  the cell sides (z-levels in 3-D) in this version"`);
+  the cell sides in this version"`);
 - HEALPix `pixel` geometry (`"modules.oil: a once-per-step sample of '<var>'
   from the run's own output is not available on the HEALPix pixel geometry in
   this version; valid: mesh.healpix_geometry: dual, or the module's settings

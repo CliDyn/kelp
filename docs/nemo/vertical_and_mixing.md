@@ -37,9 +37,9 @@
   differ; fluxes, W, lon and lat are identical. `porous` is tested synthetically
   only.
 - **W.** Computed by the reader from continuity of the partial-cell fluxes
-  `u e2u e3u`, `v e1v e3v` (integrated up from 0 at the floor); it equals the
-  model's W to float32 rounding on ORCA05. A `grid_W` file is never read (`ncinput_w` is
-  refused); the data-gated tests open it themselves to compare. W is linear in the
+  `u e2u e3u`, `v e1v e3v` (integrated up from 0 at the floor), or 0 with `mode.w_source: zero`; it equals the
+  model's W to float32 rounding on ORCA05. W is never read from a `grid_W` file (`ncinput_w` and `mode.w_source: file`
+  are refused; for `var_az` such a file goes into `ncinput_scalars`, §4b); the data-gated tests open it themselves to compare. W is linear in the
   fractional level inside a cell. The output `vel_w` is the level rate times the
   start cell's thickness, in m/s: dz/dt where the layers are at rest, the flow
   through the layers where they move.
@@ -132,11 +132,12 @@ layer; NaN outside, on land and for dead particles
 ([field_sampling.md](../field_sampling.md) §2). In 3-D the depth is measured by
 the fractional level `s` in the containing cell
 (§4; with moving layers, in the layers at that instant), and a particle at or below its column's floor is on land and samples NaN,
-like its zero velocity: below the partial bottom cell's own thickness
-(`shrunk`; the reference layer with `porous`) or below the last interface.
+like its zero velocity. The floor is the lower end of the partial bottom cell (`shrunk`; it can lie below the last
+reference interface) or of its reference layer (`porous`).
 There is no interpolation between cells. U/V/W/F-point variables are refused.
 Names are exact (`thetao`, `thetao_con`, `so`, `so_abs`, `votemper`, ...).
-For the derived density of `statistics.derived`, `data.ts_convention` says what
+For the derived density of `statistics.derived` and for the modules that compute a density (`buoyancy` with a law,
+`biofouling`, `oil`), `data.ts_convention` says what
 they are, set from the run's namelist (`nameos`): `teos10` for `ln_teos10`
 (Conservative Temperature, Absolute Salinity), the default `eos80` for
 `ln_eos80` (potential temperature, practical salinity; [configuration/data.md](../configuration/data.md) §5).

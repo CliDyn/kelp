@@ -52,7 +52,7 @@ modules:
 | `s0` | — | `0.0` | Finite in `[0, 1]` (initial sinking index at release). |
 | `din_var` | — | `DIN` | Non-empty primary variable name; refused when present beside `bgc_stream`. |
 | `bgc_stream` | — | `null` | Name of a `data.aux_streams` entry (cannot be `"primary"`) providing role `din`. |
-| `din_units` | — | `null` | `mmol_m3` (`1`) or `mol_m3` (`1e3`). Recognised attributes: `mmol/m3`, `mmol m-3`, `mol/m3`, `mol m-3`. |
+| `din_units` | — | `null` | `mmol_m3` (`1`) or `mol_m3` (`1e3`). Recognised attributes: `mmol/m3`, `mmol m-3`, `mmol m**-3`, `mmol m^-3` and the same with `mol`. |
 | `guard` | `{layer_fraction: 0.5}` | `{layer_fraction: 0.5}` | Mapping with `layer_fraction` in `(0, 1]` (`w_max` is refused: the bound is `max(\|w_min\|, \|w_max\|)`). |
 | `surface_outcome` | — | *(required)* | `clamp_alive` only (`to_surfaced` is refused). Under an ice shelf a rising cell is held on the base of the ice ([ice_shelves.md](../vertical/ice_shelves.md) §6.5). |
 | `bed_outcome` | — | *(required)* | `clamp_alive`, `to_settled`, or `to_retired`. |
@@ -61,15 +61,15 @@ modules:
 - **Scope, incompatibilities, and output:**
   - **3-D forward runs on z-levels or the layers of `roms` only** (`fesom2`, `fesom14`, `healpix` `dual`,
     and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `icon` / `roms` / `lonlat_centre`, row
-    `side_3d_regulated_sinking`, [cgrid_modules.md](../cgrid_modules.md); `euler`/`rk2`/`rk4`). Refused
+    `side_3d_regulated_sinking` (ROMS: `side_terrain`), [cgrid_modules.md](../cgrid_modules.md); `euler`/`rk2`/`rk4`). Refused
     in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and in backward
     runs (`BackwardPolicy.REFUSE`). Primary `din_var` also refuses
     `temporal_reconstruction: pchip`. DIN must have a vertical dimension (2-D and
     `cf_latlon` stream fields are refused).
   - Refused with `modules.oil` (rule `oil_regulated`, regardless of
-    `oil.vertical`) and with any other writer of `velocity.vertical`
+    `oil.vertical`), with `modules.iceberg` and with any other writer of `velocity.vertical`
     (`buoyancy`, `dvm`, `biofouling`; rule `vertical_regulated`). Allowed with
-    `bgc_traits` and horizontal `velocity_add` modules (`windage`, `stokes`).
+    `bgc_traits`, `sea_ice` with `mode: two_state` and the modules `windage` and `stokes`.
   - Does not read `data.ts_convention`.
   - Automatically emits `OuterGuard("layer crossing", ...)` and (with `A_z`
     enabled) a `"warn"` `SubstepGuard("layer crossing", ...)` from

@@ -16,7 +16,7 @@ Authoritative description: `docs/io_and_time/output.md` §5, `docs/io_and_time/r
   `flag_values` of `status` then list it), and module statuses **SURFACED = 6, SETTLED = 7,
   RETIRED = 8** when declared by the run's physics modules (listed in `status` `flag_values` /
   `flag_meanings`). Similarly, `failure_reason` carries codes `0..4` plus any module-declared
-  codes in `5..12` (`ICE_ABSENT = 5`, `LANDFAST = 9`, `FROZEN_IN = 11` for `modules.sea_ice`; `MELTED = 6`, `GROUNDED = 10`, `ICEBERG = 12` for `modules.iceberg`) in `flag_values` /
+  codes in `5..12` (`ICE_ABSENT = 5`, `LANDFAST = 9`, `FROZEN_IN = 11` for `modules.sea_ice`; `MELTED = 6`, `GROUNDED = 10`, `ICEBERG = 12` for `modules.iceberg`; `MORTALITY = 7` for `modules.bgc_traits` with `retire_below`) in `flag_values` /
   `flag_meanings`. Filter to `status == ALIVE` for presence maps / live
   paths; an iceberg is never ALIVE: take SURFACED (drifting) and SETTLED (aground). Positions of not-yet-released particles are NaN; dead, beached, settled, and retired
   particles keep their frozen last position. An expired particle is alive through age `max_age_steps` (its last step of

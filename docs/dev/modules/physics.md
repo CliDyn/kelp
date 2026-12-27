@@ -13,13 +13,13 @@
   `w_sink` (m/s, positive down, written to trajectory output) either once at
   release (`w_sink`: `constant`, `seed_column` column `>= 7`, `uniform`,
   `normal`, or `lognormal`, with optional `reentrain: {tau, depth: [d1, d2]}`
-  in `post_step` on 3-D z-level and FESOM-C sigma meshes, and `resuspend`: lift-off from the bed by the stress of
+  in `post_step` on 3-D z-level, FESOM-C sigma and ROMS meshes, and `resuspend`: lift-off from the bed by the stress of
   currents and waves) or once per step for
   `ALIVE` particles from one of nine published drag laws (`law`, `particle`,
   and primary `temp_var`/`salt_var` or `fixed_water` via `kelp.api.seawater`
   and `data.ts_convention`, with 1-D trajectory counters
-  `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` on 3-D z-level
-  meshes), applying `w_sink * time_dir` plus surface (`clamp_alive` /
+  `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` in runs that sample the
+  water), applying `w_sink * time_dir` plus surface (`clamp_alive` /
   `to_surfaced`) and bed (`clamp_alive` / `to_settled` / `to_retired`) outcomes
   inside the vertical column step; imports only `kelp.api`, NumPy, and the
   standard library; kernels enrolled in `tests/test_physics_ast.py`. Trap:

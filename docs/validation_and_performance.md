@@ -320,7 +320,7 @@ numbers stand on their own as a description of what a run will cost.
 - **Per-step cost** — the loop time per step, in milliseconds; `--verbose`
   breaks it into the orchestration phases `io` (snapshot read and blend),
   `step` (the integrator, incl. its nearest-node and containment searches),
-  `beach` (when beaching is on) and `rec` (record writing) — the phases inside
+  `beach` (when beaching is on), `stat` (with a `statistics:` section) and `rec` (record writing) — the phases inside
   a fused kernel are not separable.
 - **Throughput** — particle-updates per second, derived from the above.
 - **Peak memory** — the high-water resident set, which scales with mesh size and

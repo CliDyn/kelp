@@ -234,6 +234,7 @@ def test_resume_bit_for_bit(spill, spill_files, tmp_path):
     rh.assert_runs_equal(cfg.parent, spill.folder, label="three jobs")
 
 
+@pytest.mark.chain
 def test_shards_concat(spill, tmp_path):
     """The spill in three shards (``utils/split_seeds.py``), merged: the trajectories
     (``utils/concat_trajectories.py``) and the statistics (``utils/concat_statistics.py``) are

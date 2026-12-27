@@ -398,7 +398,7 @@ release dates instead).
 
 | Stage | Condition | Refusal |
 |---|---|---|
-| Config load (`resolve_config`) | 3-D run, diffusion enabled, `rk45`, or mesh other than `fesom2`, `healpix`, or C-grid (`side`) | Capability rows `rk45`, `side_3d`, or `sea_ice_other`. |
+| Config load (`resolve_config`) | 3-D run, diffusion enabled, `rk45`, or mesh other than `fesom2`, `healpix`, or C-grid (`side`) | Capability rows `rk45`, `side_3d`, `side_terrain_other`, or `sea_ice_other`. |
 | Config load (`resolve_config`) | `numerics.uv_interp` not `barycentric` (node meshes) or `side` (C-grid meshes), `temporal_reconstruction: pchip`, `mode.sigma_layer` not null/0, `mode.var_u`/`var_v` unset, no declared clock, HEALPix `pixel` geometry, `time.on_exhausted: cycle`, or HEALPix without `mesh.wet_mask_vars` | Facts refusal naming `modules.sea_ice` and the key to set ([configuration/module_sea_ice.md](../configuration/module_sea_ice.md) §8.3). |
 | Config load (`statistics`) | `u`/`v`/`u_eddy`/`v_eddy` quantities, `log_properties`, `extrema`, `references`, or items not handling `RETIRED` | Refused naming the offending key ([statistics.md](../statistics.md)). |
 | Reader open / `prepare` | FESOM2 `FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation != 0`; non-yearly FESOM2 directory or year gap; missing `mode.var_v` in separate `v` file; HEALPix wet-mask grid mismatch | Refused before any output, naming the file or store. |

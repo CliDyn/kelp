@@ -348,8 +348,8 @@ class FesomCReader:
         # path (FESOM-C is a coastal model — no near-pole use case).
         if getattr(mesh_cfg, "rotation", None) is not None:
             raise ValueError(
-                "mesh.rotation is not supported by the FESOM-C reader (FESOM2 and HEALPix support it) (FESOM-C is a coastal model; "
-                "its reader has no vector-rotation path)")
+                "mesh.rotation is not supported by the FESOM-C reader: FESOM-C is a coastal model, "
+                "and its reader does not turn velocities; valid: no mesh.rotation")
 
         path = Path(set_meshpath(mesh_cfg)).expanduser()
         if not path.exists():

@@ -153,8 +153,8 @@ modules:
       end of the step for `vertical_velocity`, `post_step` and `post_resolve`
       (un-rotated from the mesh frame via
       `kelp.core.rotation.unrotate_lonlat` when `mesh.rotation` is set, or the
-      mesh-frame coordinates themselves on a geographic mesh; formed once per
-      only when a term reads them). A kernel of any of these five hooks that
+      mesh-frame coordinates themselves on a geographic mesh; formed only when a
+      term reads them). A kernel of any of these five hooks that
       reads `lon_geo` or `lat_geo` must declare
       `KernelSpec(..., needs_geo_pos=True)`. Module resolution refuses
       (naming module and kernel):

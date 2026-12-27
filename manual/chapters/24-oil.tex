@@ -1283,12 +1283,12 @@ Properties / record &
   \code{oil\_pour\_point\_c} (when the record gives one), \code{oil\_emulsification}. \\
 \addlinespace
 Column \& entrainment &
-  \code{oil\_vertical}, \code{oil\_entrainment}, \code{oil\_sea\_state}, \code{oil\_fetch\_m} or
+  \code{oil\_vertical}, \code{oil\_entrainment}; with entrainment \code{oil\_sea\_state}, \code{oil\_fetch\_m} or
   \code{oil\_wave\_period\_role}, \code{oil\_sigma\_log10}, \code{oil\_rise\_law},
-  \code{oil\_dt\_vert\_s}, \code{oil\_n\_sub}, \code{oil\_entrainment\_caveat}. \\
+  \code{oil\_entrainment\_caveat}; with \conf{vertical} \code{oil\_dt\_vert\_s}, \code{oil\_n\_sub}. \\
 \addlinespace
 Drift, ice \& mass &
-  \code{oil\_windage}, \code{oil\_windage\_stokes\_attribution}, \code{oil\_ice\_ramp},
+  \code{oil\_windage}, \code{oil\_windage\_stokes\_attribution} (with \conf{stokes}), \code{oil\_ice\_ramp},
   \code{oil\_ice\_ramp\_limits} $= (0.3, 0.8)$ and \code{oil\_kh\_scale} $= 1.0$ (with \conf{ice\_ramp}),
   \code{oil\_mass\_quantum\_kg}, \code{oil\_mass\_max\_kg}, \code{oil\_particle\_mass\_kg} (without seed
   weights), \code{oil\_max\_forcing\_interval\_s} (when reading wind or waves). \\
@@ -1326,14 +1326,19 @@ mode:
   track_failure_reason: true
 
 numerics:
-  dt: 300.0
+  dt: 60.0
+
   integrator: rk2
   uv_interp: barycentric
   w_interp: barycentric
   temporal_interp: true
+  prefetch_background: 1
+
   temporal_reconstruction: linear
-  output_freq: 12
-  checkpoint_freq: 288
+  output_freq: 60
+
+  checkpoint_freq: 1440
+
   beaching:
     enabled: true
     criteria: [coastal_element]
@@ -1368,7 +1373,8 @@ data:
 
 time:
   start_time_idx: 0
-  n_steps: 2880
+  n_steps: 14400
+
   on_exhausted: stop
   num_runs: 1
 
@@ -1463,8 +1469,8 @@ is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-
   \item \emph{Statistics restrictions:} declaring \code{SURFACED}~(6) refuses the six interval, path, and
     pair items (\code{field\_events}, \code{field\_\allowbreak excursions}, \code{regions},
     \code{age\_moments}, \code{along\_path}, \code{pair\_separation}; \cref{sec:mod-status-out-stats});
-    whenever \conf{oil} declares wind drag or the ice lock, horizontal-velocity statistics (\code{sums} on
-    \code{u}/\code{v}, \code{age\_moments} velocity, \fn{FlowSampler}) are also refused.
+    whenever \conf{oil} declares wind drag or the ice lock, statistics of the horizontal velocity (\code{u}, \code{v},
+    \code{u\_eddy}, \code{v\_eddy}; the full list is in \cref{tab:surf-scope}) are also refused.
 \end{itemize}
 
 \begin{table}[htbp]
@@ -1514,7 +1520,7 @@ period of the ocean records (\fn{resolve\_streams}).
 % =====================================================================
 \section{Verification and Validation}\label{sec:oil-validation}
 
-The oil module and the core engine mechanisms it exercises are verified in fifteen test files against
+The oil module and the core engine mechanisms it exercises are verified in these test files against
 independent reference modules (\srcfile{tests/\_oil\_reference.py},
 \srcfile{tests/\_seawater\_\allowbreak reference.py}), analytical solutions, and end-to-end configured runs:
 \begin{itemize}[leftmargin=1.5em]

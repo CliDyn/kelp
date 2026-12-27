@@ -136,7 +136,7 @@ modules:
   grounding once per step); wind, ocean or ice records further apart than the three `*_interval_*` keys (plus
   `60` s), where the run goes on with linear interpolation in time
   ([iceberg/inputs.md](../iceberg/inputs.md) §4).
-- **Refused:** diffusion, every other physics module, backward runs, a release depth
+- **Refused:** diffusion, `data.eddy_velocity`, every other physics module, backward runs, a release depth
   other than `0`. `numerics.beaching` has no effect on icebergs.
 - **Output:** the sizes, the depth of the water (`berg_water_depth`, using the map depth where
   `bed_map` has a value), the mass, the melt by process, and

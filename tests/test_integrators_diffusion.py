@@ -39,7 +39,7 @@ def _build_3d_mesh_with_bathy_jump() -> Mesh:
     have bottom depth 50 m.  Spacing is fine enough that a particle
     seeded at lon=4.4° has its nearest node at lon=4.25° (deep) and
     only crosses to a shallow nearest node after the kick — exposing
-    the post-kick clamp without the deterministic step pre-empting it.
+    the bed rule of the kick without the deterministic step pre-empting it.
     """
     n = 41
     xs = np.linspace(0.0, 10.0, n)
@@ -400,15 +400,16 @@ class TestRealizationId:
 # ---------------------------------------------------------------------------
 
 class TestBathymetryJump3D:
-    """A horizontal kick that crosses a sharp bathymetry transition
-    must reclamp z against the new local bottom (z-level path).
+    """A horizontal kick that would end below the bed behind a sharp
+    bathymetry transition is refused (z-level path): the particle stays
+    where the flow left it, at its depth.
 
-    Without the post-kick ``_clamp_z`` call, a deep-water particle
-    kicked into shallow water keeps its original z and ends up below
-    the local bottom while still ALIVE — silent corruption.
+    Without the rule a deep-water particle kicked into shallow water
+    keeps its z and ends up below the local bottom while still ALIVE;
+    put on the bed there it would not come back to its depth.
     """
 
-    def test_kick_to_shallow_clamps_z(self):
+    def test_kick_to_shallow_is_refused(self):
         mesh = _build_3d_mesh_with_bathy_jump()
         n_layers = mesh.sigma.size  # 6 interfaces, 5 layers
         ne = mesh.n_elements
@@ -446,28 +447,26 @@ class TestBathymetryJump3D:
         assert alive.any(), "expected at least some kicks to land in-domain"
 
         # For every alive particle, z must be ≤ local bottom at its new
-        # nearest_node — that is exactly the clamp guarantee.
-        nn_nodes = new.nearest_node[alive]
-        z_alive = new.z[alive]
-        local_bottom = mesh.depth[nn_nodes]
-        assert (z_alive <= local_bottom + 1e-9).all(), (
-            f"some alive particle is below its local bottom: "
-            f"max(z - bottom) = {(z_alive - local_bottom).max():.2f} m"
-        )
+        # nearest_node, and it is the depth before the kick.
+        assert np.all(new.z[alive] <= mesh.depth[new.nearest_node[alive]])
+        np.testing.assert_array_equal(new.z, state.z)
 
-        # Sanity: at least some particles' nearest_node moved to the
-        # shallow side (depth=50).  If none did, the test would pass
-        # trivially without exercising the post-kick clamp.
-        on_shallow_side = alive & (mesh.depth[new.nearest_node] == 50.0)
-        assert on_shallow_side.sum() > 5, (
-            f"only {on_shallow_side.sum()} particles ended up on the "
+        # The kicks that would cross to the shallow side (depth=50) are not
+        # made; the same draws without a depth to keep (z=0) show how many.
+        shallow = euler_step(state.replace(z=np.zeros(n_particles)), vel,
+                             mesh, dt=100.0, time_dir=1.0, diffusion=diff)
+        crosses = alive & (mesh.depth[shallow.nearest_node] == 50.0)
+        assert crosses.sum() > 5, (
+            f"only {crosses.sum()} draws end on the "
             f"shallow side — RNG draw failed to exercise the path"
         )
-        # And those particles started at z=200 m on the deep side and
-        # ended up at z=50 m (clamped), so the post-kick clamp fired.
-        assert np.all(new.z[on_shallow_side] <= 50.0 + 1e-9), (
-            "particle on shallow side has z above local bottom"
-        )
+        flow = euler_step(state, vel, mesh, dt=100.0, time_dir=1.0)
+        np.testing.assert_array_equal(new.lon[crosses], flow.lon[crosses])
+        np.testing.assert_array_equal(new.lat[crosses], flow.lat[crosses])
+        assert np.all(mesh.depth[new.nearest_node[crosses]] == 500.0)
+        # Every other kick is made, with the same draw.
+        np.testing.assert_array_equal(new.lon[~crosses], shallow.lon[~crosses])
+        assert np.all((new.lon != flow.lon)[alive & ~crosses])
 
 
 class TestEmM1DispatchGuards:

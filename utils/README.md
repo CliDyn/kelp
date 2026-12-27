@@ -9,7 +9,7 @@ arguments (`--help`).
 |------|-----------|--------------|
 | `extract_fesom_region.py` | YAML (`--config`) | Cut a region out of a large FESOM2 mesh + variable files → a smaller NetCDF/Zarr subset that the FESOM2 reader loads directly. |
 | `extract_healpix_region.py` | YAML (positional) | Cut a pixel subset out of a HEALPix store → one self-describing Zarr the HEALPix reader consumes transparently (docs/healpix.md §4). With an interface table (the store's own, else `source.levels`) every vertical axis is checked against it before any cut; `region.max_levels: M` then keeps M interfaces for w and M−1 entries for the layer variables, and the extract carries the table and the source's bed. `max_levels: 1` = a surface extract for 2-D runs (no table). For a sea-ice extract, list the ice variables (such as `uice`, `vice`, `a_ice`) explicitly under `variables:`. |
-| `reconstruct_w.py` | YAML (`--config`) | Reconstruct Cartesian vertical velocity W from u, v, ssh when the model output has no W. |
+| `reconstruct_w.py` | YAML (positional) | Reconstruct Cartesian vertical velocity W from u, v, ssh when the model output has no W. |
 | `reconstruct_w_healpix.py` | YAML (positional) | Reconstruct the vertical velocity w from layer u, v and the sea-surface height of a HEALPix store (whole sphere, NEST) into a store in the DestinE layout that the HEALPix reader takes through `data.ncinput_w`; resumable, one flag per record (docs/w_reconstruction.md §6). |
 | `check_grid_hash_cell.py` | a run config | Report nodes per grid-hash window and widened anchors for candidate cells, at the seeds and the element centres. |
 | `sort_seeds.py` | arguments | Sort a seed file by (HEALPix NEST cell, depth) for memory locality — sort first, then shard. Rows are moved whole, so extra columns such as the release offset and the weight stay with their particle. `--keep-pairs` sorts every cluster of the sixth column (`statistics.pairs`) as one unit by the key of its first row, which also gathers a cluster whose rows are scattered; without the flag the output is unchanged. A sorted seed file is no longer in lattice order: do not declare `statistics.seed_grid` for it (sort, or declare the lattice, not both). |
@@ -280,7 +280,7 @@ refused):
   and `numerics.dt`, and is refused with `time.n_pulses` other than 1,
   `time.release_dates` or `time.num_runs` above 1 (the release instants are rows of
   the file). A 3-D side-velocity run with `cell_metres == "porous"` (for NEMO,
-  `mesh.nemo_partial_cells: porous`) is refused before any data are opened,
+  `mesh.nemo_partial_cells: porous`) is refused before any velocity is read,
   because the depth of a partial bottom cell then spans the full reference layer
   and would overstate its transport; use `shrunk`, which carries the same fluxes.
 - **`section`** (required) — `{file: path.geojson}` or `{inline: [{name, coords}]}`
@@ -409,15 +409,16 @@ before anything is written, and a refusal names the input and the field.
   integer weights, a digest of them). `--kind legs` compares it whole and keeps it;
   `--kind shards` and `--kind jobs` compare only the quantum and the units and write
   a merged record (the particle counts and sums added; for shards a digest of the
-  inputs' offsets, counts and digests in particle order, for jobs none). That shards
+  inputs' offsets, counts and digests in particle order, for jobs none). Weights that change during the run
+  (`statistics.weights.property`) have no sum and no digest: `property`, `quantum`, `max` and `units` are compared. That shards
   digest depends on how the shards are grouped: merge the shards of every leg the
   same way. The weight twins are added like the counts.
 - **Per-particle tables:** the end record and the release columns of the `_set`
   table, the `along_path` tables and the positions tables are kept from the last
   leg and concatenated across shards and jobs, never added; a `--kind jobs` merge
   rebases their integer step columns (`end_n`, `release_n`, `min_n_*`, `max_n_*`,
-  `first_contact_n`, `last_contact_n`) where they are ≥ 0, leaving −1 ("none")
-  alone. Dense arrays split by `class` are added class by class.
+  `first_contact_n`, `last_contact_n`) and those of the tables of `crossings`, `regions`,
+  `field_events` and `pair_separation` where they are ≥ 0, leaving −1 ("none") alone. Dense arrays split by `class` are added class by class.
 - **`--chunk-rows N`** — merge event rows (of every unnamed and named stream)
   in particle ranges of at most about `N` rows (default `4,000,000`, four times
   the part flush size), keeping memory bounded at roughly three times the bytes

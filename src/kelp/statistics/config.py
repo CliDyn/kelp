@@ -4054,7 +4054,7 @@ def horizontal_velocity_uses(stats) -> Tuple[str, ...]:
     The statistics sampler interpolates the primary velocity, not the velocity
     that moved the particle, so in a run with velocity terms these are refused
     (:func:`check_velocity_terms`): a ``sums`` item's quantities ``u``, ``v``,
-    ``u_eddy``, ``v_eddy`` (and their ``delta_`` forms), ``log_properties``
+    ``u_eddy``, ``v_eddy``, ``log_properties``
     naming ``u`` or ``v`` (``crossings``, ``horizon_crossings``,
     ``field_events``, ``regions``), a ``field_events`` item's ``change_sums``
     of ``u`` or ``v``, ``along_path`` ``extrema`` naming ``u`` or ``v``,
@@ -4179,8 +4179,8 @@ def info_lines(config, ds, mesh=None) -> List[str]:
         ``velocity: true`` when the ``i_max`` of ``u``/``v`` (or
         ``u_eddy``/``v_eddy`` with a reference) is ``2**31 - 1`` or more; a
         crossings, horizon, field_events,
-        regions, age_moments, face_transports or field_excursions item with a
-        periodic window; ``change_sums`` without ``log_properties``, ``z`` in
+        regions, age_moments, along_path, pair_separation, face_transports or
+        field_excursions item with a periodic window; ``change_sums`` without ``log_properties``, ``z`` in
         ``change_sums.products`` or ``delta_z`` in a 2-D run; a
         ``field_excursions`` item with ``label`` in ``by`` on a label set of
         more than one layer without ``label_per_entry: true``;

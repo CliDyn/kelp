@@ -225,6 +225,26 @@ def test_kick(tmp_path, three_d):
     assert 50 < (t["status"][:, -1] == OUTSIDE).sum() < 350
 
 
+@pytest.mark.parametrize("scheme", ["em", "m1"])
+def test_kick_with_diffusivities_of_the_file(tmp_path, scheme):
+    """The same in 2-D with diffusivities from the file under their default names, which the
+    configuration need not say.
+
+    Mutant: the condition asks for ``var_kh_zonal`` or a number -> red."""
+    import xarray as xr
+    sea = _sea(tmp_path, "node", _records(DAY, 4))
+    ds = xr.load_dataset(sea.data)
+    for name in ("Kh_zonal", "Kh_meridional"):
+        ds[name] = ds["ssh"].dims, np.full(ds["ssh"].shape, 4e4 ** 2 / (2.0 * DAY))
+    ds.to_netcdf(sea.data)
+    rng = np.random.default_rng(0)
+    seeds = [(x, y, 0.0) for x, y in zip(rng.uniform(-52.0, -50.05, 400), rng.uniform(-66.0, -64.0, 400))]
+    t = _track(_config(tmp_path, sea, seeds, {}, None, dt=DAY, n_steps=3, numerics={
+        "diffusion": {"enabled": True, "scheme": scheme, "composition": "split_rk", "seed": 3}}))
+    assert not (t["lon"] > WALL[1]).any()
+    assert 50 < (t["status"][:, -1] == OUTSIDE).sum() < 350
+
+
 def test_kick_on_a_mesh_with_an_ice_shelf(tmp_path):
     """There the kick is made after the step function: the same run with a shelf far to the east gives
     the same records, bit for bit, also for the particles that the wall ends.
@@ -273,10 +293,10 @@ def test_a_cape_can_be_rounded(tmp_path):
     assert ask(mesh, start, end).tolist() == [coast.FREE]
 
 
-@pytest.mark.parametrize("what", ["currents", "beaching", "sinking", "2-D kick on sides"])
+@pytest.mark.parametrize("what", ["currents", "currents on sides", "beaching", "sinking"])
 def test_not_asked_without_a_push(tmp_path, monkeypatch, what):
-    """Runs with currents alone, with beaching, with particles that sink, and with nothing but the
-    2-D kick on cell sides build no table and follow no line.
+    """Runs with currents alone (also on cell sides), with beaching and with particles that sink
+    build no table and follow no line.
 
     Mutant: the condition on every run -> red."""
     def never(*args, **kw):
@@ -290,7 +310,7 @@ def test_not_asked_without_a_push(tmp_path, monkeypatch, what):
                        {"buoyancy": {"w_sink": {"source": "constant", "value": 1e-4},
                                      "surface_outcome": "clamp_alive",
                                      "bed_outcome": "clamp_alive"}} if sinking else None, dt=DAY,
-                       numerics={"beaching": STRAND, "2-D kick on sides": _kick(10.0)}.get(what)))
+                       numerics={"beaching": STRAND}.get(what)))
     assert t["status"][0, 0] == ALIVE and t["lon"][0, 0] != -52.0
 
 

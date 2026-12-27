@@ -202,7 +202,7 @@ def test_one_table_of_interfaces(tmp_path, capsys, monkeypatch, three_d):
     path = _yaml(tmp_path, three_d=three_d)
     if three_d:
         assert _refusals(path, capsys) == [
-            "mesh.type 'nemo': mesh.sigma differs from sides.vertical.zw; both hold the depths "
+            "mesh.type 'nemo': mesh.sigma differs from sides.vertical.nominal; both hold the depths "
             "of the layer interfaces"] * 3
     else:
         assert main(["info", str(path)]) == main(["run", str(path)]) == 0

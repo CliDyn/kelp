@@ -13,7 +13,7 @@
 | No mesh file, only published output (CMIP6): a script that makes one, narrow straits, checks | [nemo/preparing_files.md](nemo/preparing_files.md): §10 |
 | 3-D z-levels, partial cells (`shrunk`/`porous`), continuity W, 3-D mixing (`Kh`, `A_z`), scalar sampling | [nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md): §4, §4b, §5 |
 | Layers that move with the sea surface (z\*/vvl output): what depth means, `moving_layers`, thickness of the sides per NEMO version, messages | [nemo/moving_layers.md](nemo/moving_layers.md): §4a |
-| Physics modules on NEMO and MITgcm C-grids (2-D/3-D table, cell scalars, bed, coast, beaching, YAML examples) | [cgrid_modules.md](cgrid_modules.md) |
+| Physics modules on NEMO and the other C-grids (2-D/3-D table, cell scalars, bed, coast, beaching, YAML examples) | [cgrid_modules.md](cgrid_modules.md) |
 | Refused options and inputs, warnings, known limitations and follow-ups | [nemo/refusals.md](nemo/refusals.md): §6, §8 |
 | Validation on ORCA05 / eORCA025 / ORCA2 and, for moving layers, SalishSeaCast; Earth-radius scaling, downloading the test data | [nemo/validation.md](nemo/validation.md): §7 |
 | What the path does; references | this page: §1, §9 |
@@ -57,8 +57,8 @@ onto T-points and no vector rotation is needed:
 
 ### Limits in short
 
-- Only z-coordinates (`zco`/`zps`) without ice-shelf cavities; s-coordinates, AGRIF nests, and land-processor-eliminated meshes are refused.
-- `data.ncinput_w` is refused: W is always computed from continuity of the partial-cell side fluxes.
+- Only z-coordinates (`zco`/`zps`) without ice-shelf cavities; s-coordinates, and land-processor-eliminated meshes are refused; AGRIF nests are not supported.
+- `data.ncinput_w` and `mode.w_source: file` are refused: W is computed from continuity of the partial-cell side fluxes, or 0 with `mode.w_source: zero`. `mode.var_w` and `mode.w_positive` have no effect with `cgrid`: leave them unset.
 - Layers that move with the sea surface (z\*/vvl) are followed in 3-D when the `grid_T` files hold `e3t`, with one factor per column ([nemo/moving_layers.md](nemo/moving_layers.md)).
 - `rk45`, `pchip`, `em`/`m1` diffusion, unequal 3-D `Kh`, 3-D diffusion with `nemo_partial_cells: porous`, non-T-point `sample_vars`, and non-sea-ice `reader: nemo` auxiliary streams are refused. Full list: [nemo/refusals.md](nemo/refusals.md) §6, §8.
 

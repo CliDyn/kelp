@@ -119,6 +119,7 @@ A lookup file with centres −85.000, −84.975, …, 1.000 (step 0.025°) is th
 |---|---|
 | `{grid: g, file: path, var: name}` | An integer variable of the file, `(layer, lat, lon)` or `(lat, lon)` on a lon-lat grid (centres as above), `(layer, cell)` or `(cell,)` on a HEALPix grid (a `cell` or `pixel` coordinate, when present, must hold the NEST pixel ids in ascending order). Values ≥ 0 are labels, −1 means no label. |
 | `{grid: g, boxes: {name: [lon0, lon1, lat0, lat1], ...}}` | One label per box, in the listed order: a cell gets the label of the **first** box that holds its centre. One layer. |
+| `{derived: {field: f, band_km: b, combine: c, entry_labels: name}, grid: g}` | Labels worked out at the particle from the static field `f`, without a label file: `combine` is `side`, `label` or `2*label+side` ([places.md](../statistics/places.md) §5.3). `entry_labels` (not with `side`) and `grid` (that of `f`) may be left out. |
 | `{grid: g, polygons: path}` | A GeoJSON `FeatureCollection` of `Polygon` features with distinct `properties.name`; a cell gets the label of the first polygon that holds its centre. One layer. Each polygon is planar in its raw longitudes (holes by the even-odd rule); a centre is inside when it is inside at `lon`, `lon − 360` or `lon + 360`, so 170 … 190 holds −175 and a box from −180 to 180 holds every longitude. An edge spanning more than 180° of longitude (other than exactly 360°), e.g. an unsplit 170 → −170, is refused with its polygon, ring and edge named: split the polygon at the antimeridian (RFC 7946 §3.1.9) or write 170 … 190. |
 
 An item takes a `grid` (with `by: cell`) or `labels` (with `by: label`), never both.
@@ -137,7 +138,7 @@ A label item counts once per label layer (dims `layer`, `label`), except
 | `cohorts.by` | The cohort keys, a non-empty list of `release_time`, `release_depth`, `release_label`. Every key defined below must be listed here. |
 | `release_time` | Without a definition: one cohort per release step (cohort column `release_step`). With `{bins_days: d}` and an optional `origin: ISO date`: one cohort per release-time bin of `d` days counted from the origin (default the start of the run's first step; column `release_bin`). |
 | `release_depth` | Without a definition: one cohort per distinct release depth. With `{edges_m: [e0, e1, ...]}`: the release depth binned by these edges (−1 outside them). 3-D runs only: a 2-D run has no release depth and is refused when it starts. |
-| `release_label` | `{labels: name, layer: k}`: the label of the release position; `layer` may be left out only when the labels have one layer (box labels: `layer` 0). Required when `release_label` is listed. |
+| `release_label` | `{labels: name, layer: k}`: the label of the release position; `layer` may be left out only when the labels have one layer (box labels: `layer` 0). Labels of the form `derived` are refused. Required when `release_label` is listed. |
 
 The cohort of each particle is computed once, when it is released, and never
 changes.

@@ -53,7 +53,7 @@ This skill is the way to a correct configuration. What a key means, its default 
    FESOM2) needs `time_stamp: centre` + `time_window` (`calendar_day`, `calendar_month`) instead. MITgcm
    diagnostics averages are end-stamped too (`time_averaging: mean` is the
    default with a warning; use `instant` for state files and snapshots; skill
-   `kelp-mitgcm`), but ECCO v4 stamps its means at the centre (`time_stamp: centre`); Oceananigans averages too (skill `kelp-oceananigans`). ROMS and CROCO: `instant` for history files and averages (skill `kelp-roms`). MOM6 means: `time_stamp: centre` + `time_window` (skill `kelp-mom6`). ICON-O means: `mean`, but its CMIP6 files `time_stamp: centre` + `time_window` (skill `kelp-icon`). `mesh.type: lonlat_centre`
+   `kelp-mitgcm`), but ECCO v4 stamps its means at the centre (`time_stamp: centre`); Oceananigans stamps its averages at the end (`mean`), snapshots are `instant` (skill `kelp-oceananigans`). ROMS and CROCO: `instant` for history files and averages (skill `kelp-roms`). MOM6 means: `time_stamp: centre` + `time_window` (skill `kelp-mom6`). ICON-O means: `mean`, but its CMIP6 files `time_stamp: centre` + `time_window` (skill `kelp-icon`). `mesh.type: lonlat_centre`
    requires `time_stamp` + `time_window`: a cut-out stamps a daily mean at 00:00, the original file may stamp it
    at 12:00 (skill `kelp-lonlat`). `instant` is for
    true snapshot archives only (FESOM-C); if you cannot prove the file holds
@@ -122,7 +122,7 @@ This skill is the way to a correct configuration. What a key means, its default 
    - 3-D diffusion: horizontal only `scheme: uniform`; vertical mixing is `diffusion.az_enabled: true` with `az_const` or,
      where the reader takes a field, `var_az`.
    - `mode.w_positive` is written, with the number that decided it (kelp-run, step 4); unset where the reader computes w
-     (MITgcm, Oceananigans, MOM6, ICON-O, ROMS, NEMO `cgrid`).
+     (MITgcm, Oceananigans, MOM6, ICON-O, ROMS, NEMO `cgrid`) and with `mode.w_source: zero`.
    - a pulsed release: `n_steps` covers the last pulse plus the drift after it, computed and asserted
      ([references/release.md](references/release.md)).
    - `data.eddy_velocity` (FESOM2, 3-D): never guess `axes`; ask for the namelist of the model run. The block and its rules:
@@ -188,7 +188,7 @@ Launch gate: nothing was run; say "yes" to run the smoke test.
   is the file's: `mode.w_positive` written, with the sign-check number in a
   comment (`auto` falls back to the family default when the file has no
   `positive` attribute, and that fallback is not a decision), `max_levels` ≥ 2?
-- With `statistics.derived`, `modules.buoyancy` (`law` set), or `modules.biofouling`: `data.ts_convention` set from the model run's
+- With `statistics.derived`, `modules.buoyancy` (`law` set), `modules.biofouling` or `modules.oil`: `data.ts_convention` set from the model run's
   namelist (`eos80` for FESOM2, FESOM 1.4, FESOM-C, ROMS, NEMO with `ln_eos80`, MITgcm default;
   `teos10` for NEMO with `ln_teos10` or MITgcm or Oceananigans with TEOS-10)?
 - With `data.eddy_velocity`: who said on which axes `bolus_u`, `bolus_v` were written? Do the two dates of the line

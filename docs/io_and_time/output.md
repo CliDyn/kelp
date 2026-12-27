@@ -66,7 +66,7 @@ axis.
 | `release_z` | `(trajectory)` | float64 | as above | `units = "m"`, depth positive down; fill NaN |
 | `release_time` | `(trajectory)` | float64 | as above | the `units` and `calendar` of `time`; never NaN |
 | `restart_*` | `(trajectory)` or one value | — | only after the first checkpoint (outside resume mode) | [§6](restarts.md) |
-| `kelp_run_record` (global attr) | — | str (JSON) | resume mode only | canonical run record checked on reopen ([§6](restarts.md); `outputs.statistics` carries `derived.<name>.ts_convention` only when `data.ts_convention: teos10` with `statistics.derived`); ignored and dropped by `utils/concat_trajectories.py` |
+| `kelp_run_record` (global attr) | — | str (JSON) | resume mode only | canonical run record checked on reopen ([§6](restarts.md); `outputs.statistics` carries `derived.<name>.ts_convention` only when `data.ts_convention: teos10` with `statistics.derived`, and `run.data.ts_convention` only when it is `teos10` and a physics module reads it); ignored and dropped by `utils/concat_trajectories.py` |
 
 The release variables have a `long_name` and `units` but no `standard_name`.
 The global attributes are
