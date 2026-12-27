@@ -164,7 +164,7 @@ statistics:
 - **`along_path`** (a table, one row per particle; no dense arrays, no `by`, no
   `weighted`): `path_length: true` (`path_m`, `path_vertical_m` in 3-D);
   `extrema: [...]` (1–16 distinct names from `z`, `u`, `v`, `w`, the names of
-  `statistics.variables` and of single-entry `statistics.fields`; a name that is
+  `statistics.variables`, `statistics.derived` and of single-entry `statistics.fields`; a name that is
   both a variable and a field is refused; `z` and `w` need a 3-D run, `w` is
   refused on sigma meshes and with moving layers); `exposure: {labels, layer, decay_per_day}`
   (`layer` exactly when the labels have more than one layer; 1–16 decay rates

@@ -269,9 +269,9 @@ HEALPix, pixel & pixel corners & wet pixels (quadrilaterals) & element & two-dim
 NEMO, T-point & wet T-points & quadrilaterals of four wet T-points & node & two-dim. & \num{6371000} \\
 NEMO, C-grid & F-points & wet T-cells (quadrilaterals) & side & z-level & \num{6371000} \\
 MITgcm & cell corners (\code{XG}, \code{YG}) & wet cells (quadrilaterals) & side & z-level & \num{6371000} \\
-Oceananigans & cell corners (the faces of both axes) & wet cells (quadrilaterals) & side & z-level & from the side lengths \\
-ROMS, CROCO & cell corners (psi points) & wet interior rho points (quadrilaterals) & side & bottom-following & 111\,120~m per degree \\
-Currents at cell centres & points half way between the centres & wet cells (quadrilaterals) & side, averaged from the centres & z-level & 111\,120~m per degree \\
+Oceananigans & cell corners (the faces of both axes) & wet cells (quadrilaterals) & side & z-level & 6\,371\,000 \\
+ROMS, CROCO & cell corners (psi points) & wet interior rho points (quadrilaterals) & side & bottom-following & 6\,371\,000 \\
+Currents at cell centres & points half way between the centres & wet cells (quadrilaterals) & side, averaged from the centres & z-level & 6\,371\,000 \\
 \bottomrule
 \end{tabular}
 \caption{Mesh sources. The radius is the default of \conf{mesh.r\_earth}; it enters the fallback
@@ -366,7 +366,7 @@ Any subset of the tiles can be used; its rim is an open edge. The layouts that \
 faces of the grid, so no row or column is lost. It has the deepest layer first; the reader turns the layers over. The lowest cell is
 partial where \code{bottom\_height} cuts it, and a side is as thick as the thinner one of its two cells. The vertical velocity is
 computed from the fluxes through the sides. The model writes a wall and an open boundary alike: an outer side counts as open when water
-crosses it in the first, the middle or the last record of \conf{mesh.meshpath}, else as a wall. Curvilinear grids, boxes in metres,
+crosses it in one of up to six records of \conf{mesh.meshpath}, spread over the file, else as a wall; a later record with flow through a wall stops the run. Curvilinear grids, boxes in metres,
 JLD2 files and ice shelves are refused. The page \srcfile{docs/oceananigans.md} says what the model must write.
 
 \paragraph{ROMS and CROCO output.} With \conf{mesh.type: roms} the NetCDF history or average files of ROMS and CROCO become a side-velocity
@@ -535,7 +535,7 @@ data prefix of the depth-linear rule ($D_i$ in \cref{eq:vert-uv-last}). Element 
 of the vertices, as for FESOM2, and the default radius is \SI{6367500}{\metre}, FESOM~1.4's value. A mesh
 whose columns do not all start at the surface --- a mesh with ice-shelf cavities --- is refused by the
 reader: an ASCII mesh whose top wet node lies below $z=0$, or level-wise data with a column that holds no
-surface value. Ice-shelf cavities are not supported in the code yet and are planned.
+surface value. The FESOM~1.4 reader does not support ice-shelf cavities.
 
 \codeanchor{\raggedright The mesh is built by \fn{Fesom14Reader.load\_mesh} in \srcfile{readers/fesom14/reader.py},
 with the helpers \fn{\_from\_ascii}, \fn{\_from\_polygons}, \fn{\_check\_deptho} and \fn{\_assemble}
@@ -617,7 +617,7 @@ layout agree, and in three dimensions that \code{mesh.sigma} equals \code{sides.
 \fn{readers.check\_az\_source} validates \conf{var\_az} (including the reader's optional \fn{check\_var\_az}
 hook on starting records) before any output. Physics modules follow the capability matrix
 (\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity
-mesh runs \code{buoyancy} (constant speeds and settling laws), \code{dvm}, \code{biofouling},
+mesh runs \code{buoyancy} (constant speeds, settling laws and, on z-levels, \conf{resuspend}), \code{dvm}, \code{biofouling},
 \code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, \code{stokes} (\code{source: waves}),
 \code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader, NEMO or MITgcm;
 row \code{side\_3d} refuses all other modules; on layers that follow the bottom, row \code{side\_terrain}, neither \code{iceberg} nor the lift-off of \code{buoyancy} runs), and in two dimensions \code{windage}, \code{stokes}

@@ -50,7 +50,7 @@ None runs with `integrator: rk45`. The table that decides is in `docs/capabiliti
 
 - `buoyancy` + `dvm`: the two speeds are added.
 - `biofouling` and `regulated_sinking` each set the whole vertical speed: not with each other, `buoyancy` or `dvm`.
-- `windage`, `stokes` and `bgc_traits` go with all of these and with `sea_ice` `two_state`.
+- `windage`, `stokes` and `bgc_traits` go with all of these and with `sea_ice` `two_state`; `bgc_traits` also with `sea_ice` `pure`.
 - `windage` + `stokes` (`source: waves`) needs `windage.stokes_attribution`; not with `source: wind_fraction`.
 - `sea_ice` `pure`: not with `windage` or `stokes`.
 - `oil`: only with `stokes` (`source: waves`); it has wind drag and ice of its own.

@@ -70,7 +70,7 @@ Structure & Member & Meaning \\
 \midrule
 \fn{VelocityField}
   & \code{u}, \code{v}    & horizontal velocity; node $(N)$/$(K{-}1,N)$, element $(E)$/$(K{-}1,E)$, or one speed per side in \code{u} \\
-  & \code{w}              & vertical velocity at interfaces $(K,N)$, or \code{None} (2-D) \\
+  & \code{w}              & vertical velocity at interfaces, $(K,N)$ at the nodes or $(K,E)$ in the cells of a C-grid, or \code{None} (2-D) \\
   & \code{eta}            & sea-surface height ($N$) \\
   & \code{uv\_layout}     & \code{"node"}, \code{"element"} or \code{"side"}; selects the stencil \\
   & \code{stretch}        & stretch of the layers that move with the sea surface, or \code{None}; see \cref{sec:vert-moving} \\

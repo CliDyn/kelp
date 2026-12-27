@@ -34,7 +34,8 @@ that age shows it alive); the first later record shows status 5 at the final
 position with NaN velocities and samples, and every record after that has NaN
 positions. A beached particle expires too when
 `beaching.resuspension` is not `never`, and a `LANDFAST` particle of
-`modules.sea_ice` always expires; a particle that left the domain stays
+`modules.sea_ice` always expires, and so do a
+grounded iceberg and a settled grain in a run with `buoyancy.resuspend`; a particle that left the domain stays
 `outside`. A recommendation, not a rule: use the key when a long pulsed release
 needs only a fixed follow-up per pulse (e.g. 365 d per pulse over a decade), since
 expired particles leave the integration kernels; they still hold memory and output

@@ -22,7 +22,7 @@ Refused by the MITgcm reader:
 - `mesh.crop_bbox` (cut the NetCDF/Zarr files beforehand);
 - `UVELMASS` and `VVELMASS` without `mesh.moving_layers`, or one of them beside a
   velocity ([moving_layers.md](moving_layers.md) §11);
-- `data.ncinput_w`, `mode.var_w`, `mode.w_positive` other than `auto`,
+- `data.ncinput_w`, `mode.w_source: file`, `data.eddy_velocity`, `mode.var_w`, `mode.w_positive` other than `auto`,
   `mode.var_eta` without `mesh.moving_layers: rstar`, `mode.sigma_layer` other than `null`/`0`, and `mode.sigma_mean: true`;
 - `diffusion.var_az` (use constant `diffusion.az_const` instead: the value of
   MITgcm vertical-diffusivity diagnostics at the sea floor is not established);
@@ -85,7 +85,7 @@ with source `MITgcm grid`.
 | `mesh.type mitgcm does not support <keys>: a 2-D run uses the top level, and W comes from the fluxes of U and V; remove the keys` | One or more of `mode.sigma_layer` (other than `null`/`0`), `mode.sigma_mean: true`, `mode.var_w`, `mode.var_eta` (without `mesh.moving_layers: rstar`), or `mode.w_positive` (other than `auto`) is set. | Remove the listed keys from `mode:`; `mode.var_eta` is read with `mesh.moving_layers: rstar`. |
 | `mode.Fdrift3D: hFacC of the grid file has no levels; set mode.Fdrift3D: false or give the grid with all levels` | 3-D run configured with a 2-D `hFacC` in `mesh.meshpath`. | Set `mode.Fdrift3D: false` for a 2-D run, or supply the 3-D grid file. |
 | `data.ncinput_w is not used by mesh.type mitgcm: W comes from the fluxes of U and V; remove it` | `data.ncinput_w` is set. | Remove `data.ncinput_w`. |
-| `MITgcm reader: no file matches '<pattern>'` | A glob in `data.ncinput` or `data.ncinput_v` matched no file. | Fix the path or glob pattern. |
+| `MITgcm reader: data.<key>: no file matches '<pattern>'` | A glob in `data.ncinput`, `ncinput_v` or `ncinput_scalars` matched no file. | Fix the path or glob pattern. |
 | `MITgcm reader: <var> has the dimensions <dims>; the first one must be the time (time or T)` | Velocity or sampled variable lacks a leading `time` or `T` dimension. | Provide time-dependent output with `time` or `T` as the first dimension. |
 | `MITgcm reader: the times of <var> in <n> files do not increase: <t0> is followed by <t1>; name only the files of one output stream` | Files matched for one variable overlap or duplicate timestamps. | Narrow the glob or list so each record appears once from one output stream. |
 | `mode.<var_u\|var_v>: '<name>' is not in the files, which hold <vars>` | Explicit `mode.var_u` or `mode.var_v` is absent from the opened files. | Fix the variable name or the file list (`data.ncinput` / `data.ncinput_v`). |

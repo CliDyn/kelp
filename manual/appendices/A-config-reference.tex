@@ -39,7 +39,7 @@ var\_w & str & auto & Name of the vertical velocity (3-D). FESOM2 tries \code{w}
 w\_positive & str & \code{auto} & Sign convention of the vertical velocity in the file: \code{auto}, \code{up} or \code{down} (\cref{sec:vert-wsign}); refused where the reader computes $w$ on the cell sides. \\
 w\_source & str & \code{null} & 3-D only: \code{null} (the usual way of the reader), \code{file} ($w$ from the files; refused for NEMO \conf{cgrid}, MITgcm, Oceananigans and ROMS, which compute it) or \code{zero} (the water has no vertical motion; not together with \conf{var\_w}, \conf{w\_positive} or \conf{data.ncinput\_w}) (\cref{sec:vert-wsign}). \\
 var\_eta & str & auto & Name of the sea-surface height (MITgcm: \code{ETAN}, only with \conf{mesh.moving\_layers: rstar}). \\
-uv\_vertical & str & \code{layer} & Horizontal velocity in depth: \code{layer} (constant within each layer) or \code{linear} (linear between the layer centres; a stencil member whose bed lies above the particle is a wall; \cref{sec:vert-uvdepth}). \code{linear} needs 3-D tracking (refused at load otherwise), a z-level or sigma mesh, \code{euler}, \code{rk2} or \code{rk4}, and \conf{uv\_interp} \code{barycentric} for node layout or \code{leastsq}, \code{edge\_leastsq} or \code{barycentric} for element layout (on side-velocity meshes \conf{uv\_interp} stays unset); FESOM2 element data need the element bottoms and no ice-shelf cavities (\cref{sec:mesh-elem-bottoms}). Refused for \code{fesom14}, whose velocities on the levels are always linear in depth, and together with a module that adds a velocity. Recorded as the output attribute \code{uv\_vertical = "linear"}; a resume must keep it (\cref{sec:out-restart}). \\
+uv\_vertical & str & \code{layer} & Horizontal velocity in depth: \code{layer} (constant within each layer) or \code{linear} (linear between the layer centres; a stencil member whose bed lies above the particle is a wall; \cref{sec:vert-uvdepth}). \code{linear} needs 3-D tracking (refused at load otherwise), a z-level or sigma mesh, \code{euler}, \code{rk2} or \code{rk4}, and \conf{uv\_interp} \code{barycentric} for node layout or \code{leastsq}, \code{edge\_leastsq} or \code{barycentric} for element layout (on side-velocity meshes \conf{uv\_interp} stays unset); FESOM2 element data need the element bottoms and no ice-shelf cavities (\cref{sec:mesh-elem-bottoms}). Refused for \code{fesom14}, whose velocities on the levels are always linear in depth, and together with a module that adds or replaces a horizontal velocity (\code{windage}, \code{stokes}, \code{oil}, \code{iceberg}, \code{sea\_ice} with \code{mode: two\_state}). Recorded as the output attribute \code{uv\_vertical = "linear"}; a resume must keep it (\cref{sec:out-restart}). \\
 sigma\_layer & int & surface & 2-D layered input: which vertical layer to track (\code{fesom14}: a 0-based kept level). \\
 sigma\_mean & bool & \code{false} & FESOM-C and \code{fesom14} 2-D: thickness-weighted vertical mean instead of one layer. \\
 max\_levels & int & all & Keep the first $N$ vertical interfaces from the surface; must be $\ge 2$ in 3-D. With \conf{diffusion.var\_az} the last kept interface is the bottom of the vertical kick (a warning; \cref{sec:diff-vertical}). On a 3-D side-velocity mesh, a value smaller than the mesh's full interface count is refused. \\
@@ -366,7 +366,7 @@ velocity & \code{age\_moments} & \code{false} & Enable the lagged velocity block
 davis & \code{age\_moments} & \code{false} & Enable the Davis cross-product block; requires \conf{displacement: true} and \conf{velocity: true}. \\
 window & \code{budget} & required & The window definition of the required \code{window} key of \conf{by}; a \code{budget} item takes no \conf{min\_follow\_up\_days} (\cref{sec:stats-budget}). \\
 path\_length & \code{along\_path} & \code{false} & Sum the horizontal step segments (\code{path\_m}) and, in 3-D, $|\Delta z|$ (\code{path\_vertical\_m}) over the steps with pre-step \code{ALIVE} that moved (\cref{sec:stats-along-path}); at least one of the four \code{along\_path} keys required. \\
-extrema & \code{along\_path} & none & 1 to 16 distinct names from \code{z}, \code{u}, \code{v}, \code{w}, \conf{statistics.variables} and single-entry \conf{statistics.fields} (a name both a variable and a field refused): \code{min\_<q>}, \code{max\_<q>} and the instants \code{min\_n\_<q>}, \code{max\_n\_<q>}, first occurrence on a tie. \\
+extrema & \code{along\_path} & none & 1 to 16 distinct names from \code{z}, \code{u}, \code{v}, \code{w}, \conf{statistics.variables}, \conf{statistics.derived} and single-entry \conf{statistics.fields} (a name both a variable and a field refused): \code{min\_<q>}, \code{max\_<q>} and the instants \code{min\_n\_<q>}, \code{max\_n\_<q>}, first occurrence on a tie. \\
 exposure & \code{along\_path} & none & \code{\{labels: name, layer: k, decay\_per\_day: [d0, \dots]\}}: time in each region of the label layer (\code{layer} required with several layers), weighted by $\exp(-\gamma\,a)$ for 1 to 16 strictly increasing rates $\gamma\ge0$ per day; \code{exposure\_s} \code{(particle, region, decay)} in seconds. \\
 surface\_contact & \code{along\_path} & none & Exactly one of \code{\{depth: z0\}} ($z_0\ge0$, metres) and \code{\{mld: name\}} (a variable of \conf{statistics.variables}); 3-D only: \code{first\_contact\_n}, \code{last\_contact\_n}, \code{contact\_entries}, \code{steps\_in\_layer}. \\
 \bottomrule
@@ -391,7 +391,7 @@ an \code{along\_path} item with a periodic window, with \conf{surface\_contact} 
 run's particle count, or declared by a shard without \code{shards\_meta.npz};
 a calendar window --- defined, even if no item uses it --- or an ISO origin on a time axis without calendar
 epoch; \conf{every\_steps} $>1$ off the sampling grid; grid, label, field, reference and groups files that do not
-fit their grid, layers, particles or bounds; a HEALPix field on \code{field\_events} or \code{age\_moments};
+fit their grid, layers, particles or bounds; a HEALPix field on \code{field\_events}, \code{field\_excursions} or \code{age\_moments};
 \conf{label\_per\_entry: true} whose layer count does not match the field entries; \conf{source\_labels.layer}
 missing or out of range on \code{regions}; \conf{along} and \conf{across} fields with differing entry counts on
 \code{age\_moments}; a quantity with $I_{\max} < 1$ or $I_{\max} \ge 2^{53}$ (or $\ge 2^{31}-1$ for a reference
@@ -491,7 +491,7 @@ refused at load.
 rule & str & \code{solar\_switch} (all) & Target-band rule: \code{solar\_switch}, \code{isolume} or \code{fixed\_band}. \\
 w\_down, w\_up & float (m/s) & at least one req.\ (all) & Maximum descent and ascent speeds in $[10^{-5}, 0.3]$ m/s; if only one is given, the other defaults to it. \\
 day\_band, night\_band & [z\_t, z\_b] & required (\code{solar\_switch}) & Target depth bands in metres with $0 \le z_t \le z_b$ (the two bands are not compared, allowing classical or reverse migration). \\
-h\_c & float (deg) & \code{0.0} (\code{solar\_switch}) & Solar elevation switch threshold in $[-18, 10]$ degrees (0 geometric horizon; $-6$ and $-12$ nautical and astronomical twilight). \\
+h\_c & float (deg) & \code{0.0} (\code{solar\_switch}) & Solar elevation switch threshold in $[-18, 10]$ degrees (0 geometric horizon; $-6$, $-12$ and $-18$ the ends of civil, nautical and astronomical twilight). \\
 i\_pref & float & required (\code{isolume}) & Preferred irradiance $>0$, in the units of the light (\conf{light.i\_zen} or \conf{light.units}). \\
 light & map & required (\code{isolume}) & Surface light: \conf{source} \code{solar} (clear sky) takes \conf{i\_zen} ($>0$), \conf{i\_s} (default \code{1.0e-6}, in $[0,1)$), \conf{epsilon} (default not set: the twilight of \cref{eq:mod-dvm-tau}; $>0$ takes the smoothing of \citealp{richards1996diel}); \code{swr} takes \conf{stream}, \conf{units} (\code{W m-2}) and \conf{f\_par} (default \code{0.43}, in $[0.4, 0.5]$); \code{par0} takes \conf{stream} and \conf{units} (\code{W m-2} or \code{umol m-2 s-1}). \conf{stream} names an entry of \conf{data.aux\_streams} with the role \code{swr} or \code{par}; its records may be at most \SI{3}{h} apart (a warning above \SI{1}{h}). \\
 attenuation & map & \code{\{kind: constant, k\_c: 0.04\}} (\code{isolume}) & Light attenuation: \conf{kind} \code{constant} takes \conf{k\_c} (default \code{0.04}, in $[0.02, 2]$ \si{m^{-1}}); \code{chl} takes \conf{stream} (role \code{chl}, \code{mg m-3}), \conf{k\_w} (default \code{0.04} \si{m^{-1}}, $>0$) and \conf{a\_chl} (default \code{0.03} \si{m^{2}.mg^{-1}}, $\ge 0$). \\
@@ -552,7 +552,7 @@ with \code{split\_rk}; in 2-D \conf{mode.sigma\_layer} null or~0 and
 \toprule
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
-mode & str & required (\code{two\_state}) & Must be \code{two\_state}; pure-mode keys (\conf{conc\_var}, \conf{conc\_min}, \conf{min\_ice\_free\_steps}, \conf{year\_class}, \conf{thickness\_var}, \conf{volume\_var}) are refused. \\
+mode & str & required (\code{two\_state}) & Must be \code{two\_state}; pure-mode keys (\conf{conc\_var}, \conf{conc\_units}, \conf{conc\_min}, \conf{min\_ice\_free\_steps}, \conf{year\_class}, \conf{thickness\_var}, \conf{volume\_var}) are refused. \\
 stream & str & required & Name of a \conf{data.aux\_streams} entry (\code{reader: fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm}) carrying roles \code{u}, \code{v}, and \code{conc}. \\
 conc\_floor & float & \code{0.01} & Inclusive stencil mask threshold (fraction), $0 < \text{\conf{conc\_floor}} \le A_{\mathrm{out}}$. \\
 A\_in & float & \code{0.40} & Freeze-in threshold (fraction), $A_{\mathrm{out}} \le A_{\mathrm{in}} < 1$; setting $A_{\mathrm{in}} = A_{\mathrm{out}}$ emits a parse-time warning. \\
@@ -717,8 +717,8 @@ growth & str & \code{npp} & \code{npp} (host production over denominator, capped
 algae\_vars, npp\_vars, npp\_denom\_vars & list[str] & req.\ without \conf{bgc\_stream} & Lists of one 3-D primary variable each (\conf{npp\_denom\_vars} optional, defaults to \conf{algae\_vars}); multi-variable lists require \conf{bgc\_stream}; any presence beside \conf{bgc\_stream} is refused. \\
 bgc\_stream & str & \code{null} & \conf{data.aux\_streams} entry (not \code{"primary"}) providing 3-D roles \code{algae}, \code{npp} (\code{growth: npp}), and \code{npp\_denom} (\conf{npp\_denom: true}). \\
 npp\_denom & bool & \code{false} & Use stream role \code{npp\_denom} in place of \code{algae} (valid only with \conf{bgc\_stream} and \code{growth: npp}). \\
-algae\_units & str & \code{null} & Optional override \code{mmol\_m3} or \code{mol\_m3} for \code{algae} and \code{npp\_denom} (auto-recognises \code{mmol/m3}, \code{mmol m-3}, \code{mol/m3}, \code{mol m-3}). \\
-npp\_units & str & \code{null} & Optional override \code{mmol\_m3\_d}, \code{mmol\_m3\_s}, \code{mol\_m3\_s}, \code{mol\_m3\_d}, or (\code{basis: carbon}) \code{mgC\_m3\_d} (auto-recognises \code{mmol/m3/s}, \code{mol/m3/s}, \code{molC/m3/s}). \\
+algae\_units & str & \code{null} & Optional override \code{mmol\_m3} or \code{mol\_m3} for \code{algae} and \code{npp\_denom} (auto-recognises \code{mmol/m3}, \code{mmol m-3}, \code{mmol m**-3}, \code{mmol m\^{}-3} and the same with \code{mol}). \\
+npp\_units & str & \code{null} & Optional override \code{mmol\_m3\_d}, \code{mmol\_m3\_s}, \code{mol\_m3\_s}, \code{mol\_m3\_d}, or (\code{basis: carbon}) \code{mgC\_m3\_d} (auto-recognises \code{mmol/m3/s}, \code{mmol m-3 s-1}, \code{mmol m**-3 s**-1}, the same with \code{mol}, and \code{molC/m3/s}). \\
 temp\_var, salt\_var & str & \code{temp}, \code{salt} & 3-D primary dataset temperature (kelvin or Celsius \code{units} required) and salinity names. \\
 guard.w\_max & float (\si{m\,s^{-1}}) & \code{null} & Optional bound $>0$ for outer-step and $A_z$ sub-step layer-crossing warnings. \\
 guard.layer\_fraction & float & \code{0.5} & Fraction $c_w\in(0,1]$ for \code{bf\_layer\_cross\_steps} and layer guards. \\
@@ -748,7 +748,7 @@ s\_floor & float & $1/101$ & Minimum logistic index in $(0,1)$ (\code{logistic} 
 s0 & float & \code{0.0} & Initial sinking index at release in $[0,1]$. \\
 din\_var & str & \code{DIN} & 3-D primary DIN variable name; refused when present beside \conf{bgc\_stream}. \\
 bgc\_stream & str & \code{null} & \conf{data.aux\_streams} entry (not \code{"primary"}) providing 3-D role \code{din}. \\
-din\_units & str & \code{null} & Optional override \code{mmol\_m3} or \code{mol\_m3} (auto-recognises \code{mmol/m3}, \code{mmol m-3}, \code{mol/m3}, \code{mol m-3}). \\
+din\_units & str & \code{null} & Optional override \code{mmol\_m3} or \code{mol\_m3} (auto-recognises \code{mmol/m3}, \code{mmol m-3}, \code{mmol m**-3}, \code{mmol m\^{}-3} and the same with \code{mol}). \\
 guard.\allowbreak layer\_fraction & float & \code{0.5} & Fraction $c_w\in(0,1]$ for \code{rs\_layer\_cross\_steps} and automatic layer guards from $\max(|w_{\min}|,|w_{\max}|)$ (\code{guard.w\_max} is refused). \\
 surface\_outcome & str & required & \code{clamp\_alive} only (\code{to\_surfaced} is refused). \\
 bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled}, or \code{to\_retired}. \\
@@ -790,7 +790,7 @@ the time range without tracking --- with a \conf{statistics} section also the it
 inputs estimated from metadata; with a \conf{modules} section also the module run order, declared properties
 and written \code{output:} variables, boundary outcomes, proposals, preflight sub-step count, guard warnings,
 solar-time calendar mapping and driver folder (without creating it, reporting refusals on stderr with exit
-code~1); with \code{--resume} also the resume state (checkpoint, steps done and left) ---
+code~1); with \code{--resume} also the resume state (checkpoint, steps done and left), with \code{--temporal-interp} for a run started with that option ---
 and \code{kelp --version} prints the engine version. The options of \code{kelp run} override the corresponding keys:
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize}p{0.295\linewidth} >{\footnotesize}p{0.58\linewidth}@{}}

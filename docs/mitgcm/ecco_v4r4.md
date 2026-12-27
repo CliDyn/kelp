@@ -100,7 +100,8 @@ record times resolved from data.time_stamp=centre, data.time_window=calendar_mon
 ```
 
 The twelve months of 2010 carry a run from 16 January 12:00 to 16 December 12:00 (step 7, "Start and end"). To track in the flow of one
-month alone, give files with that month only and set `time.on_exhausted: cycle`; the `Run:` line then says that the only record is held
+month alone, give files with that month only, set `time.on_exhausted: cycle`
+and replace `time.start_date` by `time.start_time_idx: 0`; the `Run:` line then says that the only record is held
 for the whole run.
 
 **Cost.** With 2000 particles, 4 threads and a step of 1 h, 180 days took about 4 minutes. Most of it is spent on blending the global
@@ -114,7 +115,7 @@ fields in time, so more particles add little; sampling `THETA` and `SALT` adds a
   most of the 0.23 km (median) by which KELP differs from another program after up to 365 days ([validation.md](validation.md) §9).
   `mesh.r_earth` does not change it.
 - **Eddies.** The model moves its tracers with an additional eddy-induced (bolus) velocity. `UVELMASS` does not contain it, so these
-  tracks do not either.
+  tracks do not either (`data.eddy_velocity` is for FESOM2).
 - **Monthly means** hold no motion shorter than a month.
 - **Start and end.** A monthly mean stands at the middle of its month, and between two of them the flow is interpolated. The first
   half of January and the second half of December 2010 have a mean on one side only, so a start there is refused, with

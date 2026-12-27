@@ -1412,6 +1412,7 @@ mitgcm_validation:
   - tests/test_mitgcm_reader.py
   - tests/_mitgcm_files.py
   - tests/test_mitgcm_tiles.py
+  - tests/test_mitgcm_tiles_modules.py
   - tests/test_mitgcm_moving.py
   - tests/test_side_iceberg_setup.py
   - tests/_side_iceberg_case.py
@@ -1737,6 +1738,8 @@ sediment:
   code:
   - src/kelp/modules/buoyancy.py:resuspend
   - src/kelp/modules/buoyancy.py:resuspend_waves
+  - src/kelp/modules/buoyancy.py:resuspend_sigma
+  - src/kelp/modules/buoyancy.py:resuspend_waves_sigma
   - src/kelp/modules/buoyancy.py:Resuspension
   - src/kelp/modules/buoyancy.py:BedWaves
   - src/kelp/modules/buoyancy.py:critical_stress_soulsby_whitehouse1997
