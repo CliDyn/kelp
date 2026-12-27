@@ -2,7 +2,7 @@
 
 Read when a run continues after it finished, or a restart is reused on another mesh (crop ↔ full).
 Resuming the SAME run (same config, same `n_steps`) across jobs is not a continuation:
-that is `kelp run config.yaml --resume --max-wall <budget>` (kelp-config SKILL.md, Workflow step 4,
+that is `kelp run config.yaml --resume --max-wall <budget>` ([cross-key-rules.md](cross-key-rules.md), `checkpoint_freq`,
 `docs/running/resume.md`).
 
 - A restart written on one mesh cannot seed a run on another (crop ↔ full):

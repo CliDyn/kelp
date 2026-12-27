@@ -55,6 +55,8 @@ None runs with `integrator: rk45`. The table that decides is in `docs/capabiliti
 - `sea_ice` `pure`: not with `windage` or `stokes`.
 - `oil`: only with `stokes` (`source: waves`); it has wind drag and ice of its own.
 - `iceberg`: alone, and without diffusion.
+- With `data.eddy_velocity` (FESOM2, 3-D): no `iceberg`, no `buoyancy` with `resuspend`; `oil`, `windage` and `stokes`
+  run with a warning (`docs/eddy_velocity.md` §6).
 
 ## Steps
 

@@ -3,7 +3,7 @@
 Read when the release sits in a refined region of a non-uniform mesh, the loader warns about the auto
 cell, or `step=` costs milliseconds per particle.
 
-**Since 2026-09-22 the run picks the cell itself** (`mesh.grid_hash_cell_rule:
+**The run picks the cell itself** (`mesh.grid_hash_cell_rule:
 occupancy`, the default; the choice is printed as `grid hash: cell ...` and stamped
 in the output metadata) — the check below is for an EXPLICIT cell and for the seed
 positions (the rule samples the mesh, not the seeds): `python
@@ -14,15 +14,12 @@ centres of the whole mesh. The ordinary case is a mesh refined where the
 particles are (a global mesh refined regionally, a coastal focus): the auto
 cell leaves 100+ nodes per window WITHOUT any loader warning and the window scan
 took 25–45 % of the tracking phase of a regional run; 0.5° gave the daily
-step 1.13 → 0.75 s on one node. **Since 2026-09-14 `mesh.exact_nearest` is on by default**
+step 1.13 → 0.75 s on one node. **`mesh.exact_nearest` is on by default**
 (docs/localization.md): an anchor whose window cannot prove it is resolved by an
-exact in-kernel search, so a small cell no longer trades exactness for speed —
+exact in-kernel search, so a small cell does not trade exactness for speed —
 the cell 0.5° result equals the auto-cell result bit for bit, and the tool's
 "approximate anchor" share is the widening COST (it tolerates 10 % by default).
-Before the guard, that run at 0.5° had 2.7 % approximate anchors and 0.16 % of
-the statuses changed over 91 days; reproduce such pre-guard outputs with
-`mesh.exact_nearest: false` plus `mesh.grid_hash_cell_rule: legacy` (or the old run's
-pinned `grid_hash_cell`). The extreme case below is the same mechanism at
+The extreme case below is the same mechanism at
 the 0.05° floor.
 
 The nearest-node grid hash assumes quasi-uniform meshes. On a mesh whose

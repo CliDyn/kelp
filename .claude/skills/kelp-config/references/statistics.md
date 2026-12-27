@@ -138,7 +138,7 @@ statistics:
 - **3-D only:** `depth` in a `by`, `horizon_crossings`, a line `depth_range`,
   `release_depth` in `cohorts.by`, `w`/`z` in `sums` or `log_properties`, and
   `depth_bins` on a `references` entry (`references.<n>.depth_bins` is required
-  in 3-D and refused in 2-D; `w` is refused on sigma meshes), a
+  in 3-D and refused in 2-D; `w` is refused on sigma meshes and where the layers move with the sea surface), a
   `face_transports` item with `down` or `vertical.depth_bins`, `delta_z` in
   `sums` and `z` in `change_sums.products` (a 2-D `change_sums` needs
   `log_properties`).

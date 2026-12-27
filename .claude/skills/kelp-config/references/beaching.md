@@ -150,7 +150,7 @@ later is this block, copied literally (values are the gates, not examples):
 On side-velocity meshes (`docs/beaching.md` §6), the rim does **not** include
 open edges: `SideGrid.closed_sides` tells closed coasts (including closed walls
 at the border of the model's arrays) apart from open edges of a regional crop.
-Because levels are fixed and nothing falls dry:
+No cell falls dry in these runs, also where the layers move with the sea surface:
 
 - **`criteria` must include `on_failure`** (alone or with `coastal_element` or
   `stochastic`). `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are

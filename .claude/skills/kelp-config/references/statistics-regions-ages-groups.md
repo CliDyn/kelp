@@ -166,7 +166,7 @@ statistics:
   `extrema: [...]` (1–16 distinct names from `z`, `u`, `v`, `w`, the names of
   `statistics.variables` and of single-entry `statistics.fields`; a name that is
   both a variable and a field is refused; `z` and `w` need a 3-D run, `w` is
-  refused on sigma meshes); `exposure: {labels, layer, decay_per_day}`
+  refused on sigma meshes and with moving layers); `exposure: {labels, layer, decay_per_day}`
   (`layer` exactly when the labels have more than one layer; 1–16 decay rates
   per day, finite, >= 0, strictly increasing; `0.0` gives the plain time
   inside); `surface_contact` with exactly one of `depth` (>= 0 m) and `mld` (a

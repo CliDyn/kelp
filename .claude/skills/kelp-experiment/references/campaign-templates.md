@@ -218,6 +218,7 @@ start_idx, t_start = _resolve_start_date(ds, cfg.time.start_date, ft, cfg.numeri
 NMAX = resolve_max_age_steps(cfg.time.max_age_days, dt)   # time.max_age_days in whole steps of dt (None = no maximum age); refused off the step grid
 assert cfg.mode.time_dir == 1.0, "this driver is forward-only: resume_point does not walk the axis backward"
 assert cfg.time.on_exhausted == "stop", "this driver does not resume cycled forcing: resume_point clamps at the last record"
+assert not cfg.modules, "this driver does not run physics modules: the particles would move as plain water; use kelp run --resume"
 def resume_point(gstep):
     sim_t = t_start + gstep * dt
     if not cfg.numerics.temporal_interp:               # discrete: one record per step, so the record IS start + global step
@@ -314,17 +315,15 @@ release step from the restart, so pulses still in flight cross the restarts unch
 `time.max_age_days` the driver resolves the age once in whole steps of `dt` (`NMAX`), passes it
 to every chunk and to every numbered restart (attribute `restart_max_age_steps`), and refuses a
 resume whose restart was written under another maximum age or another `dt`, or without the key
-(`_validate_restart_max_age`): a particle's expiry step must not change mid-run. A leg driver
-copied from an older template passes no maximum age: a run with a `statistics:` section is then
-refused at its first chunk, one without it tracks every particle past its age — copy this block. Output format 2 needs no
+(`_validate_restart_max_age`): a particle's expiry step must not change mid-run. **Physics modules:** the
+driver hands no `modules:` section to the run, so it refuses a configuration with one; use `kelp run --resume`,
+which carries modules, their streams and their maps. Output format 2 needs no
 line here: the release positions ride in the state through `load_restart` → `write_restart_file`,
 so every segment writes the same `release_*`, and the `time` labels equal the uncut run's because
 every leg passes the same `ft` (midpoint-shifted under `time_averaging: mean`, resolved at the open
 with `data.time_stamp` / `time_window` or `fesom14`) and the global step. A segment of a run with the
 stamp options writes the same time attributes as `run_tracking` (`_time_metadata`); one without them
-writes `time_averaging` as before. A leg driver copied from the 1.1.0 template opens the data with
-`reader.open_dataset` itself and never applies the stamp options (1.1.0 refused them outside `fesom14`;
-now they are accepted), so it would track on the raw stamps: copy this driver before setting them. In a driver chain the per-leg `chain.sbatch`
+writes `time_averaging`. In a driver chain the per-leg `chain.sbatch`
 calls `python -u leg_driver.py configs/shard_$K.yaml segments/p$K restarts/p$K $RESTART_EVERY $LEG_BUDGET_S`
 inside the `srun` block above, in place of `python -u -m kelp.cli.main run …`; `LEG_BUDGET_S`
 = the job's `--time` minus what runs before and after the driver and the headroom you want, in
@@ -333,10 +332,9 @@ step: in discrete mode the record is `start_idx + gstep` (one record per step �
 `t_start + gstep·dt` lands one record early whenever the stamps sit a fraction of a second off the
 `dt` grid, which the discrete-dt check allows, and that leg repeats a record); with
 `temporal_interp` the bracket of `sim_time = t_start + gstep·dt` by `searchsorted` (`dt < file_dt`
-has no one-record-per-step index). A stronger reader found the first version of this block lacked the grid-hash cell,
-the exact-anchor guard, `max_levels`, the shared cache and the budget stop — every one a
-silent divergence from the CLI run; keep those lines (the `max_levels` cut now runs inside
-`_open_run_dataset`, with the stamp options). What `run_tracking` does and this
+has no one-record-per-step index). Keep the lines of the grid-hash cell, the exact-anchor guard,
+the shared cache and the budget stop: without one of them the run differs silently from
+`kelp run` (the `max_levels` cut runs inside `_open_run_dataset`, with the stamp options). What `run_tracking` does and this
 driver does NOT: part of the writer metadata (`diffusion_*`, `beaching_*`, sampled-variable
 units; the driver writes the rest, and `run_single_realization` stamps `particle_offset`,
 `random_draws`, `kelp_version` and the time treatment itself) and the startup fail-fasts (`use_eta` without ssh, a missing sample variable) — run one
@@ -433,7 +431,7 @@ assert is the expected first outcome; soften nothing):**
 from kelp.core.config import load_config; import os
 NODE_TMPFS = NODE_TMPFS_ROOT                          # the same root the generator was given
 c = load_config(p)
-if CELL is None:                             # the automatic cell (occupancy rule, the default since 2026-09-22)
+if CELL is None:                             # the automatic cell (occupancy rule, the default)
     assert c.mesh.grid_hash_cell_size is None and c.mesh.grid_hash_cell_rule == "occupancy"
 else:                                         # an explicit cell chosen with check_grid_hash_cell.py
     assert isinstance(c.mesh.grid_hash_cell_size, float) and c.mesh.grid_hash_cell_size == CELL

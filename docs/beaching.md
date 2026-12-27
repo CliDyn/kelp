@@ -401,7 +401,7 @@ default `criteria: [depth]` is refused). The four criteria mean:
 | `on_failure` | **Required.** A step that ends on or crosses land -- entering a dry cell, leaving the mesh over a closed side at the border of the model's arrays, or crossing a strip of land into water behind it (section 7) -- strands as `BEACHED`. |
 | `coastal_element` | A wet cell that has a closed side strands at once at any depth of the particle, even without a push toward land. |
 | `stochastic` | Strands with probability `1 - exp(-|dt| / t_beach)` per step inside wet cells that have a closed side (the only way to strand from 3-D horizontal mixing alone, because the shallow-water half of the zone does not apply). |
-| `depth` | **Refused.** Levels are fixed and nothing falls dry; `mesh.depth` is a corner maximum (and `0` in a 2-D file without bathymetry). |
+| `depth` | **Refused.** No cell falls dry in these runs; `mesh.depth` is a corner maximum (and `0` in a 2-D file without bathymetry). |
 
 `side_checks.refuse_run` refuses invalid beaching settings before any output
 (and in `kelp info` and `FlowSampler`) with the messages:
@@ -428,7 +428,7 @@ water: it ends `OUTSIDE` (`OUT_OF_BOUNDS`) at the start of its first step
 ("started in a land cell") and is never stranded. In the end-of-run summary,
 steps that stranded at the coast are reported under `beached`, not `outside`.
 
-**Resuspension.** Because fixed levels never fall dry, every wet cell counts as
+**Resuspension.** Because no cell falls dry, every wet cell counts as
 under water (`H_raw` stays infinite in `evaluate_beaching`), so `never` strands
 for good, `auto` releases after `min_wet_steps` steps (with `min_wet_steps: 1`
 in the same step, turning the coast into a wall where the particle waits),

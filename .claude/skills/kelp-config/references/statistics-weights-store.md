@@ -41,7 +41,9 @@ maximum age counts it at its position) and treats `expired` as an end state of i
 - In `mode: pure`, `modules.sea_ice` declares `RETIRED` (status 8) with reason
   `ICE_ABSENT` (5) and, when `landfast: true`, `LANDFAST` (9). In
   `mode: two_state`, it declares `SURFACED` (status 6) with reason `FROZEN_IN`
-  (11) and, when `landfast: true`, `LANDFAST` (9). In both modes, the six item
+  (11) and, when `landfast: true`, `LANDFAST` (9). In both modes, as with every module
+  that declares a status of its own (`buoyancy`, `biofouling`, `regulated_sinking` with `to_surfaced`,
+  `to_settled`, `to_retired`; `oil`; `iceberg`), the six item
   types not yet extended for module statuses (`field_events`, `field_excursions`,
   `regions`, `age_moments`, `along_path`, `pair_separation`) are refused;
   `budget`, `counts`, `snapshots`, `failures`, `crossings`, `horizon_crossings`,

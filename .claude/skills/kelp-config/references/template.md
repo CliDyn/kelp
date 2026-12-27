@@ -10,7 +10,8 @@ mode:
   # var_v: v
   # var_w: w              # 3D: FESOM2 (w/wo/wvel) and FESOM-C (w) refuse missing W before any output and in kelp info
   # w_source: zero        # 3-D without a vertical velocity: the water does not move up or down; only when the owner agrees (docs/vertical/w.md §3.1)
-  w_positive: auto        # 3-D, file without a `positive` attribute: replace auto by up/down from the kelp-run step-4 sign check (w_sign.py); command.sh refuses auto
+  w_positive: auto        # 3-D, file without a `positive` attribute: replace auto by up/down from the kelp-run step-4 sign check (w_sign.py); command.sh refuses auto. Unset where the reader computes w (NEMO cgrid, MITgcm, Oceananigans, ROMS)
+  # uv_vertical: linear   # 3-D: u and v linear in depth instead of constant in a layer (docs/vertical/uv_in_depth.md); fesom14: leave unset
   # var_eta: ssh          # ONLY if the store has it: declaring it makes it required
   # max_levels: null      # 3D: null = full column; N inserts an artificial bottom at interface N
   track_failure_reason: true  # per-particle cause of death (crop edge vs interpolation failure); cheap
@@ -46,9 +47,11 @@ mesh:
   type: fesom2            # fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm / oceananigans / roms / lonlat_centre
   meshpath: path/to/fesom.mesh.diag.nc
   # wet_mask_vars: [uo, vo] # healpix only: build the wet mask from record 0 of meshpath (required for pure sea-ice HEALPix runs)
-  # rotation: fesom2      # default when the release or the expected drift reaches poleward of 60 °N/S (FESOM2/HEALPix): the lon/lat metric degenerates near the pole; output stays geographic
+  # rotation: fesom2      # default when the release or the expected drift reaches poleward of 60 °N/S (not for fesomc and NEMO tpoint): the lon/lat metric degenerates near the pole; output stays geographic
   # grid_hash_cell_size: 0.5   # speed only: nodes per nearest-node hash window — pick with utils/check_grid_hash_cell.py
-  # exact_nearest: true        # default true (exact anchor for any cell); false + grid_hash_cell_rule: legacy = pre-2026-09-14 anchors bit for bit
+  # exact_nearest: true        # default true: the anchor is exact for any cell
+  # moving_layers: off         # NEMO cgrid and Oceananigans: auto by default; MITgcm 3-D: rstar | off, set it from the namelist; not a key of ROMS (its layers always move)
+  # nemo_side_thickness: layer # NEMO cgrid with moving layers and no e3u, e3v in the files: layer | column, by the NEMO version (kelp-nemo)
 
 data:
   ncinput:    path/to/u.fesom.1958.nc     # pin files explicitly
@@ -62,7 +65,7 @@ data:
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; NEMO means (stamps at the CENTRE): time_stamp: centre + time_window: calendar_day / calendar_month / 5 d instead; lonlat_centre: time_stamp + time_window required; fesom14: leave unset (refused)
   # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix; nemo / mitgcm for sea ice on own C-grid mesh) for physics modules; docs/aux_streams.md
   # eddy_velocity: ...    # FESOM2 3-D on a coarse mesh, questions of years: {path, axes}; axes is asked, never guessed; docs/eddy_velocity.md
-  # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80, MITgcm) or teos10 (CT + SA: NEMO ln_teos10, MITgcm TEOS-10); read by statistics.derived and by modules declaring reads_ts_convention() (e.g. modules.buoyancy with law, modules.biofouling); set from the model run's namelist
+  # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, ROMS, NEMO ln_eos80, MITgcm) or teos10 (CT + SA: NEMO ln_teos10, MITgcm or Oceananigans with TEOS-10); read by statistics.derived and by modules declaring reads_ts_convention() (e.g. modules.buoyancy with law, modules.biofouling); set from the model run's namelist
 
 time:
   start_date: "2005-01-01"   # temporal_interp: the run starts at this instant; discrete: must equal a RAW file timestamp (list them: `ncdump -t -v time FILE`; `kelp info` shows only the first and last) — with time_stamp/time_window (and fesom14) a RESOLVED one (window centre, e.g. 12:00)

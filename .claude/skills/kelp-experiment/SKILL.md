@@ -129,8 +129,7 @@ Each step exists because skipping it cost a rerun at least once.
    **3-D: settle the SIGN of the vertical velocity against physics on the real
    forcing before the first leg** (the `kelp-run` check: equatorial upwelling, run on a
    config that points at the global SOURCE files — a regional crop has no equator) —
-   every FESOM2/HEALPix 3-D campaign ran with the wrong sign until the readers
-   converted it; a synthetic test in our own convention cannot catch this.
+   a synthetic test in KELP's own convention cannot catch a wrong sign.
    Record the forcing inventory (record count, time span, variables, levels,
    provenance) in the campaign README before writing the experiment description.
    **Record 0 of a model archive is a cold start.** Before writing
@@ -252,8 +251,8 @@ Each step exists because skipping it cost a rerun at least once.
    `numerics.checkpoint_freq` defaults to **0 = off**, and the end-of-run
    checkpoint only happens if the run *finishes* — so a job that hits its
    time limit without `checkpoint_freq` set loses **everything** (the output
-   store has no `restart_*` block, so `load_restart` raises `ValueError`; a format-1 store keeps
-   `restart_valid` 0 — there is nothing to resume from). Set
+   store has no `restart_*` block, so `load_restart` raises `ValueError`:
+   there is nothing to resume from). Set
    `checkpoint_freq` (e.g. a few hundred steps ≈ tens of model days) in the
    config *generator* before the first submit, not after the first timeout;
    the cost is one buffered-flush per interval, negligible. When sizing
@@ -362,7 +361,7 @@ Each step exists because skipping it cost a rerun at least once.
 | `KeyError` opening a multi-year native-name store | reader's broad glob renamed `unod`→`u` because `mode_cfg` wasn't passed | pass `mode_cfg` to `open_dataset` so it assembles by **exact** variable names |
 | run truncates early / wrong years | started before extraction finished; the reader opens once at start | wait until **all years × vars** complete before launch |
 | `OUTSIDE` storm / fails at step 0 | node-layout velocities with `leastsq`, or element-vs-node mismatch | node layout ⇒ `uv_interp: barycentric` (leastsq is element-centre and fails fast) |
-| metric blows up near the pole | geographic lon/lat singularity (`cos(lat)→0`) | `mesh.rotation: fesom2` (FESOM2); output stays geographic |
+| metric blows up near the pole | geographic lon/lat singularity (`cos(lat)→0`) | `mesh.rotation: fesom2` (every mesh type but `fesomc` and NEMO `tpoint`); output stays geographic |
 | rotated vs unrotated trajectories diverge | usually Lagrangian **chaos** amplifying a discretisation-level seed (verified once by dt convergence) | call it chaos only after a short-leg check passes — both frames converge as `dt` shrinks and the ensemble statistics agree; otherwise keep a frame-bug hypothesis; trust the **statistics**, not individual paths |
 | Zarr write: "chunks overlap multiple dask chunks" | dask chunks not aligned to the zarr encoding chunks | clear inherited `encoding['chunks']` and **rechunk uniformly** before `to_zarr` |
 | chain stalls after a wall-kill | tried to self-resubmit / predict the wall | `afterany` dependency chain + frequent restart instead |
@@ -370,7 +369,7 @@ Each step exists because skipping it cost a rerun at least once.
 | the chain stopped after leg 1 although the run was not finished | `--dependency=afterok`: a budget stop exits 75, a failed job for the scheduler | `afterany` or `singleton` |
 | co-resident shards lost the shared snapshot cache after a few legs (memory and `io=` up) | each shard stopped on its own wall budget, so the next legs started at different steps and mapped separate record windows | `--stop-every N` on every shard, `--max-wall` only as the emergency stop |
 | a shared-cache job killed for memory although the processes fit | the cache on a node-local tmpfs counts against the job's memory limit, with no size cap | size `--mem` for processes plus cache; measure the cache directory at the probe's end |
-| job timed out → whole run lost: no `restart_*` block, `load_restart` raises `ValueError` (format 1: `restart_valid=0`) | `checkpoint_freq` left at its default **0 = off** (the final checkpoint needs the run to finish) | run the leg as `kelp run --resume --max-wall <budget>` (it stops with a checkpoint before the limit), and set `numerics.checkpoint_freq` in the config generator **before the first submit**; resubmit longer legs with `--dependency=afterany:<old>` so the dead job and the rerun never write the same store concurrently |
+| job timed out → whole run lost: no `restart_*` block, `load_restart` raises `ValueError` | `checkpoint_freq` left at its default **0 = off** (the final checkpoint needs the run to finish) | run the leg as `kelp run --resume --max-wall <budget>` (it stops with a checkpoint before the limit), and set `numerics.checkpoint_freq` in the config generator **before the first submit**; resubmit longer legs with `--dependency=afterany:<old>` so the dead job and the rerun never write the same store concurrently |
 | validated, then it still drifted | trusted the test suite / small run | re-validate **convergence and restart bit-for-bit on the real setup** before scaling |
 | a multi-shard `srun` step lost its slow shards mid-run | srun's default kills the step 600 s after the FIRST task exits | `srun --wait=0` on every multi-process step with unequal shard runtimes (cost of forgetting: one wasted leg) |
 | later probe legs started from a later state / found the run already finished | the probe driver wrote its end restart back into the shared `restarts/` dir | probe drivers write to `<segment_dir>/restart_out/`; the canonical restart dir is READ-ONLY for probes |

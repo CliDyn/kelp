@@ -40,7 +40,7 @@
   variation is fine as long as the two components are equal).
   `em`/`m1` with `rk2`/`rk4` needs `composition: split_rk`.
 
-- **Release or expected drift poleward of 60 °N/S (FESOM2/HEALPix):** by default add
+- **Release or expected drift poleward of 60 °N/S (every mesh type but `fesomc` and NEMO `tpoint`):** by default add
   `mesh.rotation: fesom2` so the lon/lat metric does not degenerate — a 72 °N
   Nordic Seas release qualifies, a 60 °N Iceland Basin release is the
   boundary case (set it); output stays geographic.

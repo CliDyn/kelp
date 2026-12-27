@@ -126,7 +126,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
    python <clone>/.claude/skills/kelp-run/scripts/w_sign.py path/to/config.yaml    # 3-D, new dataset: the SIGN of the file's w — write the number in PLAN.md; not for mesh.type mitgcm, oceananigans, roms and nemo with nemo_grid: cgrid, which compute w (the script says so)
    python <clone>/.claude/skills/kelp-run/scripts/record0.py path/to/config.yaml   # a dataset not used before: ssh zero fraction at records 0 / mid / end; all-zero at 0 = cold start → start after spin-up (skipping one record is not spin-up); without ssh it prints the speeds
    kelp info config.yaml                 # mesh loads, data opens, time range
-   python <clone>/utils/check_grid_hash_cell.py path/to/config.yaml   # OPTIONAL since 2026-09-22: the run picks the cell itself (mesh.grid_hash_cell_rule: occupancy, printed as `grid hash: cell ...`); use it for explicit candidates or to probe the SEED positions
+   python <clone>/utils/check_grid_hash_cell.py path/to/config.yaml   # OPTIONAL: the run picks the cell itself (mesh.grid_hash_cell_rule: occupancy, printed as `grid hash: cell ...`); use it for explicit candidates or to probe the SEED positions
    kelp run config.yaml -v               # then a short n_steps smoke
    ```
    Read the startup summary lines (resolved `dt`, file step, `time_averaging`
