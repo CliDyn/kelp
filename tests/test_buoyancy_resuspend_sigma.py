@@ -345,7 +345,7 @@ def test_declaration(tmp_path):
 @pytest.mark.parametrize("mesh, block, text", [
     ("fesomc", {}, "resuspend: on a sigma mesh .* valid: resuspend.roughness .*, or "
                    "resuspend.drag_coefficient"),
-    ("fesom2", {"roughness": SAND}, "resuspend.roughness: .* sigma meshes only .* valid: "
+    ("fesom2", {"roughness": SAND}, "resuspend.roughness: .* only on sigma meshes and on layers that follow .* valid: "
                                     "resuspend.drag_coefficient"),
     ("fesomc", {"roughness": SAND, "drag_coefficient": 0.0025},
      "resuspend: drag_coefficient and roughness are two ways .* valid: one of the two"),
