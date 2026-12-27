@@ -143,6 +143,10 @@ def test_the_kick_after_the_rule_of_the_coast_is_the_same_kick(tmp_path, layout)
     Mutants, each red: the kick made in the step in a run with wind too (one line is drawn from the
     start of the step to the end of the kick, over the cape, and the particle ends); the kick made
     twice; ``moving``: the later kick without the thickness of the end of the step."""
+    _the_same_with_no_wind(tmp_path, layout, _walk(4e4 ** 2 / (2.0 * ic.DAY), az_enabled=True, az_const=1e-3))
+
+
+def _the_same_with_no_wind(tmp_path, layout, walk):
     sea_kw = dict(days=strip._records(ic.DAY, 4), three_d=True, v=0.6,
                   land=lambda lon, lat: strip._wall(lon, lat) & (lat < -65.0))
     sea = (side.nemo(tmp_path, **sea_kw)[0] if layout != "node"
@@ -157,7 +161,6 @@ def test_the_kick_after_the_rule_of_the_coast_is_the_same_kick(tmp_path, layout)
     seeds = [tuple(p) for p in zip(rng.uniform(-50.3, -50.05, 400), rng.uniform(-65.4, -65.1, 400),
                                    rng.uniform(1.0, 300.0, 400))]
     wind = {"atmos": ic.wind(tmp_path, strip._records(ic.DAY, 4), 0.0, 0.0, half=12.0)}
-    walk = _walk(4e4 ** 2 / (2.0 * ic.DAY), az_enabled=True, az_const=1e-3)
     got = []
     for name, streams, modules in (("plain", {}, None), ("wind", wind, {"windage": {
             "stream": "atmos", "wind_factor": 0.03, "max_forcing_interval_h": 240}})):
@@ -173,6 +176,14 @@ def test_the_kick_after_the_rule_of_the_coast_is_the_same_kick(tmp_path, layout)
     assert 0.3 < moved.mean() < 0.95 and (np.diff(plain["z"], axis=1) != 0).any()
     for k in ("lon", "lat", "z", "status", "failure_reason"):
         np.testing.assert_array_equal(wind[k], plain[k], err_msg=k)
+
+
+def test_the_uniform_kick_on_cell_sides_comes_after_the_rule_of_the_coast(tmp_path):
+    """The same with ``scheme: uniform``, whose kick on cell sides looks at the coast itself.  Mutant: that
+    kick made in the step: 9 of the 400 particles, which went round the cape, end at it."""
+    walk = _walk(4e4 ** 2 / (2.0 * ic.DAY), az_enabled=True, az_const=1e-3)
+    walk["diffusion"]["scheme"] = "uniform"
+    _the_same_with_no_wind(tmp_path, "sides", walk)
 
 
 @pytest.mark.parametrize("layout", ["node", "sides"])

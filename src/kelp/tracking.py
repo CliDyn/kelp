@@ -3822,9 +3822,11 @@ def _run_single_realization(
         coast_line["distance"] = coast.coast_distance(mesh, **coast_line)
     kh_wet = kh_columns(mesh) if walk_looks and diff_cfg.var_kh is not None else None
     # where the line of the flow is followed or the base of the ice looked at, that kick is made
-    # after these rules, which would judge the flow and the kick as one step, and A_z after it
+    # after these rules, which would judge the flow and the kick as one step, and A_z after it; so
+    # is the uniform kick of a 3-D step on cell sides, which looks at the coast itself too
     kick_after = None
-    if walk_looks and (coast_line is not None or ceiling is not None):
+    if (walk_looks and (coast_line is not None or ceiling is not None)
+            or walk_2d and coast_line is not None and mesh.sides is not None and mode.Fdrift3D):
         from .numerics.integrators import split_kicks as kick_after
     kick_beside_ice = None
     if ceiling is not None and walk_2d:
@@ -4701,7 +4703,8 @@ def _run_single_realization(
             met = coast.left_the_mesh(state_pre, state, mesh, **open_edges)
             if crossed is not None:
                 met[crossed == coast.OPEN] = coast.OPEN
-            state = state.replace(tried=None)
+            if kick_after is None:
+                state = state.replace(tried=None)
         held = slid = None
         if hold:
             # an iceberg that ran into a coast or an ice shelf slides along it, or stays where
@@ -4721,13 +4724,18 @@ def _run_single_realization(
             if ice_args is not None:
                 # the step left the water, as one that leaves the mesh does
                 ice_args.outside[state.status != _stepped] = 1
-        # the kicks of hastings1970 after the outcome of the flow (without A_z where the rule of the
-        # ice or the column step makes that one)
+        # the kicks after the outcome of the flow (without A_z where the rule of the ice or the
+        # column step makes that one)
         if kick_after is not None and ceiling is None:
+            _flown = state
             state = _step_call(
                 kick_after, state, state_pre, mesh, step_len, vel, time_dir=time_dir,
                 diffusion=diff_args if column_hand_over is None else column_hand_over(diff_args),
                 terms=_sig_kw.get("terms"), stretch_end=stretch_end)
+            if open_edges is not None:      # a uniform kick can lead over an open edge
+                _left = coast.left_the_mesh(_flown, state, mesh, **open_edges)
+                met = np.where(_left != coast.FREE, _left, met)
+                state = state.replace(tried=None)
         if ceiling is not None:
             state, _tops, _what = ice_base.keep_below(state_pre, state, mesh, ceiling)
             _hits = [_what == ice_base.WALL, _what == ice_base.BASE]

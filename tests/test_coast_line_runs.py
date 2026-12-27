@@ -466,6 +466,27 @@ def test_a_kick_out_after_the_way_past_an_island(tmp_path, monkeypatch, three_d)
     assert (t["status"][out, 0] == OUTSIDE).all()
 
 
+def test_a_kick_out_with_a_wind_of_nothing(tmp_path):
+    """300 particles west of a coast, 0.6 degrees from an open edge, 3-D, kicks of 60 km: those the
+    kick takes over the edge have left, those it would put on land stay; the numbers are those of a run
+    without wind, in which the kick is made inside the step.
+
+    Mutant: what the later kick met first not looked at -> red (stranded)."""
+    dt = 20 * HOUR
+    days = _records(dt)
+    sea, _ = side.nemo(tmp_path, days=days, three_d=True, border="open",
+                       land=lambda x, y: (x > -50.0) & (x < -49.5) & (y > -61.5))
+    wind = {"atmos": ic.wind(tmp_path, days, 0.0, 0.0, half=12.0)}
+    plain, still = (_track(_config(
+        tmp_path / name, sea, [(-50.25, -61.1, 5.0)] * 300, streams, modules, dt=dt, integrator="euler",
+        numerics={**STRAND, **_kick(6e4 ** 2 / (2.0 * dt))}))
+        for name, streams, modules in (("plain", {}, None), ("wind", wind, {"windage": {
+            "stream": "atmos", "wind_factor": 0.03, "max_forcing_interval_h": 24}})))
+    assert (plain["status"][:, 0] == OUTSIDE).sum() > 5
+    for k in ("lon", "lat", "z", "status", "failure_reason"):
+        np.testing.assert_array_equal(still[k], plain[k], err_msg=k)
+
+
 @pytest.mark.parametrize("border", ["open", "land"])
 @pytest.mark.parametrize("degrees", [2.25, 5.6])
 def test_a_long_step_over_a_strip_and_out(tmp_path, border, degrees):

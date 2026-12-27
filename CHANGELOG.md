@@ -38,6 +38,10 @@ Finish a chain of jobs with the version that began it.
 
 - **FESOM-C: `mode.sigma_mean: true` with a `mode.max_levels` that cuts the column** stopped a 2-D run after the output file was
   made, with an unclear message. It is now refused before, also by `kelp info`: the mean is taken over all layers.
+- **Random walk with wind, waves, oil or sea ice in 3-D on C-grid meshes** (`scheme: uniform` with `modules.windage`, `stokes`, `oil`,
+  `sea_ice`): particles that went round a cape within one step could end at it, because the way of the step was looked at together with the random
+  kick. The way of the flow is now looked at alone, and the kick by itself, as `docs/beaching.md` §7 says. In a test with
+  steps of a day and kicks of 40 km, 9 of 400 particles ended so in three steps. Tracks far from coasts are the same.
 
 ## [1.6.0] - 2026-12-27
 
