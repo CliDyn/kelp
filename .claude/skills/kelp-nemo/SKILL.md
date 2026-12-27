@@ -99,7 +99,7 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
 |---|---|---|
 | `uo`, `vozocrtx`, `uos` (grid_U) | zonal velocity | auto alias; `mode.var_u` for others |
 | `vo`, `vomecrty`, `vos` (grid_V) | meridional velocity | auto alias; `mode.var_v` |
-| `wo`, `vovecrtz` (grid_W) | model W | not used (continuity W); `ncinput_w` is refused |
+| `wo`, `vovecrtz` (grid_W) | model W | not used (continuity W); `ncinput_w` is refused, `mode.var_w` and `mode.w_positive` are ignored |
 | `votkeavt`, `avt`, `difvho` (grid_W) | vertical diffusivity `A_z` on W points | `numerics.diffusion.var_az` with the `grid_W` file in `data.ncinput_scalars` (`cgrid` 3-D only; W velocity is never read) |
 | `ssh`, `zos`, `sossheig`, `sshn` | free surface | auto alias; `mode.var_eta` |
 | `votemper`, `thetao`, `thetao_con`, `toce` | temperature | `mode.sample_vars` — EXACT name in grid_T, no alias |
