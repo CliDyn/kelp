@@ -1175,9 +1175,8 @@ needs no setting, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid 
   \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused. The fragments
     and the meltwater are followed in runs of their own (\cref{sec:berg-meltwater}).
   \item \emph{Forward runs only}, because melt and grounding cannot be undone.
-  \item \emph{A 3-D run on FESOM2 or HEALPix needs the vertical velocity,} although icebergs do not use it (on C-grid
-    meshes the reader computes $w$ from side fluxes, so no W file is needed; without \code{wo}, currents at cell centres need
-    \conf{mode.w\_source: zero}). \conf{data.eddy\_velocity} is refused.
+  \item \emph{A 3-D run on FESOM2, on HEALPix or with currents at cell centres needs the vertical velocity,} although icebergs do
+    not use it; without a W file set \conf{mode.w\_source: zero}. On the other C-grid meshes the reader computes $w$ from the side fluxes. \conf{data.eddy\_velocity} is refused.
   \item \emph{The melt at the base of a giant iceberg} depends on \conf{basal\_law} and \conf{slip\_background}. Compare both
     laws, and say which one and which background speed a result has.
   \item \emph{Practical salinity in the freezing point.} With the Absolute Salinity of TEOS-10 output

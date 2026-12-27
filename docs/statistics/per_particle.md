@@ -107,7 +107,7 @@ segment to the position at which the particle is kept. In a run with
 not move in it: the path is that of its `N` steps of motion.
 
 **Extrema** (`extrema: [names]`, 1 to 16 distinct names from `z`, `u`, `v`, `w`, the
-names of `statistics.variables` and the names of `statistics.fields` entries without
+names of `statistics.variables` and `statistics.derived`, and the names of `statistics.fields` entries without
 a field dim). For each name `q` the table holds `min_<q>` and `max_<q>` (float64) and
 the instants `min_n_<q>` and `max_n_<q>` (int64) at which they were met. Samples are
 taken in the particle's order of instants and replace the running value only when

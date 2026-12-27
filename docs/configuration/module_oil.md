@@ -103,7 +103,7 @@ modules:
     meshes (`nemo` with `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `roms` and `lonlat_centre`; capability rows
     `oil_side_2d` in 2-D, `side_3d_oil` and, for `roms`, `side_terrain` in 3-D, `docs/oil/setup.md` §6.5) in
     2-D (`vertical: false`, `mode.sigma_layer` null or `0`, `mode.sigma_mean:
-    false`) and 3-D z-levels (`mode.uv_vertical: layer`), with
+    false`) and 3-D, on z-levels or the layers of `roms` (`mode.uv_vertical: layer`), with
     `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or
     `split`/`split_rk` (`uniform` only on C-grid meshes, isotropic in 3-D with
     `nemo_partial_cells: shrunk`; `combined` refused); `time.on_exhausted`
@@ -114,7 +114,7 @@ modules:
   - Backward runs require `vertical: false` (weathering frozen via
     `BackwardPolicy.FREEZE_STATE`; `vertical: true` refused).
   - Refused alongside `buoyancy`, `dvm`, `windage`, `sea_ice` (both modes),
-    `biofouling`, `regulated_sinking`, `bgc_traits` (both modules start a
+    `biofouling`, `regulated_sinking`, `iceberg`, `bgc_traits` (both modules start a
     property from the one weight column of the seed file), and `stokes`
     (`source: wind_fraction`); allowed with `stokes` (`source: waves`).
   - With `statistics.weights.property: oil_mass`, `quantum` and `max` must

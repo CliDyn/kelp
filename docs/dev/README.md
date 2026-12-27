@@ -134,6 +134,7 @@ Entries: [modules/numerics.md](modules/numerics.md).
 | `numerics/integrators.py` | Euler, RK2, RK4, RK45; which compiled path a run takes | [integrators](integrators.md), [readers](readers.md) |
 | `numerics/ice_drift.py` | interpolation of the ice velocity with a mask, the ice step | [numerics](numerics.md), [integrators](integrators.md) |
 | `numerics/side_velocity.py` | velocity, w and scalars on C-grid cells | [numerics](numerics.md), [integrators](integrators.md) |
+| `numerics/side_ice.py` | ice velocity, concentration and thickness on C-grid cells | [integrators](integrators.md) |
 
 ### Readers and in-run statistics (`readers/`, `statistics/`)
 
@@ -150,7 +151,8 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/_lonlat.py` | shared rectilinear lon-lat grid rules (streams and maps) | [readers/streams](readers/streams.md) |
 | `readers/maps.py` | static user maps (`data.maps`): box slicing, bed units and sign | [readers/streams](readers/streams.md) |
 | `readers/cf_latlon.py` | auxiliary streams on a lon-lat grid | [readers/streams](readers/streams.md) |
-| `readers/_declare.py` | options and layout a reader declares | [readers/interface](readers/interface.md), [config](config.md) |
+| `readers/_velocities.py` | the lines of a run on its velocity variables, a warning when u and v are exchanged | [readers/interface](readers/interface.md) |
+| `readers/_declare.py`, `_fesom2_declare.py`, `_fesomc_declare.py`, `_healpix_declare.py` | options and layout a reader declares | [readers/interface](readers/interface.md), [config](config.md) |
 | `readers/_sides.py` | array helpers for C-grid readers | [readers/cgrid](readers/cgrid.md) |
 | `readers/_raster.py` | the mesh from quadrilateral cells or a raster of cell corners | [readers/cgrid](readers/cgrid.md) |
 | `readers/_tiles.py` | corners and joints of grids stored as several tiles | [readers/cgrid](readers/cgrid.md) |

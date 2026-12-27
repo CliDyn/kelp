@@ -143,7 +143,7 @@ output records the value for wind and waves.
 
 ### 6.4 2-D and 3-D scope
 
-`oil` runs in 2-D and 3-D z-level runs (`mode.uv_vertical: layer`) on:
+`oil` runs in 2-D and in 3-D, on z-levels or the layers of `roms` (`mode.uv_vertical: layer`), on:
 
 - `mesh.type: fesom2` (capability rows `oil_fesom2_2d`, `oil_fesom2_z`),
 - `mesh.type: healpix` with `mesh.healpix_geometry: dual` (`oil_healpix_2d`,
