@@ -732,6 +732,11 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
     )
 
 
+#: The height of the water over a flat sigma bed is interpolated with a rounding error, other at
+#: every point: a kick that ends less than this below the bed (m) ends on it and is not refused.
+_BED_ROUNDING_M = 1e-6
+
+
 def _apply_split_diffusion_kick(pre_state: ParticleState,
                                 post_det: ParticleState,
                                 mesh: Mesh, dt: float,
@@ -754,17 +759,15 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     ``pre_state`` and marked ``OUTSIDE`` — the same revert-on-failure
     policy the deterministic path already uses (docs/diffusion.md §5).
 
-    For 3D particles, the kick changes the horizontal location and
-    therefore the local bottom (and sigma column).  After re-validation
-    the surviving particles' depths are reclamped via ``_clamp_z`` so a
-    deep-water particle kicked into shallow water cannot end up below
-    the local bottom.  ``vel`` provides the eta context required by the
-    sigma-coordinate column geometry; for z-level meshes ``vel`` is not
-    consumed by the clamp (only ``mesh.depth`` matters).  On sigma meshes
-    the steps pass ``sigma_col = (eta_end, w_interp)``: the kick keeps the
-    particle's sigma fraction ``s = z / H_p`` (horizontal diffusion acts
-    along the sigma surfaces) and clamps in the END-of-step column the
-    deterministic step placed it in (review of PR #102).
+    In 3-D the kick is made at constant depth, on every mesh.  One that
+    ends below the bed of the column at its end (the bed of ``_clamp_z``)
+    is refused: the particle keeps every array of ``post_det``.  A particle
+    put on the shallower bed, or one that keeps its fraction of the column,
+    does not come back to its depth with the kick back, and the deep water
+    beside a slope is emptied.  z-levels: the bed of the nearest node.
+    Sigma: that of the END-of-step column at the end of the kick, from
+    ``sigma_col = (eta_end, w_interp)`` which the steps pass (without it
+    the nearest node's column with ``vel.eta``).
 
     Bit-identical short-circuit: if both ``kh_x`` and ``kh_y`` are
     zero, return ``post_det`` unchanged.  This guarantees that a
@@ -849,27 +852,25 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     if elem_new is not None:
         elem_new = np.where(kick_failed, pre_state.elem, elem_new)
 
-    # 3D: reclamp z in the column at the kicked position (z-level: the
-    # nearest node's bottom; sigma with the step's column: keep s = z/H_p
-    # and clamp in H_p at the new position), so a particle that was valid
-    # in deep water cannot end up below the bottom in shallow water.  Skip
-    # for 2D and for runs with no surviving kicks.
+    # 3-D: the depth stays; _clamp_z tells which kicks end below the bed
+    refused = None
     if _is_3d(vel):
         survived = alive_post & ~kick_failed
+        if diffusion.surfaced is not None:      # they lie on the water: w of the step is not theirs
+            top = 0.0 if mesh.vertical_coord == "sigma" else float(_get_z_levels(mesh)[0])
+            z_final = np.where(diffusion.surfaced & survived, top, z_final)
         if np.any(survived):
             H_k = None
             if sigma_col is not None and mesh.vertical_coord == "sigma":
                 eta_end, w_interp = sigma_col
-                H_post = _sigma_col_H(mesh, post_det.lon, post_det.lat,
-                                      post_det.nearest_node, eta_end,
-                                      survived, w_interp, Dmin)
                 H_k = _sigma_col_H(mesh, lon_final, lat_final, nn_final,
                                    eta_end, survived, w_interp, Dmin)
-                z_final = np.where(survived, z_final / H_post * H_k, z_final)
-            z_final = _clamp_z(
+            z_in = _clamp_z(
                 z_final, vel, mesh, nn_final, survived,
                 Dmin=Dmin, z0b_min=z0b_min, H_col=H_k,
             )
+            refused = z_final - z_in > _BED_ROUNDING_M
+            z_final = z_in
 
     # Brownian kick can only fail by leaving the domain (no interp
     # involvement), so all kick_failed particles get OUT_OF_BOUNDS.
@@ -878,11 +879,14 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
         {FailureReason.OUT_OF_BOUNDS: kick_failed},
     )
 
-    return post_det.replace(
+    kicked = post_det.replace(
         lon=lon_final, lat=lat_final, z=z_final,
         status=new_status, nearest_node=nn_final, elem=elem_new,
         failure_reason=new_failure_reason,
     )
+    if refused is None:
+        return kicked
+    return _restore_locked_kick(post_det, kicked, np.where(refused, 0.0, 1.0))
 
 
 def _lock_kh_scale(terms) -> Optional[np.ndarray]:
@@ -894,12 +898,14 @@ def _lock_kh_scale(terms) -> Optional[np.ndarray]:
 
 def _restore_locked_kick(post_det: ParticleState, kicked: ParticleState,
                          kh_scale: np.ndarray) -> ParticleState:
-    """Take the horizontal diffusion kick back where ``kh_scale == 0``.
+    """Take the horizontal diffusion kick back where ``kh_scale == 0``: under a velocity lock,
+    and (0 for a refused kick) where it ends below the bed or in the ice of a shelf
+    (:func:`kelp.engine.ceiling.refuse_kicks`).
 
     The kick (``_apply_split_diffusion_kick`` / ``_apply_split_rk_em_kick``) has run on
     every moving particle as without a velocity lock (its draws are keyed per particle, so
     the others keep their bits); for the particles a lock module gives ``kh_scale = 0``,
-    every array the kick may change — ``lon``, ``lat``, ``z`` (the 3-D kick re-clamps it),
+    every array the kick may change — ``lon``, ``lat``, ``z``,
     ``nearest_node``, ``elem``, ``status``, ``failure_reason`` — is selected from
     ``post_det``, the state of the deterministic step before the kick.  A select, never
     arithmetic, so a ``-0.0`` survives.  ``kh_scale`` is 0.0 or 1.0 per particle (the lock
