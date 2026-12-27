@@ -51,7 +51,7 @@ COUNTERS = ("oil_n_entrained", "oil_n_surfaced", "oil_n_beached", "oil_n_sea_sta
 AS_GIVEN = ("vertical", "entrainment", "windage", "stokes_attribution", "mass_max_kg",
             "mass_quantum_kg")
 UNITS_VALID = ("valid: K, kelvin, Kelvin, degC, deg_C, degree_C, degree_Celsius, degrees_Celsius, "
-               "celsius, Celsius, C")
+               "celsius, Celsius, C, grad C")
 CAVEAT = ("Wave entrainment is decided once per time step; the time a slick stays at the surface is "
           "biased by about (1/2 to 3/2) dt/tau, tau = 1/Q the entrainment time scale. Keep dt at or "
           "below 0.3 tau at the strongest wind of interest: about 5 % too much evaporation in a "
@@ -143,7 +143,8 @@ def context(module: Oil, *, others=None, units="degC", z0=0.0, release_z=None, m
     n = n if masses is None else len(masses)
     config = SimpleNamespace(
         mode=SimpleNamespace(Fdrift3D=three_d, time_dir=1.0, var_u="u", var_v="v"),
-        mesh=SimpleNamespace(type="fesom2"), data=SimpleNamespace(ts_convention=convention),
+        modules=None, mesh=SimpleNamespace(type="fesom2"),
+        data=SimpleNamespace(ts_convention=convention),
         numerics=SimpleNamespace(integrator="rk2", Dmin=0.1, z0b_min=1e-3,
                                  diffusion=SimpleNamespace(enabled=False, az_const=0.0,
                                                            var_az=None, seed=7)))
@@ -542,7 +543,7 @@ def test_scope():
             got = resolve(raw, vertical, mesh="side", uv_interp="side")
             assert got.modules[0].capability.row_id == row
     end = ("row 'oil_other': oil runs on fesom2, on healpix or on meshes with velocities on the "
-           "cell sides (z-levels in 3-D) in this version")
+           "cell sides in this version")
     for mesh, vertical in (("fesom14", "z_level"), ("fesom14", "2d"), ("nemo", "2d"),
                            ("fesomc", "sigma"), ("fesomc", "2d")):
         for raw in (section(), quiet):

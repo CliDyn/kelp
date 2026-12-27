@@ -50,10 +50,9 @@ downstream of it — including this module — is positive-down.
 Everything below is **positive-down**, as in the tracker: `w > 0` is
 downwelling, a rising sea surface gives a negative surface velocity. FESOM2's own
 `w` output is positive **up** (`oce_ale.F90:vert_vel_ale`); the readers negate it
-(`docs/vertical.md` §3). The reconstructed field is written positive-down and the
+(`docs/vertical/w.md` §3). The reconstructed field is written positive-down and the
 output variable carries `positive = "down"`, so the readers pass it through
-unchanged; a file written before 2026-09-23 lacks that attribute and needs
-`mode.w_positive: down`.
+unchanged; a file without that attribute needs `mode.w_positive: down`.
 
 ## 2. Continuity and the vertical integral
 
@@ -90,12 +89,8 @@ w_corr(D) = w_raw(D) − (D/H) · R   for D ≤ H      →   w_corr(H) = 0 ,
 interfaces deeper than `H` are set to zero, and the inactive-level mask
 (`nlevels_nod`) is applied after the correction. A node deeper than the last
 integrated interface (the CLI's `max_levels` cut) has no bottom in the column and
-is left uncorrected; until 2026-11 its residual was clamped to the cut interface,
-which the correction then pulled to zero as if it were the bed. The CLI prints the
-same residual, `|w_raw(H)|` before the mask, over the nodes it corrects (until
-2026-11 it printed the masked last interface, ~0). Until 2026-09-23 the residual
-came from the global last interface when `nlevels_nod` was absent (so `w(H) ≠ 0`
-on shallow nodes) and the correction re-filled masked below-bottom interfaces.
+is left uncorrected. The CLI prints the same residual, `|w_raw(H)|` before the
+mask, over the nodes it corrects.
 The correction adds a uniform divergence `R/H` to the column that the horizontal
 velocities do not have: it closes the bottom condition, it does not make the
 field conservative.
@@ -154,8 +149,7 @@ div_n = Σ_e δ_n / A_cluster_n ,        A_cluster_n = Σ_e |A_e| / 3 ,
 with (n, next, prev) the vertices of e in their stored cyclic order, `2A_e` the
 signed double area in that order (positive counter-clockwise; ∇N_n carries
 1/(2A_e), so the sign makes the result independent of the vertex order — FESOM2
-writes its triangles clockwise; until 2026-11 the sign was dropped and the
-divergence came out negated on clockwise elements; a zero-area element is skipped),
+writes its triangles clockwise; a zero-area element is skipped),
 and (x, y) in metres on a local
 flat metric (`lon · cos(lat_ref) · METERS_PER_DEG_LAT`, `lat · METERS_PER_DEG_LAT`).
 Differences from the model: the surface cluster area replaces `area(nz, n)`; the
@@ -189,11 +183,10 @@ refused at that record (a step also reads the next record, PCHIP the next
 two — reconstruct a margin). The tool refuses separate `v`, `ssh` or ALE-`w` inputs
 that are not on the `u` file's records (it pairs them by record position). It
 orients `u`, `v` (`(time, nz1, elem)` or `(time, elem, nz1)`), the ALE `w` and
-`nod_area` by dimension name, vertical axis first (until 2026-11 they were taken as
-stored, and the spatial-first order gave a wrong W without an error). (A W
-carrying the mid-layer dimension `nz1` is rejected by the FESOM2 reader. Files
-written before 2026-10-04 carry relative seconds instead of the source's stamps
-and must be regenerated.) The tests (`tests/test_w_reconstruct.py`)
+`nod_area` by dimension name, vertical axis first. (A W carrying the mid-layer
+dimension `nz1` is rejected by the FESOM2 reader. A file whose time axis holds
+relative seconds instead of the source's stamps must be computed again.) The tests
+(`tests/test_w_reconstruct.py`)
 pin the sign convention (rising ssh → negative surface w), the bottom closure,
 Tier 1 on synthetic meshes, both tiers on clockwise, counter-clockwise and mixed
 meshes, and the Variant A/B comparison diagnostics; `tests/test_reconstruct_w_utility.py`
@@ -206,7 +199,8 @@ by a test.
 
 Some HEALPix stores carry the layer velocities and the sea-surface height but no
 vertical velocity (ICON in the DestinE stores is one), and a 3-D run on such a
-store is refused at its start because w is missing. `utils/reconstruct_w_healpix.py`
+store is refused at its start because w is missing, unless `mode.w_source: zero` is set
+([vertical/w.md](vertical/w.md) §3.1). `utils/reconstruct_w_healpix.py`
 rebuilds w on the interfaces of the vertical table from continuity and writes it
 into a Zarr store in the DestinE layout (`avg_wo (time, level_w, cell)`, the
 source's time axis and cells), which a run takes through `data.ncinput_w`

@@ -234,6 +234,7 @@ def test_resume_bit_for_bit(spill, spill_files, tmp_path):
     rh.assert_runs_equal(cfg.parent, spill.folder, label="three jobs")
 
 
+@pytest.mark.chain
 def test_shards_concat(spill, tmp_path):
     """The spill in three shards (``utils/split_seeds.py``), merged: the trajectories
     (``utils/concat_trajectories.py``) and the statistics (``utils/concat_statistics.py``) are
@@ -720,7 +721,8 @@ def test_missing_ice_velocity(tmp_path, three_d):
     """Ice of 20 % and of 60 % whose velocity is missing in the whole west of the box: the slick
     drifts as in open water, with the current and the wind drag, and none is lost.  At 20 %, where
     an ice model may mask its velocity, nothing is counted; at 60 % every step that starts with the
-    particle in the slick counts one unusable ice sample.
+    particle in the slick counts one unusable ice sample.  (The seeds are away from the coast: at
+    its nodes a speed missing on the native mesh is 0, tests/test_fesom2_missing_ice.py.)
 
     Changes of the source that turn it red: a sample below the ramp counted; a sample on the ramp
     not counted; the missing velocity taken as ice at rest."""
@@ -728,7 +730,7 @@ def test_missing_ice_velocity(tmp_path, three_d):
 
     def missing(value):
         return lambda t, lon, lat: np.where(lon < 5.15, np.nan, value)
-    lon0, lat0 = np.repeat([4.2, 4.4, 4.5], 4), np.tile([4.3, 4.4, 4.5, 4.6], 3)
+    lon0, lat0 = np.repeat([4.35, 4.4, 4.5], 4), np.tile([4.3, 4.4, 4.5, 4.6], 3)
     seeds = list(zip(lon0, lat0))
     steps = 12
     for conc in (0.2, 0.6):

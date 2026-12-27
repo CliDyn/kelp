@@ -281,11 +281,17 @@ class PreflightContext:
     mesh_type : str
         ``mesh.type``.
     backend, vertical, integrator : str
-        As in the engine's run facts (``vertical``: ``"2d"``, ``"z_level"``
-        or ``"sigma"``).
+        As in the engine's run facts (``vertical``: ``"2d"``, ``"z_level"``,
+        ``"sigma"`` or ``"terrain"``).
     z_levels : ndarray or None
         The interface depths on z-level and HEALPix meshes; None on sigma
-        meshes.
+        meshes and where the layers follow the bottom.
+    sigma : ndarray or None
+        The sigma interfaces the run reads, 1 at the surface and 0 at the bed (above 0 at the
+        last one where ``mode.max_levels`` cuts the lowest layers off); None on other meshes.
+    w_interp : str
+        ``numerics.w_interp``: on a sigma mesh also the way the depth of the water at a particle is
+        taken from the nodes.
     depth : ndarray
         The bed depth per node; with velocities on the cell sides, where the mesh has levels,
         the floors of the wet cells.
@@ -337,7 +343,7 @@ class PreflightContext:
         ``numerics.beaching.enabled``.
     z_levels_full : ndarray or None
         The interface depths before ``mode.max_levels`` cut them
-        (``z_levels`` itself in a run that cuts nothing); None on sigma meshes.
+        (``z_levels`` itself in a run that cuts nothing); None where ``z_levels`` is.
     bed_stepped : bool
         The bed depths are interface depths of the level table (the deepest
         level with data), because the mesh source holds no depth variable.
@@ -345,6 +351,13 @@ class PreflightContext:
         The mesh tells its open edges from its coast (velocities on the cell sides).
     maps : mapping of str to str
         ``"<file name>, <variable>"`` of every map of ``data.maps`` (empty without).
+    under_ice : bool
+        Particles of the run may be below the base of an ice shelf: the column there begins at that
+        base, and no wind, waves or light come to it.
+    depth_is_water : bool
+        The depths of the run are metres of water.  False where a partial bottom cell is counted on
+        the full thickness of its layer (``cell_metres = "porous"``): there ``depth``, ``z_bot`` and
+        the ``z`` of a particle in that cell are deeper than the water.
 
     :meth:`statistics_weights` gives the settings of ``statistics.weights``.
     Seven methods call what the engine supplied: :meth:`seed_column`
@@ -404,13 +417,24 @@ class PreflightContext:
     open_edges_known: bool = False
     _mesh_share: Callable[[], float] = field(default=_unbound_mesh_share, repr=False)
     maps: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    _least_stretch: Optional[float] = field(default=None, repr=False)
+    sigma: Optional[np.ndarray] = None
+    w_interp: str = "leastsq"
+    under_ice: bool = False
+    depth_is_water: bool = True
 
     def __post_init__(self) -> None:
-        for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full"):
+        for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full",
+                     "sigma"):
             object.__setattr__(self, name, _read_only(getattr(self, name)))
         object.__setattr__(self, "modules", MappingProxyType(dict(self.modules)))
         object.__setattr__(self, "stream_fields", MappingProxyType(dict(self.stream_fields)))
         object.__setattr__(self, "_primary_units", MappingProxyType(dict(self._primary_units)))
+
+    @property
+    def z_top(self) -> float:
+        """The depth of the sea surface, m: the first of ``z_levels``, 0 without them."""
+        return 0.0 if self.z_levels is None else float(self.z_levels[0])
 
     def stream_field(self, stream: str, role: str) -> Optional[StreamFieldInfo]:
         """The role ``role`` of the stream ``stream`` as resolved for this run,
@@ -439,7 +463,8 @@ class PreflightContext:
         return self._first_record()
 
     def dz_min(self, z_lo: float, z_hi: float) -> float:
-        """The smallest full layer thickness between the depths ``z_lo`` and ``z_hi``, m."""
+        """The smallest full layer thickness between the depths ``z_lo`` and ``z_hi``, m; where the
+        layers move, that of the thinnest columns in the records that were looked at."""
         return self._dz_min(z_lo, z_hi)
 
     def field_units(self, stream: str, role: str) -> Optional[str]:
@@ -456,6 +481,11 @@ class PreflightContext:
         ``StreamFieldInfo.has_depth`` of a role not read with ``level: top``.  ValueError for
         a field the module does not request."""
         return self._field_has_depth(stream, role)
+
+    @property
+    def layers_move(self) -> bool:
+        """Whether the layers of the mesh move with the sea surface in this run."""
+        return self._least_stretch is not None
 
     def mesh_share(self) -> float:
         """The area of the mesh elements over the area of the sphere (the world ocean covers

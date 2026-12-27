@@ -5,6 +5,223 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [1.6.0] - 2026-12-27
+
+### Added
+
+- **Particles stay below ice shelves** in 3-D runs on FESOM2 meshes with cavities (`docs/vertical/ice_shelves.md`). The front of a
+  shelf is a wall along which the current carries particles on, and a horizontal kick of the random walk that would end in the ice is not
+  made. The base of the ice is the upper limit of the water, for the current, the random walks and the physics modules. Rising particles stay alive on the base, there is no wind, no wave and no light under the ice, and
+  temperature and salinity next to the base are those of the water. Before, particles entered the ice and stopped there. No key
+  is needed; the mesh file must hold `ulevels` and `ulevels_nod2D`. The run and `kelp info` print the ice shelves, and the end of the run
+  counts the particles that the ice stopped. A run warns when the output has the zeros of ice shelves that the mesh file does
+  not name.
+- For modules: the method `kernels_under_ice()` and the kernel input `under_ice` (`docs/configuration/modules.md` §8).
+- **Grains are lifted off the bed again (`modules.buoyancy.resuspend`)** (`docs/configuration/module_buoyancy.md`
+  §8.1): a particle that settled returns to the water where the stress of the current in the lowest layer exceeds a
+  critical value (Partheniades 1965), one for the run or one per particle from the seed file;
+  `critical_stress_soulsby_whitehouse1997` gives the value for clean silt and sand. The mean time in the water is
+  right also where a flight is shorter than a time step, as long as the rests are longer than a few steps; where they
+  are not, the end of the run warns and says by how much. In such a run the items `crossings`, `face_transports` and
+  `horizon_crossings` count a lift as a way up, and also the way of a particle at rest whose bed changes its depth with
+  the sea level. Runs without `resuspend` count as before. Guide:
+  `docs/sediment.md`; examples: `examples/config_sediment.yaml`, `examples/config_sediment_fesomc.yaml`.
+- **Waves in the lift off the bed (`modules.buoyancy.resuspend.waves`)** (`docs/configuration/module_buoyancy.md`
+  §8.1): the stress on the bed is that of waves and current together (Soulsby 1995, 1997, 2006), with the wave height
+  and period from a stream of `data.aux_streams`.
+- **The vertical diffusivity of the model on FESOM-C sigma meshes (`numerics.diffusion.var_az`)**
+  (`docs/diffusion.md` §7): a 3-D FESOM-C run mixes its particles with a field on the nodes and the interfaces, such
+  as `snu`, with and without physics modules. Before, only one number (`az_const`) was possible. An evenly
+  filled column stays even while the tide moves the surface and the current carries the particles over a sloping
+  bed. A variable on the layers or on the elements is refused before any output. Runs with `az_const` are unchanged.
+- **Lift off the bed and settling laws on FESOM-C** (`docs/sediment.md` §3, `docs/buoyancy.md` §7): `resuspend`,
+  with and without waves, and `law` now run on sigma layers with their moving surface. The new key
+  `modules.buoyancy.resuspend.roughness` gives the roughness length of the bed: the stress then follows from the
+  logarithmic profile of the current (Soulsby 1997) and the thickness of the lowest layer, which a fixed drag
+  coefficient cannot do where the layers get thin with the water. On FESOM-C one of the two keys has to be given. No
+  grain is lifted from a dry bed. The temperature unit `grad C`, which FESOM-C writes, is accepted wherever a
+  module or a derived density reads a temperature.
+- **Wind, waves and light on HEALPix pixels of any resolution, for any ocean mesh**
+  (`docs/aux_streams/healpix.md`): a stream with `reader: healpix` no longer has to match the `nside`
+  and ordering of a HEALPix run. Runs on every ocean mesh read it directly, without a
+  remap to a latitude-longitude grid. The value comes from the four pixel centres around the particle,
+  and vectors keep their direction across the poles. Regional extracts are accepted; `kelp info` and
+  the run name the area they leave uncovered. Sea ice must still be on the run's own mesh. There is no new
+  key, and a stream at the run's own `nside` and ordering gives the same results as before.
+- **Auxiliary streams repeat with the ocean** (`docs/aux_streams/repeating.md`): a run with
+  `time.on_exhausted: cycle` may have wind, waves, sea ice, light and biogeochemical streams. Each
+  repeats with the period of the run's own records, so it stays in phase with the ocean, for
+  example for icebergs over hundreds of years on one year of forcing. Before, such a run was
+  refused. A stream shorter than the period or of another year is refused before any output. The
+  attribute `aux_stream_<name>_time` and `kelp info` name the period and the records used. Runs
+  without `cycle` are unchanged.
+- **NEMO layers that move with the sea surface (z\*, "vvl")** in 3-D runs with `mesh.nemo_grid: cgrid`
+  (`docs/nemo/moving_layers.md`). When `e3t` of the `grid_T` files changes in time, every column is stretched by one
+  factor per record: particles are carried by the transports of the model, stay in their layer when the surface only rises
+  and falls, and nothing flows through the surface. All depths in metres count from the moving surface.
+  - `mesh.moving_layers: auto | off` (default `auto`; `off` keeps the layers at rest, as before).
+  - `mesh.nemo_side_thickness: layer | column`: how thick a cell side is when the files have no `e3u` and `e3v`; the page
+    has a table per NEMO version. The run compares both rules with the motion of the surface and warns when the other one fits better.
+  - The physics modules, vertical mixing, sampling and the statistics use the layers and the bed of the moment; the
+    grounding of icebergs uses the elevation of the surface.
+  - Output: `moving_layers = "yes"`, `side_thickness`, and a `comment` of `z`. `vel_w` is the flow through the moving layers.
+  - Refused: the statistic `w` in such a run, and a wet cell without a thickness in `e3t`.
+- **`mesh.type: lonlat_centre`**: currents given at the cell centres of a longitude-latitude grid, such as the products of
+  Copernicus Marine (`docs/lonlat_centre.md`, skill `kelp-lonlat`, `examples/config_lonlat_centre.yaml`). 2-D and 3-D, regional
+  or around the Earth. The cells are those of the grid, the coast is a wall, the sea floor comes from the static file, w from
+  the files. `data.time_stamp` and `data.time_window` are required, because the same daily mean is stamped 00:00 in a cut-out
+  and may be stamped 12:00 in the original file. Compared on four products with a program that does not use KELP (`docs/validation_and_performance.md` §3).
+- **`mesh.type: oceananigans`**: NetCDF output of Oceananigans (0.96 or later) on a `LatitudeLongitudeGrid`
+  (`docs/oceananigans.md`, skill `kelp-oceananigans`, `examples/config_oceananigans.yaml`). 2-D and 3-D on the C-grid of the
+  model, w from the flow through the sides, layers at rest or moving with `eta` (`mesh.moving_layers`), dates from the
+  attribute `start_date` or from `mesh.time_origin`, averages without the snapshot of the start and placed by the window that the file declares. Water that crosses an edge
+  taken as a wall stops the run. Compared with the online particles of two model runs (`docs/validation_and_performance.md` §3).
+- **The eddy-induced velocity of FESOM2 (`data.eddy_velocity`)** (`docs/eddy_velocity.md`): a model on a coarse mesh
+  computes the effect of the eddies it cannot resolve as an extra velocity (Gent and McWilliams 1990; Ferrari et al.
+  2010) and writes it apart from the current, as `bolus_u`, `bolus_v`, `bolus_w`. A 3-D run now adds it to the current, from
+  files of their own with their own interval. It matters for the spread of water over years. The key `axes` is required,
+  because FESOM2 leaves this pair on its rotated grid when it turns the currents to east and north. Without the block
+  runs are unchanged.
+- **`mesh.type: roms`**: NetCDF output of ROMS (Rutgers, UCLA) and CROCO, history or averages (`docs/roms.md`, skill `kelp-roms`,
+  `examples/config_roms.yaml`). 2-D and
+  3-D on the C-grid of the model, with its layers that follow the bottom and move with `zeta`; w from the flow through the sides; river
+  sides open, and a run stops where water crosses a side of land that was not known as a river. `mesh.vertical_transform` for files without `Vtransform`, `mesh.time_origin` for a clock without a date. Refused in 3-D:
+  cells that fall dry, ice shelves, a moving bed and icebergs. On hourly output of Hood Canal (ROMS) the tracks lie 2 m (median) and 150 m
+  (90 %) from those of an independent program after up to 23 hours. CROCO was tried on one idealised run without slope and coast, UCLA files as synthetic files only.
+- **Physics modules on layers that follow the bottom** (`mesh.type: roms` in 3-D): buoyancy, dvm, biofouling, regulated_sinking,
+  bgc_traits, windage, stokes, oil, beaching, and `sea_ice` with `mode: two_state` for a reader with a stream of the sea ice and a depth
+  for `z_entrain` (`docs/capabilities.md`).
+- **`numerics.diffusion.var_az` on layers that follow the bottom**: `AKs`, `AKt` of ROMS and CROCO, read at the interfaces of the
+  cell a particle is in. Checked on real files: an evenly mixed water column stays even.
+- **`mode.w_source: zero`**: a 3-D run in water without vertical motion, for every reader; no w is needed in the files
+  (`docs/vertical/w.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
+  refusals of a missing w (FESOM2, FESOM-C, HEALPix, `lonlat_centre`) name the key.
+- **Horizontal velocity linear in depth on C-grids**: `mode.uv_vertical: linear` now runs in 3-D on every C-grid (NEMO `cgrid`,
+  MITgcm, Oceananigans, ROMS, currents at cell centres). The speed of every cell side follows straight lines between the centres of its
+  layers, with the thickness of its own partial lowest layer. `docs/vertical/uv_in_depth.md` §2.1 has a comparison with the particles of a model
+  and says when to take which. The default `layer` gives the same tracks as before.
+- **MITgcm grids of several tiles** (`mesh.type: mitgcm`, a dimension `tile` or `face`): the llc grids, ECCO v4 among them, and the
+  cubed sphere, as ECCO and xmitgcm write them, whole or some of the tiles. The joints follow from the positions of the corners. A
+  grid that holds a pole needs `mesh.rotation: fesom2`. Cells at the rim of the set whose east or north side is in no file are left
+  out, and the `mesh layout` line counts them.
+- **MITgcm layers that stretch with the sea surface (r\*)** in 3-D runs: `mesh.moving_layers: rstar`, with `ETAN` in the files on the
+  times of the velocity (`mode.var_eta` for another name). The files do not tell which free surface a run of the model had: without the key the
+  layers stay at rest as before, and a line says so where the files hold `ETAN`. With `ETAN` from `data.ncinput_scalars` the statistics
+  take two runs with other such files for two experiments.
+- **`UVELMASS` and `VVELMASS` as velocities of MITgcm runs**, divided by `hFacW` and `hFacS` of the grid file. They need
+  `mesh.moving_layers: rstar` or `off`.
+- **A recipe for ECCO v4r4** from the published files to a run (`docs/mitgcm/ecco_v4r4.md`, `examples/config_ecco_v4r4.yaml`), and the
+  comparison of its tracks with a second program: 0.23 km apart (median) and 1.6 km (90 %) after up to 365 days, before a particle meets a
+  step of the sea floor (`docs/validation_and_performance.md` §3). The tracks are 0.1 % too fast, because KELP counts 111 120 m per
+  degree and the files 111 177.5 m.
+- For readers: a `load_mesh` with the parameters `mode_cfg` or `data_cfg` gets these sections, `ReaderDeclaration.computes_w`,
+  and the mesh of a raster in one call, `kelp.readers._raster.build_raster_mesh`
+  (`docs/writing_a_cgrid_reader/mesh.md` §1).
+- `MeshOption(record_default=False)` and an optional `mesh=` of `open_dataset` for readers
+  (`docs/writing_a_cgrid_reader/records.md` §8).
+- For readers: C-grids whose layers follow the bottom, `kelp.core.side_grid.TerrainSides` with
+  `kelp.readers._sides.follow_the_bottom` and `ReaderDeclaration.vertical` (`docs/writing_a_cgrid_reader/mesh.md` §2). Water
+  particles, constant A_z and fields of it, the horizontal random walk and most physics modules run on them; `mesh.type: roms` makes them.
+- **A warning about a time step over whole cells** on every C-grid (NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`), in 2-D and
+  3-D, from `kelp run` and `kelp info`: when particles would cross more than one cell in a step in more than 1 % of the cells, by the
+  speeds of the first record, it names a better step (`docs/running.md`, "Time step"). `kelp info` reads that record. The tracks do not change.
+
+### Changed
+
+- **Background reads with auxiliary streams no longer hold up the next step** (`docs/aux_streams.md` §8): with
+  `numerics.prefetch_background: 1` the records of a stream for the next step waited behind the next ocean record, so
+  the wait for the ocean record only moved by one step. The streams are now read one step further ahead. Results are
+  the same bit for bit; a stream holds the records of one step more in memory.
+- **The example configurations read ahead**: `numerics.prefetch_background: 1` is set in `examples/`. The key stays off
+  when it is not given.
+- **Messages before a run**, all in `kelp info` and `kelp run`:
+  - `numerics.diffusion.var_az` without `az_enabled: true` gives the warning that `az_const` already gave: the run has no vertical mixing.
+  - The line `A_z kick:` ends with the variable, `A_z = AKs`. A viscosity as `var_az` in a ROMS run (`AKv`) gives a warning.
+  - `mode.sigma_layer: 0` is refused on layers that follow the bottom, as the other values are: layer 0 of such a model is the lowest one.
+  - `data.time_averaging: mean` in a ROMS run: the warning names the remedy `instant`, for a single record too.
+  - A missing variable of a ROMS run: at most 15 names of the files are listed, those of the same place first, with what to take instead
+    (`u` for `u_eastward`, `AKs` for a missing `var_az`).
+  - The warning on seeds below the bed counts seeds at the bed at rest by a tolerance of 1 cm, not by the rounding of the seed file.
+  - A module that cannot run on a mesh is refused with that reason before its settings are read.
+  - `time.start_date` with an offset (`"2021-06-01T01:00-07:00"`) is converted to UTC without a warning of NumPy.
+  - `kelp info` begins with "could not open dataset" only when a file cannot be read, not when a key is refused.
+- **Pages for ROMS users**: water that leaves a region and water that is new, with seeds even by volume (`docs/roms/exchange.md`); seeds at a
+  given depth or 1 m above the bed by `FlowSampler.bed_depth` (`docs/roms/layers.md`); files in local time (`docs/roms/files.md`).
+- Where the layers move with the sea surface the seeds are compared with the floor in the first record of the run, no longer with the
+  floor at rest: a seed released below the floor of that moment stays below it when the surface rises. The `Seeds:` line and the warning say so.
+- A run and `kelp info` name the variables and files taken as u, v and w with the sign of w (`Velocity:`), and the run also prints `mesh layout:`.
+  They warn when u and v look exchanged by their `standard_name`, and when `numerics.sample_interp` is `barycentric` or `idw` on a C-grid, where nothing is interpolated between cells.
+- **Sampled variables on C-grids are linear in depth** in 3-D runs: `mode.sample_vars`, `statistics.variables` and the temperature, salinity
+  and other variables that physics modules read. Until now the value of the layer was used, which changed in jumps from layer to
+  layer. Speeds of particles that sink or rise by the density of the water change accordingly. With `mode.sample_vars` the output has the new
+  attribute `sample_interp`.
+  The numbers therefore differ from version 1.5.0; `numerics.sample_interp: nearest` gives the earlier ones.
+- **3-D runs with the default `numerics.w_interp` on a FESOM2 mesh with ice-shelf cavities are now refused**, also when all particles are
+  far from the ice. Set `w_interp: barycentric` (or `nearest`); runs with `mode.w_source: zero` need not. `idw` and currents on the elements are refused there too: take the
+  currents on the nodes. So are `leastsq` (the default) and `idw` of `numerics.sample_interp` when a variable with a depth is
+  sampled. They took values of neighbours that lie in the ice. 2-D runs and runs of icebergs alone are unchanged.
+- A sea level that is missing in the file counts as 0 in `beaching.use_eta` and in the physics modules, on every mesh
+  (`docs/beaching.md` §2). A sampled `ssh` stays missing.
+  In FESOM2 output that writes a fill value for a zero this 0 now enters the interpolation in time; it had removed the
+  sea level of the neighbouring record too.
+- FESOM2 output of sea ice that writes a fill value for a zero: where one component of the ice speed is missing beside a
+  value of the other it is 0 (`docs/sea_ice/data_checks.md` §7). The ice had been taken as absent there.
+- A MITgcm run without `data.time_averaging` is refused when the time bounds of the files put the stamps at the centre of their
+  windows (ECCO does; the model itself stamps the end). The message gives the two keys to set. With `time_averaging: mean` set by hand it warns.
+- MITgcm runs say more: other times of `ETAN` than of the velocity are refused with the way out (the mean of the snapshots at both ends of
+  each window), a missing `ETAN` lists the fields of the files only, a 2-D run on `UVELMASS` says that the tracks move with `J` times the speed,
+  and the `mesh layout:` line calls the thicknesses those of the grid file. The `Run:` line of every reader says when the only record is
+  held for the whole run.
+- **Section lines of `crossings`** (`docs/statistics/places.md` §5.4): the run, `kelp info` and `utils/seed_by_transport.py` warn when an edge of
+  a line is not taken the way its longitudes read. An edge always goes the short way, so `-100 -> 100` crosses 180 and not Greenwich,
+  which counted other particles without a word. A line of one edge round the whole Earth (`-180 -> 180`, `0 -> 360`) is refused with
+  the way to write a circle of latitude; `kelp info` failed on it with an unclear text. The counts have not changed.
+- `utils/seed_by_transport.py` refuses or warns of means stamped at the centre of their windows as the run does; it had placed the records half
+  a window early and said nothing.
+- The scripts `w_sign.py` and `record0.py` of the skill `kelp-run` open the data as a run does, so they work with every reader. `w_sign.py` says
+  so where the reader computes w, and `record0.py` prints the speeds where there is no sea surface height.
+- A `time.start_date` before or after records that are means at the centre of their windows is refused with the reason (half a window at
+  each end has a record on one side only) and the way out. An unknown `mesh.type` is named before the options of the mesh.
+- Messages of MITgcm runs: `mesh.moving_layers: off` is told where the files hold `ETAN`, the message that asks for the key names ECCO v4, and
+  a sampled variable given as snapshots beside means gets the same way out as `ETAN`.
+- Clearer messages: particles beyond an open edge are no longer printed as `interpolation_failed` (the flag in the output stays), and the
+  refusals of a wrong `data.time_window`, `mesh.type`, `data.ncinput_w` or `data.ncinput_scalars` name the key.
+- A 3-D NEMO run on output with a changing `e3t` gives other results than version 1.5.0, which kept the layers at rest.
+  `mesh.moving_layers: off` gives the earlier ones.
+
+### Fixed
+
+- **Horizontal random walk beside a slope in 3-D runs** on FESOM2, FESOM 1.4, HEALPix and FESOM-C
+  (`numerics.diffusion`, `scheme: uniform`, `kh_zonal` or `kh_meridional` above 0). A random kick that ended over a
+  shallower bed put the particle up onto that bed, and on sigma layers a kick kept the particle's fraction of the water
+  column instead of its depth. The kick back did not undo this, so particles were moved upwards, out of the deep water
+  beside slopes. In a test basin without currents, with a slope of 2 % and 100 m2/s, the water between 2500 and 3000 m
+  lost 38 % of its particles in 20 days; with a slope of 0.5 % it lost 4 %. Now the kick is made at constant depth, and
+  one that would end below the bed is not made: evenly filled water stays even. Affected are the depths, and with them
+  the later paths, of particles that came near the bed, and on sigma layers of all particles; with currents and vertical
+  mixing the size of the error is other than in the test. Repeat such a run where the depth of the particles or the
+  exchange over slopes matters. Unchanged: 2-D runs, runs with vertical mixing only, runs on C-grids, and on z-levels
+  every run in which no kick came to the bed.
+- **2-D runs with `scheme: em` or `m1` whose diffusivities have the default names in the files** (neither `var_kh_zonal`
+  nor `var_kh_meridional` set) could step over a strip of land. They now follow the line of a step at the coast as every
+  other run does (`docs/beaching.md` section 7).
+- FESOM2 output of versions from 2026: the model writes a fill value in place of every number below 1e-30, also for a
+  vertical velocity that is exactly zero at the sea surface. A 3-D run stopped at the first such node with
+  "velocity 'w' has no value inside the water"; it now reads zero there. A value missing deeper in the water still
+  stops the run.
+- **Icebergs on NEMO grids with `mesh.nemo_partial_cells: porous`** ran aground on the floor of the full layer and not
+  on that of the partial cell, so a berg could float over a bed shallower than its draught, and `berg_water_depth` was
+  too large by the missing part of the cell. The depth is now that of the water. The default `shrunk` is unchanged.
+- **Sea ice of FESOM2 output of versions from June 2026** (`docs/sea_ice/data_checks.md` §7): the same fill value stands for
+  the exact zeros of the ice, and runs with `sea_ice`, `iceberg` or `oil` in ice left those nodes out. The concentration
+  was too high in the elements of the ice edge (that of the ice nodes instead of a fall to 0), and the ice did not slow
+  down towards the coast and the front of an ice shelf, nor at a node on the way from a record with ice to one with less
+  than 1 %, where the model sets the speed to 0. In an element with all its nodes on the coast a particle counted as out
+  of the ice. A concentration sampled with `mode.sample_vars` or `statistics.variables` was missing in open water instead
+  of 0. Older output holds the zeros and gives the same results as before. A record with ice but without any ice speed
+  away from the coast now stops a pure-ice run. Shared fields on disk (`numerics.shared_fields_dir`) that an older version
+  wrote from such output still hold the missing values: delete them.
+
 ## [1.5.0] - 2026-12-24
 
 ### Added
@@ -2126,7 +2343,7 @@ the tracker was developed privately from 2026-06.
   the layer centres, the value of the first centre above it and of each column's
   last wet centre below it, never extrapolated; a partial bottom layer is never
   read, and every vertex of the interpolation stencil is read in its own column
-  (`docs/vertical.md` §2.1; a vertex whose bed lies above the particle is a
+  (`docs/vertical/uv_in_depth.md` §2.1; a vertex whose bed lies above the particle is a
   wall: next section). For 3-D z-level runs with node-layout u/v (FESOM2
   `unod`/`vnod`, the HEALPix dual geometry), `numerics.uv_interp: barycentric`
   and `euler`, `rk2` or `rk4`, steady, linearly interpolated or PCHIP in time
@@ -2182,7 +2399,7 @@ the tracker was developed privately from 2026-06.
   `elem_search: walk`, the split uniform and Az kicks, prefetch windows, the
   shared snapshot cache, checkpoints and restarts, multi-realization runs and
   `max_levels`. Each element is read linearly in depth between its own layer
-  centres, down to its own last wet layer (`docs/vertical.md` §2.1). The fused
+  centres, down to its own last wet layer (`docs/vertical/uv_in_depth.md` §2.1). The fused
   3-D Euler kernel has a depth-linear twin (bit for bit the unfused step);
   RK2 and RK4 on element data run unfused, as in layer mode.
 - **Walls at depth, for nodes too** — a change of the node-layout rule of the
@@ -2244,7 +2461,7 @@ the tracker was developed privately from 2026-06.
   column between the sigma layer centres `1 − (σ_k + σ_{k+1}) / 2`, each RK
   stage at the `s` of its own depth and column height; every column is wet to
   the bed (no walls at depth, no element bottoms needed), and every layer of
-  every record read must be finite (`docs/vertical.md` §2.1). Exact for a field
+  every record read must be finite (`docs/vertical/uv_in_depth.md` §2.1). Exact for a field
   linear in `s`; on a sloping bed a field linear in `z` is not claimed. The
   sigma path stays unfused, as in layer mode; runs without the option are bit
   for bit unchanged. Analytic tests through `run_tracking` (the layer answer

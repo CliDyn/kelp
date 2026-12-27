@@ -66,13 +66,23 @@ def _nod_in_elem(tri_1based: np.ndarray, n_nodes: int):
     return table, num
 
 
+def node_ulevels(tri_1based, ulevels) -> np.ndarray:
+    """``ulevels_nod2D`` from ``ulevels``: a node starts with the shallowest
+    element around it."""
+    tri = np.asarray(tri_1based) - 1
+    out = np.full(int(tri.max()) + 1, np.iinfo(np.int32).max, dtype=np.int32)
+    for k in range(tri.shape[1]):
+        np.minimum.at(out, tri[:, k], np.asarray(ulevels, dtype=np.int32))
+    return out
+
+
 def _level_vars(elem_dim: str, nod_dim: str, *, nlevels=None, ulevels=None,
-                zbar_e_bottom=None, nlevels_nod2D=None) -> dict:
+                zbar_e_bottom=None, nlevels_nod2D=None, ulevels_nod2D=None) -> dict:
     """The optional per-element / per-node level variables of a mesh diag,
     on the convention's element and node dimensions (``None`` = not
     written).  ``zbar_e_bottom`` is written negative, as FESOM2 writes it,
-    whatever the sign given; ``nlevels``/``ulevels``/``nlevels_nod2D`` are
-    written as int32, 1-based as FESOM2 writes them."""
+    whatever the sign given; ``nlevels``/``ulevels``/``nlevels_nod2D``/
+    ``ulevels_nod2D`` are written as int32, 1-based as FESOM2 writes them."""
     out = {}
     if nlevels is not None:
         out["nlevels"] = ((elem_dim,), np.asarray(nlevels, dtype=np.int32))
@@ -84,6 +94,9 @@ def _level_vars(elem_dim: str, nod_dim: str, *, nlevels=None, ulevels=None,
     if nlevels_nod2D is not None:
         out["nlevels_nod2D"] = (
             (nod_dim,), np.asarray(nlevels_nod2D, dtype=np.int32))
+    if ulevels_nod2D is not None:
+        out["ulevels_nod2D"] = (
+            (nod_dim,), np.asarray(ulevels_nod2D, dtype=np.int32))
     return out
 
 
@@ -95,7 +108,7 @@ def write_meshdiag(path: Path, convention: str, *,
                    zbar=None, zbar_n_bottom=None,
                    nlevels=None, ulevels=None, zbar_e_bottom=None,
                    nlevels_nod2D=None, geometry=None,
-                   elem_area=None) -> Path:
+                   elem_area=None, ulevels_nod2D=None) -> Path:
     """convention in {'core2', 'comp', 'ugrid'}.
 
     start_index : optional UGRID ``face_nodes`` start_index attribute.  When
@@ -121,7 +134,8 @@ def write_meshdiag(path: Path, convention: str, *,
     nlevels, ulevels, zbar_e_bottom : optional per-element ``(2,)`` level
         variables of the FESOM2 mesh diagnostic (each element's number of
         levels, 1-based; its first level; its bed, written negative);
-        ``nlevels_nod2D`` the per-node ``(4,)`` count.  ``None`` (default)
+        ``nlevels_nod2D`` the per-node ``(4,)`` count, ``ulevels_nod2D``
+        the first level per node (:func:`node_ulevels`).  ``None`` (default)
         writes none of them, as before.
     geometry : optional ``(lon, lat, tri_1based)`` in place of the 4-node
         square (e.g. from :func:`grid_geometry`); ``nod_in_elem2D`` is built
@@ -146,7 +160,8 @@ def write_meshdiag(path: Path, convention: str, *,
     bottom_neg = (default_bottom if zbar_n_bottom is None
                   else np.asarray(zbar_n_bottom, dtype=np.float64))
     levels = dict(nlevels=nlevels, ulevels=ulevels,
-                  zbar_e_bottom=zbar_e_bottom, nlevels_nod2D=nlevels_nod2D)
+                  zbar_e_bottom=zbar_e_bottom, nlevels_nod2D=nlevels_nod2D,
+                  ulevels_nod2D=ulevels_nod2D)
     if convention == "core2":
         if nodes_units is not None and "degree" in nodes_units.lower():
             packed = np.stack([lon_deg, lat_deg])      # already degrees

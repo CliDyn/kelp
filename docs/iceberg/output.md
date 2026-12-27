@@ -15,7 +15,7 @@
 |---|---|---|---|
 | `berg_length`, `berg_width`, `berg_thickness` | every record | m | Present size; the length is the longer side. |
 | `berg_draft` | every record | m | Present draft. |
-| `berg_water_depth` | every record | m | Depth of the water at the iceberg, as the grounding test uses it: the bed of the nearest node, on C-grids with levels the floor of the containing cell, plus the elevation (0 m on C-grids); with `bed_map` the map depth under the iceberg (`footprint` minimum or `centre` bilinear value, at least 1 m) plus the elevation, falling back to the mesh bed where the map has no value. 0 where the mesh has no bed depth or a value is missing. |
+| `berg_water_depth` | every record | m | Depth of the water at the iceberg, as the grounding test uses it: the bed of the nearest node, on C-grids with levels the floor of the containing cell, plus the elevation (0 m on C-grids unless the layers move with the surface); with `bed_map` the map depth under the iceberg (`footprint` minimum or `centre` bilinear value, at least 1 m) plus the elevation, falling back to the mesh bed where the map has no value. 0 where the mesh has no bed depth or a value is missing. |
 | `berg_mass` | every record | kg | Present mass of all icebergs of the particle. |
 | `berg_melt_basal`, `berg_melt_side`, `berg_melt_erosion` | every record | quanta (`units` is e.g. `1000 kg`) | Mass lost since the release at the base, at the sides and by wave erosion. |
 | `berg_calved` | every record (with breakup only) | quanta (`units` is e.g. `1000 kg`) | Mass broken off as fragments since the release. Present only when `breakup` is `england2020` or `huth2022`. |
@@ -69,8 +69,8 @@ shards that used different seeds is refused automatically.
 the active breakup scheme (or, with `breakup: none`, a note whenever released icebergs
 are longer than three fragment lengths and would lose fragments), the `Maps (data.maps):`
 block and bed-map note when `bed_map` is set ([configuration/data.md](../configuration/data.md) §5.3),
-and the notes on missing sea ice, beaching, a stepped bed, and (on C-grids) the bed source, sea surface at
-0 m, closed sides, and open edges. At the end of a job the log
+and the notes on missing sea ice, beaching, a stepped bed, and (on C-grids) the bed source, sea surface (at 0 m, or at its
+elevation where the layers move), closed sides, and open edges. At the end of a job the log
 has a line such as:
 
 ```text

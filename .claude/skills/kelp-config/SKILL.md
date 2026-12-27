@@ -36,7 +36,8 @@ This skill is the way to a correct configuration. What a key means, its default 
 2. **Unknown keys have no effect.** A misspelled key (wrong case too, e.g.
    `Fdrift2d`) leaves the default in place; the run and `kelp info` list all of them
    in ONE warning, with the likely name. Read it, and keep own notes under
-   `x-` keys. `statistics`, `modules`, `data.aux_streams` and `data.maps` refuse unknown keys.
+   `x-` keys. `statistics`, `modules`, `data.aux_streams`, `data.maps` and
+   `data.eddy_velocity` refuse unknown keys.
 3. **Make the implicit explicit.** Always say where the time stamps sit. Stamps at the window END (or
    snapshots): set `data.time_averaging`. Stamps at the window START, or any convention that is not the
    window end, on any reader: set `data.time_stamp` + `data.time_window` INSTEAD of `time_averaging`
@@ -47,11 +48,14 @@ This skill is the way to a correct configuration. What a key means, its default 
    `time_stamp: centre` + `time_window` (`calendar_month`, `5 d`); `mean` puts them half a window early. `mesh.type: fesom14` refuses `time_averaging`: its reader
    resolves what time each record represents from the files (time bounds, the raw writer's schedule,
    or `data.time_stamp` + `data.time_window`), so leave it unset there. FESOM2
-   output is time-averaged at EVERY cadence, daily included: write
-   `time_averaging: mean` (its timestamps are the window END). MITgcm
+   output is time-averaged at EVERY cadence, daily included. Older output is stamped at the window END: write
+   `time_averaging: mean`. Output with the variable `time_bounds` and stamps in the middle of the window (newer
+   FESOM2) needs `time_stamp: centre` + `time_window` (`calendar_day`, `calendar_month`) instead. MITgcm
    diagnostics averages are end-stamped too (`time_averaging: mean` is the
    default with a warning; use `instant` for state files and snapshots; skill
-   `kelp-mitgcm`). `instant` is for
+   `kelp-mitgcm`), but ECCO v4 stamps its means at the centre (`time_stamp: centre`); Oceananigans stamps its averages at the end (`mean`), snapshots are `instant` (skill `kelp-oceananigans`). ROMS and CROCO: `instant` for history files and averages (skill `kelp-roms`). `mesh.type: lonlat_centre`
+   requires `time_stamp` + `time_window`: a cut-out stamps a daily mean at 00:00, the original file may stamp it
+   at 12:00 (skill `kelp-lonlat`). `instant` is for
    true snapshot archives only (FESOM-C); if you cannot prove the file holds
    snapshots, write `mean` (NEMO: `centre`). Omitting it only produces a guess and a warning. Prefer
    explicit `numerics.dt` (less than one cell per step, shorter than the interval of the
@@ -82,13 +86,14 @@ This skill is the way to a correct configuration. What a key means, its default 
 1. **Interview / inspect.** Establish: model family (FESOM2 → z-levels,
    FESOM 1.4 → `mesh.type: fesom14`, z-levels, u/v/w on the levels — start from
    `examples/config_fesom14_levelwise.yaml`; FESOM-C → sigma; NEMO → skill
-   `kelp-nemo`; MITgcm → `mesh.type: mitgcm`, skill `kelp-mitgcm`), 2D or 3D, forward or backward, mesh path, velocity
+   `kelp-nemo`; MITgcm, ECCO v4 included → `mesh.type: mitgcm`, skill `kelp-mitgcm`;
+   Oceananigans → skill `kelp-oceananigans`; ROMS, CROCO → skill `kelp-roms`; currents at the cell centres of a lon-lat grid, such as
+   Copernicus Marine → `mesh.type: lonlat_centre`, skill `kelp-lonlat`), 2D or 3D, forward or backward, mesh path, velocity
    file(s), particle seed file, run length, output destination. If the data
    is on disk, look at it (`ncdump -h`, `ds.data_vars`) instead of guessing
    variable names and time cadence.
-2. **Draft the config** from the template below. All five sections must be
-   present; an intentionally empty one must be written `section: {}` (a bare
-   `section:` crashes). Relative paths resolve relative to the *config file's
+2. **Draft the config** from [references/template.md](references/template.md). All five sections must be
+   present; an empty one (`section:` or `section: {}`) loads with its defaults. Relative paths resolve relative to the *config file's
    directory*, not the working directory.
 3. **Choose the time regime deliberately.**
    - Discrete mode (`temporal_interp: false`): one file snapshot per step;
@@ -106,20 +111,26 @@ This skill is the way to a correct configuration. What a key means, its default 
      `fesom14`, `data.time_stamp` + `data.time_window`, so that the period is
      the sum of the windows (365 d for twelve months, not 364.5); snapshots
      (`time_stamp: instant`) on calendar months or years cannot cycle on any
-     reader.
+     reader. Auxiliary streams repeat with the ocean: each file must hold the
+     period of the ocean records (docs/aux_streams/repeating.md).
 4. **Check the rules between keys** in [references/cross-key-rules.md](references/cross-key-rules.md), every time. These
    fail most often:
    - velocities on nodes (`unod`/`vnod`, HEALPix) need `numerics.uv_interp: barycentric`; velocities on elements keep
      `leastsq`. Decide from the variable's dimension, never from its name.
-   - 3-D with velocities on nodes and `rk2`: set `w_interp: barycentric`; the default takes a slow path without a word.
-   - 3-D diffusion: horizontal only `scheme: uniform`; vertical mixing is `diffusion.az_enabled: true` with `az_const`.
-   - `mode.w_positive` is written, with the number that decided it (kelp-run, step 4).
+   - 3-D with velocities on nodes and `rk2`: set `w_interp: barycentric`; the default takes a slow path without a word,
+     and on a mesh with ice-shelf cavities it is refused.
+   - 3-D diffusion: horizontal only `scheme: uniform`; vertical mixing is `diffusion.az_enabled: true` with `az_const` or,
+     where the reader takes a field, `var_az`.
+   - `mode.w_positive` is written, with the number that decided it (kelp-run, step 4); unset where the reader computes w
+     (MITgcm, Oceananigans, ROMS, NEMO `cgrid`) and with `mode.w_source: zero`.
    - a pulsed release: `n_steps` covers the last pulse plus the drift after it, computed and asserted
      ([references/release.md](references/release.md)).
+   - `data.eddy_velocity` (FESOM2, 3-D): never guess `axes`; ask for the namelist of the model run. The block and its rules:
+     [references/cross-key-rules.md](references/cross-key-rules.md).
    - `start_date` is an instant of the file's time axis, or `temporal_interp: true` is set.
 5. **Verify, don't assume — and never launch.** `load_config` and `kelp info`
    are free (the mesh loads, the data open as in a run -- `ncinput_v`/`ncinput_w`
-   and `ncinput_scalars` for HEALPix, NEMO `cgrid`, and MITgcm included, listing
+   and `ncinput_scalars` for HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, ROMS and `lonlat_centre` included, listing
    `Separate stores:` or `Separate files:`, and `check_az_source` validating
    `var_az` -- and the time range prints). `kelp run` — a smoke run included — and
    `sbatch` spend compute and need the user's explicit yes: PROPOSE the smoke
@@ -163,7 +174,7 @@ Launch gate: nothing was run; say "yes" to run the smoke test.
 - Every key spelled exactly as in `docs/configuration.md`? In the five core sections and at
   the top level an unknown key has no effect and `kelp info` / `load_config` list it in one
   warning with the likely name (keys of your own start with `x-`); `statistics:`,
-  `modules:`, `data.aux_streams` and `data.maps` refuse unknown keys instead (a map or stream no
+  `modules:`, `data.aux_streams`, `data.maps` and `data.eddy_velocity` refuse unknown keys instead (a map or stream no
   module reads is refused too; `positive` of a map: `docs/configuration/data.md` §5.3)
 - All five sections present, empty ones as `{}`?
 - Files pinned explicitly, or is directory discovery intentional and the
@@ -176,15 +187,16 @@ Launch gate: nothing was run; say "yes" to run the smoke test.
   `w_cart`, before any output and in `kelp info`), and its sign convention
   is the file's: `mode.w_positive` written, with the sign-check number in a
   comment (`auto` falls back to the family default when the file has no
-  `positive` attribute, and that fallback is not a decision; `down` for
-  `utils/reconstruct_w.py` output written before 2026-09-23), `max_levels` ≥ 2?
-- With `statistics.derived`, `modules.buoyancy` (`law` set), or `modules.biofouling`: `data.ts_convention` set from the model run's
-  namelist (`eos80` for FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`, MITgcm default;
-  `teos10` for NEMO with `ln_teos10` or MITgcm TEOS-10)?
+  `positive` attribute, and that fallback is not a decision), `max_levels` ≥ 2?
+- With `statistics.derived`, `modules.buoyancy` (`law` set), `modules.biofouling` or `modules.oil`: `data.ts_convention` set from the model run's
+  namelist (`eos80` for FESOM2, FESOM 1.4, FESOM-C, ROMS, NEMO with `ln_eos80`, MITgcm default;
+  `teos10` for NEMO with `ln_teos10` or MITgcm or Oceananigans with TEOS-10)?
+- With `data.eddy_velocity`: who said on which axes `bolus_u`, `bolus_v` were written? Do the two dates of the line
+  `Eddy velocity:` in `kelp info` lie in the middle of the windows?
 - Cross-key constraints from step 4 above?
 - Paths correct *relative to the config file location*? (absolute in generated configs)
 - Generated by a script and re-validated with `load_config` (resolved fields =
   intended values AND types)? No optional variable declared that the store lacks?
-- Pulsed: `n_steps` computed from the formula above; `checkpoint_freq > 0`;
+- Pulsed: `n_steps` computed from the formula in [references/release.md](references/release.md); `checkpoint_freq > 0`;
   `track_failure_reason: true`? Beaching on a coastal mesh: rim counted, gates
   consistent, `zone_depth` a plain decimal?

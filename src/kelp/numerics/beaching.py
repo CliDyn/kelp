@@ -42,7 +42,8 @@ that reason, so every run without it is unchanged.
 ``H_raw = mesh.depth[nn] + vel.eta[nn]`` (when use_eta) is the UNCLAMPED
 column height: the sigma machinery clamps columns to Dmin for geometry,
 but drying detection must see raw near-zero/negative columns (tidal
-flats).  With velocities on the cell sides (``mesh.sides``) nothing falls
+flats).  A missing elevation counts as 0: a model writes none under an ice
+shelf.  With velocities on the cell sides (``mesh.sides``) nothing falls
 dry: ``H_raw`` is infinite there.
 
 Same-step flicker (accepted v1 behaviour): a particle remapped
@@ -208,7 +209,7 @@ def evaluate_beaching(state, mesh, vel, args: BeachingStepArgs, *,
     sel = valid_nn & (mesh.sides is None)
     h_raw[sel] = mesh.depth[nn[sel]]
     if args.use_eta:
-        h_raw[sel] = h_raw[sel] + vel.eta[nn[sel]]
+        h_raw[sel] = h_raw[sel] + np.nan_to_num(vel.eta[nn[sel]])
 
     coastal_contact = np.zeros(P, dtype=np.bool_)
     if elem_is_coastal is not None and containing_elems is not None:

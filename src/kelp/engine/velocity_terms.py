@@ -23,8 +23,9 @@ ocean's verdict) and for no other particle:
    ``t_k = t_start + (time_dir·c_k)·step_len``
    (:func:`kelp.engine.streams.stage_times`), on one record or two
    (:func:`kelp.engine.streams.stream_records` with the source's band);
-   a latitude-longitude vector is rotated into the tracking frame at the
-   sample position, a mesh-stream vector was rotated at load.  Where a
+   a vector on a grid of its own (latitude-longitude, HEALPix) is rotated into
+   the tracking frame at the sample position, a mesh-stream vector was rotated
+   at load.  Where a
    sample is not finite the field is 0 and its ``field_ok`` 0 (for a vector
    both components carry one ``ok``).  A field the module also reads as a
    passive field is read from the stage sample.  The means of the run's own
@@ -65,7 +66,8 @@ from kelp.core.rotation import euler_matrix
 from kelp.engine.streams import stage_times, stream_records
 
 __all__ = ["PASSIVE_STATUSES", "ActiveSource", "ColumnSource", "VelocityTerms", "StreamStops",
-           "column_payload", "column_table_of", "outside_grid", "passive_mask", "sample_columns",
+           "column_payload", "column_stretch", "column_table_of", "outside_grid",
+           "passive_mask", "sample_columns",
            "sample_passive", "stage_field_lock", "stage_terms"]
 
 _EMPTY: Mapping = MappingProxyType({})
@@ -81,14 +83,15 @@ class ActiveSource:
         The stream name.
     grid
         The stream's grid: a latitude-longitude grid (``lon``, ``lat``,
-        ``periodic``) or a mesh grid of the run's mesh (``grid.mesh``).
+        ``periodic``), a HEALPix grid (``nside``, ``order``, ``index``) or a
+        mesh grid of the run's mesh (``grid.mesh``).
     times : np.ndarray
         The placed times (s, the run's clock) of ``records``, increasing.
     records : tuple of mapping
         One ``{role: array}`` per time, as the reader returns it; on a mesh
         grid the vector roles already rotated into the tracking frame
         (:func:`kelp.numerics.stream_sampling.rotate_record_vectors`), on a
-        latitude-longitude grid geographic.
+        latitude-longitude or HEALPix grid geographic.
     band : float
         The band of "on a record" (:func:`kelp.engine.streams.stream_band`).
     fields : tuple of (module_id, role, north)
@@ -130,6 +133,8 @@ class ColumnSource:
         start at every stage.
     fields : tuple of (module_id, role, north, depth_property)
         The fields; ``D`` is the property ``depth_property`` of ``VelocityTerms.properties``.
+    stretch : tuple of three arrays or None
+        Moving layers: ``J`` of the records ``a``, ``b``, ``t`` (:func:`column_stretch`).
     """
     mesh: Any
     layout: str
@@ -138,17 +143,32 @@ class ColumnSource:
     alpha0: float
     dt_to_next: Optional[float]
     fields: Tuple[Tuple[int, str, str, str], ...]
+    stretch: Optional[Tuple[np.ndarray, ...]] = None
+
+
+def _own_grid(grid):
+    """``(locate, sample scalar, sample vector, grid arguments)`` of a stream on a grid of its
+    own: the compiled kernels and what they take for the grid."""
+    if hasattr(grid, "nside"):
+        from kelp.numerics import healpix_sampling as kernels
+        index = np.empty(0) if grid.index is None else grid.index
+        return (kernels.healpix_locate, kernels.sample_healpix_stage,
+                kernels.sample_healpix_vector_stage,
+                (int(grid.nside), grid.order == "nest",
+                 np.ascontiguousarray(index, dtype=np.int64)))
+    from kelp.numerics import stream_sampling as kernels
+    return (kernels.latlon_locate, kernels.sample_latlon_stage,
+            kernels.sample_latlon_vector_stage,
+            (_float(grid.lon), _float(grid.lat), bool(grid.periodic)))
 
 
 def outside_grid(grid, lon, lat) -> np.ndarray:
-    """Which geographic points lie outside a latitude-longitude grid (bool); a grid of the run's
-    mesh has no outside."""
+    """Which geographic points lie outside the area of a stream's grid (bool); a grid of the
+    run's mesh has no outside."""
     if getattr(grid, "mesh", None) is not None:
         return np.zeros(len(lon), dtype=bool)
-    from kelp.numerics.stream_sampling import latlon_locate
-    ok = latlon_locate(_float(lon), _float(lat), np.ascontiguousarray(grid.lon, dtype=np.float64),
-                       np.ascontiguousarray(grid.lat, dtype=np.float64), bool(grid.periodic))[-1]
-    return np.asarray(ok) == 0
+    locate, _scalar, _vector, where = _own_grid(grid)
+    return np.asarray(locate(_float(lon), _float(lat), *where)[-1]) == 0
 
 
 class StreamStops:
@@ -215,7 +235,7 @@ class VelocityTerms:
         A driver reads ``lon_geo`` / ``lat_geo``.
     angles : tuple of three floats or None
         The mesh's Euler angles (``mesh.rotation_angles``): the geographic
-        position and the rotation of latitude-longitude vectors.
+        position and the rotation of the vectors of streams on a grid of their own.
     on_family : callable or None
         Called with the family name of the step (``"euler_2d_ls"``, ...,
         ``"unfused"``) when a step function hands the step to the generic
@@ -230,6 +250,13 @@ class VelocityTerms:
         booked.
     columns : ColumnSource or None
         The means of the run's own velocity over a depth; None: no driver reads one.
+    covered : bool array of length ``P`` or None
+        The particles below the base of an ice shelf at the start of the step: no term moves
+        them and none fails them; None: a run without ice shelves.
+    below_ice : callable or None
+        ``below_ice(lon, lat)``: which points lie below the base of an ice shelf.  Asked where a
+        term failed: a stage below the ice, of a step that began in the open sea, takes no push
+        from a stream that has no value there; None: a run without ice shelves.
     """
     adds: Tuple[Any, ...] = ()
     active: Tuple[ActiveSource, ...] = ()
@@ -247,6 +274,8 @@ class VelocityTerms:
     lock: Optional[Any] = None
     stops: Optional[StreamStops] = None
     columns: Optional[ColumnSource] = None
+    covered: Optional[np.ndarray] = None
+    below_ice: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None
 
     def __post_init__(self):
         object.__setattr__(self, "adds", tuple(self.adds))
@@ -315,7 +344,8 @@ def _sample_source(src: ActiveSource, t_k: float, lon, lat, z, sel, n,
     (:func:`kelp.numerics.stream_sampling.sample_latlon_stage`,
     :func:`~kelp.numerics.stream_sampling.sample_latlon_vector_stage`): the
     values of ``sample_latlon`` / ``sample_latlon_vector`` at the selected
-    slots, bit for bit, without a gather or a scatter."""
+    slots, bit for bit, without a gather or a scatter.  A HEALPix field goes
+    through the twins of :mod:`kelp.numerics.healpix_sampling`."""
     ia, ib, alpha = stream_records(t_k, src.times, src.band)
     rec_a = src.records[ia]
     rec_b = None if ib == ia else src.records[ib]
@@ -352,11 +382,7 @@ def _sample_source(src: ActiveSource, t_k: float, lon, lat, z, sel, n,
             okf[idx] = good.astype(np.float64)
             out[(role, north)] = (*full, okf)
         return out
-    from kelp.numerics.stream_sampling import sample_latlon_stage, sample_latlon_vector_stage
-    grid = src.grid
-    grid_lon = np.ascontiguousarray(grid.lon, dtype=np.float64)
-    grid_lat = np.ascontiguousarray(grid.lat, dtype=np.float64)
-    periodic = bool(grid.periodic)
+    _locate, sample_scalar, sample_vector, where = _own_grid(src.grid)
     lon = _float(lon)
     lat = _float(lat)
     sel = np.ascontiguousarray(sel, dtype=bool)
@@ -372,14 +398,13 @@ def _sample_source(src: ActiveSource, t_k: float, lon, lat, z, sel, n,
         fa = field(rec_a, role)
         fb = field(rec_b, role) if two else fa
         if north is None:
-            out[(role, north)] = sample_latlon_stage(fa, fb, two, alpha, grid_lon, grid_lat,
-                                                     periodic, lon, lat, sel, R, rotated)
+            out[(role, north)] = sample_scalar(fa, fb, two, alpha, *where, lon, lat, sel, R,
+                                               rotated)
         else:
             na = field(rec_a, north)
             nb = field(rec_b, north) if two else na
-            out[(role, north)] = sample_latlon_vector_stage(
-                fa, na, fb, nb, two, alpha, grid_lon, grid_lat, periodic, lon, lat, sel, R,
-                rotated)
+            out[(role, north)] = sample_vector(fa, na, fb, nb, two, alpha, *where, lon, lat, sel,
+                                               R, rotated)
     return out
 
 
@@ -410,7 +435,8 @@ class _CacheRecords:
 
 def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
                    sample_interp: str = "leastsq",
-                   vertical_args: Optional[Mapping[str, Any]] = None
+                   vertical_args: Optional[Mapping[str, Any]] = None,
+                   covered: Optional[np.ndarray] = None
                    ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
     """The Stage-2 samples of the ``passive_step`` fields of one stream at the step start.
 
@@ -422,8 +448,8 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
     samples a stage: a mesh stream through ``sample_scalars_bracketed_compact`` with
     ``method=sample_interp`` and ``alpha_snap=0`` (``vertical_args`` passed on; near the bed
     with the rule of the primary module scalars, ``hold_bed``), a
-    latitude-longitude stream at the geographic position (a vector rotated into the
-    tracking frame there).  Where a sample is not finite, and for every other particle,
+    latitude-longitude or HEALPix stream at the geographic position (a vector rotated into
+    the tracking frame there).  Where a sample is not finite, and for every other particle,
     the field is 0 and its ``ok`` 0; both components of a vector share one ``ok``.
 
     Parameters
@@ -433,9 +459,14 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
         ``cache[i]`` (a mapping) or ``cache.get(i)`` gives record ``i`` as
         ``{role: array}``.
     mesh : Mesh
-        The run's mesh (its ``rotation_angles`` rotate latitude-longitude vectors).
+        The run's mesh (its ``rotation_angles`` rotate the vectors of streams on a grid
+        of their own).
     state : ParticleState
         The step-start state.
+    covered : bool array of length ``P``, optional
+        The particles below the base of an ice shelf.  What the file has at the surface of the sea
+        does not reach them: a field without a depth is 0 there with its ``ok`` 1, also where the
+        file has no value.  A field on the mesh with a depth is theirs as it is.
 
     Returns
     -------
@@ -458,6 +489,15 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
                          passive_mask(state.status), n,
                          getattr(mesh, "rotation_angles", None),
                          {**(vertical_args or {}), "hold_bed": True})
+    if covered is not None:
+        own_grid = getattr(plan.grid, "mesh", None) is None
+        first = None if own_grid else records[stream_records(float(t_start), src.times,
+                                                             src.band)[0]]
+        for (role, _north), arrays in got.items():
+            if own_grid or np.ndim(first[role]) == 1:
+                for a in arrays[:-1]:
+                    a[covered] = 0.0
+                arrays[-1][covered] = 1.0
     out: Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = {}
     for mid, role, north in fields:
         vals = got[(role, north)]
@@ -467,6 +507,16 @@ def sample_passive(plan, cache, mesh, state, t_start: float, band: float, *,
     return out
 
 
+def _column_records(vel, vel_next):
+    """``(a, b, t, alpha0)``: the records of the step for :func:`column_payload`."""
+    from kelp.core.io import LazyLerpField
+    a = b = vel
+    alpha0 = 0.0
+    if isinstance(vel, LazyLerpField):
+        a, b, alpha0 = vel.vel_a, vel.vel_b, float(vel.alpha)
+    return a, b, b if vel_next is None else vel_next, alpha0
+
+
 def column_payload(vel, vel_next, dt_to_next):
     """``(arrays, alpha0, dt_to_next)`` of the step's velocity for :class:`ColumnSource`.
 
@@ -474,13 +524,15 @@ def column_payload(vel, vel_next, dt_to_next):
     :class:`~kelp.core.io.LazyLerpField` with its weight ``alpha0``, else the field itself
     twice with 0; ``t`` is ``vel_next``, the record the step moves to, else ``b``
     (``dt_to_next`` is then None).  Nothing is blended here."""
-    from kelp.core.io import LazyLerpField
-    a = b = vel
-    alpha0 = 0.0
-    if isinstance(vel, LazyLerpField):
-        a, b, alpha0 = vel.vel_a, vel.vel_b, float(vel.alpha)
-    t = b if vel_next is None else vel_next
+    a, b, t, alpha0 = _column_records(vel, vel_next)
     return ((a.u, a.v, b.u, b.v, t.u, t.v), alpha0, None if vel_next is None else dt_to_next)
+
+
+def column_stretch(vel, vel_next):
+    """The ``J`` of moving layers (``VelocityField.stretch``) of the records ``a``, ``b`` and
+    ``t`` of :func:`column_payload`; None for layers at rest."""
+    stretch = tuple(getattr(r, "stretch", None) for r in _column_records(vel, vel_next)[:3])
+    return None if any(j is None for j in stretch) else stretch
 
 
 def column_table_of(tables: Dict[Tuple[str, int], Any], mesh, layout: str, n_layers: int):
@@ -496,14 +548,15 @@ def column_table_of(tables: Dict[Tuple[str, int], Any], mesh, layout: str, n_lay
 def sample_columns(fields, vel, mesh, state, *, tables,
                    constants: Mapping[str, Mapping[str, float]], sample_interp: str
                    ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
-    """The Stage-2 samples of the ``column_mean``, ``column_at`` and ``column_top`` fields at
-    the step start.
+    """The Stage-2 samples of the ``column_mean``, ``column_at``, ``column_bottom`` and
+    ``column_top`` fields at the step start.
 
     They are taken for the particles of :func:`passive_mask` at the position of ``state``,
     with the records and the weight of the step-start velocity ``vel``.  The mean of the
     velocity is the top layer plus the anomaly of
-    :func:`kelp.numerics.column_mean.column_uv`, and so is the velocity at a depth; the mean of
-    a scalar is :func:`~kelp.numerics.column_mean.column_scalar_mean`.  Fields with the same
+    :func:`kelp.numerics.column_mean.column_uv`, and so is the velocity at a depth and,
+    at an infinite one, of the lowest wet layer; the mean of a scalar is
+    :func:`~kelp.numerics.column_mean.column_scalar_mean`.  Fields with the same
     depth and evaluator share one pass over the velocity.
 
     Parameters
@@ -538,18 +591,25 @@ def sample_columns(fields, vel, mesh, state, *, tables,
     lon, lat = _float(state.lon), _float(state.lat)
     sel = np.ascontiguousarray(passive_mask(state.status))
     arrays, alpha0, _ = column_payload(vel, None, None)
+    stretch = column_stretch(vel, None)
     layout = vel.uv_layout
-    passes: Dict[Optional[Tuple[str, bool]], Tuple[np.ndarray, ...]] = {}
+    passes: Dict[Optional[Tuple[Optional[str], bool]], Tuple[np.ndarray, ...]] = {}
     out: Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = {}
-    # the fields with a depth first: their passes give the top layer too
-    for f in sorted((f for f in fields if f.source_var is None), key=lambda f: f.depth_from is None):
-        key = None if f.depth_from is None else (f.depth_from, f.evaluator == "column_at")
+    # the passes over a depth first: they give the top layer too
+    for f in sorted((f for f in fields if f.source_var is None),
+                    key=lambda f: f.evaluator == "column_top"):
+        key = (None if f.evaluator == "column_top"
+               else (f.depth_from, f.evaluator != "column_mean"))
         if key not in passes and key is None:
-            passes[None] = column_top_uv(mesh, layout, arrays, alpha0, 0.0, lon, lat, sel)
+            passes[None] = column_top_uv(mesh, layout, arrays, alpha0, 0.0, lon, lat, sel,
+                                         stretch=stretch)
         elif key not in passes:
+            depth = (np.full(lon.shape[0], np.inf) if f.depth_from is None
+                     else _float(state.extras[f.depth_from]))
             passes[key] = u, v, _, _, ok = column_uv(
                 mesh, column_table_of(tables, mesh, layout, arrays[0].shape[0]), layout, arrays,
-                alpha0, 0.0, lon, lat, _float(state.extras[f.depth_from]), sel, at_depth=key[1])
+                alpha0, 0.0, lon, lat, depth, sel, at_depth=key[1],
+                stretch=stretch)
             passes[None] = u, v, ok
         u, v, *anomaly, ok = passes[key]
         if anomaly:
@@ -568,7 +628,8 @@ def sample_columns(fields, vel, mesh, state, *, tables,
             mesh, column_table_of(tables, mesh, "node", n_layers), x_a, x_b, alpha0, lon, lat,
             _float(state.extras[f.depth_from]), sel, method=sample_interp, params=f.params,
             offset=(0.0 if f.offset_const is None
-                    else float(constants[f.module][f.offset_const])))
+                    else float(constants[f.module][f.offset_const])),
+            stretch=None if stretch is None else stretch[:2])
     return out
 
 
@@ -587,7 +648,8 @@ def _stage_columns(terms: VelocityTerms, k: int, step_len: float, lon, lat, sel,
         if name not in passes:
             passes[name] = column_uv(src.mesh, src.table, src.layout, src.arrays, src.alpha0,
                                      alpha, lon, lat, _float(_part(terms.properties[name], sl)),
-                                     np.ascontiguousarray(sel, dtype=bool))[2:]
+                                     np.ascontiguousarray(sel, dtype=bool),
+                                     stretch=src.stretch)[2:]
         u, v, ok = passes[name]
         out[(mid, role)], out[(mid, north)] = (u, ok), (v, ok)
     return out
@@ -667,6 +729,8 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
     # sel = mask & ok, age = age0 + c_k·step_len, u_base = time_dir·U (one pass)
     sel, age, u_base, v_base = stage_inputs(np.ascontiguousarray(mask), ok, age0, has_age0,
                                             c_k * float(step_len), U, V, float(time_dir))
+    if terms.covered is not None:
+        sel = sel & ~_part(terms.covered, sl)       # no wind and no waves below an ice shelf
     if terms.status is None:
         status = np.ones(n, dtype=np.float64)
     else:
@@ -685,6 +749,11 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
                            stage=int(k), c_stage=c_k, lon=lon, lat=lat, z=z, lon_geo=lon_geo,
                            lat_geo=lat_geo, u_base=u_base, v_base=v_base, status=status,
                            fields=fields, properties=properties, consts=consts)
+        if terms.below_ice is not None and f.any():
+            i = np.flatnonzero(f)
+            i = i[terms.below_ice(lon[i], lat[i])]
+            du[i] = dv[i] = 0.0
+            f[i] = 0
         if terms.stops is not None and f.any():
             terms.stops.note(terms, driver.module_id, f, fields, lon, lat, sl)
         if S_u is None:

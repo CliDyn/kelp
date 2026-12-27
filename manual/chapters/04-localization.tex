@@ -133,8 +133,7 @@ derived from the mesh when the hash is built.
 \paragraph{One search for every path.} The batch query and every fused kernel's evaluation site call
 the same exact search, so fused and unfused paths return the same anchor bit for bit, ties included,
 and the fused kernels need no round trip through the batch path. With the guard off
-(\conf{exact\_nearest: false}; together with \conf{grid\_hash\_cell\_rule: legacy} this reproduces the
-nearest-node anchors of runs made before September 2026) the batch path keeps the plain window and
+(\conf{exact\_nearest: false}) the batch path keeps the plain window and
 repairs empty windows through a $k$-d tree, and the fused kernels widen an empty window ring by ring ---
 an approximate anchor. The two-dimensional barycentric kernels, and the least-squares kernels on HEALPix
 pixel meshes, are then enabled only on meshes that pass a density certificate (every cell of every

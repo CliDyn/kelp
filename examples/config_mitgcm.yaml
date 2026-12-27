@@ -3,8 +3,8 @@
 # ==========================================================================
 # Needs one grid file (or Zarr store) with XG, YG, hFacC, hFacW, hFacS, dxG,
 # dyG, drF, and rA (or rAc), plus optional maskInC and RF/Zp1. W is computed
-# by the reader from continuity using thicknesses at rest; data.ncinput_w is
-# not used. Seeds: "lon lat depth_m" with depth positive down.
+# by the reader from continuity; data.ncinput_w is not used. For ECCO v4r4 take
+# config_ecco_v4r4.yaml. Seeds: "lon lat depth_m" with depth positive down.
 
 mode:
   Fdrift2D: false
@@ -17,11 +17,13 @@ numerics:
   integrator: rk4
   output_freq: 24
   temporal_interp: true        # blend between records; false = discrete (dt must equal the record step)
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
 
 mesh:
   type: mitgcm                 # numerics.uv_interp: side is set automatically
   meshpath: path/to/grid.nc    # may be the data file itself when it holds the grid variables
   # rotation: fesom2           # set for grids with wet cells touching or spanning a pole
+  # moving_layers: rstar       # if the model ran with r* (select_rStar > 0); needs ETAN (docs/mitgcm/moving_layers.md)
 
 data:
   ncinput: path/to/UVEL_*.nc   # file, glob, or list (joined per variable along time; scalars live here too)

@@ -6,6 +6,8 @@ steps; ``run_single_realization`` then ran DISCRETELY although temporal
 interpolation was requested (``use_tinterp = temporal_interp and file_times
 is not None``) — with an explicit ``dt`` that silently changed the physics.
 """
+import warnings
+
 import numpy as np
 import pytest
 import xarray as xr
@@ -96,6 +98,18 @@ def test_start_date_on_a_noleap_axis_between_snapshots():
     times, _ = extract_time_info(ds)
     idx, t = _resolve_start_date(ds, "2001-02-28T12:00", times, temporal_interp=True)
     assert idx == 1 and t == pytest.approx(1.5 * 86400.0)
+
+
+def test_start_date_with_an_offset_from_utc():
+    """18:00 seven hours behind UTC is 01:00 UTC of the next day, without a warning of NumPy.
+    Mutant: the offset dropped."""
+    from kelp.tracking import _resolve_start_date
+    ds = _ds(np.array(["2021-06-01T00:00", "2021-06-01T02:00"], dtype="datetime64[ns]"))
+    times, _ = extract_time_info(ds)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        idx, t = _resolve_start_date(ds, "2021-05-31T18:00-07:00", times, temporal_interp=True)
+    assert (idx, t) == (0, 3600.0)
 
 
 def test_numeric_axis_with_millisecond_units():

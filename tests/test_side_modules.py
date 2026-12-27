@@ -66,13 +66,13 @@ def _sample(mesh, e, z, a, b=None, alpha=0.0, *, three_d=True):
 
 
 def test_a_module_reads_the_cell_it_is_in(mosaic, monkeypatch):
-    """The value of the containing cell and layer, ``(1 - a) A + a B`` between two records, from
-    one containment search for all variables and both records; in 2-D the value of the cell.
+    """The value of the containing cell at the centre of a layer, ``(1 - a) A + a B`` between two
+    records, from one containment search for all variables and both records; in 2-D the value of the cell.
     Mutant: the weights of the two records exchanged -> red."""
     rng = np.random.default_rng(0)
     e = rng.choice(mosaic.sides.n_wet, 200, replace=False)
     k = rng.integers(0, 2, e.size)                      # above every bottom cell
-    z = contract.ZW[k] + rng.uniform(0.1, 0.9, e.size) * contract.DZ[k]
+    z = contract.ZW[k] + 0.5 * contract.DZ[k]
     a = {n: _cell_field(mosaic, s) for n, s in (("t", 1), ("s", 2))}
     b = {n: _cell_field(mosaic, s) for n, s in (("t", 3), ("s", 4))}
     calls, search = [], side_velocity.find_containing_elements
@@ -324,7 +324,8 @@ def test_a_bottom_cell_thicker_than_its_layer(tmp_path, monkeypatch):
     np.testing.assert_array_equal(level_coord(mesh, e, ok, s=np.full(6, 3.01)), 75.0)
     field = _cell_field(mesh, 1)
     got = sample_side_cells(field, mesh, mesh.elem_center_lon[e], mesh.elem_center_lat[e], z)
-    np.testing.assert_array_equal(got, np.r_[np.full(4, field[2, 10]), np.nan, np.nan])
+    at_45 = field[2, 10] + (field[1, 10] - field[2, 10]) * 7.5 / 32.5    # the centres: 20 and 52.5 m
+    np.testing.assert_allclose(got, np.r_[at_45, np.full(3, field[2, 10]), np.nan, np.nan], rtol=1e-12)
     # the same current in the whole layer: 0.1 m/s times 30 m over 45 m
     seeds = np.column_stack([np.full(4, 0.5), [0.5, 1.5, 2.5, 3.5], z[:4]])
     x, y, depth, _, _ = _run(tmp_path, "thick", seeds, {}, n_steps=3)
@@ -428,7 +429,8 @@ def test_from_deep_to_shallow(tmp_path, monkeypatch):
 
 def test_the_law_uses_the_water_of_the_cell(tmp_path, monkeypatch):
     """Another temperature and salinity in every cell, layer and record: each step sinks by the
-    law in the water of the cell and layer it starts in.  Mutant: the bed of the nearest node, 0 m
+    law in the water of its cell at the depth it starts at, between the centres of the layers.  Red
+    with the water of the layer (1.5.0).  Mutant: the bed of the nearest node, 0 m
     here -> every grain at the surface."""
     n_steps, rng = 8, np.random.default_rng(6)
     temp, salt = rng.uniform(2.0, 28.0, (2, 4, 48, 48)), rng.uniform(30.0, 38.0, (2, 4, 48, 48))
@@ -441,7 +443,11 @@ def test_the_law_uses_the_water_of_the_cell(tmp_path, monkeypatch):
     k = np.searchsorted(contract.ZW, z0, side="right") - 1
     assert (z < 99.0).all() and set(k.flat) == {0, 1, 2, 3}
     a = np.arange(n_steps) / n_steps
-    t, s = ((1.0 - a) * f[0][(k, *_cell(x, y))] + a * f[1][(k, *_cell(x, y))] for f in (temp, salt))
+    centre = [5.0, 20.0, 45.0, 80.0]
+    t, s = (np.array([[(1.0 - a[n]) * np.interp(z0[p, n], centre, f[0][(slice(None), *cell)])
+                       + a[n] * np.interp(z0[p, n], centre, f[1][(slice(None), *cell)])
+                       for n, cell in enumerate(zip(*_cell(x[p], y[p])))] for p in range(len(seeds))])
+            for f in (temp, salt))
     np.testing.assert_allclose(np.diff(z, axis=1), _grain_speed(t, s, z0) * HOUR, rtol=1e-9)
     np.testing.assert_array_equal(at["buoyancy_invalid_ts_steps"], 0)
 
@@ -479,8 +485,9 @@ def test_dvm_substeps_over_a_thin_bottom_cell(tmp_path, monkeypatch, metres, n_s
 
 def test_native_nemo_din(tmp_path):
     """``regulated_sinking`` on the nitrate of native NEMO files, also at the floor of a partial
-    cell: ``kelp info`` and the run; the index relaxes to K / (K + DIN) of the cell and layer and
-    the depth changes by the speed at that index."""
+    cell: ``kelp info`` and the run; the index relaxes to K / (K + DIN) of the cell at the depth
+    of the grain (the first is under the centre of its layer at 25 m, the others beyond the last)
+    and the depth changes by the speed at that index."""
     D, din = nemo3d.D, np.random.default_rng(3).uniform(0.1, 20.0, (nemo3d.K, nemo3d.NY, nemo3d.NX))
     din[1, 3, 4] = 0.5
     seeds = [(1.5 * D, 2.5 * D, 25.5), (3.5 * D, 2.5 * D, 3.0), (3.5 * D, 2.5 * D, 13.5)]
@@ -490,8 +497,8 @@ def test_native_nemo_din(tmp_path):
     assert "regulated_sinking" in _info(path)
     _, _, out = contract._track(path)
     s, z = np.zeros(3), np.array([25.5, 3.0, 13.5])
-    cells = np.array([din[2, 3, 2], din[0, 3, 4], din[1, 3, 4]])
     for g in range(2):
+        cells = np.array([np.interp(z[0], [25.0, 35.0], din[2:4, 3, 2]), din[0, 3, 4], din[1, 3, 4]])
         target = 2.0 / (2.0 + cells)
         s = target + (s - target) * np.exp(-600.0 / 3600.0)
         z = np.minimum(z + 2000.0 * s * 600.0 / DAY, [49.999, 13.999, 13.999])

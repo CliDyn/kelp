@@ -66,8 +66,7 @@ vertical velocity `W` described in `vertical.md`. After the move, the new
 position is checked against the mesh; a particle that has left the usable domain
 or failed velocity interpolation is **reverted** to its pre-step position and
 its status is set to OUTSIDE, and — when the run opted into the tracking —
-`failure_reason` records *why* (interpolation failure vs out of bounds) on
-EVERY path: the unfused ones and, since 2026-08-16, all fused kernels.
+`failure_reason` records *why* (interpolation failure vs out of bounds).
 
 The integrator to use is named in the config (`numerics.integrator`) and
 resolved through a small registry. `get_integrator(name)`
@@ -121,7 +120,7 @@ step. Step `i` reads the velocity at file index `start + i·direction`, and the
 payload is a plain `VelocityField` straight from the reader, while the particles
 move by the configured `dt`. The two clocks agree only when `dt` equals the file
 spacing, so a `dt` unlike it is refused at startup (`readers._check_discrete_dt`,
-since 2026-09-24, in `run_tracking` and in `run_single_realization`, so direct
+in `run_tracking` and in `run_single_realization`, so direct
 callers cannot bypass it: a regular axis allows `max(0.1 s, 1e-3·file_dt)` of
 jitter; irregular record times — calendar months, a gap — fit no single `dt` and
 need interpolated mode; a single record is not checked). This is the
@@ -224,8 +223,7 @@ exactly on it — its length is `dt_to_next`, so its last stage takes `vel_next`
 and a PCHIP stage time stays inside its interval — and the clock is set to the
 snapshot after the step, so the roundoff never accumulates past a snapshot; a
 query that close below a snapshot starts on it (`_resolve_time_bracket`'s
-`snap`). Before 2026-11-18 the tolerance was an absolute 1 ns, below the
-clock's resolution, and such steps fell back about half the time. Euler accepts
+`snap`). Euler accepts
 `vel_next`/`dt_to_next` but its velocity ignores them, since it has only the
 single `c_0 = 0` stage (on sigma meshes they still give the column's surface at
 the end of the step).
@@ -279,20 +277,16 @@ inside the central bracket) for parity with `reconstruct_pchip`, which raises on
 the same. The blend is per-array-element, so it works unchanged in 3D
 (`u`/`v`/`w`/`eta` and sampled scalars; Kh is not reconstructed).
 
-The unfused path's whole-field blends are themselves parallel (TODO 6.7,
-2026-08-15): large C-contiguous fields go through a Numba `prange` kernel
+The unfused path's whole-field blends are themselves parallel: large C-contiguous fields go through a Numba `prange` kernel
 built on the same scalar twins as the fused 2-D kernels — bit-identical to
 the numpy expression, which everything else (small fields, no numba,
 **non-C-contiguous or non-float64 fields**) still uses. A large float64
-field that misses the fast path *only* on memory order now emits a
-one-time `RuntimeWarning` — that case is always a reader handing back a
-Fortran-ordered/strided array (it silently cost ~10x per step on a real
-healpix 3-D run, 2026-08, before the readers were fixed to emit C-order) —
-and `make_stage_vels_recon` reconstructs each **unique** stage time
+field that misses the fast path *only* on memory order emits a
+one-time `RuntimeWarning`: a reader has handed back a
+Fortran-ordered or strided array, which costs about ten times more per step.
+`make_stage_vels_recon` reconstructs each **unique** stage time
 once, sharing the field object between RK4's two midpoint stages
-(`c = 0.5, 0.5`). This removed the ~5–6.6 s/step tracer-count-independent
-reconstruction floor of 3-D PCHIP runs (see `performance.md` §2 for the
-measured numbers). Authoritative
+(`c = 0.5, 0.5`). Measured cost: `performance.md` §2. Authoritative
 code: `src/kelp/numerics/temporal_reconstruct.py`.
 
 
@@ -332,9 +326,9 @@ barycentric family below turns that precondition into a checked gate.
 **Which paths are fused.** A run takes the fused path only when its math matches
 what the kernel bakes in. The least-squares kernels are eligible only when
 `uv_interp == "leastsq"` on element-layout velocity. **Node-layout barycentric
-with a next snapshot supplied** (FESOM2 `unod`/`vnod`, NEMO C→T — both discrete
+with a next snapshot supplied** (FESOM2 `unod`/`vnod`, HEALPix, NEMO T-point — both discrete
 mode, which passes `vel_next` whenever the file times are known, and
-`temporal_interp` runs) has its own fused RK2/RK4 twin since 2026-08: each stage
+`temporal_interp` runs) has its own fused RK2/RK4 twin: each stage
 blends the two snapshots inline **per vertex**
 (`_interp_barycentric_core_tinterp`, the nested two-level blend of the
 leastsq tinterp core on top of the untouched barycentric geometry), so the
@@ -366,7 +360,7 @@ fraction `s = z/H_p` (`ds/dt = W/H_p`) and place it at `z = s·H_p` with the
 stage's own surface elevation, so the time interpolation of `eta` (linear,
 PCHIP, cycle seam) and the vertical motion it implies agree exactly; Euler
 takes its end-of-step `eta` from `vel_next`, and a step that fell back to
-steady velocity from the tracking layer (docs/vertical.md §3).
+steady velocity from the tracking layer (docs/vertical/w.md §3).
 
 "Unfused" means **multi-pass, not single-threaded**: each stage's u/v
 interpolation still runs through the registry's vectorised
@@ -378,11 +372,9 @@ vectorised interpolator via a shallow stage state (`state.replace` with the
 stage `lon`/`lat` and an `alive_mask` selecting the particles that reached the
 stage). So a 3-D RK2/RK4 step is parallel across particles and scales with
 `NUMBA_NUM_THREADS` — it just runs as separate interpolation/displacement/W/
-clamp passes rather than one fused kernel. (Earlier this stage interpolation
-was a serial per-particle Python loop, which capped 3-D RK throughput on
-million-particle runs; the result is bit-identical, only parallel.) The stage
+clamp passes rather than one fused kernel. The stage
 state also carries the stage DEPTH (`_interp_uv_at(..., zs=)`): a depth-linear
-`u`/`v` (`mode.uv_vertical: linear`, `vertical.md` §2.1) is read at each
+`u`/`v` (`mode.uv_vertical: linear`, `vertical/uv_in_depth.md` §2.1) is read at each
 stage's own depth — Euler at the entry depth, RK2 at `z` and `z_mid`, RK4 at
 `z`, `z_2`, `z_3`, `z_4`; on a sigma mesh at the stage's sigma fraction
 `clip(z / H_p, 0, 1)` in its own column (`_sigma_frac_for_uv`) — and such a
@@ -425,6 +417,11 @@ happens, never the numbers it produces.
 
 `uv_interp: side` is never fused (`velocity_interpolation.md` §8).
 
+**With velocity terms of physics modules** (`windage`, `stokes`, `oil`, icebergs, sea ice as a second state) the
+step goes through `src/kelp/backends/numba/rk_driver.py:generic_step`. It takes the same choice of kernel and runs
+a twin of the fused kernel, or the unfused step, with the terms added at every stage. With all terms zero the result
+is that of the step without them, bit for bit.
+
 
 ## 6. What is called when
 
@@ -443,7 +440,7 @@ the integrator, whether the run is 3-D, the vertical coordinate, and
   `w_interp` is `nearest`/`leastsq` and `uv_interp == "leastsq"` (a
   depth-linear element field runs its twin `_fused_euler_step_3d_dl`, which
   reads u/v at the particle's depth with the walls at depth of
-  `vertical.md` §2.1; bit for bit the unfused step); the fused 2-D
+  `vertical/uv_in_depth.md` §2.1; bit for bit the unfused step); the fused 2-D
   kernel otherwise (the pair-aware tinterp kernel when the payload is a
   `LazyLerpField`, the steady kernel for a plain field); and the unfused path
   for barycentric/edge_leastsq/node-layout velocity or sigma 3-D. Its single
@@ -472,7 +469,8 @@ the integrator, whether the run is 3-D, the vertical coordinate, and
   certificate-denied meshes with the guard off -- takes the unfused multi-stage path through `_make_stage_vels` /
   `make_stage_vels_recon` and the interpolator registry.
 
-Before any of this, every step function runs `_check_depth_linear_entry`: a
+Speeds on the cell sides of a C-grid go to `side_step_3d` at once, which does the linear rule side by side
+(`velocity_interpolation.md` §8). For every other field each step function first runs `_check_depth_linear_entry`: a
 depth-linear field is refused for `rk45`, a mesh neither z-level nor sigma, a
 field without `w`, and a layout and `uv_interp` outside the table of the
 interpolators that evaluate it (node layout: `barycentric`; element layout: `leastsq`, `edge_leastsq`,
@@ -497,12 +495,12 @@ restrictions in 3-D are the subject of `diffusion.md`. In every path the
 integrator returns a fresh `ParticleState`, and only the particles that
 interpolated and stayed inside the domain are advanced. Non-alive particles get
 zero velocity diagnostics on every path, including the early exit of a step in
-which no particle is alive (until 2026-10-04 that exit kept the last values).
+which no particle is alive.
 
 
 ## 7. The adaptive integrator (`rk45`)
 
-`integrator: rk45` (TODO 2.3) is a Dormand–Prince 5(4) scheme with
+`integrator: rk45` is a Dormand–Prince 5(4) scheme with
 **per-particle adaptive substepping inside the fixed tracking step**: the
 tracking loop still advances by `dt` (records, snapshot brackets, the
 diffusion RNG keying and the beaching hook all keep their cadence), but
@@ -532,9 +530,9 @@ normalized but not domain-checked (same as the rk2/rk4 stages), and the
 `h_min` warning counts only substeps that were genuinely forced through
 ABOVE the tolerance.
 
-v1 scope — everything else is rejected at startup, never silently: 2-D
+Everything else is refused at startup: 2-D
 runs only, element-layout velocities with `uv_interp: leastsq`, linear
-temporal interpolation only (no `pchip`), no `elem_search: walk`, no
+temporal interpolation only (no `pchip`), no `elem_search: walk`, no physics modules, no
 `em`/`m1` diffusion (the uniform split kick composes after the full step
 like for rk2/rk4).
 The recorded `vel_u`/`vel_v` diagnostics are the velocity at the accepted

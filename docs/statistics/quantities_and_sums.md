@@ -15,10 +15,9 @@ fixed-point **quantities** system.
 sample — temperature, salinity, or another node-based model variable — is listed
 under `statistics.variables` (names must match `[A-Za-z][A-Za-z0-9_]*` without
 `__`). Those variables are appended to the run's internal read set (alongside
-`mode.sample_vars` and any beaching dry mask), opened through the reader (including
-separate scalar files or stores via `data.ncinput_scalars` on HEALPix, NEMO
-`cgrid`, and MITgcm, FESOM2 multi-year directories, FESOM 1.4, NEMO, and MITgcm),
-probed before any writer exists, and read with
+`mode.sample_vars` and any beaching dry mask), opened through the reader (on HEALPix,
+NEMO `cgrid`, MITgcm, Oceananigans, ROMS and `lonlat_centre` also from the separate
+files of `data.ncinput_scalars`), probed before any writer exists, and read with
 every snapshot, without being written to the trajectory file unless also listed in
 `mode.sample_vars`. Velocities (`u`, `v`, `w`) need no entry in `variables:`: the
 run reads them already. Direct callers of `run_single_realization` (such as a leg
@@ -51,13 +50,16 @@ instant alone (returning `NaN` outside the mask):
   the particle's layer or depth) with `time_dir = +1` (flow velocity in both
   forward and backward runs). `w` uses `numerics.w_interp` in m s⁻¹ **positive
   down** (matching the trajectory output) and is refused at start on sigma meshes
-  (where vertical velocity is a dia-sigma flux) and in 2-D runs. On side-velocity
-  meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid` or MITgcm
-  with `mesh.type: mitgcm`), 2-D runs
+  (where vertical velocity is a dia-sigma flux), where the layers move with the sea
+  surface ([limits.md](limits.md)) and in 2-D runs. On side-velocity
+  meshes (`uv_interp: side`: NEMO with `mesh.nemo_grid: cgrid`, MITgcm, Oceananigans,
+  ROMS, `lonlat_centre`), 2-D runs
   evaluate surface side fluxes, 3-D runs evaluate the fractional level coordinate,
   the 3-D side fluxes and `w = (ds/dt)·Δz` (m s⁻¹ positive down, only on the
   masked particles; points outside wet cells return NaN), and scalars use
-  `sample_side_cells` (dispatched by `sample_field`). Other
+  `sample_side_cells` (dispatched by `sample_field`): the containing cell, in 3-D linear in
+  depth between the centres of its layers, or the value of the layer with
+  `numerics.sample_interp: nearest`. Other
   meshes sample scalars via `sample_field` with `numerics.sample_interp` (using
   each snapshot's `eta` on sigma meshes). `z` and `age` come directly from the
   particle state and clock (no snapshot interpolation).
@@ -163,7 +165,8 @@ For each particle and end of a step, with `t` and `S` the endpoint samples of
 `data.ts_convention` ([configuration/data.md](../configuration/data.md) §5):
 
 - Under `data.ts_convention: eos80` (default; potential temperature and practical
-  salinity — FESOM2, FESOM 1.4, FESOM-C, and NEMO run with `ln_eos80`):
+  salinity — FESOM2, FESOM 1.4, FESOM-C, ROMS, MITgcm run with an EOS-80 equation of
+  state, and NEMO run with `ln_eos80`):
 
   ```
   pt     = t − 273.15 (theta in kelvin)   or   t (theta in degrees Celsius)
@@ -173,7 +176,7 @@ For each particle and end of a step, with `t` and `S` the endpoint samples of
   ```
 
 - Under `data.ts_convention: teos10` (Conservative Temperature and Absolute
-  Salinity — NEMO run with `ln_teos10`):
+  Salinity — NEMO run with `ln_teos10`, MITgcm or Oceananigans run with TEOS-10):
 
   ```
   CT     = t − 273.15 (theta in kelvin)   or   t (theta in degrees Celsius)
@@ -194,8 +197,9 @@ fallbacks give the same bits. What to know before using it:
 
 - **Temperature and salinity convention (`data.ts_convention`).** Set
   `data.ts_convention` from the model run's namelist or documentation: `eos80` for
-  FESOM2, FESOM 1.4, FESOM-C and NEMO with `ln_eos80`, or `teos10` for NEMO with
-  `ln_teos10`. File metadata cannot decide it (some stores call the salinity
+  FESOM2, FESOM 1.4, FESOM-C, ROMS, MITgcm with an EOS-80 equation of state and NEMO
+  with `ln_eos80`, or `teos10` for NEMO with `ln_teos10` and for MITgcm or
+  Oceananigans run with TEOS-10. File metadata cannot decide it (some stores call the salinity
   "practical salinity" with units `g/kg` either way). A wrong choice biases sigma2
   by about 0.02 to 0.17 kg m-3 (0.13 kg m-3 at Conservative Temperature 10 °C and
   Absolute Salinity 35 g/kg).
@@ -211,7 +215,7 @@ fallbacks give the same bits. What to know before using it:
 - **Units of theta.** The `units` attribute of the theta variable decides:
   `K`, `kelvin`, `Kelvin` (the value minus 273.15, applied to potential temperature
   and Conservative Temperature alike) or `degC`, `deg_C`, `degree_C`,
-  `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C` (as is). Any other
+  `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` (as is). Any other
   spelling, or no attribute, is refused before any output, and by `kelp info`
   with the dataset, naming the variable and what it found
   (`statistics.derived.<name>.theta: variable <v> has units '<u>'` or
@@ -249,6 +253,8 @@ must name a velocity reference in `statistics.references` ([§5.6](places.md)).
 `I(u) − I(u_ref)` (in float64 from `rint(u / q_u)` minus the reference integer
 before testing `u_eddy`'s own bound), and likewise `v_eddy` with `q_v`. The bound
 of `u` (or `v`) is applied only when `u` (or `v`) is itself listed in `quantities`.
+These are deviations from a mean velocity you give. The eddy-induced velocity that a coarse model computes is another thing
+(`data.eddy_velocity`, [eddy_velocity.md](../eddy_velocity.md)); with it `u` and `v` are the sum of current and eddy part.
 
 **Matched validity.** Every sum and product of a `sums` item shares one valid
 count `n` per bin, so means and covariances always share one denominator by

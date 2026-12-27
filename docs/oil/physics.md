@@ -26,7 +26,7 @@ al., 2015) with pressure `p [dbar] = z [m]` and dynamic viscosity `mu_w`
   the equation-of-state branch.
 - `temp_var` must carry a `units` attribute in kelvin (`K`, `kelvin`, `Kelvin`,
   subtracting `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`,
-  `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, offset `0`).
+  `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, offset `0`).
   Missing or unrecognised units are refused before output.
 - A sample is usable when temperature and salinity are finite and salinity is
   `>= 0`. On an unusable sample, evaporation skips the step, entrainment rate
@@ -36,8 +36,8 @@ al., 2015) with pressure `p [dbar] = z [m]` and dynamic viscosity `mu_w`
 - A droplet near the bed keeps a usable sample: on node meshes, below the
   mid-depth of a node's last wet layer the temperature and salinity of that
   layer hold, whatever the store has below the bed ([field_sampling.md](../field_sampling.md)
-  §2, "The scalars a module reads"); on C-grid meshes, the value of the
-  containing cell and layer is read and the lowest wet layer holds at the bed
+  §2, "The scalars a module reads"); on C-grid meshes, the
+  containing cell is read, linear in depth between the centres of its layers, and the lowest wet layer holds at the bed
   ([oil/setup.md](setup.md) §6.5).
 
 ### 2.2 Evaporation (`SURFACED` slicks only)
@@ -325,6 +325,8 @@ In the vertical column step, `oil_w * time_dir` is integrated over
 `n_sub = max(1, ceil(|dt| / dt_vert_s))` sub-steps (`dt_vert_s` default `60 s`;
 combined with the vertical `A_z` kick when enabled). Crossing `z_top = 0` turns
 the droplet into `SURFACED` (`SURFACE_HIT`); crossing the bed clamps it `ALIVE`.
+Under an ice shelf a rising droplet stays `ALIVE` on the base of the ice, and oil released there
+begins on the base as droplets ([ice_shelves.md](../vertical/ice_shelves.md) §6.5).
 
 ### 2.7 Drift with wind, Stokes drift, and sea ice
 

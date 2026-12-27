@@ -19,8 +19,8 @@ from tests._module_column import Sinker
 
 FIELD = {"enabled": True, "az_enabled": True, "var_az": "Av"}
 CONST = {"enabled": True, "az_enabled": True, "az_const": 1e-3}
-NO_FIELD = ("diffusion.var_az is supported on the fesom2 reader only (v1); "
-            "mesh.type='healpix' runs must use the constant az_const source")
+NO_FIELD = ("diffusion.var_az: the reader of mesh.type 'healpix' reads no field of the vertical "
+            "diffusivity; valid: the constant az_const")
 
 
 @pytest.fixture

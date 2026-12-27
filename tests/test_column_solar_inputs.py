@@ -135,15 +135,15 @@ def _config(tmp_path, data, modules, *, n_steps=4, center=(5.0, 5.0), depths=(10
 # ---------------------------------------------------------------------------
 
 def test_hook_vocabulary_and_kernel_flag():
-    """``vertical_velocity`` ends with ``lon_geo``, ``lat_geo``, ``n_j2000``; ``init_particles``
-    reads none of them and ``post_step`` the geographic position but not ``n_j2000`` (its
+    """``vertical_velocity`` ends with ``lon_geo``, ``lat_geo``, ``n_j2000``, ``under_ice``;
+    ``init_particles`` reads none of them and ``post_step`` the geographic position but not ``n_j2000`` (its
     other inputs: ``tests/test_module_post_contract.py``); ``KernelSpec.needs_geo_pos`` is the
     fifth field, default False.
 
     Mutant: ``n_j2000`` added to ``post_step`` too -> red."""
     vertical = api.HOOK_INPUTS["vertical_velocity"]
-    assert vertical[-3:] == ("lon_geo", "lat_geo", "n_j2000")
-    assert vertical[:-3] == ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub",
+    assert vertical[-4:] == ("lon_geo", "lat_geo", "n_j2000", "under_ice")
+    assert vertical[:-4] == ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub",
                              "sub_step", "z_top", "z_bot")
     assert not {"lon_geo", "lat_geo", "n_j2000"} & set(api.HOOK_INPUTS["init_particles"])
     assert {"lon_geo", "lat_geo"} <= set(api.HOOK_INPUTS["post_step"])

@@ -154,6 +154,7 @@ numerics:
   uv_interp: barycentric      # REQUIRED for node-layout HEALPix velocities
   w_interp: barycentric
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   velocity_float32: true
   checkpoint_freq: 30         # with statistics: a standalone restart beside the store
                               # (tracks_statistics_stats_restart.nc) every 30 steps

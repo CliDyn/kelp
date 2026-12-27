@@ -1,7 +1,7 @@
 # KELP coordinate frame
 
-> **Covers:** the optional Euler-rotated tracking frame for FESOM2 and HEALPix — why it is needed near the pole, what rotates (mesh points and velocity vectors) and what does not (scalar fields), and the contract that seeds go in as geographic coordinates and trajectories come out as geographic coordinates.
-> **Does not cover:** the `mesh.rotation` config key and its accepted values (see `configuration/mesh.md` §4); horizontal velocity interpolation (see `velocity_interpolation.md`); the full prose walk-through of the design trade-offs (see `interpolation.md` "Coordinate frame (rotated-pole tracking)").
+> **Covers:** the optional Euler-rotated tracking frame — why it is needed near the pole, which readers have it, what rotates (mesh points and velocity vectors) and what does not (scalar fields), and the contract that seeds go in as geographic coordinates and trajectories come out as geographic coordinates.
+> **Does not cover:** the `mesh.rotation` config key and its accepted values (see `configuration/mesh.md` §4); horizontal velocity interpolation (see `velocity_interpolation.md`).
 > **Code:** `src/kelp/core/rotation.py:euler_matrix`, `src/kelp/readers/fesom2.py:_apply_mesh_rotation`, `src/kelp/tracking.py:_geo_view_for_record`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -10,8 +10,9 @@ the sphere, but it breaks down close to the geographic poles. KELP can side-
 step that breakdown by doing the whole computation in a **rotated coordinate
 frame**: it spins the sphere so that the awkward point — the pole — sits over
 land, far from any water a particle could reach, and then tracks in those
-rotated coordinates. The feature is **opt-in**, **FESOM2 + HEALPix + FESOM 1.4 + NEMO C-grid + MITgcm (fesomc and NEMO T-point reject)**, and completely
-invisible from the outside: you still hand in geographic seed positions and you
+rotated coordinates. The feature is **opt-in**. FESOM2, FESOM 1.4, HEALPix, NEMO with `nemo_grid: cgrid`, MITgcm,
+Oceananigans, ROMS and `lonlat_centre` have it; FESOM-C and the NEMO T-point path refuse it, because they have no
+path for rotating their velocity vectors. It is completely invisible from the outside: you still hand in geographic seed positions and you
 still get geographic trajectories back. This document explains why the rotation
 helps, the exact mathematics of the rotation, which quantities are transformed
 and which are left alone, and where in the run each transformation happens.
@@ -57,11 +58,7 @@ angles the computational pole sits on Greenland. This is not an arbitrary
 choice: it is FESOM2's *own* rotated frame, the one the model's grid is defined
 in, and using it lets the rotated mesh reproduce the model's stored element
 areas to machine precision. For an Arctic or trans-polar run, rotating into this
-frame is what makes the tracking well-behaved. The feature is FESOM2 + HEALPix + FESOM 1.4 (the FESOM 1.4
-reader uses the FESOM2 reader's rotation helpers), NEMO with
-`nemo_grid: cgrid`, and MITgcm (`mesh.type: mitgcm`) (fesomc and the NEMO T-point path reject it); the
-FESOM-C reader rejects `mesh.rotation` outright, because it has no path for
-rotating its velocity vectors.
+frame is what makes the tracking well-behaved.
 
 
 ## 2. The rotation, mathematically
@@ -153,7 +150,11 @@ and the nearest-node search structures (the grid hash and, lazily, the KD-tree)
 are built on those **rotated** coordinates — so localization runs natively in
 the frame the particles are tracked in.
 
-**At each velocity snapshot** (`read_velocities`) the eastward/northward
+**On a C-grid** (velocities on the cell sides) only the corners and the centres of the cells are rotated, as points.
+The velocity is one normal speed per side. It belongs to the side, not to east or north, so nothing is turned when a
+record is read.
+
+**At each velocity snapshot** (`read_velocities`) on node and element meshes the eastward/northward
 velocity `u, v` are rotated by the pre-computed 2×2 factor map for the field's
 layout (node or element):
 
@@ -162,7 +163,9 @@ u, v = c * u - s * v,  s * u + c * v
 ```
 
 This assumes that the input velocity files carry **geographic** east/north
-vectors (true whether `mesh.rotation` is set or not). Both the FESOM2 and
+vectors (true whether `mesh.rotation` is set or not). The eddy-induced velocity of
+FESOM2 is often on other axes: `data.eddy_velocity.axes` names them
+(`eddy_velocity/axes.md`). Both the FESOM2 and
 HEALPix readers verify FESOM2 global attributes when opening velocity files
 (`readers.check_fesom_frame`, `io_and_time/finding_files.md` §2): a file carrying
 `FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation != 0` stores
@@ -191,7 +194,7 @@ east/north: under `mesh.rotation` the same two numbers are applied along the
 ROTATED axes, so the mixing ellipse turns with the frame instead of staying
 geographic — the declared behaviour (a correct treatment needs the full
 tensor rotation with off-diagonal, correlated kicks, which the kernels do
-not implement). Since 2026-08-18 an unequal pair under rotation emits a
+not implement). An unequal pair under rotation emits a
 one-time `RuntimeWarning` — reader-side for the em/m1 fields, run-level for
 the uniform scheme's scalars. Use isotropic `Kh` under rotation.
 
@@ -225,13 +228,11 @@ back to geographic east/north components, so the velocities written alongside
 the trajectory are in the frame the user expects. A tangent vector's east/north
 components depend on the point it is attached to, so the velocities are
 un-rotated at the step's **start** position, where the integrators evaluated
-them (`rk45`: at the end of its last substep, before any diffusion kick); until 1.0 they were un-rotated at the
-recorded end position, which turned each vector by the frame's change of
-direction along the step (about 0.4 % at 80 °N over a daily step, up to 180°
-for a step across the geographic pole). This is done on a *copy*: the
+them (`rk45`: at the end of its last substep, before any diffusion kick). This is done on a *copy*: the
 live internal state stays rotated, so the next step continues in-frame. When the
-mesh is geographic the function returns the same object, preserving byte-
-identity. **The output is always geographic.** Sampled scalar fields (T, S, and
+mesh is geographic the function returns the same object; only a longitude outside
+-180..180 (a seed given in 0..360 that has not moved yet) is brought into that range.
+**The output is always geographic.** Sampled scalar fields (T, S, and
 any other node-based scalar) are written **as is**, because they are frame-
 invariant (§3) and have nothing to un-rotate; so is `vel_w`, a vertical rate.
 
@@ -288,3 +289,35 @@ When `Mesh.rotation_angles` is `None`, every one of these hooks is dormant: each
 returns the same object it was given, the search structures are built on the
 unmodified geographic coordinates, and the run is byte-for-byte identical to one
 with no rotation code present at all.
+
+
+## 6. Accuracy (measured)
+
+With rotation **ON**, a mid-latitude run differs from the geographic run by a tiny
+amount — **~1.2 × 10⁻⁶ degrees** at lat 5°N (3 steps, dt = 3600 s, RK2, element
+layout). This is a **legitimate discrete chart difference**, not a bug:
+
+- The dominant mechanism is the **non-rotation-equivariant circular-mean centroid
+  carrier** (§3): the reader evaluates element velocities at the
+  geographic centroid and rotates that point, but the rotated triangle's centroid
+  lies elsewhere — an O(1), resolution-independent carrier shift. The analytic
+  chart-metric term (~3 × 10⁻¹⁰) and the leastsq fit error (~1.7 × 10⁻⁷) are
+  sub-dominant.
+- It **converges with `dt`**: the carrier-shifted velocity is interpolated and
+  integrated, so the position difference carries the RK time-truncation factor.
+  The **element** layout converges roughly **quadratically** (measured ratio ~3.5
+  halving `dt`); the **node** layout (`unod`/`vnod`, which requires
+  `uv_interp: barycentric`) converges only **first order** (ratio ~2.0), because
+  barycentric weights are themselves not rotation-equivariant.
+- A genuine **frame bug** — a missing, doubled, or wrong un-rotation — would be
+  **O(tens of degrees)** (measured 41.9° for a missing un-rotate) and
+  **`dt`-independent** (a constant rotation offset, convergence ratio exactly 1.0).
+  The order-of-magnitude gap is how the test suite separates the two.
+
+Near the pole the trade is decisive: the geographic tracker **fails entirely**,
+while the rotated tracker follows great circles to **sub-metre accuracy**. The
+transpolar test seeds a pure rotated-meridional flow through a mesh that genuinely
+covers the geographic North Pole (a node lands on `|lat| = 90`); the geographic
+longitude flips ~180° across the crossing, and the maximum 3-D chord error to the
+analytic great circle is **6.8 × 10⁻⁸ m** (68 nanometres — a spatially constant
+rotated field makes the rotated-frame motion exact under RK2).

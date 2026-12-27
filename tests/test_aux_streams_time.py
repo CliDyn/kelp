@@ -477,6 +477,34 @@ def test_planned_steps_equal_loop(tmp_path, monkeypatch):
             np.testing.assert_array_equal(plan[:, 0], ft[start] + d * np.arange(30) * H)
 
 
+def test_planned_steps_under_cycle_equal_loop(tmp_path, monkeypatch):
+    """``on_exhausted: cycle`` on 10 hourly records, 25 steps, two realizations 9 records apart:
+    ``planned_steps`` equals the ``(t_start, step_len)`` of the loop over the seams; the second
+    realization starts on record 12, in the second pass.  Mutant: the start read from the record
+    times without the wrap -> red (no such record)."""
+    from kelp.readers import _realization_starts
+    mp, data, seeds = _primary(tmp_path, 10)
+    ft = np.arange(10, dtype=np.float64) * H
+    for k, (integ, tinterp, d) in enumerate((("rk4", True, 1), ("rk4", True, -1),
+                                             ("euler", False, 1))):
+        cfg = _yaml(tmp_path, mp, data, seeds, out=f"o{k}.nc",
+                    numerics={"integrator": integ, "temporal_interp": tinterp},
+                    mode={"time_dir": float(d)},
+                    time={"start_time_idx": 3, "n_steps": 25, "on_exhausted": "cycle",
+                          "num_runs": 2, "run_interval": 9})
+        loop = _spy_run(monkeypatch, cfg)
+        monkeypatch.undo()
+        starts = _realization_starts(3, None, num_runs=2, run_interval=9, file_times=ft,
+                                     n_time_total=10, on_exhausted="cycle", dt=H, cyc=None)
+        plan = [st.planned_steps(use_tinterp=tinterp, multistage=integ != "euler", file_times=ft,
+                                 n_time_total=10, on_exhausted="cycle", cycle=None, dt=H,
+                                 direction=d, sim_time_start=sim, t_g0=None, start_step=0,
+                                 n_steps=25, snap=None, start_time_idx=idx)
+                for idx, sim in starts]
+        assert plan[1][0, 0] == 12 * H
+        np.testing.assert_array_equal(np.concatenate(plan), loop)
+
+
 def test_planned_steps_discrete_stop_truncates(tmp_path, monkeypatch):
     """Discrete Euler, 10 records, ``start_time_idx = 6``, ``n_steps = 8``, ``on_exhausted:
     stop``: the loop makes 4 steps forward (records 6-9) and 7 backward (6 … 0); the plan has
@@ -535,8 +563,8 @@ def test_monthly_means_gap(tmp_path):
     assert msg.startswith("data.aux_streams.ocean: time_averaging: mean needs regular")
     assert "records 1 and 2 (2005-02-01T00:00:00 .. 2005-04-01T00:00:00) is 59 days" in msg
     assert "month index +2" in msg
-    assert ("declare the windows with time_stamp and time_window, which refuses a missing "
-            "window, or give the run only the records on one side of the gap") in msg
+    assert ("valid: only the records on one side of this interval, or the windows declared with "
+            "time_stamp and time_window, which refuses a missing window") in msg
     path = _cf_file(tmp_path / "gap.nc", {"PhyChl": _field(3), "DiaChl": _field(3, seed=1)},
                     [0, 31, 90], units="days since 2005-01-01 00:00:00")
     with pytest.raises(ValueError, match="no record covers 2005-02-01T00:00:00"):
@@ -830,18 +858,6 @@ def _stream_yaml(path, variables, **kw):
     return s
 
 
-def test_cycle_refused_with_a_stream(tmp_path, probe):
-    """``time.on_exhausted: cycle`` with a stream is refused before any output.  Mutant: the
-    refusal dropped -> red."""
-    mp, data, seeds = _primary(tmp_path, 12)
-    f = _cf_stream(tmp_path / "s.nc", {"PhyChl": 2}, list(range(12)))
-    cfg = _yaml(tmp_path, mp, data, seeds, numerics={"integrator": "euler"},
-                time={"n_steps": 3, "on_exhausted": "cycle"},
-                streams={"ocean": _stream_yaml(f, {"chl": "PhyChl"})},
-                modules={"stream_probe": {}})
-    _run_refused(cfg, r"data.aux_streams.ocean: time.on_exhausted: cycle is refused")
-
-
 def test_staggered_realization_outside_refused(tmp_path, probe):
     """Two realizations ``run_interval = 6`` records apart: a stream covering realization 0
     only is refused naming realization 1, before any output; covering both, the preflight
@@ -1009,7 +1025,7 @@ INFO_WITHOUT_STREAMS = (
     '      backward:      allow\n'
     '      capability:    allowed (row default)\n'
     '  Column step:       N_sub 1, dt_sub 86400 s, 1 vertical velocity term\n'
-    "  warning: modules.buoyancy: the outer-step guard 'layer crossing' (c_w·Δz_min / max|w_sink| = 0.5·10 m / 0.001 m/s; the depth stays right in a longer step, but the current of the whole step is taken near the depth where it starts, so a particle that crosses several layers misses the change of the current over them) needs |dt| <= 5000 s; the run's dt is 86400 s; dt = 4800 s with numerics.temporal_interp: true satisfies it and fits the records (more sub-steps do not help)\n"
+    "  warning: modules.buoyancy: the outer-step guard 'layer crossing' (c_w·Δz_min / max|w_sink| = 0.5·10 m / 0.001 m/s; the depth stays right in a longer step, but the current of the whole step is taken near the depth where it starts, so a particle that crosses several layers misses the change of the current over them) needs |dt| <= 5000 s; the run's dt is 86400 s; dt = 4800 s with numerics.temporal_interp: true satisfies it and fits the records (more sub-steps do not help); a second run with half the present step shows whether the result needs it\n"
     "  Attributes:        column_n_sub = 1, column_dt_sub_s = 86400, buoyancy_surface_outcome = 'clamp_alive', buoyancy_bed_outcome = 'clamp_alive', buoyancy_w_sink_source = 'constant', buoyancy_w_sink_params = (0.001), buoyancy_n_sub = 1, buoyancy_dt_sub_s = 86400, buoyancy_guard_layer_fraction = 0.5, buoyancy_dz_min_m = 10\n"
     '  Driver folder:     <gen>\n'
 )
@@ -1026,8 +1042,8 @@ def _norm(text, tmp_path):
 
 def test_info_without_streams_unchanged(tmp_path, capsys, monkeypatch):
     """``kelp info`` of a run with a module and no stream prints, byte for byte, what the
-    version before the auxiliary streams printed (a stored literal), but for the ``Seeds:``
-    and ``Run:`` lines, which it did not have, and the text of the guard.  Mutant: the
+    version before the auxiliary streams printed (a stored literal), but for the ``Velocity:``,
+    ``Seeds:`` and ``Run:`` lines, which it did not have, and the text of the guard.  Mutant: the
     stream block printed without streams (its header always) -> red."""
     import yaml
     from tests import test_uv_vertical_elements_run as elem_run
@@ -1052,12 +1068,13 @@ def test_info_without_streams_unchanged(tmp_path, capsys, monkeypatch):
     cfg.write_text(yaml.safe_dump(doc, sort_keys=False))
     rc, out, _err = _info(cfg, capsys)
     assert rc == 0
-    seed_lines = [ln for ln in out.splitlines(True) if ln.startswith("  Seeds:")]
-    assert len(seed_lines) == 1
+    new_lines = [ln for ln in out.splitlines(True) if ln.startswith(("  Velocity:", "  Seeds:"))]
+    assert len(new_lines) == 2
     run_line = ("  Run:               1958-01-01 23:15:00 -> 1958-01-04 23:15:00, 3 steps; "
                 "records at their stamps (instant)\n")
     assert out.count(run_line) == 1
-    out = out.replace(seed_lines[0], "").replace(run_line, "")
+    for line in (*new_lines, run_line):
+        out = out.replace(line, "")
     got = _norm(out.replace(str(gen), "<gen>"), tmp_path)
     assert got == "".join(INFO_WITHOUT_STREAMS)
 
@@ -1517,8 +1534,8 @@ def test_a_mean_stream_stamped_at_the_centre_of_its_bounds(tmp_path, capsys, pro
     text = ("data.aux_streams.ocean.time_averaging is 'mean', which takes each stamp as the END "
             "of its averaging window, but the time bounds of the files put it at the CENTRE. The "
             "records are placed half a window early. Set data.aux_streams.ocean.time_stamp: "
-            "centre and data.aux_streams.ocean.time_window (calendar_month, calendar_day or a "
-            "length such as '5 d') in place of data.aux_streams.ocean.time_averaging")
+            "centre and data.aux_streams.ocean.time_window (calendar_year, calendar_month, "
+            "calendar_day or a length such as '5 d') in place of data.aux_streams.ocean.time_averaging")
     assert ("half a window early" in out) is warns and (text in out) is warns
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")

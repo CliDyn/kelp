@@ -1,0 +1,95 @@
+# =========================================================================
+# Example: river sand, silt and mud that settle, rest on the bed and are
+# lifted off it again by the current (and, in the commented block, by the
+# waves), on a FESOM2 mesh with hourly currents.
+#
+# One seed row per grain; columns 7 and 8 carry its class:
+#   lon lat depth release_s 1 0 settling_speed_m_s critical_stress_N_m2
+#   fine sand, 0.2 mm:  1.5e-2  0.176     (settling: Cheng 1997;
+#   coarse silt, 63 um: 1.8e-3  0.12       stress: Soulsby and Whitehouse 1997)
+#   mud flocs:          0.5e-3  0.5       (assumed: ask the owner)
+#
+# `rate` and `height` are free parameters: repeat the run with other values
+# and report the spread (docs/sediment.md §4).
+#
+# Paths below are placeholders -- edit them for your machine.
+# Full reference: docs/sediment.md, docs/configuration/module_buoyancy.md §8.1.
+# =========================================================================
+mode:
+  Fdrift2D: false
+  Fdrift3D: true                # required
+  time_dir: 1.0                 # forward only
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+
+numerics:
+  dt: 20.0                      # sand falls 0.3 m in a step: at most a third of `height` (docs/sediment.md §6)
+  integrator: rk2
+  uv_interp: barycentric        # required for node-layout unod/vnod; leastsq for u/v on elements
+  w_interp: barycentric
+  temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more of the currents (and of the waves those of the next two steps) in memory, same results
+  temporal_reconstruction: linear
+  output_freq: 180              # hourly
+  checkpoint_freq: 4320         # daily
+  diffusion:
+    enabled: true
+    scheme: uniform
+    kh_zonal: 0.0
+    kh_meridional: 0.0
+    az_enabled: true            # vertical mixing keeps lifted grains in the water
+    var_az: Av                  # the ocean model's own field; or leave it out and set az_const
+    seed: 1
+
+mesh:
+  type: fesom2                  # also healpix (dual), nemo with nemo_grid: cgrid, mitgcm, oceananigans, lonlat_centre
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_output          # unod, vnod, w, ssh, Av: hourly, not daily means
+  inicloud: path/to/grains.dat            # columns as above
+  output_path: tracks_sediment.zarr
+  time_averaging: mean                    # end-stamped hourly means
+  # aux_streams:
+  #   waves:                                # hourly waves on a regular lat-lon grid
+  #     reader: cf_latlon
+  #     path: path/to/waves_*.nc
+  #     variables:
+  #       hs: VHM0                          # significant wave height, m
+  #       tm02: VTM02                       # zero-crossing period, s (or tp: the peak period)
+  #     time_averaging: instant             # the records must cover the whole run, from its first step
+
+time:
+  start_time_idx: 0
+  n_steps: 60480                          # 14 days: one spring-neap cycle of the tide
+  on_exhausted: stop                      # cycle: currents and waves repeat together (docs/aux_streams/repeating.md)
+
+modules:
+  buoyancy:
+    w_sink: {source: seed_column, column: 7}            # m/s, positive down
+    surface_outcome: clamp_alive
+    bed_outcome: to_settled                             # required by resuspend
+    resuspend:
+      critical_stress: {source: seed_column, column: 8} # N m-2; or one number for all grains
+      rate: 1.0e-3                                      # s-1, at twice the critical stress
+      height: 1.0                                       # m above the bed
+      drag_coefficient: 0.0025                          # default; better that of the ocean model
+      # roughness: 4.0e-4                               # m, FESOM-C only, in place of drag_coefficient
+      # waves:                              # needs the stream above
+      #   stream: waves
+      #   period_kind: tm02                 # tm02 | tp
+      #   grain_diameter: 2.0e-4            # m, grains that make the bed rough
+
+statistics:
+  output_path: stats_sediment.zarr
+  end_record: true                        # where each grain rests at the end, how often it was lifted
+  windows:
+    day: {every: 1D}
+  items:
+    - name: grains_by_status              # in the water (alive) and at rest (settled), per day
+      type: budget
+      by: [window]
+      window: day

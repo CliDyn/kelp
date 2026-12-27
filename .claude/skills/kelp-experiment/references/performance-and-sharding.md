@@ -11,15 +11,13 @@ or a sharded multi-node layout.
 
 ## Performance note: 3D RK stage interpolation is parallel
 **3D RK2/RK4 use the *unfused multi-pass* path, but each stage's u/v
-interpolation now runs through the parallel vectorised kernels** (it was a serial
-per-particle Python loop until 2026-06, which capped 3D throughput on
-million-particle runs). Measured on a 10 M-particle 3D probe (rk2, node-layout
-barycentric, global mesh, 128 threads): steady step **70.7 s → 15.9 s (~4.5×)**,
-CPU 284% → 662%, trajectories bit-identical. The kernel is
+interpolation runs through the parallel vectorised kernels.** Measured on a
+10 M-particle 3D probe (rk2, node-layout barycentric, global mesh, 128 threads):
+steady step **15.9 s** at 662 % CPU. The kernel is
 **memory-bandwidth-bound**, so it does NOT scale to all 128 cores — ~16–32 threads
 saturate it (docs/performance.md §2). **The FUSED 3-D RK2 barycentric kernel
 (node-layout, z-level, w_interp nearest/barycentric — the HEALPix 3-D
-config) is different (2026-08-22)**: it scales to the full node (×6.2 from
+config) is different**: it scales to the full node (×6.2 from
 16 → 128 threads measured at 6M particles) and its steady step is
 nearly mesh-size-independent (0.63–0.91 s/step for 6.0 M particles from 9.4 k
 to 35.5 M wet nodes, re-measured 2026-09-24; docs/performance.md §2). Size 3D compute from a **load-probe on the real
@@ -32,7 +30,7 @@ mesh**, not from core count. **Verify before quoting** — perf is a moving targ
 | kerchunk/HEALPix snapshot read > 1 s, ≥ 2 processes per node | YES — the generator writes `shared_fields_dir` = `<node-local root>/kelp_cache_<run_tag>` (the root passed to the generator as an argument: the partition's node-local in-memory filesystem, the same path on every node — never `$HOME`, never a shared filesystem; config values do not expand `$VARS`) AND `prefetch_size: 1` into every shard config; both asserted in the config check (campaign-templates.md). The cache forces `prefetch_size: 1`; `temporal_reconstruction: pchip` still works with it (the cache keeps the 4-snapshot stencil). The node-local placement is expected to be the fast one but was never measured — every measurement put the cache on the shared filesystem: nearly free within one node, slow across nodes |
 | per-year NetCDF, a regional Zarr crop, or one process per node | NO — use `prefetch_size` instead (a Lustre cache made z11 5.5 s vs 1.22 s/step; yearly NetCDF went to 8.9–15 s/step) |
 
-**Big-mesh multi-process recipe (2026-08-22, in order):** sort seeds
+**Big-mesh multi-process recipe (in order):** sort seeds
 (`utils/sort_seeds.py`) → shard (`utils/split_seeds.py`) → run one process
 per shard → merge (`utils/concat_trajectories.py`). **The shared snapshot
 cache (`numerics.shared_fields_dir`) is for EXPENSIVE single snapshots read
@@ -80,7 +78,8 @@ the memory-bound unfused 3-D path (2026-08: 1×128 3.87 s → 32×4 1.13 s slowe
   read ahead, `2` two): a helper thread reads the next snapshot (velocities, every
   sampled scalar including `statistics.variables`, and any `data.aux_streams` records)
   while the steps run; the outputs are
-  bit-identical. By default turn it on when the verbose log shows `io=` spikes on the
+  bit-identical. Turn it on by default, and leave it off only when one more snapshot (window) per process does not fit in memory:
+  it removes the `io=` spikes on the
   read steps (a day-boundary read of seconds between steps of milliseconds): measured on a
   synthetic 3-D HEALPix run (zoom 8, 200 k particles, 11 statistics items, 32 threads) the
   boundary read fell from 1,339 ms to 17 ms and the model day from 9.8 to 7.9 s, peak RSS
@@ -186,8 +185,7 @@ only queue. The scaling lever is SHARDING (particles are independent):
 
 Seeds: keep `diffusion.seed` and `beaching.seed` EQUAL across shards. Each
 shard file starts with a `# kelp particle_offset N` header (written by the
-splitter; an engine older than 2026-10-04 ignores it and draws per-shard
-streams), and the engine keys every random draw by the global index
+splitter), and the engine keys every random draw by the global index
 `N + i`. A shard built another way sets `data.particle_offset` instead; a
 chain driver passes `particle_offset=` itself (the leg driver in
 [campaign-templates.md](campaign-templates.md) does). Re-splitting a shard keeps

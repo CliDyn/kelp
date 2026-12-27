@@ -76,25 +76,28 @@ modules:
 ```
 
 - **Where it runs:** `fesom2` (node or element velocities), `healpix` (`dual`),
-  and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`),
+  and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `lonlat_centre`),
   2-D or 3-D z-levels, forward in
-  time. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
+  time; `mesh.type: roms` in 2-D only. Sea ice (`ice_stream`) is read with `fesom2`, `healpix`, `nemo` and `mitgcm`; on
+  the other meshes set `lock: false`. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
   `local` or `walk` ([localization.md](../localization.md) section 7); `numerics.temporal_reconstruction: linear`; `mode.uv_vertical: layer`;
-  `time.on_exhausted: stop`. On `fesom2` and
+  `time.on_exhausted` `stop` or `cycle` (wind and ice repeat with the ocean,
+  [aux_streams/repeating.md](../aux_streams/repeating.md)). On `fesom2` and
   `healpix`, `numerics.uv_interp` is `barycentric` or `leastsq`; on C-grids,
   `numerics.uv_interp` is set to `side` automatically and cutting `mode.max_levels`
   in 3-D is refused.
 - **`numerics.sample_interp`** must be `barycentric` or `nearest` on `fesom2` and
   `healpix` with `side_melt: merino2016` (the default) or `rackow2017`; its own
-  default `leastsq` is refused there. On C-grids, scalars come from the containing
-  cell and `sample_interp` is ignored.
+  default `leastsq` is refused there. On C-grids the averages over the draft need
+  no setting; `sample_interp` only chooses how the temperature at the keel is read (linear in
+  depth, or `nearest` = the value of the layer).
 - **2-D runs** need `current: surface`, and with `decay: true` also `side_melt: neshyba_josberger1980`,
   `basal_level: surface` and `slip_ref: current`; `grounding: false` where the store has no bed;
   `mode.sigma_layer` null or `0` and `mode.sigma_mean: false`.
 - **Regional meshes and open edges:** on `fesom2` and `healpix` (a regional extract,
   `mesh.crop_bbox`, or less than 55 % of the globe) `boundaries_as_coast: true` is
   required; every edge of the mesh then acts as a coast, also the open ones. On
-  C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`), closed sides and
+  C-grid meshes, closed sides and
   open edges are distinguished by the mesh itself: bergs slide along closed sides
   (`berg_n_slid`), are held where no motion along the coast remains (`berg_n_held`),
   and leave through open edges as `OUTSIDE` (`OUT_OF_BOUNDS`), so regional boxes need
@@ -133,7 +136,7 @@ modules:
   grounding once per step); wind, ocean or ice records further apart than the three `*_interval_*` keys (plus
   `60` s), where the run goes on with linear interpolation in time
   ([iceberg/inputs.md](../iceberg/inputs.md) §4).
-- **Refused:** diffusion, every other physics module, backward runs, a release depth
+- **Refused:** diffusion, `data.eddy_velocity`, every other physics module, backward runs, a release depth
   other than `0`. `numerics.beaching` has no effect on icebergs.
 - **Output:** the sizes, the depth of the water (`berg_water_depth`, using the map depth where
   `bed_map` has a value), the mass, the melt by process, and

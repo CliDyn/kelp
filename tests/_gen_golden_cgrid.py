@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import hashlib
 import io
 import json
 import os
@@ -461,7 +462,8 @@ def _setup(d: Path, seed: int, grid: Callable, *, three_d=False, flow=(0.35, 0.8
     (d / "seeds.dat").write_text(
         "".join(" ".join(repr(float(c)) for c in s) + "\n" for s in seeds))
     raw = {"mode": {"Fdrift2D": not three_d, "Fdrift3D": three_d, "track_failure_reason": True},
-           "numerics": {"dt": DT, "integrator": "rk4", "temporal_interp": True, "elem_search": "local"},
+           "numerics": {"dt": DT, "integrator": "rk4", "temporal_interp": True, "elem_search": "local",
+                        "sample_interp": "nearest"},          # the rule of the stored runs
            "mesh": {"type": "nemo", "meshpath": "mesh_mask.nc", "nemo_grid": "cgrid"},
            "data": {**data, "inicloud": "seeds.dat", "output_path": "run.zarr",
                     "time_averaging": "instant"},
@@ -566,7 +568,7 @@ def _run_resumed(d: Path, s: Setup) -> Dict[str, np.ndarray]:
         cfg = load_config(str(path))
         with contextlib.redirect_stdout(io.StringIO()):
             stops.append([bool(rec.stopped_by_budget) for rec in run_tracking(cfg)])
-        stamps.append(restart.stat().st_mtime_ns)              # raises without a checkpoint
+        stamps.append(hashlib.sha256(restart.read_bytes()).digest())   # raises without a checkpoint
     if stops != [[True], [True], [False]] or len(set(stamps)) != 3:
         raise RuntimeError(f"the run was not cut twice: {stops}, checkpoints {stamps}")
     out = {**_read_trajectories(d / "run.zarr"), **_read_statistics(d / "run_stats.zarr")}

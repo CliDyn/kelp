@@ -1,7 +1,8 @@
 """Reader registry for model-specific mesh and velocity I/O.
 
 Each reader module must provide:
-    load_mesh(config) -> Mesh
+    load_mesh(mesh_cfg[, mode_cfg][, data_cfg]) -> Mesh
+        :func:`load_run_mesh` passes the sections of the run whose names stand in the signature;
     open_dataset(path) -> xr.Dataset
     read_velocities(ds, timestep, mesh, mode) -> VelocityField
 
@@ -32,6 +33,10 @@ More optional staticmethods; a reader without them needs no change:
     mesh_layout(mesh) -> str or None
         one line on how the grid was read, for ``kelp info`` and the global
         attribute ``mesh_layout`` of the trajectory file;
+    velocity_variables(ds, mode_cfg) -> (u, v, w)
+        the names of the velocities in the opened dataset, for the line ``Velocity:`` of
+        a run and ``kelp info``; a reader that opens them as ``u``, ``v`` and ``w`` sets
+        their attribute ``name_in_files`` instead (:mod:`kelp.readers._velocities`);
     variable_files(config, var) -> [(path, opener)]
         the files whose time axis is the record axis of ``var``, in time order,
         where that is not simply ``data.ncinput``; each opener gives a dataset
@@ -78,11 +83,23 @@ def register(name: str, declaration: Optional[ReaderDeclaration] = None):
 
 #: reader modules imported on first use by ``get_reader``; a pair: the reader
 #: module and the light module of its declaration
-_KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": (".fesom2", "._fesom2_declare"),
+_KNOWN_READERS = {"fesomc": (".fesomc", "._fesomc_declare"),
+                  "fesom2": (".fesom2", "._fesom2_declare"),
                   "nemo": (".nemo.reader", ".nemo._declare"),
                   "mitgcm": (".mitgcm.reader", ".mitgcm._declare"),
+                  "oceananigans": (".oceananigans.reader", ".oceananigans._declare"),
+                  "lonlat_centre": (".lonlat_centre.reader", ".lonlat_centre._declare"),
+                  "roms": (".roms.reader", ".roms._declare"),
                   "healpix": (".healpix", "._healpix_declare"), "fesom14": ".fesom14",
                   "cf_latlon": ".cf_latlon"}
+
+
+def no_reader_text(name: str) -> str:
+    """The refusal of a name without a reader."""
+    available = ", ".join(sorted(set(_READERS) | set(_KNOWN_READERS)))
+    return (f"No reader registered for '{name}'. Available: {available}. The module of a "
+            "reader outside the package must be imported before the configuration is read "
+            "(docs/writing_a_cgrid_reader.md)")
 
 
 def get_reader(name: str):
@@ -109,10 +126,7 @@ def get_reader(name: str):
             row = _KNOWN_READERS[name]
             importlib.import_module(row[0] if isinstance(row, tuple) else row, package=__name__)
     if name not in _READERS:
-        available = ", ".join(sorted(set(_READERS) | set(_KNOWN_READERS)))
-        raise KeyError(f"No reader registered for '{name}'. Available: {available}. The module of a "
-                       "reader outside the package must be imported before the configuration is read "
-                       "(docs/writing_a_cgrid_reader.md)")
+        raise KeyError(no_reader_text(name))
     return _READERS[name]
 
 
@@ -151,6 +165,23 @@ def mesh_reader(name: str):
     reader = get_reader(name)
     refuse_stream_only(reader, name)
     return reader
+
+
+def load_run_mesh(reader, config):
+    """The mesh of a run: ``reader.load_mesh(config.mesh)``, for every entry that opens a run.
+
+    A ``load_mesh`` whose signature names ``mode_cfg`` or ``data_cfg`` gets ``config.mode`` or
+    ``config.data`` by keyword: a mesh may depend on what is read (the wet cells of a layer), or
+    be described by the files of the velocities.  In a run of icebergs alone nothing looks below
+    an ice shelf: the mesh says so (:func:`kelp.numerics.ceiling.layers_to_fill`).
+    """
+    takes = inspect.signature(reader.load_mesh).parameters
+    more = {key: getattr(config, section)
+            for key, section in (("mode_cfg", "mode"), ("data_cfg", "data")) if key in takes}
+    mesh = reader.load_mesh(config.mesh, **more)
+    if set(config.modules or ()) == {"iceberg"}:
+        mesh.metadata["ice_as_read"] = True
+    return mesh
 
 
 def set_meshpath(mesh_cfg, holds: str = "") -> str:
@@ -275,7 +306,9 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     reader that does not declare ``scalar_files`` — with
     :func:`_scalar_names`, and ``diffusion.var_az`` in a 3-D run whose reader
     reads that field), the diffusion block for a ``var_az`` field (a
-    reader whose ``open_dataset`` has a parameter ``diffusion``), the stamp options
+    reader whose ``open_dataset`` has a parameter ``diffusion``), the mesh (one with a
+    parameter ``mesh``: it decides there whether the layers of the run move and sets
+    ``mesh.sides.moving``), the stamp options
     (:func:`_time_option_kwargs`) and
     the beaching dry mask (:func:`_dry_mask_kwargs`) — so the other
     readers' signatures stay untouched.  The mode handed to ``open_dataset``
@@ -287,7 +320,9 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     does not resolve
     its record times itself the stamp options are then applied to the
     opened dataset (:func:`apply_time_options`, once: a second call shifts
-    again); a refusal there closes the dataset before it propagates.
+    again); a refusal there closes the dataset before it propagates.  With
+    ``data.eddy_velocity`` its files are then opened too and hung on the
+    dataset (:func:`kelp.readers._eddy.attach_eddy_velocity`).
 
     ``extra_vars`` (a pure-ice run: the concentration,
     ``(primary_mask[1],)``) are opened as the run's own scalars: the FESOM2
@@ -358,11 +393,16 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
                     and diff.var_az not in extra["scalar_names"]):
                 extra["scalar_names"].append(diff.var_az)
     if getattr(config.data, "ncinput_eta", ""):
+        if "eta_path" not in inspect.signature(reader.open_dataset).parameters:
+            raise ValueError(f"data.ncinput_eta: the reader of mesh.type {config.mesh.type!r} takes "
+                             "no separate file for the sea surface height; remove the key")
         extra["eta_path"] = config.data.ncinput_eta
     if reads_az and "diffusion" in inspect.signature(reader.open_dataset).parameters:
         # the reader finds the files of the field from it (FESOM2: the
         # multi-year exact layout, Av.fesom.<year>.nc)
         extra["diffusion"] = diff
+    if "mesh" in inspect.signature(reader.open_dataset).parameters:
+        extra["mesh"] = mesh
     if getattr(config.data, "ncinput_u", ""):
         if "u_path" not in inspect.signature(reader.open_dataset).parameters:
             raise ValueError(f"data.ncinput_u: the reader of mesh.type {config.mesh.type!r} takes "
@@ -379,10 +419,14 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
                              w_path=config.data.ncinput_w or None,
                              mode_cfg=_open_mode(config, extra=in_mode), **extra)
     try:
-        return apply_time_options(ds, config.data, config.mesh.type)
+        ds = apply_time_options(ds, config.data, config.mesh.type)
     except Exception:
         ds.close()
         raise
+    if config.data.eddy_velocity is not None:
+        from ._eddy import attach_eddy_velocity
+        ds = attach_eddy_velocity(ds, reader, mesh, config)
+    return ds
 
 
 def scalar_sources(ds) -> Dict[str, List[str]]:
@@ -394,6 +438,10 @@ def scalar_sources(ds) -> Dict[str, List[str]]:
     """
     import json
     return json.loads(getattr(ds, "attrs", {}).get("scalar_sources", "{}"))
+
+
+#: how the refusal of a missing sampled variable ends where a reader takes such files
+SCALARS_HINT = "; if other files hold it, name them in data.ncinput_scalars"
 
 
 def files_text(files: Sequence[str]) -> str:
@@ -612,6 +660,11 @@ TIME_WINDOWS = "kelp_time_windows"
 #: the edge dimension of ``TIME_WINDOWS`` (length 2: start, end); private to
 #: KELP, so that a CF ``nv`` dimension of another size never collides with it
 TIME_WINDOW_EDGE = "kelp_time_window_edge"
+
+#: name of the dataset coordinate ``(time,)`` that says between which records of
+#: the eddy-induced velocity each record of the current lies: ``k + a``, NaN
+#: outside them (``data.eddy_velocity``, :mod:`kelp.readers._eddy`)
+EDDY_POSITION = "kelp_eddy_position"
 
 #: mesh types whose reader resolves what time each record represents (the
 #: centre of its averaging window for means, the stamp for snapshots): no
@@ -1143,11 +1196,15 @@ def apply_time_options(ds, data_cfg, mesh_type: str) -> xr.Dataset:
                                       for v in vals[:1]):
         stamps = list(vals)
     else:
+        from ._declare import declaration
+        origin = any(o.name == "time_origin" for o in declaration(mesh_type).mesh_options)
         raise ValueError(
             f"{label}: {keys} are set, but the time axis carries no calendar "
             f"dates (dtype {vals.dtype}): the stamp options need a decoded "
             "axis (datetime64 or cftime), i.e. time units of the form "
-            "'<unit> since <date>' in the files. Remove the stamp options")
+            "'<unit> since <date>' in the files. "
+            + ("Give the date of second 0 in mesh.time_origin, or remove the stamp options"
+               if origin else "Remove the stamp options"))
     ax = resolve_stamps(stamps, opts, label=label)
     windows = (ax.windows if ax.windows is not None and len(ax.windows) > 0
                else None)
@@ -1293,7 +1350,7 @@ def default_time_averaging(mesh_type: str) -> str:
     return "instant"
 
 
-def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
+def _shift_to_midpoints(file_times: np.ndarray, window: Optional[float] = None) -> np.ndarray:
     """Shift end-of-window timestamps to midpoints of averaging windows.
 
     For time-averaged output (e.g. monthly means), file timestamps mark
@@ -1304,6 +1361,9 @@ def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
     ----------
     file_times : np.ndarray
         Seconds-since-first-record, shape ``(N,)``.
+    window : float, optional
+        Length (s) of the windows where the files declare it (:func:`declared_window`): every
+        record then lies half of it before its stamp, whatever lies between the records.
 
     Returns
     -------
@@ -1312,6 +1372,8 @@ def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
         file_times[i]) / 2`` for ``i > 0``; ``shifted[0]`` is
         extrapolated using the first interval.
     """
+    if window is not None:
+        return file_times - 0.5 * window
     shifted = np.empty_like(file_times)
     if len(file_times) < 2:
         return file_times.copy()
@@ -1320,6 +1382,12 @@ def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
     # i == 0: extrapolate back by half the first interval
     shifted[0] = file_times[0] - 0.5 * (file_times[1] - file_times[0])
     return shifted
+
+
+def declared_window(ds) -> Optional[float]:
+    """The length (s) of the averaging windows that the files of a dataset declare: its attribute
+    ``averaging_window``, set by a reader whose files hold it; None without one."""
+    return ds.attrs.get("averaging_window")
 
 
 def resolved_time_averaging(config) -> Tuple[str, bool]:
@@ -1363,10 +1431,14 @@ def centred_mean_text(where: str, reader: str, centred: Optional[bool]) -> Optio
     declaration decides.
     """
     from ._declare import declaration
+    remedy = (f"{where}time_stamp: centre and {where}time_window (calendar_year, calendar_month, "
+              f"calendar_day or a length such as '5 d') in place of {where}time_averaging")
     if centred is None:
         declared = declaration(reader)
         if not declared.stamps_centred:
             return None
+        if declared.always_instant:
+            remedy = f"{where}time_averaging: instant"
         why = (f"{declared.time_stamp_hint[0]}. Unless these files are stamped otherwise, the "
                "records are placed half a window early")
     elif centred:
@@ -1375,9 +1447,7 @@ def centred_mean_text(where: str, reader: str, centred: Optional[bool]) -> Optio
     else:
         return None
     return (f"{where}time_averaging is 'mean', which takes each stamp as the END of its averaging "
-            f"window, but {why}. Set {where}time_stamp: centre and {where}time_window "
-            "(calendar_month, calendar_day or a length such as '5 d') in place of "
-            f"{where}time_averaging")
+            f"window, but {why}. Set {remedy}")
 
 
 def _stamps_centred(config, ds) -> Optional[bool]:
@@ -1410,7 +1480,10 @@ def _stamps_centred(config, ds) -> Optional[bool]:
 def missing_mean_text(ds) -> Optional[str]:
     """The warning of the run's clock with ``time_averaging: mean``, which takes the interval to
     the record before as the averaging window, on an interval more than 1.5 times the usual one (a
-    missing record; months and years differ by less); None without one."""
+    missing record; months and years differ by less); None without one, or where the files declare
+    the window."""
+    if declared_window(ds) is not None:
+        return None
     times = extract_time_info(ds)[0]
     if times is None or len(times) < 3:
         return None
@@ -1434,15 +1507,23 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     the means lie at the centre of their windows (:func:`centred_mean_text`), or a mean is missing
     (:func:`missing_mean_text`).  Empty when the reader or the stamp options resolved the record
     times.
+
+    Raises
+    ------
+    ValueError
+        The key is not set, the reader declares ``time_averaging_default="mean"`` (its model
+        stamps means at the END of their windows), and the time bounds of the files put the stamps
+        at the centre: the files were not stamped by the model, and the assumption is wrong.
     """
     averaging, assumed = resolved_time_averaging(config)
     if averaging not in ("mean", "instant"):
         return []
     out = []
+    from ._declare import declaration
+    declared = declaration(config.mesh.type)
     if assumed:
-        from ._declare import declaration
         mesh_type = config.mesh.type.lower()
-        declared_hint = declaration(config.mesh.type).time_stamp_hint
+        declared_hint = declared.time_stamp_hint
         # the readers whose default is 'mean' point to the stamp options
         stamp_hint = (" If the stamps are not the END of the averaging "
                       "window, set data.time_stamp and data.time_window "
@@ -1480,27 +1561,41 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
         out.append((head + "snapshots, taken here as means, half an interval before their stamps. "
                     "Set data.time_averaging: instant", RuntimeWarning))
     elif averaging == "mean" and ds.sizes.get("time", 1) > 1:
-        for text in (centred_mean_text("data.", config.mesh.type, _stamps_centred(config, ds)),
+        centred = _stamps_centred(config, ds)
+        if assumed and centred:
+            if declared.time_averaging_default == "mean":
+                raise ValueError(
+                    f"data.time_averaging is not set, and mesh.type {config.mesh.type} then takes each "
+                    "stamp as the END of its averaging window, but the time bounds of the files put it "
+                    "at the CENTRE: the records would be placed half a window early. Set "
+                    "data.time_stamp: centre and data.time_window (calendar_year, calendar_month, calendar_day or a "
+                    "length such as '5 d')")
+        for text in (centred_mean_text("data.", config.mesh.type, centred),
                      missing_mean_text(ds)):
             if text is not None:
                 out.append((text, RuntimeWarning))
+    elif averaging == "mean" and declared.always_instant:
+        out.append((f"data.time_averaging is 'mean', but {declared.time_stamp_hint[0]}. The one record "
+                    "of these files stays at its stamp; several records would be placed half a window "
+                    "early. Set data.time_averaging: instant", RuntimeWarning))
     return out
 
 
 def run_record_axis(file_times: Optional[np.ndarray], file_dt_detected: Optional[float],
                     n_time_total: int, *, time_averaging: str,
-                    file_dt: Optional[float] = None
+                    file_dt: Optional[float] = None, window: Optional[float] = None
                     ) -> Tuple[Optional[np.ndarray], Optional[float]]:
     """``(file_times, file_dt)`` of a run from the decoded time axis
     (:func:`extract_time_info`).
 
-    Under ``time_averaging: mean`` with more than one record the times move
-    to the window midpoints (:func:`_shift_to_midpoints`); a configured
+    Under ``time_averaging: mean`` the times move to the window midpoints
+    (:func:`_shift_to_midpoints`; ``window``: :func:`declared_window`), a
+    single record only with a declared window; a configured
     ``numerics.file_dt`` takes the place of the detected interval and, when
     the axis could not be decoded, spaces the records by it.
     """
-    if time_averaging == "mean" and file_times is not None and len(file_times) > 1:
-        file_times = _shift_to_midpoints(file_times)
+    if time_averaging == "mean" and file_times is not None:
+        file_times = _shift_to_midpoints(file_times, window)
     if file_dt is not None:
         if file_times is None:
             file_times = np.arange(n_time_total, dtype=np.float64) * file_dt
@@ -1582,7 +1677,10 @@ def _resolve_start_date(ds, start_date_str: str, file_times: np.ndarray,
     # stamp, in the axis' own calendar (cftime noleap / 360_day / ...: the
     # datetime64 path compared across calendars and raised a TypeError).
     if np.issubdtype(file_datetimes.dtype, np.datetime64):
-        target = np.datetime64(pd.Timestamp(start_date_str))
+        stamp = pd.Timestamp(start_date_str)
+        if stamp.tzinfo is not None:                    # an offset from UTC, as in ...T18:00-07:00
+            stamp = stamp.tz_convert("UTC").tz_localize(None)
+        target = np.datetime64(stamp)
         raw_sec = (file_datetimes - file_datetimes[0]) / np.timedelta64(1, "s")
         target_sec = (target - file_datetimes[0]) / np.timedelta64(1, "s")
     elif file_datetimes.dtype == object:
@@ -1647,13 +1745,23 @@ def _resolve_start_date(ds, start_date_str: str, file_times: np.ndarray,
             "interpolate towards)", RuntimeWarning, stacklevel=2)
         return idx, file_times[idx]
     if dt_offset < 0 or dt_offset > file_times[-1]:
-        raise ValueError(
-            f"start_date '{start_date_str}' is outside the file time range "
-            f"({file_datetimes[0]} .. {file_datetimes[-1]}); with "
-            "temporal interpolation a start must lie between the first "
-            "stamp and the last record's time (under time_averaging: mean, "
-            "the last window centre) or be the last stamp itself."
-        )
+        head = (f"start_date '{start_date_str}' is outside the file time range "
+                f"({file_datetimes[0]} .. {file_datetimes[-1]})")
+        if TIME_WINDOWS in ds.coords:
+            win = ds.coords[TIME_WINDOWS].values
+            raise ValueError(
+                f"{head}: the records are means and stand at the centre of their averaging windows, "
+                f"so the first half of the first window (from {win[0, 0]}) and the second half of the "
+                f"last one (to {win[-1, 1]}) have a record on one side only; time.on_exhausted: cycle "
+                "does not change that. Give one more file before or after, or a start_date between "
+                f"{file_datetimes[0]} and {file_datetimes[-1]}")
+        if abs(file_times[-1] - raw_sec[-1]) > 1.0:             # moved to the window centres
+            raise ValueError(
+                f"{head}; with temporal interpolation a start must lie between the first "
+                "stamp and the last record's time (under time_averaging: mean, "
+                "the last window centre) or be the last stamp itself.")
+        raise ValueError(f"{head}; with temporal interpolation a start must lie between the first "
+                         "and the last record.")
 
     # start_idx = index of the snapshot just before the target
     idx = int(np.searchsorted(file_times, dt_offset, side="right")) - 1
@@ -1720,8 +1828,8 @@ def run_clock_start(config, ds, *, dt: float
             raise ValueError(
                 f"data.time_averaging must be 'mean' or 'instant', got '{time_avg}'"
             )
-    if time_avg == "mean" and file_times is not None and len(file_times) > 1:
-        file_times = _shift_to_midpoints(file_times)
+    if time_avg == "mean" and file_times is not None:
+        file_times = _shift_to_midpoints(file_times, declared_window(ds))
     if config.numerics.file_dt is not None and file_times is None:
         file_times = (np.arange(n_time_total, dtype=np.float64)
                       * config.numerics.file_dt)
@@ -1805,10 +1913,16 @@ def check_az_source(config, reader, mesh, ds) -> None:
     if check is not None:
         check(mesh, ds, var_az, start_records(config, ds))
     full = mesh.metadata.get("sigma_full")
-    if full is not None and mesh.sigma[-1] < min(float(np.max(mesh.depth)), full[-1]):
+    end = None
+    if full is not None and mesh.vertical_coord == "sigma":
+        if mesh.sigma[-1] > full[-1]:
+            end = f"{1.0 - mesh.sigma[-1]:g} of the depth of the water"
+    elif full is not None and mesh.sigma[-1] < min(float(np.max(mesh.depth)), full[-1]):
+        end = f"{mesh.sigma[-1]:g} m"
+    if end is not None:
         warnings.warn(
             f"mode.max_levels: {config.mode.max_levels} with diffusion.var_az: the field ends at "
-            f"{mesh.sigma[-1]:g} m, which is the bottom of the vertical kick; a particle below it "
+            f"{end}, which is the bottom of the vertical kick; a particle below it "
             "is moved up to it. Keep the levels down to the depths the particles reach",
             RuntimeWarning, stacklevel=2)
 
@@ -2034,13 +2148,17 @@ def run_lines(config, ds, *, file_times, n_time_total: int, start_idx: int,
     elif extract_time_info(ds)[0] is None:
         how = f"records {'numerics.file_dt' if file_times is not None else 'one step'} apart"
     elif n_time_total == 1:
-        how = f"one record, at its stamp ({averaging})"
+        windowed = averaging == "mean" and declared_window(ds) is not None
+        how = f"one record, at {'the centre of its window' if windowed else 'its stamp'} ({averaging})"
     elif averaging == "mean":
-        how = "records at the centres of their windows, half an interval before the stamps (mean)"
+        how = ("records at the centres of their windows, half "
+               f"{'an interval' if declared_window(ds) is None else 'a window'} before the stamps (mean)")
     else:
         how = f"records at their stamps ({averaging})"
     if epoch is None:
         how += "; seconds from the first " + ("record" if file_times is None else "stamp")
+    if n_time_total == 1 and on_exhausted == "cycle":
+        how += "; the only record is held for the whole run"
     # a step of a time-interpolated RK run that ends near a record ends on it
     tol = (_snapshot_band(dt) if config.numerics.integrator in ("rk2", "rk4", "rk45") else 1e-6)
 
@@ -2922,6 +3040,9 @@ def _align_onto_time_axis(base, other, what: str,
         except Exception:                    # no dask: fill eagerly
             pass
         out = out.where(_xr.DataArray(~missing, dims="time"))
+        # a gap may now be a record the file does not have: FESOM2's mark that
+        # a missing value is a zero (``fesom2._zero_is_missing``) no longer holds
+        out.attrs = {k: v for k, v in out.attrs.items() if k != "mesh"}
     return out
 
 
@@ -3044,7 +3165,7 @@ __all__ = [
     "exact_cycle",
     "default_time_averaging",
     "resolved_time_averaging",
-    "run_record_axis",
+    "declared_window", "run_record_axis",
     "run_auto_dt",
     "refuse_realization_starts",
     "refuse_step_grid_starts",

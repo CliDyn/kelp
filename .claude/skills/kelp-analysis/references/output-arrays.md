@@ -16,7 +16,7 @@ Authoritative description: `docs/io_and_time/output.md` §5, `docs/io_and_time/r
   `flag_values` of `status` then list it), and module statuses **SURFACED = 6, SETTLED = 7,
   RETIRED = 8** when declared by the run's physics modules (listed in `status` `flag_values` /
   `flag_meanings`). Similarly, `failure_reason` carries codes `0..4` plus any module-declared
-  codes in `5..12` (`ICE_ABSENT = 5`, `LANDFAST = 9`, `FROZEN_IN = 11` for `modules.sea_ice`; `MELTED = 6`, `GROUNDED = 10`, `ICEBERG = 12` for `modules.iceberg`) in `flag_values` /
+  codes in `5..12` (`ICE_ABSENT = 5`, `LANDFAST = 9`, `FROZEN_IN = 11` for `modules.sea_ice`; `MELTED = 6`, `GROUNDED = 10`, `ICEBERG = 12` for `modules.iceberg`; `MORTALITY = 7` for `modules.bgc_traits` with `retire_below`) in `flag_values` /
   `flag_meanings`. Filter to `status == ALIVE` for presence maps / live
   paths; an iceberg is never ALIVE: take SURFACED (drifting) and SETTLED (aground). Positions of not-yet-released particles are NaN; dead, beached, settled, and retired
   particles keep their frozen last position. An expired particle is alive through age `max_age_steps` (its last step of
@@ -46,7 +46,7 @@ Authoritative description: `docs/io_and_time/output.md` §5, `docs/io_and_time/r
   at the step's START position and time (`rk45`: at the end of its last accepted substep; in a
   pure sea-ice run in discrete mode, stage 1's masked velocity from the end-of-step record at the
   step-start position); NaN unless the particle was ALIVE through the whole step
-  (or SURFACED for `vel_u`/`vel_v`; NaN on dying records and for dead, beached, settled, retired or not-released particles); no `vel_w` in 2-D. Sampled fields (`sample_vars`)
+  (or SURFACED for `vel_u`/`vel_v`; NaN on dying records and for dead, beached, settled, retired or not-released particles); no `vel_w` in 2-D. With the global attribute `moving_layers = "yes"` (3-D NEMO, Oceananigans, MITgcm, always for ROMS), `z` counts from the moving sea surface and `vel_w` is the flow through the moving layers, not dz/dt. Sampled fields (`sample_vars`)
   are at the record's instant (discrete mode: the forcing record at the end of the step) and are NaN outside the mobile set (`ALIVE` or `SURFACED`).
 - **Module properties and 1-D trajectory summaries:**
   - *Record-scope properties* (e.g. `w_sink` from `modules.buoyancy`, `bf_a`/`bf_r_tot`/`bf_rho_tot`/`bf_w` from `modules.biofouling`, `rs_s`/`rs_w` from `modules.regulated_sinking`, velocities in m/s positive down; `bgc_n` from `modules.bgc_traits`, super-individual count; `berg_length`/`berg_width`/`berg_thickness`/`berg_draft`/`berg_water_depth` in m, `berg_mass` in kg and the cumulative `berg_melt_basal`/`berg_melt_side`/`berg_melt_erosion` and (when breakup is on) `berg_calved` in quanta (times the attribute `iceberg_mass_quantum_kg` = kg; exact identity `berg_q0 == berg_mass/q + basal + side + erosion + calved`) from `modules.iceberg` (version `"1"`, 144 / 152 / 176 B/particle; `huth2022` keeps `berg_foot*` in restarts only); its `berg_dmelt` is the melt of the one step that ends at the record (never calved mass), so for totals take the cumulative ones, and use `utils/iceberg_seeds.py` to seed fragment and meltwater follow-up runs; `comment = "per-particle module property"`):

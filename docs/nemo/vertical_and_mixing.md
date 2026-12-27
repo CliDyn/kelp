@@ -1,6 +1,7 @@
 # NEMO: vertical coordinate, 3-D mixing, and sampling
 
-> **Covers:** 3-D z-levels and partial bottom cells (`shrunk`/`porous`), continuity W, z\*/vvl handling, 3-D horizontal and vertical (`A_z`) mixing on C-grids, and scalar sampling along tracks.
+> **Covers:** 3-D z-levels and partial bottom cells (`shrunk`/`porous`), continuity W, 3-D horizontal and vertical (`A_z`) mixing on C-grids, and scalar sampling along tracks.
+> **Does not cover:** layers that move with the sea surface (z\*/vvl output; [moving_layers.md](moving_layers.md) §4a). This page describes layers at rest and names what changes.
 > **Index of the guide:** [nemo.md](../nemo.md); the sections keep their numbers over all its pages.
 > **Code:** `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `src/kelp/numerics/side_velocity.py:side_step_3d`, `src/kelp/numerics/side_velocity.py:apply_side_kicks`, `src/kelp/numerics/side_velocity.py:into_column`, `src/kelp/numerics/side_velocity.py:sample_side_cells`, `src/kelp/readers/_sides.py:az_at_interfaces`, `src/kelp/engine/coast.py:stopped_on_the_way`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -8,7 +9,10 @@
 ## 4. Vertical (3-D, `mode.Fdrift3D: true`)
 
 - **Levels.** z-coordinates (`VertCoord` zco/zps). Layer interfaces are the
-  cumulative `e3t_1d`; the depth is positive down, in metres.
+  cumulative `e3t_1d`; the depth is positive down, in metres. If `e3t` of the
+  `grid_T` files changes in time, all layers of a column are stretched by one
+  factor and the depth counts from the moving surface
+  ([moving_layers.md](moving_layers.md)).
 - **Fractional level coordinate.** The step runs in `s = k + zeta` (level and
   the fraction within the containing cell). A particle crossing a side face keeps
   `s`, and its depth in metres is measured again in the new cell, so a crossing
@@ -33,23 +37,23 @@
   differ; fluxes, W, lon and lat are identical. `porous` is tested synthetically
   only.
 - **W.** Computed by the reader from continuity of the partial-cell fluxes
-  `u e2u e3u`, `v e1v e3v` (integrated up from 0 at the floor); it equals the
-  model's W to float32 rounding on ORCA05. A `grid_W` file is never read (`ncinput_w` is
-  refused); the data-gated tests open it themselves to compare. W is linear in the
-  fractional level inside a cell. The output `vel_w` is the physical dz/dt in m/s
-  (the level rate times the start cell's thickness).
-- **Surface.** `s` is clamped at 0 (the continuity W leaves a small surface
-  residual, as the model's free surface does); never at the bottom.
-- **z\*/vvl output.** If `e3t` in grid_T differs from `e3t_0` the reader warns
-  with the deviation and uses the fixed `e3*_0` geometry: the field stays
-  exactly non-divergent, transports are off by about eta/H. eORCA025 is such
-  a case (up to 3 % in the Arctic).
+  `u e2u e3u`, `v e1v e3v` (integrated up from 0 at the floor), or 0 with `mode.w_source: zero`; it equals the
+  model's W to float32 rounding on ORCA05. W is never read from a `grid_W` file (`ncinput_w` and `mode.w_source: file`
+  are refused; for `var_az` such a file goes into `ncinput_scalars`, §4b); the data-gated tests open it themselves to compare. W is linear in the
+  fractional level inside a cell. The output `vel_w` is the level rate times the
+  start cell's thickness, in m/s: dz/dt where the layers are at rest, the flow
+  through the layers where they move.
+- **u and v inside a layer.** They are constant in a layer by default; `mode.uv_vertical: linear` draws straight lines
+  between the centres of the layers ([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1, with the choice between the two).
+- **Surface.** `s` is clamped at 0; never at the bottom. With layers at rest the
+  continuity W leaves the motion of the free surface as a small flow through the
+  surface; with moving layers it is exactly 0 there.
 
 ## 4b. Mixing in 3-D
 
-Horizontal and vertical turbulent mixing run on the 3-D C-grid path (both
-`mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, with `var_az` supported on
-NEMO `cgrid` and constant `az_const` on both):
+Horizontal and vertical turbulent mixing run in 3-D on every mesh with velocities on the
+cell sides ([cgrid_modules.md](../cgrid_modules.md)); on NEMO with `mesh.nemo_grid: cgrid`.
+The vertical diffusivity is a constant (`az_const`) or a field of the model (`var_az`):
 
 - **Allowed diffusion settings.** Horizontal mixing uses `diffusion.scheme:
   uniform` with equal zonal and meridional diffusivity (`kh_zonal ==
@@ -63,7 +67,7 @@ NEMO `cgrid` and constant `az_const` on both):
 - **Wet domain and seeds below the floor.** In any 3-D run with an active kick
   (`Kh > 0` or vertical mixing enabled), each wet cell's vertical domain is
   `[z_top, bed]`, where `bed = floor - 1e-3 m` (`BED_GAP`, clamped not above the
-  surface). Before the kicks act at the end of a step, every wet alive particle
+  surface; with moving layers the floor is that at the end of the step). Before the kicks act at the end of a step, every wet alive particle
   is projected into `[z_top, bed]` (`into_column`). A particle seeded below the
   floor of a wet cell therefore moves to the bed at the end of its first step
   and drifts with the bottom layer thereafter, whereas a particle seeded in a
@@ -109,7 +113,8 @@ NEMO `cgrid` and constant `az_const` on both):
   the floor the stored continuation goes negative on purpose and is never read
   by any depth in `[z_top, bed]`. Between two records, `VelocityField.lerp` and
   `LazyLerpField` blend the stored arrays linearly in time, so the profile
-  inside a partial bottom cell equals the linear blend of the two records.
+  inside a partial bottom cell equals the linear blend of the two records. How
+  the profile is stretched with moving layers: [diffusion.md](../diffusion.md) §7.
 - **Surfaced particles.** A particle held at the sea surface by a buoyancy
   module (`z = z_top`) receives the horizontal kick at `z = z_top` (rejected if
   it ends in a dry cell) and skips the vertical `A_z` kick.
@@ -120,15 +125,19 @@ NEMO `cgrid` and constant `az_const` on both):
 
 ## 5. Sampling
 
-`mode.sample_vars` returns the **T-cell value** of the containing cell and
-layer (2-D: the surface layer), NaN outside, on land and for dead particles.
-In 3-D the layer is that of the fractional level `s` in the containing cell
-(§4), and a particle at or below its column's floor is on land and samples NaN,
-like its zero velocity: below the partial bottom cell's own thickness
-(`shrunk`; the reference layer with `porous`) or below the last interface.
+`mode.sample_vars` returns the value of the **T-cell** that contains the
+particle: in 3-D linear in depth between the centres of the layers of this cell
+(`numerics.sample_interp: nearest`: the value of the layer), in 2-D the surface
+layer; NaN outside, on land and for dead particles
+([field_sampling.md](../field_sampling.md) §2). In 3-D the depth is measured by
+the fractional level `s` in the containing cell
+(§4; with moving layers, in the layers at that instant), and a particle at or below its column's floor is on land and samples NaN,
+like its zero velocity. The floor is the lower end of the partial bottom cell (`shrunk`; it can lie below the last
+reference interface) or of its reference layer (`porous`).
 There is no interpolation between cells. U/V/W/F-point variables are refused.
 Names are exact (`thetao`, `thetao_con`, `so`, `so_abs`, `votemper`, ...).
-For the derived density of `statistics.derived`, `data.ts_convention` says what
+For the derived density of `statistics.derived` and for the modules that compute a density (`buoyancy` with a law,
+`biofouling`, `oil`), `data.ts_convention` says what
 they are, set from the run's namelist (`nameos`): `teos10` for `ln_teos10`
 (Conservative Temperature, Absolute Salinity), the default `eos80` for
 `ln_eos80` (potential temperature, practical salinity; [configuration/data.md](../configuration/data.md) §5).

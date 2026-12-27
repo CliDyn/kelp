@@ -165,19 +165,14 @@ mixed-layer depth; a `snapshots` item with `per_particle: true` copies the
 positions of the particles that reach an age in that step; the end record compares
 the two status arrays and writes only the rows of the particles whose status
 changed; `by: class` adds one index term to the binning, as `by: group` does.
-**[The measured cost of `along_path`, the end record, positions at ages, an item
-split by hash classes and `budget` (runs (p), (q), (r) and (v) of
-`benchmarks/single_node/statistics_cost.py`) is not yet in this document; it will be
-added from the cost benchmark.]** **[The measured cost of a `face_transports` item and
-of `first_of_set` is not yet in this document; it will be added from the cost
-benchmark.]** The rows above were measured with the binning and
-the accumulation on one thread; the HEALPix pixel lookup, the crossing search, the
-bilinear field lookup and the conversion of rotated-frame positions were parallel
-loops, so the share of the statistics in the step grew with the thread count. In
-this version the integer accumulation of the dense arrays (`sums`, `field_events`,
-`regions`, `age_moments` and the shared scatter of the counts) and the scalar
-endpoint sampling also run as parallel loops, with unchanged stored bytes; the rows
-have not been measured again since. The verbose step line gains a ` stat=…ms` field with the time of
+Not measured are `along_path`, the end record, positions at ages, items split by hash
+classes and `budget` (runs (p), (q), (r) and (v) of
+`benchmarks/single_node/statistics_cost.py` measure them on your machine),
+`pair_separation`, `face_transports` and `first_of_set`. The rows above were measured
+with the binning and the accumulation on one thread, so the share of the statistics in
+the step grew with the thread count. Both now run as parallel loops, as does the
+endpoint sampling of the scalars, so expect a smaller cost at many threads.
+The verbose step line gains a ` stat=…ms` field with the time of
 the statistics in that step, and the mean-phases summary at the end of the run a
 `stat=` entry.
 
@@ -213,15 +208,17 @@ no label, field, reference or group-row data arrays, and imports neither
 values, cohorts, group rows or particle counts are given as known at run start,
 others as upper bounds ("at most"); the peak memory is printed by the run.
 An error in the section, and what the config and the dataset's time axis already
-decide (a 2-D key of [configuration/statistics_checks.md §7.5](../configuration.md), `w` on a sigma mesh, a
+decide (a 2-D key of [configuration/statistics_checks.md §7.5](../configuration/statistics_checks.md), `w` on a sigma mesh or where the layers move with the sea surface, a
 HEALPix field given to `field_events` or `age_moments`, a `label_per_entry` or
 `along`/`across` entry-count mismatch, a `regions` `source_labels.layer` out of
 range, an `age_moments` velocity `I_max >= 2³¹ − 1`, a periodic window with
-`crossings`, `horizon_crossings`, `field_events`, `regions`, `age_moments` or
-`along_path`, an `along_path` refusal of [§6.10](per_particle.md), a `seed_grid` that does not fit the
+`crossings`, `horizon_crossings`, `field_events`, `field_excursions`, `regions`, `age_moments`,
+`along_path`, `pair_separation` or `face_transports`, a section line with one edge around the whole
+Earth, an `along_path` refusal of [§6.10](per_particle.md), a `seed_grid` that does not fit the
 seed file, a calendar window without calendar epoch, the integer headroom check
 above when the scope is known), is printed as `error: statistics: …`
-with exit status 1. The byte counts of a weighted item include its twins. The
+with exit status 1. A section line that takes the short way round the globe where its longitudes
+read otherwise gives a `warning:` line. The byte counts of a weighted item include its twins. The
 ages of `snapshots` and `age_moments` items (including `age_bins` upper edges on
 `age_moments`) are checked only against a `numerics.dt` set in the
 configuration, and a configured `dt` that is not a finite number > 0 is refused;

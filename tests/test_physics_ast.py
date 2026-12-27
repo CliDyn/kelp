@@ -858,6 +858,11 @@ def _dvm_solar_chl_rows() -> List[Tuple[Any, ...]]:
     return [row + c + b for row in _dvm_column_rows() for c in _chl_rows() for b in light]
 
 
+def _under_ice(rows, at: int) -> List[Tuple[Any, ...]]:
+    """``rows`` with ``under_ice`` 0 and 1 put in after the solar time."""
+    return [row[:at] + (ice,) + row[at:] for row in rows for ice in (0.0, 1.0)]
+
+
 def _dvm_phase_rows() -> List[Tuple[Any, ...]]:
     """(lon_geo, lat_geo, n_j2000, sin_h_c): the positions and times of the column rows with
     ``h_c`` at -18, 0 and 10 degrees (the ends of its range) and, per position and time,
@@ -888,6 +893,53 @@ def _reentrain_rows() -> List[Tuple[Any, ...]]:
                         rows.append((status0, reason0, z_top, z_bot, dt, tau, d1, d2, seed,
                                      real_id, pid, g, 32))
     return rows
+
+
+def _resuspend_rows() -> List[Tuple[Any, ...]]:
+    """(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok, tau_c, lift_rate,
+    lift_height, cd_rho, w_sink, n_lifts, seed, real_id, pid, g, module_id): the step-start codes at
+    the edges; a column with ``z_top == z_bot``, one shallower than the height and deeper ones; no
+    current, a stress equal to the critical one, just above it and far above; each component
+    without a value; ``P = 1`` and a rate of 1e-300; the keys at both ends of 64 bits."""
+    rows = []
+    keys = ((12345, 3, 1007, 40), (0, 0, 0, 0), (2**64 - 1, 2**64 - 1, 2**64 - 1, 2**64 - 1))
+    speeds = ((0.0, 0.0, 1.0, 1.0), (0.3, -0.4, 1.0, 1.0), (2.0, 0.0, 1.0, 1.0),
+              (0.3, 0.4, 0.0, 1.0), (0.3, 0.4, 1.0, 0.0))
+    even = 2.5625 * (0.3 * 0.3 + 0.4 * 0.4)
+    for status0, reason0 in ((7, 4), (7, 10), (6, 3), (1, 0), (0, 0), (-128, 127)):
+        for z_top, z_bot in ((0.0, 0.0), (0.0, 0.5), (0.0, 4000.0), (2.0, 50.0)):
+            for speed in speeds:
+                for tau_c in (0.12, even):
+                    for rate in (1.0e-3, 1.0e3, 1e-300):
+                        for seed, real_id, pid, g in keys:
+                            rows += [(status0, reason0, z_top, z_bot, 600.0) + speed
+                                     + (tau_c, rate, 1.0, 2.5625, w, 3, seed, real_id, pid, g, 32)
+                                     for w in (0.0, 1.0e-3, -1.0e-3)]
+    return rows
+
+
+def _resuspend_waves_rows() -> List[Tuple[Any, ...]]:
+    """The inputs of ``resuspend_waves``: those of :func:`_resuspend_rows` that differ in the status
+    and the current, in water as deep as the last number of ``waves`` (``z_bot``), with (hs, hs_ok,
+    period, period_ok, period_ratio, grain, n_no_waves) before the keys: a calm sea, each value missing, a period of 0, no depth, breaking waves,
+    water so deep that the speed at the bed underflows, silt and gravel."""
+    waves = ((1.0, 1.0, 4.0, 1.0, 1.0, 10.0), (0.0, 1.0, 4.0, 1.0, 1.0, 10.0),
+             (0.0, 0.0, 4.0, 1.0, 1.0, 10.0), (1.0, 1.0, 0.0, 0.0, 1.28, 10.0),
+             (1.0, 1.0, 0.0, 1.0, 1.28, 10.0), (1.0, 1.0, 4.0, 1.0, 1.0, 0.0),
+             (12.0, 1.0, 15.0, 1.0, 1.28, 0.05), (12.0, 1.0, 2.0, 1.0, 1.0, 6000.0))
+    rows = {row[:2] + (0.0, depth) + row[4:15] + wave + (grain, 3) + row[15:] for row in _resuspend_rows()
+            if row[10] == 1.0e-3 and row[18] == 40
+            for *wave, depth in waves for wave in (tuple(wave),) for grain in (1.0e-6, 2.0e-4, 0.1)}
+    return sorted(rows)
+
+
+def _on_sigma(rows) -> List[Tuple[Any, ...]]:
+    """Rows of a lift-off kernel with (roughness, bed_share, z0b_min, z_dry) after ``cd_rho``, as
+    its twin for sigma meshes takes them: a drag coefficient, silt and ripples, a thin and a thick
+    lowest layer; a bed above, at and below that of a dry column; no water at all."""
+    columns = ((0.0, 0.05, 0.1, 0.4), (2.0e-4, 0.05, 0.1, 0.4), (6.0e-3, 0.5, 0.1, 0.4),
+               (4.0e-4, 0.001, 0.0, 0.0), (4.0e-4, 0.05, 0.1, 0.5))
+    return [row[:13] + column + row[13:] for row in rows for column in columns]
 
 
 def _sea_ice_rows() -> List[Tuple[Any, ...]]:
@@ -1598,6 +1650,11 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
                                                                (-1e-3, 2.0), (0.0, 0.0))],
     "kelp.modules.buoyancy.w_term": [(w, d) for (w,) in _speed_rows() for d in (1.0, -1.0)],
     "kelp.modules.buoyancy.reentrain": _reentrain_rows(),
+    "kelp.modules.buoyancy.resuspend": _resuspend_rows(),
+    "kelp.modules.buoyancy.resuspend_waves": _resuspend_waves_rows(),
+    "kelp.modules.buoyancy.resuspend_sigma": _on_sigma(
+        row for row in _resuspend_rows() if row[13] == 1.0e-3 and row[18] == 40),
+    "kelp.modules.buoyancy.resuspend_waves_sigma": _on_sigma(_resuspend_waves_rows()),
     "kelp.modules.dvm.w_solar_switch": _dvm_solar_switch_rows(),
     "kelp.modules.dvm.w_isolume": _dvm_isolume_rows(),
     "kelp.modules.sea_ice.sea_ice_post": _sea_ice_rows(),
@@ -1622,6 +1679,10 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.dvm.w_isolume_field_chl": _dvm_field_rows(chl=True),
     "kelp.modules.dvm.w_isolume_solar_chl": _dvm_solar_chl_rows(),
     "kelp.modules.dvm.dvm_phase_of": _dvm_phase_rows(),
+    "kelp.modules.dvm.w_solar_switch_ice": _under_ice(_dvm_solar_switch_rows()[::5], 7),
+    "kelp.modules.dvm.w_isolume_ice": _under_ice(_dvm_isolume_rows()[::5], 7),
+    "kelp.modules.dvm.w_isolume_solar_chl_ice": _under_ice(_dvm_solar_chl_rows()[::7], 7),
+    "kelp.modules.dvm.dvm_phase_of_ice": _under_ice(_dvm_phase_rows(), 3),
     "kelp.modules.windage.windage_2d_absolute": _windage_rows("surface", False),
     "kelp.modules.windage.windage_2d_relative": _windage_rows("surface", True),
     "kelp.modules.windage.windage_taper_absolute": _windage_rows("taper", False),
@@ -1722,6 +1783,9 @@ RULE3_INPUTS.update((f"kelp.api.seawater.{name}", rows)
                     for name, rows in seawater_reference.sweep_rows().items())
 RULE3_INPUTS.update((f"kelp.modules.buoyancy.settle_{law}{'_fixed' if fixed else ''}",
                      _settle_rows(law, fixed)) for law in _LAW_PARAMETERS for fixed in (False, True))
+RULE3_INPUTS.update((f"kelp.modules.buoyancy.settle_{law}_bed",
+                     [(status, w, *row) for status, w in ((1, 0.0), (7, 1.0e-3))
+                      for row in _settle_rows(law, False)]) for law in _LAW_PARAMETERS)
 
 # The functions check_module must reach from each module's KERNEL_FUNCTIONS.
 CHECKED_FUNCTIONS = {
@@ -2128,8 +2192,10 @@ def test_every_kernel_file_is_enrolled(tmp_path):
 def _configured_modules():
     """``(kernel module, configured module)`` of every module class whose kernels an enrolled
     physics module holds: the buoyancy module in each source and outcome pair, with
-    re-entrainment and with each settling law (sampled and fixed water, a fibre without its
-    roundness for the laws that take one), the test modules
+    re-entrainment, with the lift off the bed (one critical stress and one per particle,
+    the current alone and with waves, on z-levels and on a sigma mesh) and with each settling law
+    (sampled and fixed water, a
+    fibre without its roundness for the laws that take one), the test modules
     in each kernel choice, the sea-ice module with LANDFAST off and on (each gate), with the
     year class and with the diagnostics (with and without a thickness), and in two-state mode in
     2-D and 3-D with every choice of counts, diagnostics and thickness, LANDFAST on and the
@@ -2141,6 +2207,7 @@ def _configured_modules():
     properties and with a record (past its parser), in 3-D and in 2-D, with wind drag and ice,
     the biofouling module with each law and form of the growth, and the regulated-sinking module
     with both laws, the iceberg module with every option set of ``tests/test_iceberg_config.py``."""
+    from kelp.api import RunShape
     from kelp.modules import buoyancy
     from tests import _module_column, _physics_column
     out = []
@@ -2155,6 +2222,14 @@ def _configured_modules():
     out.append((buoyancy, buoyancy.Buoyancy.parse_config(
         {"w_sink": sources[0], "surface_outcome": "to_surfaced", "bed_outcome": "to_retired",
          "reentrain": {"tau": 3600.0, "depth": [2.0, 3.2]}})))
+    for value in (0.12, {"source": "seed_column", "column": 8}):
+        for waves in (None, {"stream": "waves", "grain_diameter": value}):
+            for vertical, way in (("z_level", {}), ("sigma", {"roughness": 4.0e-4})):
+                out.append((buoyancy, buoyancy.Buoyancy.parse_config(
+                    {"w_sink": sources[0], "surface_outcome": "clamp_alive",
+                     "bed_outcome": "to_settled", "resuspend": {
+                         "critical_stress": value, "rate": 1.0e-3, "height": 1.0,
+                         "waves": waves, **way}}).for_run(RunShape(vertical))))
     values = {"rho_p": 1380.0, "powers": 6.0, "l_p": 1e-6, "delta_f": 2.4, "gamma_f": -0.01,
               "is_fibre": 1.0}
     for law, names in _LAW_PARAMETERS.items():
@@ -2165,6 +2240,10 @@ def _configured_modules():
             out.append((buoyancy, buoyancy.Buoyancy.parse_config(
                 {"law": law, **water, "particle": particle, "surface_outcome": "clamp_alive",
                  "bed_outcome": "to_settled"})))
+            out.append((buoyancy, buoyancy.Buoyancy.parse_config(
+                {"law": law, **water, "particle": particle, "surface_outcome": "clamp_alive",
+                 "bed_outcome": "to_settled", "resuspend": {
+                     "critical_stress": 0.12, "rate": 1.0e-3, "height": 1.0}})))
     for raw in ({}, {"seed_column": 7}, {"draw": True}):
         out.append((_physics_column, _module_column.Sinker.parse_config(raw)))
     for raw in ({}, {"seed_column": None}):
@@ -2176,7 +2255,6 @@ def _configured_modules():
                 {"diagnostics": True}, {"diagnostics": True, "thickness_var": "h_ice"},
                 {"diagnostics": True, "volume_var": "m_ice", "landfast": True}):
         out.append((sea_ice, sea_ice.SeaIce.parse_config(dict({"conc_var": "a_ice"}, **raw))))
-    from kelp.api import RunShape
     for vertical in ("2d", "z_level"):
         for counts in (False, True):
             for diagnostics in ({}, {"diagnostics": True},
@@ -2263,8 +2341,8 @@ def _configured_modules():
 
 
 def test_kernels_name_only_kernel_functions():
-    """Every ``kernels()`` of a configured module names only functions of its physics module's
-    ``KERNEL_FUNCTIONS`` (the functions the rules above check), and together the configurations
+    """Every ``kernels()`` and ``kernels_under_ice()`` of a configured module names only
+    functions of its physics module's ``KERNEL_FUNCTIONS`` (the functions the rules above check), and together the configurations
     reach every one of them.
 
     Mutant: a buoyancy kernel bound to a function outside ``KERNEL_FUNCTIONS`` (e.g. its
@@ -2272,7 +2350,8 @@ def test_kernels_name_only_kernel_functions():
     reached = {}
     for physics, module in _configured_modules():
         allowed = physics.KERNEL_FUNCTIONS
-        for spec in module.kernels():
+        ice = getattr(module, "kernels_under_ice", tuple)()
+        for spec in (*module.kernels(), *ice):
             assert any(spec.function is fn for fn in allowed), (physics.__name__, spec)
             reached.setdefault(physics.__name__, set()).add(spec.function.__name__)
     from kelp.modules import buoyancy, dvm, sea_ice

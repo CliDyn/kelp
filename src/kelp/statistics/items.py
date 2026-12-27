@@ -93,7 +93,8 @@ TRANSITIONS_EXPIRY: Tuple[Tuple[str, int, int], ...] = TRANSITIONS + (
 
 
 def failure_transitions(expiry: bool, declared: Tuple[int, ...],
-                        reasons: Tuple[int, ...] = ()) -> Tuple[Tuple[str, int, int], ...]:
+                        reasons: Tuple[int, ...] = (),
+                        releases_settled: bool = False) -> Tuple[Tuple[str, int, int], ...]:
     """The transitions of a ``failures`` item, in the order of its ``transition`` dim.
 
     :data:`TRANSITIONS` (with ``expiry``: :data:`TRANSITIONS_EXPIRY`), then,
@@ -113,7 +114,8 @@ def failure_transitions(expiry: bool, declared: Tuple[int, ...],
     among ``reasons`` (an iceberg aground may float, melt or expire), the
     list ends with ``settled_to_surfaced`` and ``settled_to_retired``, each
     when that status is declared, and, with ``expiry``,
-    ``settled_to_expired``.
+    ``settled_to_expired``.  With ``releases_settled`` it ends with
+    ``settled_to_alive`` and, with ``expiry``, ``settled_to_expired``.
 
     Parameters
     ----------
@@ -124,6 +126,9 @@ def failure_transitions(expiry: bool, declared: Tuple[int, ...],
     reasons : tuple of int
         The run's declared reason codes (``config.run_reasons``); ``()``
         gives the list of a run without ``ICE_ABSENT``.
+    releases_settled : bool
+        A module of the run lets a SETTLED particle move again
+        (``DeclaredCodes.releases_settled``).
 
     Returns
     -------
@@ -153,6 +158,9 @@ def failure_transitions(expiry: bool, declared: Tuple[int, ...],
         out.append(("beached_to_surfaced", _BEACHED, _SURFACED))
     if _SETTLED in codes and _GROUNDED in held:
         after = [c for c in (_SURFACED, _RETIRED) if c in codes] + ([_EXPIRED] if expiry else [])
+        out += [(f"settled_to_{status_to_string(a)}", _SETTLED, a) for a in after]
+    if releases_settled:
+        after = (_ALIVE,) + ((_EXPIRED,) if expiry else ())
         out += [(f"settled_to_{status_to_string(a)}", _SETTLED, a) for a in after]
     return tuple(out)
 
@@ -761,7 +769,8 @@ class Failures(_Binned):
     """
 
     def _transitions(self) -> Tuple[Tuple[str, int, int], ...]:
-        return failure_transitions(self.expiry, self.declared, self.reasons)
+        return failure_transitions(self.expiry, self.declared, self.reasons,
+                                   self.releases_settled)
 
     def _extra_dims(self, track_reason: bool) -> List[Tuple[str, int]]:
         out = [("transition", len(self._transitions()))]
@@ -1327,10 +1336,18 @@ def _log_property_attrs(properties: Sequence[str],
 _CROSSING_POST: Tuple[int, ...] = (_ALIVE, _BEACHED, _EXPIRED, _SURFACED, _SETTLED, _RETIRED)
 
 
-def _crossing_eligible(view: StepView) -> np.ndarray:
+def _crossing_eligible(view: StepView, releases_settled: bool) -> np.ndarray:
     """bool ``(P,)``: pre-step status mobile (ALIVE or SURFACED,
-    ``MOBILE_STATUSES``), post-hook status ALIVE, BEACHED, EXPIRED, SURFACED,
-    SETTLED or RETIRED (not OUTSIDE), and moved.
+    ``MOBILE_STATUSES``), with ``releases_settled`` also SETTLED, post-hook
+    status ALIVE, BEACHED, EXPIRED, SURFACED, SETTLED or RETIRED (not
+    OUTSIDE), and moved.
+
+    ``releases_settled`` (``DeclaredCodes.releases_settled``): a module of the
+    run lets settled particles move again.  Such a particle moves where it is
+    lifted off the bed or where the bed under it changes its depth (sigma or
+    moving layers); both are vertical, and without them the way up of a grain
+    would be missing beside its fall.  In any other run a step begun at rest
+    is no crossing.
 
     A particle released in the step is ALIVE in the pre-step state, at its
     release position.  A particle that expires keeps its position in that
@@ -1338,7 +1355,8 @@ def _crossing_eligible(view: StepView) -> np.ndarray:
     filter: an unmoved particle cannot change a side.  The statuses 6-8
     exist only in a run whose modules declare them.
     """
-    ok = in_set(view.status0, MOBILE_STATUSES) & in_set(view.status1, _CROSSING_POST)
+    before = MOBILE_STATUSES + ((_SETTLED,) if releases_settled else ())
+    ok = in_set(view.status0, before) & in_set(view.status1, _CROSSING_POST)
     if ok.any():
         ok &= view.moved
     return ok
@@ -1772,7 +1790,7 @@ class Crossings(_EventItem):
 
     def update(self, view: StepView) -> None:
         ctx = self._ctx
-        ok = _crossing_eligible(view)
+        ok = _crossing_eligible(view, self.releases_settled)
         if not ok.any():
             return
         ls = self._ls
@@ -1999,7 +2017,7 @@ class HorizonCrossings(_EventItem):
 
     def update(self, view: StepView) -> None:
         ctx = self._ctx
-        ok = _crossing_eligible(view)
+        ok = _crossing_eligible(view, self.releases_settled)
         if not ok.any():
             return
         ev = find_horizon_crossings(self._depth, view.lon0, view.lat0, view.z0, view.lon1,

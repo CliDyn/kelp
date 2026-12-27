@@ -13,7 +13,7 @@
 # cell polygons (lon_bnds/lat_bnds), from which the reader recovers the
 # triangles exactly; deptho is checked against the wet mask of the first uo
 # record.  FESOM 1.4 keeps u, v and w ON the levels (a P1 model): the run
-# reads them linearly in depth (docs/vertical.md section 2.1).
+# reads them linearly in depth (docs/vertical/uv_in_depth.md section 2.1).
 #
 # Time: no data.time_averaging -- the reader resolves what time each record
 # represents from the files' time_bnds (the centre of each month) and
@@ -40,6 +40,7 @@ numerics:
   temporal_interp: true       # REQUIRED for monthly means: calendar months are irregular, and discrete
                               #   mode refuses irregular records; it also lets a run start between
                               #   records (daily means sit at 12:00: a discrete run starts at 12:00)
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   beaching:
     enabled: true
     criteria: [on_failure]    # a particle that would leave the mesh stops at the coast

@@ -6,7 +6,8 @@ description: Use when the user describes a KELP tracking experiment to set up or
 # Setting up and launching a KELP run from a task
 
 From a described experiment to **seeds → config → run command**. The YAML itself is written with the skill
-**kelp-config**; NEMO and MITgcm input is prepared with **kelp-nemo** and **kelp-mitgcm**; what a key means stands in
+**kelp-config**; model input is prepared with **kelp-nemo**, **kelp-mitgcm**, **kelp-oceananigans**, **kelp-roms**, and currents at the cell
+centres of a lon-lat grid (Copernicus Marine) with **kelp-lonlat**; what a key means stands in
 `docs/configuration.md`, what a run costs in `docs/performance.md`.
 
 | When | Read |
@@ -46,10 +47,11 @@ gate (ask, then wait for an explicit yes) holds for every run.
 | "released over time / every N days / a continuous source" | `time.n_pulses` + `pulse_interval` (or a per-seed `release_sec` column) — see step 2 |
 | "released on these dates" / at calendar instants that are not evenly spaced (the 1st of each month, chosen days) | `time.release_dates: [ISO, ...]` — one pulse per date on the dataset calendar, each a whole number of steps of `dt` from the run start; leave `n_pulses` / `pulse_interval` unset (`kelp-config`; seeds.md) |
 | "follow each particle for N days" / a fixed follow-up per pulse in a long pulsed run | `time.max_age_days` — every particle stops N days after its own release (status 5 `expired`), a whole number of steps of `dt`; by default set it when a pulsed run lasts much longer than the follow-up it needs |
+| where water goes over years, on a coarse FESOM2 mesh | ask whether the model wrote `bolus_u`, `bolus_v`, `bolus_w`, and on which axes; then `data.eddy_velocity`, run with and without it ([references/model-and-fields.md](references/model-and-fields.md)) |
 | a duration + cadence | `dt` (how to choose: [references/knobs.md](references/knobs.md)), `n_steps`, `temporal_interp`, `on_exhausted` |
-| a run longer than one job's wall clock | the same command in repeated jobs: `kelp run config.yaml --resume --max-wall <budget>` (exit 75 = stopped with a checkpoint, run again; 0 = done); several shards in one job add `--stop-every N` (step 3, "Run longer than one job's wall clock") |
+| a run longer than one job's wall clock | the same command in repeated jobs: `kelp run config.yaml --resume --max-wall <budget>` (exit 75 = stopped with a checkpoint, run again; 0 = done); several shards in one job add `--stop-every N` ([references/launch.md](references/launch.md)) |
 | "how deep do they get" / subduction / any depth statistic | `mode.max_levels: null` (full column) — `max_levels` is a RAM lever that inserts an artificial bottom and CLAMPS exactly the quantity measured; never trim it "to save time" (it saves none) |
-| "vertical mixing" / "how deep" with turbulence | `diffusion.az_enabled: true` + `az_const` (3-D only, composes with `uniform`/split; `var_az` field on FESOM2 z-levels and NEMO `cgrid` W points via `data.ncinput_scalars`, constant `az_const` on MITgcm and others) -- a second experiment after the deterministic one, never in a dt comparison |
+| "vertical mixing" / "how deep" with turbulence | `diffusion.az_enabled: true` + `az_const` (3-D only, composes with `uniform`/split; `var_az` field on FESOM2 z-levels, FESOM-C sigma (`snu`, on nodes), NEMO `cgrid` W points via `data.ncinput_scalars` and ROMS `AKs`, constant `az_const` on MITgcm and others) -- a second experiment after the deterministic one, never in a dt comparison |
 | sinking, rising, swimming, fouled, oily, frozen-in, melting or dying particles, wind and waves | `modules:` — skill **kelp-modules** |
 | iceberg grounding on a finer sea-bed relief than the ocean mesh | `data.maps` + `modules.iceberg.bed_map` — skill **kelp-modules** (`references/iceberg.md`) and `docs/iceberg/bed_map.md` §15 |
 | a number, map or transport that the task fixes before the run | `statistics:` — [references/which-statistic.md](references/which-statistic.md); a question decided after the run needs the trajectories |
@@ -60,12 +62,12 @@ gate (ask, then wait for an explicit yes) holds for every run.
    ```python
    import numpy as np
    from kelp.core.config import load_config
-   from kelp.readers import get_reader
+   from kelp.readers import get_reader, load_run_mesh
    from kelp.core.particles_gen import generate_around_point
    from kelp.core.mesh import find_nearest_nodes, find_containing_elements
    from kelp.core.rotation import euler_matrix, rotate_lonlat, unrotate_lonlat
    cfg = load_config("config.yaml"); reader = get_reader(cfg.mesh.type)
-   mesh = reader.load_mesh(cfg.mesh, mode_cfg=cfg.mode) if cfg.mesh.type == "healpix" else reader.load_mesh(cfg.mesh)
+   mesh = load_run_mesh(reader, cfg)
    R = euler_matrix(*mesh.rotation_angles) if mesh.rotation_angles is not None else None   # mesh.rotation set → the mesh lives in a rotated frame
    lon0, lat0 = (np.atleast_1d(v)[0] for v in rotate_lonlat(np.array([LON0]), np.array([LAT0]), R)) if R is not None else (LON0, LAT0)
    st = generate_around_point(mesh, lon0, lat0, n=N_OVER, radius_km=R_KM, seed=42)  # MESH-frame coordinates; over-seed ~1.3×
@@ -104,6 +106,13 @@ gate (ask, then wait for an explicit yes) holds for every run.
      attrition on the target mesh (land, shelf, coast) before blaming the tracker;
      coastal loss is physics, step-size independent, and a regional crop's open
      boundary kills like a coastline.
+   - **Velocities on the cell sides** (NEMO `cgrid`, MITgcm, ROMS, Oceananigans, `lonlat_centre`): `mesh.depth` is there the
+     deepest cell around a corner, so in 3-D drop the depth term above and ask for the bed of the cell at the release:
+     `from kelp.statistics import FlowSampler`; `with FlowSampler("config.yaml") as fs: bed = fs.bed_depth(lon, lat)`
+     (geographic; 0 on land, NaN outside; needs a 3-D run, `numerics.dt` and `time.start_date`, and refuses `windage`, `stokes`, `oil`,
+     `iceberg` and `sea_ice`: give it a copy of the configuration without them). `find_containing_elements` calls the dry cells along
+     the coast inside: for a box also keep only `mesh.sides.cell_levels[np.where(inside, elem, 0)] > 0`. At a fixed depth keep `bed > DEPTH_M`;
+     1 m above the bed keep `bed > 1` and write `bed - 1`. `kelp info` must count 0 seeds below the floor.
    - **Other seed shapes** (a cloud around a point, seeds at depth, a regular grid), **spatial
      sorting** for large or 3-D runs and **release over time** (pulses, release dates, a per-seed
      release column, a maximum age per particle), **weights** (seeds weighted by the volume
@@ -116,10 +125,10 @@ gate (ask, then wait for an explicit yes) holds for every run.
 
 4. **Verify before the real run** (cheap):
    ```bash
-   python <clone>/.claude/skills/kelp-run/scripts/w_sign.py path/to/config.yaml    # 3-D, new dataset: the SIGN of the file's w — write the number in PLAN.md
-   python <clone>/.claude/skills/kelp-run/scripts/record0.py path/to/config.yaml   # a dataset not used before: ssh zero fraction at records 0 / mid / end; all-zero at 0 = cold start → start after spin-up (skipping one record is not spin-up)
+   python <clone>/.claude/skills/kelp-run/scripts/w_sign.py path/to/config.yaml    # 3-D, new dataset: the SIGN of the file's w — write the number in PLAN.md; not for mesh.type mitgcm, oceananigans, roms and nemo with nemo_grid: cgrid, which compute w (the script says so)
+   python <clone>/.claude/skills/kelp-run/scripts/record0.py path/to/config.yaml   # a dataset not used before: ssh zero fraction at records 0 / mid / end; all-zero at 0 = cold start → start after spin-up (skipping one record is not spin-up); without ssh it prints the speeds
    kelp info config.yaml                 # mesh loads, data opens, time range
-   python <clone>/utils/check_grid_hash_cell.py path/to/config.yaml   # OPTIONAL since 2026-09-22: the run picks the cell itself (mesh.grid_hash_cell_rule: occupancy, printed as `grid hash: cell ...`); use it for explicit candidates or to probe the SEED positions
+   python <clone>/utils/check_grid_hash_cell.py path/to/config.yaml   # OPTIONAL: the run picks the cell itself (mesh.grid_hash_cell_rule: occupancy, printed as `grid hash: cell ...`); use it for explicit candidates or to probe the SEED positions
    kelp run config.yaml -v               # then a short n_steps smoke
    ```
    Read the startup summary lines (resolved `dt`, file step, `time_averaging`
@@ -131,7 +140,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
    smoke output, also check that `vel_w` exists and is non-zero where finite
    (`np.nanmax(np.abs(...))`; NaN = not ALIVE through the step) and `z` changes. Checklist
    lines for the handback, each with its condition:
-   - [ ] (3-D, a vertical velocity not used before) w sign: mean w = ____ m/s → `w_positive: ____`
+   - [ ] (3-D, a vertical velocity not used before that the reader takes from the files) w sign: mean w = ____ m/s → `w_positive: ____`
    - [ ] (a dataset not used before) record-0 zero fraction = ____ → `start_time_idx: ____`
    The config keeps `w_positive: auto` until the sign is measured — a `____` in config.yaml fails
    `load_config`, and make_seeds.py and w_sign.py read that file.
@@ -142,7 +151,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
    the owner's yes and the handback says why each check was skipped:
    ```bash
    # only the lines whose condition holds
-   grep -Eq '^ *w_positive: *(up|down)' config.yaml || { echo "decide mode.w_positive with w_sign.py first"; exit 1; }   # 3-D, a vertical velocity not used before
+   grep -Eq '^ *w_positive: *(up|down)' config.yaml || { echo "decide mode.w_positive with w_sign.py first"; exit 1; }   # 3-D, a vertical velocity not used before, read from the files (never where w is computed: the key stays unset)
    grep -Eq '^ *w_interp: *(barycentric|nearest)' config.yaml || { echo "3-D node layout + rk2: set numerics.w_interp"; exit 1; }   # 3-D node layout with rk2
    START_IDX=____                                                                                                        # a dataset not used before: from record0.py
    if [[ "$START_IDX" == "____" ]]; then echo "run the record-0 check first"; exit 1; fi

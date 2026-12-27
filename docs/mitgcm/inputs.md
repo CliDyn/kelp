@@ -1,6 +1,6 @@
 # MITgcm: inputs and preparing files
 
-> **Covers:** `mnc` and `xmitgcm` input forms, grid-file variables and merging split grids, preparing files (box cropping, `UVELMASS`/`VVELMASS`, idealised metre grids), velocity and scalar files, and complete 2-D and 3-D YAML examples.
+> **Covers:** `mnc` and `xmitgcm` input forms, grid-file variables and merging split grids, preparing files (box cropping, idealised metre grids), velocity and scalar files, and complete 2-D and 3-D YAML examples.
 > **Index of the guide:** [mitgcm.md](../mitgcm.md); the sections keep their numbers over all its pages.
 > **Code:** `src/kelp/readers/mitgcm/reader.py:MitgcmReader`, `src/kelp/readers/mitgcm/_grid.py:load_grid`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -19,11 +19,14 @@ Raw `.data`/`.meta` files are not read directly: open them with `xmitgcm` first
 (passing `delta_t` so the time axis is in seconds rather than iteration
 numbers) and write them to NetCDF or Zarr.
 
+Output of several tiles (llc grids such as ECCO v4, cubed sphere) is read when all tiles stand in one file along a
+dimension `tile` or `face` ([tiles.md](tiles.md) §10). ECCO v4r4 has a recipe of its own ([ecco_v4r4.md](ecco_v4r4.md) §12).
+
 ### Grid file (`mesh.meshpath`)
 
 `mesh.meshpath` points to **one** NetCDF file or Zarr store (a list is refused; merge the files as below) containing `XG`,
 `YG`, `hFacC`, `hFacW`, `hFacS`, `dxG`, `dyG`, `drF`, and `rA` (or `rAc`),
-plus optional `maskInC` and interface depths (`RF` or `Zp1`). It may be the
+plus optional `maskInC`, interface depths (`RF` or `Zp1`) and, for several tiles, the corners `XC_bnds`, `YC_bnds`. It may be the
 velocity file itself when that file carries the grid variables. Variable names
 are matched without regard to letter case, so uppercase grid files (`RAC`,
 `DXG`, `DYG`, `DRF`, `RF`) are accepted as well.
@@ -40,6 +43,7 @@ are matched without regard to letter case, so uppercase grid files (`RAC`,
 | Reference layer thicknesses (m) | `drF` | `drF` | `drF` | yes |
 | Horizontal cell area (m^2) | `rA` | `rAc` | `rA` | yes |
 | Open-boundary interior mask | `maskInC` | `maskInC` | `maskInC` | optional; without it the first row (and column of a box) is left out |
+| Four corners of each cell (deg), order SW, SE, NE, NW | - | - | `XC_bnds`, `YC_bnds` (ECCO files) | optional, used with several tiles only ([tiles.md](tiles.md) §10) |
 | Reference layer interfaces (m) | `RF` / `Zp1` | `rF` / `Zp1` | `Zp1` | optional (checked if present) |
 | Reference layer centres (m) | `RC` / `Z` | `rC` / `Z` | `Z` | optional (units checked if present) |
 
@@ -53,7 +57,8 @@ variables:
 ```python
 import xarray as xr
 
-keep = {"xg", "yg", "hfacc", "hfacw", "hfacs", "dxg", "dyg", "drf", "ra", "rac", "rf", "zp1", "rc", "z", "maskinc"}
+keep = {"xg", "yg", "hfacc", "hfacw", "hfacs", "dxg", "dyg", "drf", "ra", "rac", "rf", "zp1", "rc", "z", "maskinc",
+        "xc_bnds", "yc_bnds"}
 parts = [xr.open_dataset(f, decode_times=False).reset_coords() for f in files]
 xr.merge([d[[v for v in d.variables if v.lower() in keep]] for d in parts], compat="override").to_netcdf("grid.nc")
 ```
@@ -80,19 +85,8 @@ for name in ("grid.nc", "UVEL.nc", "VVEL.nc", "THETA.nc"):
 
 A particle that reaches the edge of the box ends `OUTSIDE`.
 
-**Only `UVELMASS` and `VVELMASS` saved.** They are the velocity times the open
-fraction of the side. Divide them by the `hFacW` and `hFacS` of the grid file
-where these are above zero, and store the result as `UVEL` and `VVEL`. The reader
-multiplies by the same fractions again, so its side transports are those of the
-model, also in a run with a moving free surface:
-
-```python
-import xarray as xr
-
-u = xr.open_dataset("UVELMASS.nc", decode_times=False)["UVELMASS"]
-hw = xr.open_dataset("grid.nc")["hFacW"].reset_coords(drop=True)
-(u / hw.where(hw > 0)).fillna(0.0).rename("UVEL").to_netcdf("UVEL.nc")    # the same for V with hFacS
-```
+**Only `UVELMASS` and `VVELMASS` saved.** Nothing has to be prepared: set `mesh.moving_layers`
+and the reader divides them itself ([moving_layers.md](moving_layers.md) §11).
 
 **An idealised run in metres.** The corner coordinates must be degrees. Place the
 domain on the equator and divide by the radius of the sphere; the lengths
@@ -127,7 +121,8 @@ refused. A channel that is periodic in x has open east and west sides after this
   files from U. Leave it unset when V is already in the files of `data.ncinput`.
 - **`data.ncinput_scalars`** accepts a path, glob, or list of both when sampled
   variables (`mode.sample_vars`, `statistics.variables`, or primary scalars
-  read by physics modules) live in separate files from `data.ncinput`. Each
+  read by physics modules), or `ETAN` for `mesh.moving_layers: rstar`, live in
+  separate files from `data.ncinput`. Each
   requested variable is searched in `data.ncinput` first (the main file wins);
   remaining variables are read from the files of `data.ncinput_scalars` that
   hold them, grouped per variable so different variables may be split across
@@ -137,17 +132,25 @@ refused. A channel that is periodic in x has open east and west sides after this
   `(u.shape[-2], v.shape[-1])` (not U's extra column or V's extra row in joined
   `mnc` files) and must match U's timestamps record for record. `kelp info`
   lists variables read from `data.ncinput_scalars` under `Separate files:`.
-- **`data.ncinput_w`** is refused: vertical velocity is always computed from
+- **`data.ncinput_w`** is refused: vertical velocity is 0 with `mode.w_source: zero`, else computed from
   the side fluxes ([vertical_and_sampling.md](vertical_and_sampling.md) §4).
 - **Velocity names.** The reader detects `UVEL`, `U`, or `uVeltave` for U and
   `VVEL`, `V`, or `vVeltave` for V (case-insensitive). If a file uses other
   names, or holds more than one of those candidates, set `mode.var_u` and
-  `mode.var_v`. `UVELMASS` and `VVELMASS` are refused as velocities (both
-  automatically and when set explicitly) because they already contain `hFac`.
+  `mode.var_v`. Where only `UVELMASS` and `VVELMASS` are there, they are taken; they
+  need `mesh.moving_layers` ([moving_layers.md](moving_layers.md) §11). One of them beside a
+  velocity (`UVELMASS` with `VVEL`) is refused.
 - **Sampled variables** (`mode.sample_vars`, `statistics.variables`, and
   primary scalars read by physics modules) are taken by exact name from the
   files of `data.ncinput`, or from `data.ncinput_scalars` when not present in
   `data.ncinput`.
+- **Components of vectors at the cell centres are not turned.** A sampled variable comes out as it
+  stands in the file. The components of a wind or a stress at the cell centres (such as `EXFuwind` and
+  `EXFvwind` of ECCO) point along the axes of the grid, or of the tile, not to the east and north: on a
+  tile turned by 180 degrees an eastward wind of 10 m/s is sampled as -10 m/s. Turn them in the files
+  before the run, with `CS` and `SN` of the grid file: `east = CS * u - SN * v`, `north = SN * u + CS * v`.
+  This does not concern the velocities of the run, nor `vel_u` and `vel_v` in the output, which are east
+  and north.
 - **Consistent axes.** Every velocity and sampled variable of a run must share
   U's exact time axis and, for 3-D fields, U's vertical levels.
 - **Land values.** Closed sides are zeroed from `hFacW` and `hFacS` at read

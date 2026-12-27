@@ -667,6 +667,18 @@ def test_capability_rows(facts, row, reason):
         f"{text[reason]}")
 
 
+def test_a_run_without_icebergs_is_told_first():
+    """What no setting can repair comes before the demands of the module; a module with an allowed form
+    is asked for its settings first.  Mutant: the check after ``parse_config``."""
+    facts = dict(backend="numba", integrator="rk2", diffusion="off", composition=None, time_dir=1.0)
+    deep = RunFacts(mesh="side", vertical="terrain", **facts)
+    node = RunFacts(mesh="fesom2", vertical="z_level", **facts)
+    for name, run, text in (("iceberg", deep, "module 'iceberg' is not supported"),
+                            ("sea_ice", deep, "conc_var is required"),
+                            ("iceberg", node, "length_m is required")):
+        assert text in refused(registry.resolve_modules, {name: {}}, run)
+
+
 def test_healpix_allowed():
     assert resolve(section(), mesh="healpix").modules[0].capability.row_id == "iceberg_healpix"
 
@@ -708,7 +720,7 @@ def context(mod: Iceberg, *, columns=None, n=3, units="degC", layers=True, dt=HO
         mesh.metadata = {**(mesh.metadata or {}), "sigma_full": np.asarray(levels)}
         mesh.sigma = np.asarray(levels, dtype=np.float64)[:kept]
     config = SimpleNamespace(
-        mode=SimpleNamespace(Fdrift3D=three_d, time_dir=1.0, var_u="u", var_v="v"),
+        modules=None, mode=SimpleNamespace(Fdrift3D=three_d, time_dir=1.0, var_u="u", var_v="v"),
         mesh=SimpleNamespace(type="fesom2"), data=SimpleNamespace(ts_convention="eos80"),
         numerics=SimpleNamespace(integrator="rk2", Dmin=0.1, z0b_min=1e-3,
                                  diffusion=SimpleNamespace(enabled=False, az_const=0.0,
@@ -924,7 +936,7 @@ def test_salinity_with_layers():
 def test_temperature_units(units, has):
     assert refused(check, module(), units=units) == (
         f"the temperature variable temp has {has}; valid: K, kelvin, Kelvin, degC, deg_C, "
-        "degree_C, degree_Celsius, degrees_Celsius, celsius, Celsius, C")
+        "degree_C, degree_Celsius, degrees_Celsius, celsius, Celsius, C, grad C")
     check(module(decay=False), units=units)
 
 

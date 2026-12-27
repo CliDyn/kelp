@@ -22,9 +22,7 @@ explicit `wet_streak=` keyword), the release steps of a delayed release
 arrays in sorted name order as `restart_extra_<name>` in their own dtype — one
 of `float64`, `float32`, `int64`, `int32`, `int8`, `uint8`), and the mesh's
 coordinate-frame rotation angles (only for a rotated run). The non-applicable
-pieces are simply not written, so runs without module properties write the same
-variables, in the same order, with the same `restart_optional` attribute as
-1.3.0. A run with `time.max_age_days`
+pieces are simply not written. A run with `time.max_age_days`
 adds no per-particle array: a particle's age follows from its release step and
 the global step, so the restart carries only the resolved number of steps,
 `max_age_steps` — the global attribute of that name on a trajectory file with
@@ -153,7 +151,7 @@ particle_offset=)`), so a driver can refuse a mismatch.
 The frame check refuses to resume a checkpoint on a mesh in a different
 coordinate frame — see [coordinate_frame.md](../coordinate_frame.md) for why that matters. The
 `uv_vertical` check refuses to resume under another `mode.uv_vertical`
-([vertical.md](../vertical.md) §2.1): a trajectory would mix the piecewise-constant and the
+([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1): a trajectory would mix the piecewise-constant and the
 depth-linear horizontal velocity. `load_restart` returns the rule a checkpoint
 was written with (`r["uv_vertical"]`: the trajectory file's `uv_vertical`
 attribute, or `write_restart_file(..., uv_vertical=)`'s
@@ -175,9 +173,7 @@ step `N`. That counter-based randomness is described in [diffusion.md](../diffus
 The record cadence (`output_freq`) and the embedded-checkpoint cadence
 (`checkpoint_freq`) follow the same global step index: a record is written
 after global step `g` when `(g + 1) % output_freq == 0`, so a run resumed in
-chunks writes exactly the records of the uninterrupted run. (Until 2026-09-23
-the record counter restarted at every call: a chain of 91-step chunks with
-`output_freq = 5` wrote a 6-step gap at every chunk boundary.)
+chunks writes exactly the records of the uninterrupted run.
 
 ### Resume mode: standalone checkpoints, truncation and durability
 
@@ -202,7 +198,7 @@ set (CLI `--resume` / `--max-wall` / `--stop-every`), the run uses **resume mode
 
   | attribute | type | `load_restart` key | meaning |
   |---|---|---|---|
-  | `restart_run_record` | str (JSON) | `run_record` | canonical run record (`run` settings, `resolved` mesh/run facts, `data_stat` fingerprints, `selection`, `outputs` — including `outputs.statistics`, which carries `derived.<name>.ts_convention` only for `data.ts_convention: teos10` with `statistics.derived` — and `modules` when physics modules are configured) |
+  | `restart_run_record` | str (JSON) | `run_record` | canonical run record (`run` settings, `resolved` mesh/run facts, `data_stat` fingerprints, `selection`, `outputs` — including `outputs.statistics`, which carries `derived.<name>.ts_convention` only for `data.ts_convention: teos10` with `statistics.derived`; `run.data.ts_convention` only when it is `teos10` and a physics module reads it; `resolved.moving_layers`, the source of the side thickness, only when the layers move, so a resume with other layers is refused — and `modules` when physics modules are configured) |
   | `restart_n_records` | int64 | `n_records` | trajectory records written through step `c` (`(c + 1) // max(output_freq, 1)`, or 0 without records) |
   | `restart_sim_time` | float64 | `sim_time` | interpolated mode: exact `sim_time` after step `c` (so resume is bit-identical even for non-integer `dt`) |
   | `restart_t_g0` | float64 | `t_g0` | exact record clock origin `t_g0` |
@@ -256,14 +252,7 @@ mixture of two steps (detection, not a rollback: the previous checkpoint is
 gone once its arrays are overwritten). `load_restart` treats a missing flag, or
 a flag that was created but never written, as invalid. `write_restart_file`
 writes to a temporary sibling and renames it into place after a clean close, so
-the previous file at `path` survives a failed write. (The clear-first order
-dates from 2026-09-23; since format 2 the flag is created lazily, and creating
-it first keeps the first checkpoint covered.)
-
-> **Engine upgrade inside a chain (2026-09-12):** `mesh.exact_nearest` is on by default and
-> restarts carry no record of it. A chain started before the upgrade resumes its next segment
-> with exact anchors unless the config pins `exact_nearest: false`; the output metadata attribute
-> `exact_nearest` (0/1, always written now) says which engine wrote a segment.
+the previous file at `path` survives a failed write.
 
 For a chain of jobs of one unchanged configuration, `kelp run --resume` (resume mode
 above) is the ready path: it appends to one trajectory store and continues one

@@ -21,6 +21,9 @@ when particles are released over time, or when they carry weights (a transport t
   np.savetxt("seeds.dat", np.column_stack([lonlat, depth]),
              fmt="%.8f %.8f %.3f")
   ```
+  Keep only seeds above the bed. On a mesh with velocities on the cell sides the bed comes from
+  `FlowSampler.bed_depth` (SKILL.md step 2). Where the layers move with the sea surface it is the bed under
+  the surface at the start of the run; for a later pulse pass `release_sec`, the seconds after the start.
 - A regular grid over the mesh → `generate_grid(mesh, nx, ny, margin)` (mesh-frame extents and
   coordinates: unrotate before saving on a rotated mesh). It drops the points outside
   the mesh, so its output is no complete lattice.
@@ -143,7 +146,7 @@ when particles are released over time, or when they carry weights (a transport t
     (NaN without velocity; `z` only in 3-D); keep `kelp.statistics.FlowSampler(config)`
     open for many calls (`.velocity(...)`, `.bed_depth(lon, lat)`). It refuses a
     configuration without `numerics.dt` or `time.start_date`, or whose time axis cannot be
-    decoded into dates, and every configuration the run refuses before its first step.
+    decoded into dates, one with a module that moves particles (`windage`, `stokes`, `oil`, `iceberg`, `sea_ice`), and every configuration the run refuses before its first step.
 - **Particle pairs** for `pair_separation` (relative dispersion, FSLE) with
   `statistics.pairs` → a **6th seed column**, the cluster id: the same positive whole
   number on the 2 to `max_cluster` rows of one cluster (2 = pairs), 0 for an unpaired

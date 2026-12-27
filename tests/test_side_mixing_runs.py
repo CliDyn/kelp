@@ -201,8 +201,8 @@ def whole(basin):
 
 
 def test_nemo_run_with_both_kicks(basin, whole):
-    """No particle is lost or lies under the bed of its cell; it carries T and S of that cell;
-    the statistics count each one at every step; the output says how it was mixed."""
+    """No particle is lost or lies under the bed of its cell; it carries T and S of that cell at its
+    depth; the statistics count each one at every step; the output says how it was mixed."""
     path = _path(basin, "stats", statistics=STATISTICS)
     ran = kelp("run", path)
     assert ran.code == 0
@@ -215,15 +215,20 @@ def test_nemo_run_with_both_kicks(basin, whole):
     assert (z <= floor - BED_GAP).all() and (z >= 0.0).all()
     still = _run(basin, "still", diffusion={"enabled": False})
     assert np.median(np.abs(z - still["z"])) > 0.5
-    # T and S between the two records of the hour, in the layer and the cell of the particle
+    # T and S between the two records of the hour, in the cell of the particle on the line
+    # between the centres of its layer and of the next one that is open
     r, a = np.divmod(np.arange(1, STEPS + 1) / 4.0, 1.0)
     r = r.astype(int)
     j, i = (np.floor(p / D).astype(int) + 1 for p in (lat, lon))
     k = np.floor(z / DZ).astype(int)
+    centre = lambda n: n * DZ + 0.5 * np.minimum(DZ, floor - n * DZ)
+    near = np.where(z < centre(k), k - 1, k + 1)
+    near = np.where((near < 0) | (near * DZ >= floor), k, near)
+    by = np.where(near == k, 0.0, (z - centre(k)) / np.where(near == k, 1.0, centre(near) - centre(k)))
     for name in basin.scalars:
         f = basin.full[name].values
-        np.testing.assert_allclose(out[name], (1 - a) * f[r, k, j, i] + a * f[r + 1, k, j, i],
-                                   rtol=1e-6)
+        a_k, a_near = ((1 - a) * f[r, n, j, i] + a * f[r + 1, n, j, i] for n in (k, near))
+        np.testing.assert_allclose(out[name], a_k + by * (a_near - a_k), rtol=1e-6)
 
     items = open_statistics(str(basin.folder / "stats_stats.zarr")).items
     fates = items["fates"]["count"]                  # a step that ends on the hour opens it

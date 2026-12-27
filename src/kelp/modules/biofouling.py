@@ -940,7 +940,7 @@ class Biofouling:
         """The number of sub-steps, the units and the vertical dimension of every field, the
         guards, the run constants and the ``kelp info`` line."""
         s = self.settings
-        z_top = float(context.z_levels[0])
+        z_top = context.z_top
         dz = float(context.dz_min(z_top, float(np.max(context.depth))))
         n_ode = _n_ode(abs(float(context.dt)), s["dt_ode"])
         factors = {role: self._factor(context, role) for role in self._bgc_roles()}

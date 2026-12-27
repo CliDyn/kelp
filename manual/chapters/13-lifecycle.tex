@@ -34,9 +34,10 @@ physics module (\cref{sec:mod-statuses,sec:mod-column}):
     missing, and may return to \code{ALIVE} via a \code{post\_step} proposal (such as surface re-entrainment).
   \item \code{SETTLED} (7) holds a particle immobile on the sea floor, emitted by an absorbing bed outcome
     such as \code{to\_settled}. It neither drifts nor beaches nor expires in this version, tracks the moving
-    end-of-step bed depth on sigma meshes, and may become mobile again if a module proposes it. An iceberg
+    end-of-step bed depth on sigma meshes and on C-grid meshes whose layers move, and may become mobile again if a module proposes it. An iceberg
     aground (reason \code{GROUNDED}) is \code{SETTLED} too, but it stays at the sea surface and it does
-    expire (\cref{ch:iceberg}).
+    expire (\cref{ch:iceberg}); so do settled grains in a run that lifts them off the bed again
+    (\conf{modules.buoyancy.resuspend}, \cref{sec:mod-buoy-resuspend}).
   \item \code{RETIRED} (8) removes a particle permanently at a boundary, emitted by \code{to\_retired}; like
     \code{OUTSIDE} and \code{EXPIRED}, it is terminal and ignores every later proposal.
 \end{itemize}
@@ -91,7 +92,8 @@ is enabled (including \conf{on\_failure} reclassification, dashed arrow). With \
 \code{ALIVE}, \code{SURFACED} and (when resuspension is enabled) \code{BEACHED} particles become \code{EXPIRED}
 (dotted arrows). In three-dimensional runs with physics modules, absorbing boundary outcomes in the vertical
 column step emit \code{SURFACED}, \code{SETTLED} or \code{RETIRED}, and \code{post\_step} proposals (such as
-surface re-entrainment) can return \code{SURFACED} particles to \code{ALIVE}; \code{SURFACED} particles also
+surface re-entrainment, or the lift of grains off the bed, not drawn) can return \code{SURFACED} and
+\code{SETTLED} particles to \code{ALIVE}; \code{SURFACED} particles also
 drift horizontally at $\depx=0$ and remain eligible to beach or leave the domain.}
 \label{fig:lifecycle}
 \end{figure}
@@ -208,7 +210,7 @@ sea-surface height in the dataset, or naming a dry-mask variable that is absent,
 HEALPix mesh with neither a bathymetry variable nor \conf{mesh.levels} the node depths are zero, and the depth criterion would strand every particle.
 
 \paragraph{Side-velocity (C-grid) meshes.} On a mesh with \code{Mesh.sides} (\cref{sec:mesh-sides}), beaching
-and resuspension run in both two and three dimensions. Because the vertical levels are fixed and nothing falls
+and resuspension run in both two and three dimensions. Because no cell falls
 dry, $H_{\text{raw}}$ stays infinite (every wet cell counts as under water for criteria and resuspension):
 \conf{on\_failure} is required in \conf{beaching.criteria} (alone or with \conf{coastal\_element} or
 \conf{stochastic}), while \conf{depth}, \conf{use\_eta}, \conf{dry\_mask\_var} and \conf{zone\_depth} are
@@ -271,7 +273,8 @@ column step, the periodic fold, the beaching hook and status resolution --- the 
 records. A \code{counts} item counts the particles whose post-hook status belongs to its configured status set
 (default \code{ALIVE}, optionally \conf{alive\_and\_beached} or any list of status names from the run's
 declared statuses excluding \code{OUTSIDE} and \code{NOT\_RELEASED}); a crossing or \code{face\_transports}
-item tests particles that are mobile (\code{ALIVE} or \code{SURFACED}) before the step and neither
+item tests particles that are mobile (\code{ALIVE} or \code{SURFACED}; with \conf{modules.buoyancy.resuspend}
+also \code{SETTLED}) before the step and neither
 \code{OUTSIDE} nor \code{NOT\_RELEASED} after it; a \code{failures} item counts the observable status changes
 between the two states --- \code{ALIVE}$\to$\code{BEACHED}, \code{ALIVE}$\to$\code{OUTSIDE},
 \code{BEACHED}$\to$\code{ALIVE}, plus the expiry transitions with \conf{time.max\_age\_days} and the
@@ -287,7 +290,8 @@ particle that the hook strands and resuspends within the same call appears \code
 counted. A particle released in a step is \code{ALIVE} in its pre-step state, at its release position, and a
 \code{NOT\_RELEASED} or \code{OUTSIDE} particle contributes nothing outside \code{budget}. In a run with a maximum age the pre-step
 state is taken before the expiry of the step, so an expiry is the observable change \code{ALIVE}$\to$\code{EXPIRED},
-\code{SURFACED}$\to$\code{EXPIRED} or \code{BEACHED}$\to$\code{EXPIRED}, with the same position before and after, and every item counts it as an
+\code{SURFACED}$\to$\code{EXPIRED}, \code{BEACHED}$\to$\code{EXPIRED} or, for icebergs aground and for grains that can be
+lifted off the bed, \code{SETTLED}$\to$\code{EXPIRED}, with the same position before and after, and every item counts it as an
 end state of its own (\cref{sec:stats-hook}). The statistics never change a status.
 
 \section{Delayed and pulsed release}\label{sec:life-release}
@@ -336,8 +340,9 @@ records each particle's release position and release time, the start of the step
 (\cref{eq:out-release}), so the rounded schedule can be read back from the file. The
 diffusive noise is keyed by the global step, so a particle released later draws a different sequence from one
 released at the start, by design. A run with a single release and no offsets reduces exactly to the
-unscheduled case. A fifth column of the seed file, the particle's weight, is read only by the in-run
-statistics with \conf{statistics.weights} (\cref{sec:stats-weights}); with it, the depth and the release
+unscheduled case. A fifth column of the seed file, the particle's weight, is read by the in-run
+statistics with \conf{statistics.weights} (\cref{sec:stats-weights}) and by the modules \conf{bgc\_traits} and \conf{oil}, as the start value
+of \code{bgc\_n} and \code{oil\_mass}; with it, the depth and the release
 offset must be written, and every pulse of a seed carries the weight of its row. A sixth column holds cluster
 identifiers for \conf{statistics.pairs} (\cref{sec:stats-pairs}), and columns 7 or higher can supply
 per-particle inputs (\code{seed\_column\_<k>}) to physics-module \code{init\_particles} kernels such as
@@ -369,9 +374,10 @@ $N=\text{days}\cdot86400/\lvert\dt\rvert$, and refused unless $N$ is whole to th
 A particle with release step $r$ (zero without a delayed release) moves in the steps $r,\dots,r+N-1$; at the
 start of step $r+N$, after the releases of that step and before the integrator, it becomes \code{EXPIRED}. A mobile particle (\code{ALIVE} or \code{SURFACED}) always expires (an expiring \code{SURFACED} particle clears
 its failure reason to \code{NONE}); a \code{BEACHED} one expires only when resuspension is possible (under
-\conf{resuspension: never} it stays \code{BEACHED}); \code{OUTSIDE}, \code{SETTLED} and \code{RETIRED}
+\conf{resuspension: never} it stays \code{BEACHED}) or when it is held in landfast ice (reason \code{LANDFAST}); \code{OUTSIDE}, \code{SETTLED} and \code{RETIRED}
 particles never expire in this version, except an iceberg aground (\code{SETTLED} with the reason
-\code{GROUNDED}, \cref{ch:iceberg}). Because
+\code{GROUNDED}, \cref{ch:iceberg}) and the settled grains of a run with
+\conf{modules.buoyancy.resuspend} (\cref{sec:mod-buoy-resuspend}). Because
 the expiry comes at the start of the following step, a stranding or an exit in the last step of motion is
 recorded as such, and the state at age $N$ is an ordinary \code{ALIVE} state. The integrators copy an expired
 particle unchanged and the beaching hook leaves it alone, so the status cannot be undone. The first record

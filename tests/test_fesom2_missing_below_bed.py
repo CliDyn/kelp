@@ -305,7 +305,7 @@ def test_a_mesh_without_any_depth(tmp_path):
 
 def test_the_ice_above_a_cavity(tmp_path):
     """Under an ice shelf the layers above the first wet one are ice: a missing value there is
-    zero, below it refused.
+    that of the first wet layer on nodes and zero on elements and in ``w``, below it refused.
 
     Mutant: ``first`` left out -> red."""
     ul_n, ul_e = np.ones(N, int), np.ones(E, int)
@@ -321,11 +321,23 @@ def test_the_ice_above_a_cavity(tmp_path):
             ds[name].values[:, :k_ice, :4] = np.nan
         ds["w"].values[:, :k_ice + 1, :4] = np.nan
         vel = _read(tmp_path / "cavity.nc", ds)
-        assert (vel.u[:2, :4] == 0).all() and (vel.w[:3, :4] == 0).all()
+        assert (vel.u[:2, :4] == (vel.u[2, :4] if layout == "node" else 0)).all()
+        assert (vel.w[:3, :4] == 0).all()
         with pytest.raises(ValueError, match="layer 2 "):
             _read(tmp_path / "cavity.nc", _hole(ds, "unod", 2, [1]), 2)
-    with pytest.raises(ValueError, match="interface 0 "):
-        _read(tmp_path / "cavity.nc", _hole(_fields(), "w", 0, [30]), 2)
+    with pytest.raises(ValueError, match="interface 3 "):
+        _read(tmp_path / "cavity.nc", _hole(_fields(), "w", 3, [1]), 2)
+
+
+def test_w_missing_at_the_sea_surface_is_zero(tmp_path):
+    """FESOM2 since 2026 writes the fill value in place of every number below 1e-30, and ``w``
+    through the sea surface is exactly 0 at a few nodes of an ordinary record.
+
+    Mutant: the gap at interface 0 refused, as before -> red."""
+    ds = _fields()
+    assert (ds["w"].values[2][0] == 0).all()
+    mesh = _mesh_file(tmp_path)
+    assert_bitwise(_read(mesh, _hole(ds.copy(deep=True), "w", 0, [17, 30]), 2).w, _read(mesh, ds, 2).w)
 
 
 def test_a_file_cut_to_one_layer(tmp_path):

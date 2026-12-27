@@ -22,7 +22,7 @@ it ends in `.zarr` or is a directory containing a `.zattrs` (Zarr v2) or
   time dimension and cover every record of `ncinput` (extra records are
   dropped; compared as instants, so another epoch or unit, or a coarser
   cadence, is refused — a merge by label would pad the unmatched records with
-  NaN; since 2026-10-04).
+  NaN).
 - Variables are then resolved by name inside the merged dataset (see
   `mode.var_*` in [§2](mode.md)).
 
@@ -40,19 +40,36 @@ comes from `top_level` / `bottom_level`).
 
 **MITgcm (`mesh.type: mitgcm`; user page [mitgcm.md](../mitgcm.md))** — no directory scanning.
 `ncinput` (and `ncinput_v` when V lives in separate files) accepts a NetCDF file
-or Zarr store, a glob pattern, or a list of paths and globs (`ncinput_u`,
-`ncinput_w`, `ncinput_eta`, and `ncinput_scalars` are refused). Only the
+or Zarr store, a glob pattern, or a list of paths and globs (`ncinput_scalars` the
+same, for separate scalar files and for `ETAN`; `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused). Only the
 variables the run uses (U, V, and any requested cell-centre scalars) are decoded
 and joined along time per variable, ordered by each file's first timestamp (each
 file decoded with its own epoch and calendar; non-increasing timestamps are
 refused; split files are chunked one record at a time, and one level at a time
 in 2-D). Unrequested variables and unrelated files matched by a glob are
 ignored. U and V resolve by `mode.var_u` / `mode.var_v` or auto-detect
-`UVEL`/`U`/`uVeltave` and `VVEL`/`V`/`vVeltave` (`UVELMASS`/`VVELMASS` are
-refused). All variables of a run must share U's exact time axis and vertical
+`UVEL`/`U`/`uVeltave` and `VVEL`/`V`/`vVeltave`, else `UVELMASS`/`VVELMASS`, which need
+`mesh.moving_layers`. With `mesh.moving_layers: rstar` a 3-D run also reads `ETAN` (`mode.var_eta`). All variables of a run must share U's exact time axis and vertical
 levels. `mesh.meshpath` is one NetCDF file or Zarr store holding `XG`, `YG`,
 `hFacC`, `hFacW`, `hFacS`, `dxG`, `dyG`, `drF`, and `rA` (or `rAc`), which may
 be the velocity file itself; see [mitgcm/inputs.md](../mitgcm/inputs.md) §2 for merging split grid files.
+Grids of several tiles have a dimension `tile` or `face` in every file ([mitgcm/tiles.md](../mitgcm/tiles.md) §10).
+
+**Oceananigans (`mesh.type: oceananigans`; user page [oceananigans.md](../oceananigans.md))** — no directory scanning.
+`ncinput`, `ncinput_v` and `ncinput_scalars` take a file, a glob, or a list; the parts of split output are joined
+along time. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused; `eta` is read from `ncinput`. In files of
+averages the first record, a snapshot of the start, is left out and the run says so. `mesh.meshpath` is one output
+file with the grid.
+
+**ROMS and CROCO (`mesh.type: roms`; user pages [roms.md](../roms.md))** — no directory scanning. `ncinput`, `ncinput_v` and
+`ncinput_scalars` take a file, a glob, or a list, joined along time in the order of the times. A file whose first record repeats the
+last one of the file before is joined without it. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused; `zeta` is read from `ncinput`.
+`mesh.meshpath` is a history file or the grid file of the run ([roms/files.md](../roms/files.md) §2).
+
+**Currents at cell centres (`mesh.type: lonlat_centre`; user page [lonlat_centre.md](../lonlat_centre.md))** — no
+directory scanning. `ncinput`, `ncinput_v`, `ncinput_w` and `ncinput_scalars` take a file, a Zarr store, a glob, or
+a list. `ncinput_u` and `ncinput_eta` are refused. All variables lie on the points and times of u; w may have levels
+of its own. `mesh.meshpath` is the static file with the depth of the sea floor.
 
 **HEALPix (`mesh.type: healpix`)** — no directory scanning; three carriers,
 detected from the path:
@@ -64,11 +81,12 @@ detected from the path:
   missing-chunk semantics. Anything else follows the usual Zarr/NetCDF
   detection.
 - Variables resolve by `mode.var_*` override first, then aliases
-  (`avg_uoe`/`uo`/`u`, `avg_von`/`vo`/`v`, `avg_zos`/`zos`/`ssh`).
+  (`avg_uoe`/`uo`/`uos`/`u`, `avg_von`/`vo`/`vos`/`v`, `avg_wo`/`wo`/`w`/`wvel`,
+  `avg_zos`/`zos`/`ssh`/`eta`/`sossheig`).
 - If `ncinput` lacks an ssh variable: `ncinput_eta` is opened when set, else
   a `3D`→`2D` filename sibling is tried, else eta = 0 (one warning). The two
   stores must share the exact time axis.
-- **Separate stores** (2026-11; [healpix.md](../healpix.md) §2): `ncinput` is u's store;
+- **Separate stores** ([healpix.md](../healpix.md) §2): `ncinput` is u's store;
   `ncinput_v` and `ncinput_w` each name the one store that holds v or w (a list
   is refused), and `ncinput_scalars` one or more stores searched for the
   sampled variables and the beaching dry mask. Each separate store must have
@@ -80,8 +98,7 @@ detected from the path:
   any other. A joined variable that has no data at a record the run reaches is
   refused at that record, not zeroed. `kelp info` names the store of every
   variable the run reads. `mesh.meshpath` may be u's store without v (the wet
-  mask is then finite u alone). Until 2026-11 `ncinput_v` and `ncinput_w` were
-  refused for HEALPix.
+  mask is then finite u alone).
 - **Regional extracts** made by `utils/extract_healpix_region.py` are
   consumed transparently (the reader finds `healpix_index` inside): point
   both `meshpath` and `ncinput` at the extract; no `ncinput_eta` (ssh was
@@ -158,13 +175,9 @@ never by their names:
   margin. The NaN fill of the uncovered records is lazy (no extra memory).
   In a 2-D run (mode `Fdrift3D: false`) an `ncinput_w` that does not fit is
   skipped with a warning, since W is never read.
-  Before 2026-10-04 xarray attached these files by label without a check, so a
-  file on other stamps — a W written by `utils/reconstruct_w.py`, which then
-  carried relative seconds — came out all-NaN; such W files must be
-  regenerated (the tool now writes its source's own time coordinate).
 
 **FESOM2, missing values** — zeros and fill values (NaN) below the bed are both
-fine and give the same run; a value of `u`, `v` or `w` missing inside the water
+fine and give the same run, and so is a `w` missing at the sea surface and an ice concentration missing in open water; a value of `u`, `v` or `w` missing inside the water
 stops the run at that record, with the variable, the time and the first node or
 element in the message (`io_and_time/finding_files.md` §2).
 
@@ -176,9 +189,7 @@ element in the message (`io_and_time/finding_files.md` §2).
    (resp. `v`) is taken if present, else the first data variable.
 2. Optionally `w*` and `ssh*`, same "first sorted match, named variable or
    first variable" rule. Each is matched to the chosen `u` file record by
-   record (same rules as for `ncinput_v`/`ncinput_w` above; since 2026-10-04 —
-   the assembly aligns by label and used to stretch the axis with NaN
-   records): `v` must cover every `u` record; `w` may cover a contiguous
+   record (same rules as for `ncinput_v`/`ncinput_w` above): `v` must cover every `u` record; `w` may cover a contiguous
    block of them, and a `w*` file that does not fit is refused in 3-D (and
    when the reader gets no `mode` to tell) and skipped with a warning in 2-D
    (the prefix glob also catches files such as `wind_stress.nc`); an `ssh*`
@@ -232,8 +243,8 @@ data:
 file — pin those too with `mode.var_u/var_v/var_w/var_eta` if non-standard.
 With explicit files on FESOM2 there is no way to attach extra `sample_vars`
 files; sampling variables must live in one of the three files, or use directory
-mode with a clean directory. HEALPix, NEMO `cgrid`, and MITgcm take separate
-scalar files from `ncinput_scalars`.)
+mode with a clean directory. HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, ROMS and
+`lonlat_centre` take separate scalar files from `ncinput_scalars`.)
 
 `kelp info config.yaml` prints the mesh statistics and the time range of
 whatever was actually opened -- use it to verify a config before running. It
@@ -243,9 +254,9 @@ outside the records, a `dt` unlike the records in discrete mode and one that
 misses them in an interpolated RK run. It
 opens the data as a run does, through the same helper: `ncinput` with
 `ncinput_v`/`ncinput_w`, `ncinput_eta`, `ncinput_scalars` (HEALPix, NEMO
-`cgrid`, and MITgcm, with the names the run reads as scalars plus `var_az` on
-NEMO `cgrid`), the diffusion block when it reads a `var_az` field (FESOM2 and
-NEMO `cgrid`), the `data.time_*` stamp options (passed to the `fesom14` reader,
+`cgrid`, MITgcm, Oceananigans, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_az` on
+NEMO `cgrid` and ROMS), the diffusion block when it reads a `var_az` field (FESOM2,
+NEMO `cgrid` and ROMS), the `data.time_*` stamp options (passed to the `fesom14` reader,
 applied to the opened dataset for every other one) and, for `fesom14` with
 beaching enabled, `beaching.dry_mask_var`; it cuts
 `mode.max_levels` from the levels (the `sigma:` line shows the file's count),
@@ -258,7 +269,7 @@ resolved the record times and the first and last resolved instant. For HEALPix
 with separate stores it prints a `Separate stores:` block, one line per variable
 the run reads with the store it comes from, and `wet mask: finite u` when
 `mesh.meshpath` holds no v ([healpix.md](../healpix.md) Section 2). When a reader attaches
-`scalar_sources` from `data.ncinput_scalars` (NEMO `cgrid` and MITgcm), it
+`scalar_sources` from `data.ncinput_scalars` (NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`), it
 prints a `Separate files:` block listing each variable and its files. The stamp-option
 rules (`time_averaging` next to the options, the offset alone, and `on_exhausted: cycle`
 with snapshots on a calendar month or year cadence, the last for `fesom14` too) are

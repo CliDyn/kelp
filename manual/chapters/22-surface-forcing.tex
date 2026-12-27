@@ -142,19 +142,25 @@ The readers differ in how they discover grids, handle vertical axes, and check v
     \fn{Fesom2Reader.read\_scalar\_fields} and trimmed to \conf{mode.max\_levels}. In 2-D runs, index
     \conf{mode.sigma\_layer} (default 0) is read; \code{level="top"} always reads source index~0. Every file
     carrying a variable of a vector role passes \fn{readers.check\_fesom\_frame}.
-  \item \emph{\code{healpix} (\srcfile{readers/healpix.py}).} Allowed only in \conf{mesh.type: healpix} runs
-    with dual geometry (\conf{mesh.healpix\_}\allowbreak\conf{geometry: dual}). The stream's \code{nside} and
-    pixel ordering (from \code{crs}, or
-    \conf{healpix\_zoom} when \code{crs} is absent) must match the primary run's mesh and store ordering, and
-    every pixel belonging to the run's mesh nodes must be present in the stream store. Multiple stores may be
-    listed provided each source variable resides in exactly one store (HEALPix stores are not concatenated in
-    time) and all stores share one grid and one time axis. In 3-D runs, each 3-D variable's level axis is
-    checked against the full interface table ($K - 1$ layers, or $K$ with an empty last plane verified by
-    reading the first needed record during preflight), trimmed to \conf{mode.max\_levels}, and forward-filled
-    downward while preserving surface NaN and keeping non-finite values unzeroed. Vector roles in stores carrying
-    \code{FESOM\_*} attributes pass \fn{check\_fesom\_}\allowbreak\fn{frame}. Atmospheric or wave archives stored on a different
-    HEALPix \code{nside} than the ocean mesh cannot be read directly by \code{healpix} and must be remapped
-    offline onto a regular latitude--longitude NetCDF or Zarr grid for \code{cf\_latlon}.
+  \item \emph{\code{healpix} (\srcfile{readers/healpix.py}).} Reads HEALPix stores \citep{gorski2005healpix} of
+    any \code{nside} and pixel ordering (from \code{crs}, or \conf{healpix\_zoom} when \code{crs} is absent) in a
+    run on any mesh, the whole sphere or a regional extract. Multiple stores may be listed provided each source
+    variable resides in exactly one store (HEALPix stores are not concatenated in time) and all stores share one
+    grid and one time axis. Vector roles in stores carrying \code{FESOM\_*} attributes pass
+    \fn{check\_fesom\_}\allowbreak\fn{frame}. Two cases are distinguished, without a key:
+    \begin{itemize}[leftmargin=1.2em]
+      \item \emph{The nodes of the run.} On the dual mesh of a HEALPix run
+        (\conf{mesh.healpix\_}\allowbreak\conf{geometry: dual}) whose own store has the same \code{nside} and
+        ordering, the stream holds node fields of that mesh (\fn{MeshGrid}). Every pixel belonging to the mesh
+        nodes must be present. In 3-D runs, each 3-D variable's level axis is checked against the full interface
+        table ($K - 1$ layers, or $K$ with an empty last plane verified by reading the first needed record during
+        preflight), trimmed to \conf{mode.max\_levels}, and forward-filled downward while preserving surface NaN
+        and keeping non-finite values unzeroed.
+      \item \emph{Other pixels.} In every other run the values stay on their pixels (\fn{HealpixGrid}) and are
+        interpolated between the four pixel centres around the particle (\cref{sec:surf-stream-space}). A
+        variable with several levels is read at its top level only, and sea ice is refused, because its mask
+        needs the nodes of the run's own mesh.
+    \end{itemize}
   \item \emph{\code{nemo} and \code{mitgcm} (\srcfile{readers/\_sides.py:SideStreams}).} Allowed only in
     runs on the matching C-grid mesh (\conf{mesh.nemo\_grid: cgrid} or \conf{mesh.type: mitgcm}) for sea-ice
     fields (\code{masked\_uv} and \code{conc\_at} roles; plain fields are refused). Both validate raster
@@ -260,7 +266,7 @@ and stream records need not align with the primary step grid.
 
 \subsection{Spatial sampling, vector frames, and rotated runs}\label{sec:surf-stream-space}
 
-On a mesh stream (\code{fesom2} or \code{healpix}), scalar fields are sampled on the run's mesh using the core
+On a mesh stream (\code{fesom2}, or \code{healpix} on the nodes of the run), scalar fields are sampled on the run's mesh using the core
 scalar sampler (\fn{sample\_scalars\_bracketed\_compact} with \conf{numerics.sample\_interp},
 \cref{ch:sampling}). On a rectilinear \code{cf\_latlon} grid with strictly increasing longitudes
 $\lonx_0 < \dots < \lonx_{n_{\lonx}-1}$ ($n_{\lonx} \ge 2$) and latitudes $\latx_0 < \dots < \latx_{n_{\latx}-1}$
@@ -306,13 +312,32 @@ exact binary-search localization and bilinear interpolation in degrees:
     returns $(0.0, 0)$ without renormalizing over the remaining finite corners.
 \end{enumerate}
 
+\paragraph{HEALPix pixels that are not the nodes of the run.}
+The pixel centres lie on $4\,\text{nside} - 1$ rings of equal latitude \citep{gorski2005healpix}.
+\fn{healpix\_locate} (\srcfile{numerics/healpix\_sampling.py}) takes the two rings to the north and south of the
+point and, on each, the two neighbouring pixel centres. The value is linear in longitude along each ring and
+linear in colatitude between the rings; between a pole and the first ring, the value at the pole is the mean of
+the four pixels of that ring. The error falls with the square of the pixel size. A point has a value only if all
+four pixels are finite, whatever their weight, and in a regional extract only if all four are in the store.
+
+The east and north components of the four pixels refer to different meridians. In the polar caps
+($|\sin\latx| > 2/3$) this difference is large near the pole, and the vector of pixel $k$ is turned to the
+meridian of the point before the average:
+\begin{equation}\label{eq:surf-healpix-turn}
+  \delta_k = (\lonx_k - \lonx)\sin\latx, \qquad
+  u'_k = u_k\cos\delta_k - v_k\sin\delta_k, \qquad v'_k = u_k\sin\delta_k + v_k\cos\delta_k,
+\end{equation}
+with $\lonx_k - \lonx$ taken between $-180^{\circ}$ and $180^{\circ}$. A wind that blows across a pole keeps its
+speed and direction there; without the turn its average at the pole would be zero. Between the caps the
+components are averaged as they are, so a wind of constant components stays exact.
+
 Every vector requirement pairs an east role and a north role from the same stream. Only
 \conf{vector\_frame: geographic} (geographic east and north components on the sphere) is accepted;
 \conf{vector\_frame: grid} is refused. Every physics module receives vector components already expressed in the
 \emph{tracking frame} (\cref{ch:frame}):
 \begin{itemize}[leftmargin=1.5em]
   \item \emph{Unrotated runs} (\conf{mesh.rotation: null}): arrays pass through unchanged.
-  \item \emph{Rotated mesh streams} (\code{fesom2}, \code{healpix}): \fn{rotate\_record\_vectors} rotates each
+  \item \emph{Rotated mesh streams} (\code{fesom2}, \code{healpix} on the nodes of the run): \fn{rotate\_record\_vectors} rotates each
     record once upon loading into the stream cache, node by node, using the precomputed tangent-plane factors
     $(c_n, s_n) = \code{mesh.\_vec\_rot\_factors["node"]}$:
     \begin{equation}\label{eq:surf-node-rot}
@@ -327,7 +352,8 @@ Every vector requirement pairs an east role and a north role from the same strea
     the resulting geographic vector $(u_g, v_g)$ is rotated into the tracking-frame tangent plane at
     $(\lonx_g, \latx_g)$. To stay bit-identical to \srcfile{core/rotation.py}, \fn{\_sin\_cos} prevents LLVM
     from fusing \code{sin}/\code{cos} into glibc \code{sincos} and \fn{\_fma} uses fused multiply--add chains
-    matching BLAS \code{dgemm}.
+    matching BLAS \code{dgemm}. \fn{sample\_healpix\_vector\_stage} does the same for HEALPix pixels that are
+    not the nodes of the run.
 \end{itemize}
 Whenever a sample is invalid ($\text{ok} = 0$), the driver sets both the field value and \code{field\_ok} to
 $0.0$; both components of a vector share a single joint validity flag (1 only when both east and north
@@ -409,8 +435,11 @@ $0$ at $\lonx_0 + 360^{\circ}$ on periodic grids. (b) Single-pass rotated-frame 
 Before any trajectory store or statistics store is opened, \fn{resolve\_streams} (\srcfile{engine/streams.py})
 checks every active stream across every realization (\conf{time.num\_runs}, staggered starts included):
 \begin{itemize}[leftmargin=1.5em]
-  \item \emph{No forcing cycling.} Any run with auxiliary streams refuses \conf{time.on\_exhausted: cycle}
-    (streams are never cycled).
+  \item \emph{Repeated forcing.} Under \conf{time.on\_exhausted: cycle} a stream repeats with the period of the
+    ocean records, so that it stays in phase with the ocean. The records of one period are used, from the first
+    ocean record on or from the nearest time for which the file holds a whole period; between the last of them
+    and the first of the next pass the stream is interpolated linearly. A stream shorter than the period, one of
+    another year, and an ocean of a single record are refused.
   \item \emph{Closed-span coverage.} Every planned sample time $s$ (step starts for \code{passive\_step}, all
     stage times for \code{active\_stage}, step ends for an ice stream) must satisfy $T_0 - s \le b$ and $s - T_{n-1} \le b$
     (\fn{check\_coverage}, using the exact subtractions of \fn{stream\_records} so coverage and record selection
@@ -443,7 +472,7 @@ checks every active stream across every realization (\conf{time.num\_runs}, stag
 \begin{table}[htbp]
 \centering
 \caption{Units classes accepted by \fn{check\_units} (\srcfile{engine/units.py}). Matching is exact after
-stripping whitespace; only the leading \code{W}/\code{w} of the \code{W m-2} class is case-insensitive. KELP
+removing extra spaces and writing exponents (\code{**}, \code{\^{}}) and the micro sign in one way; only the leading \code{W}/\code{w} of the \code{W m-2} class is case-insensitive. KELP
 performs no unit conversions.}
 \label{tab:surf-units}
 \footnotesize
@@ -491,7 +520,7 @@ an \code{area:} line gives its extent and the share of the mesh and the seeds ou
 
 \codeanchor{Configuration parsing and unread-stream refusal: \fn{AuxStreamConfig}, \fn{parse\_aux\_streams},
 \fn{refuse\_unread\_streams} (\srcfile{core/config.py}). Stream protocol and file combining: \fn{SourceVar},
-\fn{MeshGrid}, \fn{LatLonGrid}, \fn{stream\_paths}, \fn{combine\_source\_variables}
+\fn{MeshGrid}, \fn{LatLonGrid}, \fn{HealpixGrid}, \fn{stream\_paths}, \fn{combine\_source\_variables}
 (\srcfile{readers/streams.py}). Readers: \fn{CfLatLonReader} (\srcfile{readers/cf\_latlon.py});
 \fn{Fesom2Reader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/fesom2.py});
 \fn{HealpixReader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/healpix.py});
@@ -500,7 +529,7 @@ Placement, coverage, regularity, cadence, attributes, and \code{kelp info}: \fn{
 \fn{stream\_records}, \fn{planned\_steps}, \fn{records\_bound}, \fn{check\_coverage}, \fn{check\_mean\_stamps},
 \fn{check\_cadence}, \fn{resolve\_streams}, \fn{stream\_attributes}, \fn{info\_lines}
 (\srcfile{engine/streams.py}). Units: \fn{UNIT\_CLASSES}, \fn{ACCUMULATED\_SPELLINGS}, \fn{check\_units}
-(\srcfile{engine/units.py}). Spatial sampling and vector rotation: \fn{latlon\_locate}, \fn{latlon\_value},
+(\srcfile{engine/units.py}). Spatial sampling and vector rotation: \fn{healpix\_locate}, \fn{sample\_healpix\_stage}, \fn{sample\_healpix\_vector\_stage} (\srcfile{numerics/healpix\_sampling.py}), \fn{latlon\_locate}, \fn{latlon\_value},
 \fn{sample\_latlon}, \fn{sample\_latlon\_vector}, \fn{sample\_latlon\_stage}, \fn{sample\_latlon\_vector\_stage},
 \fn{rotate\_record\_vectors} (\srcfile{numerics/stream\_sampling.py}). Runtime cache: \fn{\_StreamCache}
 (\srcfile{tracking.py}).}
@@ -606,12 +635,13 @@ When \code{terms} is supplied, the step function queries \fn{\_fused\_choice}
     RK4, \code{edge\_leastsq}, \code{barycentric} with \code{elem\_search: walk}, or 2-D side-velocity
     meshes) invoke the matching unfused integrator whole-array
     with \code{stage\_hook = terms.stage}.
-  \item \emph{Refused families (\fn{REFUSED\_FAMILIES}).} The eight families without a generic twin
-    (\code{side\_3d}, \code{euler\_}\allowbreak\code{combined\_em}, \code{euler\_3d\_dl},
+  \item \emph{Refused families (\fn{REFUSED\_FAMILIES}).} The seven families without a generic twin
+    (\code{euler\_}\allowbreak\code{combined\_em}, \code{euler\_3d\_dl},
     \code{pchip\_rk2\_2d}, \code{pchip\_rk4\_2d}, \code{pchip\_}\allowbreak\code{rk2\_3d\_bary},
     \code{pchip\_}\allowbreak\code{rk2\_3d\_bary\_dl}, and
     \code{rk2\_3d\_}\allowbreak\code{bary\_tinterp\_dl}) are refused both statically at module resolution
-    (\cref{sec:surf-limits}) and dynamically inside \fn{generic\_step}.
+    (\cref{sec:surf-limits}) and dynamically inside \fn{generic\_step}. A 3-D run on cell sides (family
+    \code{side\_3d}) takes the terms in its own step \fn{side\_step\_3d}.
 \end{itemize}
 
 \begin{figure}[htbp]
@@ -1239,12 +1269,12 @@ summarizes every allowed and refused axis.
 \toprule
 Axis & Allowed & Refused before output \\
 \midrule
-Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}) in 2-D and 3-D; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}), HEALPix \code{pixel} geometry. \\
-Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level on \code{fesom2}, \code{healpix} (\code{dual}), and side-velocity meshes with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
-Integrator / time & \code{euler}, \code{rk2}, \code{rk4}; \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted: stop}; forward or backward & \code{rk45}; \code{pchip}; \conf{time.on\_exhausted: cycle}. \\
+Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}, \code{oceananigans}, \code{roms}, \code{lonlat\_centre}) in 2-D and 3-D; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}), HEALPix \code{pixel} geometry. \\
+Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level on \code{fesom2}, \code{healpix} (\code{dual}), and side-velocity meshes, and on the layers of ROMS, with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
+Integrator / time & \code{euler}, \code{rk2}, \code{rk4}; \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted} \code{stop} or \code{cycle}; forward or backward & \code{rk45}; \code{pchip}. \\
 Diffusion & Off, \code{split} (\code{uniform}; isotropic in 3-D on side-velocity meshes), \code{split\_rk} (2-D RK2/RK4 \code{em}/\code{m1} on \code{fesom2}/\code{healpix}), vertical $A_z$ kick (3-D) & \code{composition: combined}; non-\code{uniform} diffusion on side-velocity meshes; unequal $K_h$ or porous partial cells in 3-D on side-velocity meshes. \\
-Other modules & \code{stokes (waves)} + \code{windage} (with \conf{stokes\_attribution}), \code{buoyancy}, \code{dvm}, \code{sea\_ice (two\_state)}, \code{bgc\_traits}, \code{biofouling}, \code{regulated\_sinking} & \code{windage} + \code{stokes (wind\_fraction)}; either with \code{sea\_ice (pure)} (\code{masked\_primary\_add}); \code{windage} + \code{oil} (\code{oil\_windage}). \\
-In-run statistics & All position-based items (\code{counts}, \code{crossings}, \code{regions}, \code{snapshots}, \code{face\_transports}, \code{budget}, \code{failures}, and \code{w}) & Every consumer of horizontal velocity (\code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy}, \code{delta\_u/v}, \code{change\_u/v}, \conf{references}, \code{age\_moments} \code{velocity}/\code{davis}, \conf{log\_properties} or \conf{along\_path.extrema} naming \code{u}/\code{v}, and \fn{FlowSampler}/\fn{sample\_velocity}). \\
+Other modules & \code{stokes (waves)} + \code{windage} (with \conf{stokes\_attribution}), \code{stokes (waves)} + \code{oil}, \code{buoyancy}, \code{dvm}, \code{sea\_ice (two\_state)}, \code{bgc\_traits}, \code{biofouling}, \code{regulated\_sinking} & \code{stokes (wind\_fraction)} + \code{windage} or \code{oil}; either with \code{sea\_ice (pure)} (\code{masked\_primary\_add}); \code{windage} + \code{oil} (\code{oil\_windage}); either with \code{iceberg} (\code{iceberg\_windage}, \code{iceberg\_stokes}). \\
+In-run statistics & Every item and quantity that takes no horizontal velocity (\code{w} and scalars included) & Every consumer of horizontal velocity (\code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy}, \code{change\_u/v}, \conf{references}, \code{age\_moments} \code{velocity}/\code{davis}, \conf{log\_properties} or \conf{along\_path.extrema} naming \code{u}/\code{v}, and \fn{FlowSampler}/\fn{sample\_velocity}). \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -1260,13 +1290,13 @@ plus windage and Stokes drift, whereas particles locked in sea ice (\code{SURFAC
 \code{FROZEN\_IN}) move at the sea-ice stream velocity alone and discard any windage or Stokes terms while
 locked.
 
-\paragraph{Side-velocity (C-grid) meshes and the coast rule.} On a side-velocity mesh (NEMO with
-\conf{mesh.nemo\_grid: cgrid} or MITgcm), \conf{windage} and \conf{stokes} execute in 2-D on the unfused path
+\paragraph{Side-velocity (C-grid) meshes and the coast rule.} On a side-velocity mesh
+(\cref{sec:mesh-sides}), \conf{windage} and \conf{stokes} execute in 2-D on the unfused path
 of \fn{generic\_step} and in 3-D (\conf{stokes} with \code{source: waves}) through \fn{side\_step\_3d} with
-\code{cf\_latlon} auxiliary streams and optional \code{uniform} horizontal diffusion (isotropic in 3-D) and
+\code{cf\_latlon} or \code{healpix} auxiliary streams and optional \code{uniform} horizontal diffusion (isotropic in 3-D) and
 vertical $A_z$ mixing; \code{nemo} and \code{mitgcm} auxiliary streams carry sea ice on the run's own mesh
 alone (\cref{sec:ice-cgrid}) and refuse plain wind or wave fields. In 3-D, the depth
-$d$ is measured below the resting sea surface ($z = 0$) in the cell containing each stage (including partial
+$d$ is measured below the sea surface (at rest on fixed z-levels, the moving one where the layers move with it) in the cell containing each stage (including partial
 bottom cells; on the full reference layer under \conf{mesh.nemo\_partial\_cells: porous}), and at the end of
 the drift \fn{into\_column} puts any wet alive particle below its cell's bed onto that bed (so waves and wind
 can lift a particle at the bed over a bottom step, which the current alone cannot do). Because wind, waves, and
@@ -1275,7 +1305,7 @@ two-dimensional diffusion kicks can carry a particle across a closed coastal sid
 round through water as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its step-start position when beaching is off,
 or strand it as \code{BEACHED} / \code{NONE} when \conf{numerics.beaching} is enabled
 (\cref{sec:mod-sides,sec:life-beach}; seeds on land end \code{OUTSIDE} at once). Keep \conf{numerics.dt} short
-against the scales of the flow and the coast: a step spanning several cells can no longer jump over land, but
+against the scales of the flow and the coast: a step spanning several cells does not jump over land, but
 when stopped it ends at its start position.
 
 \paragraph{Backward tracking and particle densities.} Both \conf{windage} and \conf{stokes} declare
@@ -1363,8 +1393,9 @@ data archives are required):
         backward; sinking across the \SI{0.1}{\metre} taper in one \SI{600}{\second} RK4 step matches stage-depth
         RK4 quadrature to $10^{-9}$ relative.
     \end{itemize}
-  \item \emph{Failures, missing-step counter, resume, and sharding.}
-    \srcfile{tests/test\_surface\_drift\_plumbing.py} verifies missing-wind failure and
+  \item \emph{Failures, the counter of missing steps, resume, and shards.} These cases stand in one file.
+    Tests in
+    \srcfile{test\_surface\_drift\_plumbing.py} verify missing-wind failure and
     \conf{beaching.on\_failure} remapping, joint vector validity in \code{stokes\_missing\_}\allowbreak\code{steps}
     (\code{[0, 1, 1, 1]}), forward/backward missing counts (\code{47/48} mobile, \code{0/0} unmasked,
     \code{0/1} depth-stranded, \code{1/1} failed-stencil corner), bit-for-bit parity across

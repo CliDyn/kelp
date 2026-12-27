@@ -12,13 +12,13 @@
   from the model's ASCII files or recovered from the cell polygons of its output.
 \item[Node] A vertex of the mesh. Node-layout fields (e.g.\ \code{unod}/\code{vnod},
   scalars, sea-surface height) are defined at nodes.
-\item[Element] A mesh face: a triangle (FESOM2) or a triangle or quadrilateral (FESOM-C, HEALPix). Element-layout velocities are defined at element centroids.
+\item[Element] A mesh face: a triangle (FESOM2) or a triangle or quadrilateral (FESOM-C, HEALPix, the cells of a C-grid). Element-layout velocities are defined at element centroids.
 \item[Interface, layer] The vertical level boundaries (interfaces) and the volumes between
   them (layers); $K$ interfaces bound $K-1$ layers. The vertical velocity lives at
   interfaces, the three-dimensional horizontal velocity and scalars at mid-layers (in FESOM~1.4 every
   field on the levels).
 \item[Depth-linear horizontal velocity] The rule \conf{mode.uv\_vertical: linear}: the horizontal velocity
-  is read linearly in depth between its data points, each stencil member in its own column, instead of as
+  is read linearly in depth between its data points, each stencil member (on a C-grid each cell side) in its own column, instead of as
   a constant per layer. FESOM~1.4 velocities are always read so.
 \item[Wall at depth] A stencil member whose bed lies above the particle; under the depth-linear rule it is
   left out of the interpolation, as the coast is.
@@ -32,9 +32,15 @@
   polygon, used to interpolate over a quadrilateral element; computed in a division-free product form
   that is exact on edges, which is why quadrilaterals must be convex.
 \item[z-level coordinate] A vertical coordinate with fixed interface depths, the same
-  everywhere (FESOM2).
+  everywhere (FESOM2; most C-grid models, where the layers may move with the sea surface).
 \item[Sigma coordinate] A terrain-following vertical coordinate whose interface depths are
-  fractions of the local column thickness $H=\max(d+\eta,D_{\min})$ (FESOM-C).
+  fractions of the local column thickness $H=\max(d+\eta,D_{\min})$ (FESOM-C). The layers of ROMS follow the bottom too,
+  each with its own table of depths in every cell.
+\item[Side-velocity mesh] A mesh of quadrilateral cells with the normal speeds on the cell sides: the C-grids of NEMO, MITgcm,
+  Oceananigans and ROMS, and currents at cell centres after their conversion (\cref{sec:mesh-sides}).
+\item[Moving layers] Layers of a C-grid model that stretch and shrink with the sea surface (\cref{sec:vert-moving}).
+\item[Eddy-induced velocity] The part of the transport that a coarse model adds for eddies it does not resolve; read from
+  FESOM2 files with \conf{data.eddy\_velocity} (\cref{sec:hvel-eddy}).
 \item[Node-layout / element-layout] Whether a velocity field is stored at nodes or at
   element centroids; node layout admits only the barycentric scheme, element layout all three.
 \item[Fused / unfused kernel] The two interchangeable implementations of a step: a single
@@ -55,7 +61,7 @@
 \item[Grid hash] The uniform lattice of cells over which mesh nodes are bucketed for the nearest-node
   search; its cell is chosen by measurement for each run.
 \item[Exact anchor] A nearest node proven to be the nearest by the cap certificate of the search, the
-  default since September 2026.
+  default.
 \item[Edge walk] Tracking the containing element from step to step by crossing element edges, instead of
   searching around the nearest node every time.
 \item[Edge least squares] The velocity interpolation that fits a plane to the containing element and its
@@ -68,8 +74,8 @@
 \item[In-run statistics] Counts made inside the run, at every step and for every particle, from the states
   before and after the step, and written into a statistics store beside the trajectory output (\cref{ch:stats}).
 \item[Statistics item] One configured statistic of a run, of the type \code{counts}, \code{failures},
-  \code{crossings}, \code{horizon\_crossings}, \code{snapshots}, \code{sums}, \code{field\_events}, \code{regions},
-  \code{age\_moments} or \code{budget}, with the dimensions named by its \conf{by} keys, or of the type
+  \code{crossings}, \code{horizon\_crossings}, \code{snapshots}, \code{sums}, \code{field\_events},
+  \code{field\_excursions}, \code{regions}, \code{age\_moments}, \code{pair\_separation}, \code{face\_transports} or \code{budget}, with the dimensions named by its \conf{by} keys, or of the type
   \code{along\_path}, which keeps only a table with one row per particle.
 \item[Endpoint sample] A forcing velocity ($u, v, \Wvel$) or scalar of \conf{statistics.variables} interpolated
   per particle at the start or end of a step from freshly searched anchors, linearly blended between the

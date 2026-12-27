@@ -755,7 +755,8 @@ def test_preflight_guards(tmp_path, capsys):
     outer = [t for t in warned if "outer-step guard" in t]
     assert outer == [f"modules.dvm: the outer-step guard 'layer crossing per step' ({why}) "
                      "needs |dt| <= 250 s; the run's dt is 3600 s; a dt of at most 250 s that "
-                     "fits the records satisfies it (more sub-steps do not help)"]
+                     "fits the records satisfies it (more sub-steps do not help); a second run with "
+                     "half the present step shows whether the result needs it"]
     got, _ = _preflight(tmp_path, {"dvm": _section("fixed_band")})
     pf, guards = _guards(got)
     assert got.plan.n_sub == 15 and set(guards) == {"layer crossing"}

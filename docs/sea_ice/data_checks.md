@@ -34,7 +34,8 @@ past the run's last record), stopping at the first deciding record:
   start dates needs no other set-up), and the files that do hold ice must agree
   with it.
 - **Across files (multi-year FESOM2):** the first file must decide fraction or
-  percent (`"ambiguous"` or, without declared units, `"none"` there is refused). Every later file the
+  percent. If it holds no ice (`"none"`), the declared units are taken; if it is `"ambiguous"`, only
+  declared `"%"` is taken; otherwise the run is refused. Every later file the
   run reaches is checked too: it passes when it decides the same units, when
   it holds no ice (`"none"`, valid in both fraction and percent runs — e.g. an
   ice-free year in a regional crop), or when it is `"ambiguous"` in a percent
@@ -67,6 +68,33 @@ For pure ice on FESOM2:
 - A single file or store holding the variables also accepts a separate
   `data.ncinput_v` file, from which `mode.var_v` is attached under its own
   name (refused if absent).
+
+### Missing values in FESOM2 ice files
+
+Versions of FESOM2 from June 2026 on write a fill value in place of every number below 1e-30, so
+there an exact zero of the ice arrives as a missing value; older output holds the zeros, and the
+newest versions write them again. On the
+native mesh (`mesh.type: fesom2`), for pure ice and for an ice stream (`two_state`, `iceberg`,
+`oil`), a missing value is read as follows:
+
+| Field | Missing value |
+|---|---|
+| concentration, ice volume per area (`a_ice`, `m_ice`; `conc_var`, `volume_var`, roles `conc`, `volume`) | 0 at every node: no ice in the averaging window |
+| ice speed (`uice`, `vice`) at a node of the coast (an edge of the mesh) or of an element under an ice shelf, those of its front included | 0: the model holds the ice at rest there |
+| ice speed where the concentration of the same record is below 1 % | 0: the model sets it so, whatever `conc_floor` is |
+| one component of the ice speed beside a value of the other | 0: the node has a speed, and this part of it is zero |
+| both components at any other node | stay missing; the masked interpolation leaves the node out |
+| ice thickness (`thickness_var`, role `thickness`) | stays missing: without ice there is no thickness |
+
+So the concentration falls to 0 across the elements of the ice edge, and the ice slows down
+towards the coast, as with the zeros. A record without any ice is missing everywhere
+and is an ordinary record. A pure-ice run refuses, with its time, a record that holds ice
+(at least `conc_floor` and 1 %) but no speed at any of its nodes away from the coast and the ice
+shelves. An ice stream goes on: a particle there has no usable ice, and an iceberg
+counts the step in `berg_n_no_ice`.
+
+The mesh file tells the ice shelves by `ulevels` or `ulevels_nod2D`. Remapped output (HEALPix)
+and other models keep their own rules: there a missing value means that there is no value.
 
 ### HEALPix wet mask, non-finite guard, and open-water reads
 
@@ -120,10 +148,11 @@ opened, except the HEALPix 5 % guard, which runs when each record is read:
 - **Units from values:** concentration units (fraction vs percent) are decided
   from the concentration values by the same scan as pure mode (§7), per source
   file in travel order across the union of all realizations' read records.
-  **The first file of the ice stream must contain some ice** (at least one
-  finite value `> 0` that decides fraction or percent); if the first file has
-  no ice or stays in the ambiguous band `(1.01, 15]`, its units cannot be
-  decided and the run is refused. The decision is stamped in the core global
+  **If the first file of the ice stream holds no ice, declare the units** in the
+  `variables` of the stream (`conc: {name: a_ice, units: "1"}` or `"%"`);
+  without them the run is refused, because a field of zeros decides no units.
+  A first file that stays in the ambiguous band `(1.01, 15]` is accepted only
+  with declared `"%"`. The decision is stamped in the core global
   attribute `ice_conc_units_decision` (naming the deciding file by its base
   name) and, when the variable carries a `units` attribute,
   `ice_conc_units_attribute`.
@@ -142,7 +171,8 @@ opened, except the HEALPix 5 % guard, which runs when each record is read:
   `A * scale >= conc_floor` at each record read. A record that fails it stops
   the run at that read, so `kelp info` does not see it and the output written
   so far stays on disk. On FESOM2 ice streams, `check_fesom_frame` checks the
-  `u`/`v` files as for primary velocities. On C-grid ice streams (`nemo`,
+  `u`/`v` files as for primary velocities, and missing values are read as in
+  "Missing values in FESOM2 ice files" (§7). On C-grid ice streams (`nemo`,
   `mitgcm`), closed sides are checked for non-zero speeds at open (first record
   with any non-zero speed) and on every record read, while missing speeds on
   open sides stay `NaN` ([§14](cgrid.md)).

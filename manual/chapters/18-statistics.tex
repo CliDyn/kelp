@@ -194,7 +194,7 @@ Item & Particles that count in a step & Position and time of the contribution \\
 \midrule
 \code{counts} & post-hook status in the item's status set (default \code{ALIVE}; \conf{alive\_and\_beached}; or a configured list of declared status names) &
 the post-step position, at the step end \\
-\code{crossings}, \code{horizon\_}\allowbreak\code{crossings} & mobile before the step (\code{ALIVE} or \code{SURFACED}), not \code{OUTSIDE} or \code{NOT\_RELEASED} after it, and moved & the crossing point, at the crossing instant \\
+\code{crossings}, \code{horizon\_}\allowbreak\code{crossings} & mobile before the step (\code{ALIVE} or \code{SURFACED}; with \conf{buoyancy.resuspend} also \code{SETTLED}), not \code{OUTSIDE} or \code{NOT\_RELEASED} after it, and moved & the crossing point, at the crossing instant \\
 \code{failures} & status change from before to after: \code{ALIVE}$\to$\code{BEACHED}/\code{OUTSIDE},
 \code{BEACHED}$\to$\code{ALIVE}, plus expiry and declared module-status transitions & the post-step position (for a
 reverted step the position the particle was kept at), at the step end \\
@@ -269,7 +269,9 @@ after \code{expired} when \conf{time.max\_age\_days} is set):
     and \code{beached\_to\_}\allowbreak\code{surfaced} when \code{surfaced} and the reasons \code{LANDFAST} and
     \code{FROZEN\_IN} are declared. In a run with icebergs the list ends with
     \code{settled\_to\_}\allowbreak\code{surfaced}, \code{settled\_to\_}\allowbreak\code{retired} and, with
-    \conf{time.max\_age\_days}, \code{settled\_to\_}\allowbreak\code{expired}. The \code{reason} coordinate holds the reason codes the run declares: 0--4,
+    \conf{time.max\_age\_days}, \code{settled\_to\_}\allowbreak\code{expired}; in a run with
+    \conf{modules.buoyancy.resuspend} (\cref{sec:mod-buoy-resuspend}) with \code{settled\_to\_}\allowbreak\code{alive} and,
+    with a maximum age, \code{settled\_to\_}\allowbreak\code{expired}. The \code{reason} coordinate holds the reason codes the run declares: 0--4,
     and those of 5--12 that its modules list (\cref{sec:mod-ownership}).
   \item \code{counts} and \code{snapshots} accept in \conf{status} either the strings \code{alive} or
     \code{alive\_and\_beached} or a non-empty list of distinct names from \code{alive}, \code{beached},
@@ -286,7 +288,10 @@ after \code{expired} when \conf{time.max\_age\_days} is set):
     and \code{ALIVE}$\leftrightarrow$\code{SURFACED} leaves the record alone (\cref{sec:stats-end-record}).
   \item \code{crossings}, \code{horizon\_crossings} and \code{face\_transports} count moved steps whose
     pre-step status is mobile (\code{ALIVE} or \code{SURFACED}) and whose post-hook status is neither
-    \code{OUTSIDE} nor \code{NOT\_RELEASED}.
+    \code{OUTSIDE} nor \code{NOT\_RELEASED}. In a run with \conf{modules.buoyancy.resuspend} a step begun
+    \code{SETTLED} counts too. Such a particle moves only up and down: when it is lifted off the bed, and with a bed
+    whose depth changes with the sea level (moving layers, FESOM-C). In every other run a particle at rest makes no
+    crossing.
   \item \code{sums} stays restricted to \code{ALIVE} (both ends \code{ALIVE} for \code{delta\_<name>}):
     \code{SURFACED}, \code{SETTLED} and \code{RETIRED} particles are not summed.
   \item The six item types \code{field\_events}, \code{field\_excursions}, \code{regions}, \code{age\_moments},
@@ -607,10 +612,10 @@ Three integration points carry the added names so that every reader and cache se
   \item \fn{\_open\_run\_dataset} (\srcfile{readers/\_\_init\_\_.py}) passes a shallow copy of \code{mode} with
     the added names appended to \code{sample\_vars} whenever \fn{added\_read\_vars} is non-empty (leaving the
     original \code{mode} object unchanged for trajectory output and the compatibility record, and passing the
-    original object untouched when no names are added), so multi-file FESOM2, FESOM~1.4 and NEMO readers open
+    original object untouched when no names are added), so readers with several files open
     the statistics-only scalars without per-reader code changes;
   \item \fn{\_scalar\_names} in \srcfile{readers/\_\_init\_\_.py} adds \conf{statistics.variables}, so separate
-    HEALPix scalar stores (\conf{data.ncinput\_scalars}) are joined and described by \code{kelp info};
+    files of scalars (\conf{data.ncinput\_scalars}) are joined and described by \code{kelp info};
   \item \fn{\_shared\_fields\_tag} (\srcfile{tracking.py}) adds the sorted distinct names under its own key only
     when \conf{statistics.variables} is non-empty, separating shared-cache generations of runs with and without
     statistics variables while leaving existing cache tags byte-identical.
@@ -657,8 +662,9 @@ interpolation is undefined) that is a pure function of the sampled point and ins
     (\fn{geographic\_vectors}), independent of batch size or thread count.
   \item \emph{Vertical velocity ($\Wvel$).} Evaluated with \conf{numerics.w\_interp} in flow sense, in
     \si{m\,s^{-1}} positive downward (the sign of the trajectory output). Refused at start in two-dimensional
-    runs and on sigma meshes, where the model's vertical velocity is the dia-sigma flux rather than $\dd\depx/\dd t$.
-  \item \emph{Side-velocity meshes (\code{Mesh.sides}, e.g.\ NEMO with \conf{mesh.nemo\_grid: cgrid}).} In two
+    runs, on sigma meshes, where the model's vertical velocity is the dia-sigma flux rather than $\dd\depx/\dd t$, and
+    where the layers move with the sea surface (\cref{sec:vert-moving}), where it is the flux through the moving layers.
+  \item \emph{Side-velocity meshes (\code{Mesh.sides}: C-grids and currents at cell centres).} In two
     dimensions, $u$ and $v$ call the surface flux interpolator (\fn{interp\_side\_velocity}). In three
     dimensions, because that registry function reads only the surface sides, the sampler instead runs the first
     stage of \fn{side\_step\_3d} on the compact subset of masked particles: nearest node, containing cell,
@@ -667,7 +673,8 @@ interpolation is undefined) that is a pure function of the sampled point and ins
     dispatch through \fn{sample\_field} to \fn{sample\_side\_cells}. A point outside every wet cell returns
     \code{NaN}.
   \item \emph{Scalars.} Sampled per snapshot through \fn{sample\_field} with \conf{numerics.sample\_interp}
-    (passing each snapshot's $\eta$ on sigma meshes).
+    (passing each snapshot's $\eta$ on sigma meshes). On side-velocity meshes the option chooses the rule in depth: the value of the
+    layer (\conf{nearest}) or linear between the centres of the layers of the cell (\cref{sec:samp-modules}).
   \item \emph{Temporal blend.} Each quantity is interpolated per particle in snapshot $a$ and snapshot $b$ of the
     bracket and blended as
     \begin{equation}\label{eq:stats-blend}
@@ -714,16 +721,17 @@ of the section and the compatibility record only when it is set, and a store wit
 
 \paragraph{Inputs, units and \texttt{data.ts\_convention}.} What the two input variables represent is set by
 \conf{data.ts\_convention} (accepted for every reader, matched exactly): \code{eos80} (the default) means
-potential temperature referenced to \SI{0}{dbar} and practical salinity (FESOM2, FESOM~1.4, FESOM-C, NEMO
-run with \code{ln\_eos80}, and MITgcm default); \code{teos10} means Conservative Temperature and Absolute
-Salinity (NEMO run with \code{ln\_teos10} or MITgcm TEOS-10). Set \conf{data.ts\_convention} from the model run's namelist or documentation rather than
+potential temperature referenced to \SI{0}{dbar} and practical salinity (FESOM2, FESOM~1.4, FESOM-C, ROMS, NEMO
+run with \code{ln\_eos80}, and MITgcm by default); \code{teos10} means Conservative Temperature and Absolute
+Salinity (NEMO run with \code{ln\_teos10}, MITgcm or Oceananigans with TEOS-10). Set \conf{data.ts\_convention} from the model run's namelist or documentation rather than
 from file labels, since some stores call the salinity ``practical salinity'' with units \si{g\,kg^{-1}} either
 way; a wrong choice biases $\sigma_2$ by about \SIrange{0.02}{0.17}{kg\,m^{-3}} (\SI{0.13}{kg\,m^{-3}} at
 $\Theta=\SI{10}{\degreeCelsius}$ and $S_{\mathrm{A}}=\SI{35}{g\,kg^{-1}}$). The units of \conf{theta}
 come from the variable's \code{units} attribute: \code{K}, \code{kelvin} and \code{Kelvin} give the temperature
 minus 273.15 in \code{float64} (applied to potential temperature and Conservative Temperature alike);
 \code{degC}, \code{deg\_C}, \code{degree\_C}, \code{degree\_Celsius},
-\code{degrees\_Celsius}, \code{celsius}, \code{Celsius} and \code{C} are taken as they are. Any other spelling, or no
+\code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C} and
+\code{grad C} (written by FESOM-C) are taken as they are. Any other spelling, or no
 attribute, is refused before any output exists, and by \code{kelp info}, with a message such as
 \code{statistics.derived.sigma2.theta: variable thetao has units 'F'} followed by the valid spellings and
 \code{(a temperature in kelvin or in degrees Celsius:} \code{potential temperature, or Conservative Temperature}
@@ -839,7 +847,7 @@ cast. A finite sample within its bound yields the integer sample $I(x) = \operat
 Quantity & Units & Default $q$ & Default $Q_{\max}$ & Notes \\
 \midrule
 \code{u}, \code{v} & \si{m\,s^{-1}} & \num{1e-3} & \num{6} & flow velocity, geographic east/north \\
-\code{w} & \si{m\,s^{-1}} & \num{2e-6} & \num{1e-2} & 3-D z-level runs only, positive down \\
+\code{w} & \si{m\,s^{-1}} & \num{2e-6} & \num{1e-2} & 3-D z-level runs with layers at rest, positive down \\
 \code{z} & \si{m} & \num{2} & \num{12000} & 3-D runs only \\
 \code{dx}, \code{dy} & \si{m} & \num{100} & \num{5.0e7} & \code{age\_moments} displacement only; refused in \code{sums}, \conf{log\_properties} and \conf{variables} \\
 \code{age} & steps & \num{1} (exact) & scope steps & exact integer $g - r + 1$; no \conf{quantities} entry allowed \\
@@ -906,7 +914,8 @@ $(-180^\circ,180^\circ]$, $L_{\max}$ is \conf{max\_piece\_km} (\SI{5}{km} by def
 cosine of latitude along the edge --- one when the edge meets the equator, otherwise the cosine of the end
 nearer the equator --- so that no piece is longer than $L_{\max}$ at its own latitude. The original vertices are
 kept; an edge of zero length (a repeated vertex) gives no piece, and a line without an edge of non-zero length is
-refused. A line whose last vertex is its first --- in any longitude branch, so \code{152.3 \dots\ 512.3} closes as
+refused. An edge written over more than $180^\circ$ of longitude goes the short way round, with a notice; a line of one edge
+round the whole Earth along one latitude is refused. A line whose last vertex is its first --- in any longitude branch, so \code{152.3 \dots\ 512.3} closes as
 \code{152.3 \dots\ 152.3} does --- is a closed ring, and it closes exactly on its first vertex. Every piece takes
 the segment index of the vertex that starts its edge (\code{segment\_ids}, one per vertex; without them the edge index), which is the
 \code{line\_segment} dimension of the counts.
@@ -1184,10 +1193,10 @@ steps and, within a step, the order of the crossings by $f$, then by piece (the 
 \code{first\_hit\_order}); the hit is decided once, and later crossings never change it, while they are still
 counted in \code{count} like every other crossing. Four columns join the item's per-particle table (the summary
 columns of \conf{per\_particle} come first when that key is set too):
-\begin{center}\footnotesize
+\begin{center}\footnotesize\setlength{\tabcolsep}{5pt}
 \begin{tabular}{@{}llll@{}}
 \toprule
-Column & Type & Meaning & Without a hit \\
+Column & Type & Meaning & No hit \\
 \midrule
 \code{first\_hit\_line} & int32 & the line, an index into the coordinate \code{line} & $-1$ \\
 \code{first\_hit\_g} & int64 & the global step of the crossing & $-1$ \\
@@ -2227,7 +2236,7 @@ within a step is shortened by its chord. A step that ends \code{BEACHED} or \cod
 the position at which the particle is kept.
 
 \paragraph{Extrema.} \conf{extrema} lists 1 to 16 distinct names from \code{z}, \code{u}, \code{v}, \code{w}, the
-names of \conf{statistics.variables} and the names of \conf{statistics.fields} entries without a field dimension.
+names of \conf{statistics.variables} and \conf{statistics.derived}, and the names of \conf{statistics.fields} entries without a field dimension.
 For each name $q$ the table holds \code{min\_<q>} and \code{max\_<q>} (\code{float64}) and the instants
 \code{min\_n\_<q>} and \code{max\_n\_<q>} (\code{int64}) at which they were met. The samples are taken in the
 particle's order of instants and replace the running value only when strictly smaller or larger, so the first
@@ -2388,18 +2397,18 @@ writes five verification attributes into the NetCDF file:
   \item \code{trajectory\_key}: the SHA-256 hex digest (\fn{trajectory\_key}) of the canonical JSON of the
     compatibility sections \code{run}, \code{resolved} and \code{data\_stat} restricted to what determines the
     trajectories across jobs --- stripping \code{merge.}\allowbreak\code{JOB\_TIME\_KEYS},
-    \code{mode.}\allowbreak\code{sample\_vars}, \code{numerics.}\allowbreak\code{sample\_interp},
-    \code{resolved.}\allowbreak\code{kelp\_version}, and (unless \conf{numerics.}\allowbreak\conf{beaching.}\allowbreak\conf{enabled}
-    is true with \conf{dry\_mask\_var} set, the one scalar that enters the step)
-    \code{data.}\allowbreak\code{ncinput\_scalars}. Thus a
+    \code{mode.}\allowbreak\code{sample\_vars}, \code{numerics.}\allowbreak\code{sample\_interp} (kept when a module
+    reads scalars of the run), \code{resolved.}\allowbreak\code{kelp\_version}, and
+    \code{data.}\allowbreak\code{ncinput\_scalars} (kept when the step reads these files: for \conf{dry\_mask\_var}, a module,
+    \conf{diffusion.}\allowbreak\conf{var\_az} or the motion of the layers). Thus a
     second pass may change job windows, sampled scalars or statistics items, while any change to the mesh,
     velocity stores, $\dt$, integrator, temporal settings, \conf{on\_exhausted}, diffusion and its seed, beaching
     and its dry mask, or rotation changes the key;
   \item \code{kelp\_version}: the engine version that wrote the first pass;
-  \item \code{jobs}: a JSON list of per-job entries \code{\{job,} \code{n\_particles,} \code{t\_g0\_hex[,}
+  \item \code{jobs}: a JSON list with one entry per job, \code{\{job,} \code{n\_particles,} \code{t\_g0\_hex[,}
     \code{release\_fingerprint]\}}.
-    For every full format-2 job, the engine computes a \emph{release fingerprint} (\fn{release\_fingerprint}) at
-    preflight as the SHA-256 over the contiguous little-endian \code{float64} arrays
+    For every full format-2 job, the engine computes at preflight a \emph{release fingerprint}
+    (\fn{release\_fingerprint}) as the SHA-256 over the contiguous little-endian \code{float64} arrays
     \code{(release\_lon,} \code{release\_lat,} \code{release\_z,} \code{release\_time)} in global particle order
     --- followed, when the run's physics modules read seed-file columns at release, by a fixed tag and each such
     column's number (\code{int64}) and values (\code{float64}) in ascending column order (without such columns,
@@ -2677,10 +2686,7 @@ the weights. The state takes \SI{28}{B} per pair and is checkpointed, the per-st
 the pair index \SI{16}{B} per pair; \code{kelp info} prints the pair count when the seed file exists. Each active
 pair costs two separations per step.
 
-% COST-ROWS-PLACEHOLDER: replace the next sentence with the measured cost of run (t) of
-% statistics_cost.py: a pair_separation item.
-\textbf{[The measured cost of a \code{pair\_separation} item is not yet in this manual; it will be added from the
-cost benchmark (\cref{sec:perf-stats}).]}
+The time that a \code{pair\_separation} item takes has not been measured (\cref{sec:perf-stats}).
 
 \codeanchor{\raggedright \fn{read\_seed\_pairs} in \srcfile{core/release.py}; \fn{resolve\_pairs},
 \fn{check\_members} and \fn{ParticlePairs} in \srcfile{statistics/pairs.py}; \fn{PairSeparation} and its kernels in
@@ -2717,7 +2723,7 @@ eastward or westward), \code{north} (faces on lines of latitude) and \code{down}
 is \code{[east, north]}, and the families are stored in this order whatever the order of the list.
 \conf{vertical} gives the horizontal faces a vertical axis, by exactly one of \code{\{depth\_bins: name\}} and
 \code{\{variable: name, edges: [e\textsubscript{0}, e\textsubscript{1}, \dots]\}}, the second with a scalar of
-\conf{statistics.variables} and at least two finite, strictly increasing edges; \code{down} needs
+\conf{statistics.variables} or \conf{statistics.derived} and at least two finite, strictly increasing edges; \code{down} needs
 \code{vertical: \{depth\_bins\}}, whose edges are then its faces. \conf{by} is optional (default \code{[]}) and takes
 \code{window}, \code{cohort}, \code{class} and \code{group}, the window being that of the crossing instant
 (\cref{eq:stats-time}); \conf{weighted: true} adds the weight twins. Refused when the run starts: \code{down} and
@@ -2725,7 +2731,7 @@ is \code{[east, north]}, and the families are stored in this order whatever the 
 with \conf{numerics.periodic\_lon} or \conf{periodic\_lat}. The item makes the store format~2.
 
 \paragraph{The steps.} A step counts as for a section line: the particle is mobile (\code{ALIVE} or
-\code{SURFACED}) before it and neither \code{OUTSIDE} nor \code{NOT\_RELEASED} after the beaching hook and
+\code{SURFACED}; in a run with \conf{modules.buoyancy.resuspend} also \code{SETTLED}) before it and neither \code{OUTSIDE} nor \code{NOT\_RELEASED} after the beaching hook and
 status resolution, and it moved. The step runs from the
 pre-step to the post-hook geographic position (also on a rotated mesh), in the run's order of steps.
 
@@ -2921,10 +2927,7 @@ balance is pinned on step sets aimed at grid corners and edges and on random tra
 against the every-step oracle by \code{tests/test\_statistics\_transport\_oracle.py}, the helpers by
 \code{tests/test\_statistics\_streamfunctions.py}.}
 
-% COST-ROWS-PLACEHOLDER: replace the next sentence with the measured cost of a face_transports item
-% from statistics_cost.py.
-\textbf{[The measured cost of a \code{face\_transports} item is not yet in this manual; it will be added from the
-cost benchmark (\cref{sec:perf-stats}).]}
+The time that a \code{face\_transports} item takes has not been measured (\cref{sec:perf-stats}).
 
 \section{The velocity a run reads, and seeds by transport}\label{sec:stats-seeding}
 
@@ -2965,7 +2968,7 @@ of the run: on a z-level mesh the bottom depth of the nearest node, never below 
 the deepest interface the run keeps, $z_k=(1-\sigma_k)\,H$ of \cref{eq:sigma} for the last kept $k$, with the column
 height $H$ at the release instant: that is $H$ itself unless \conf{mode.max\_levels} cuts the levels above the bed;
 on a side-velocity mesh (such as the NEMO C-grid) the floor of the
-containing cell (the partial bottom cell's own thickness), at and below which the run's velocity is zero.
+containing cell (the partial bottom cell's own thickness; with moving layers its depth below the surface at the release instant), at and below which the run's velocity is zero.
 
 \paragraph{Seeds weighted by transport.} \code{utils/seed\_by\_transport.py job.yaml [--force]} writes a
 five-column seed file \code{lon lat depth release\_sec weight} along a section whose weights are the volume
@@ -3778,7 +3781,7 @@ realization's start. What the configuration alone decides is refused there too (
 or \code{z} in \conf{quantities} or \conf{log\_properties}, and \conf{depth\_bins} on a \conf{reference} in a
 two-dimensional run (conversely, a \conf{reference} without \conf{depth\_bins} in three dimensions); \code{w} on
 a sigma mesh; \conf{surface\_contact}, and \code{z} or \code{w} in \conf{extrema}, of an \code{along\_path} item
-in a two-dimensional run, and \code{w} in \conf{extrema} on a sigma mesh; an \conf{extrema} field with several
+in a two-dimensional run, and \code{w} in \conf{extrema} on a sigma mesh; \code{w} in all three places where the layers of a C-grid model move; an \conf{extrema} field with several
 entries; a \code{crossings}, \code{horizon\_crossings}, \code{field\_events}, \code{field\_excursions},
 \code{regions}, \code{age\_moments}, \code{along\_path}, \code{pair\_separation} or \code{face\_transports} item
 together with \conf{numerics.periodic\_lon} or \conf{periodic\_lat}, because the periodic fold moves a particle
@@ -3992,11 +3995,8 @@ does \code{by: class}. A \code{budget} item makes one pass over all particles at
 extremum and per mixed-layer depth; a \code{snapshots} item with \conf{per\_particle} copies the positions of the
 particles that reach an age in that step; the end record compares the two status arrays and writes only the rows of the particles whose status changed.
 
-% COST-ROWS-PLACEHOLDER: replace the next sentence with the measured cost of runs (p), (q),
-% (r) and (v) of statistics_cost.py: along_path with the end record, positions at ages, an item by class, budget.
-\textbf{[The measured cost of \code{along\_path}, the end record, positions at ages, an item split by hash
-classes and \code{budget} is not yet in this manual; it will be added from the cost benchmark
-(\cref{sec:perf-stats}).]}
+The time that \code{along\_path}, the end record, positions at ages, an item split by hash
+classes and \code{budget} take has not been measured (\cref{sec:perf-stats}).
 
 \section{Verification}\label{sec:stats-tests}
 
@@ -4086,8 +4086,10 @@ Five groups of tests carry the claims of this chapter:
   \item Calendar windows need a calendar time axis.
   \item Under \conf{numerics.temporal\_reconstruction: pchip}, endpoint samples (\cref{sec:stats-sampler}) remain
     linearly blended between the two bracketing records rather than using the four-snapshot cubic.
-  \item On a sigma mesh, \code{w} is refused in \code{sums} and \conf{log\_properties}, because the model's
-    vertical velocity there is the dia-sigma flux rather than $\dd\depx/\dd t$.
+  \item On a sigma mesh, \code{w} is refused in \code{sums}, \conf{log\_properties} and the \conf{extrema} of \code{along\_path}, because the model's
+    vertical velocity there is the dia-sigma flux rather than $\dd\depx/\dd t$; it is refused likewise where the layers of a C-grid model
+    move with the sea surface (\cref{sec:vert-moving}). There a particle that stays in its water crosses fixed depth
+    edges with the tide, and counts of such crossings contain the tide.
   \item In \code{field\_events}, crossing fractions are interpolated linearly between the two step-end field
     values (not the true passage along a curved field), and two crossings of the same threshold inside one step
     cancel unseen; static fields on a HEALPix grid are refused for both \code{field\_events} and

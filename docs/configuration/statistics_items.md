@@ -111,11 +111,11 @@ the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
   the item's table, one row per particle (`statistics/per_particle.md` §6.10).
   `path_length: true` sums the step segments into `path_m` (and, in 3-D,
   `path_vertical_m`), in metres. `extrema` lists 1 to 16 distinct names from `z`,
-  `u`, `v`, `w`, the names of `statistics.variables` and the names of
+  `u`, `v`, `w`, the names of `statistics.variables` and `statistics.derived` and the names of
   `statistics.fields` entries without a field dim; each name `q` adds `min_<q>`,
   `max_<q>`, `min_n_<q>` and `max_n_<q>`. Refused: a field with several entries, a
   name that is both a variable and a field, two names whose columns would collide
-  (`q` and `n_q`), `z` or `w` in a 2-D run, `w` on a sigma mesh.
+  (`q` and `n_q`), `z` or `w` in a 2-D run, `w` on a sigma mesh or with moving layers.
   `exposure: {labels: name, layer: k, decay_per_day: [d0, ...]}` names a label
   definition, its layer (required when the definition has more than one layer)
   and 1 to 16 decay rates per day, finite, ≥ 0 and strictly increasing; it adds
@@ -130,6 +130,10 @@ the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
   `depth_range` (metres, positive down, `lo < hi`, 3-D runs only) restricts the line to
   crossings at depths in `[lo, hi)`; `segment_ids` (one integer ≥ 0 per vertex) names
   the edge each vertex starts (the `line_segment` dim; default: the edge index).
+  An edge goes the short way round between its vertices; keep them less than 180° of
+  longitude apart. A circle of latitude is
+  `coords: [[-180, y], [-60, y], [60, y], [180, y]]`; as one edge it is refused
+  ([statistics/places.md](../statistics/places.md) §5.4).
 - `max_piece_km` (crossings): lines are cut into pieces of at most this length at
   start; the counts do not depend on it beyond rounding.
 - `per_particle` (crossings): keep per particle and line the number of crossings
@@ -185,7 +189,7 @@ the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
   the distinct level-set values `levels[k]` and `levels[k] ± D` (formed in exact
   decimal arithmetic) may not exceed 32,766.
 - `holds` (field_events): 1 to 16 entries `{offset: D, days: T, hold: side |
-  offset, candidate: first | any, log: true | false}` (`offset >= 0`, `days >= 0`;
+  offset | home, candidate: first | any, log: true | false}` (`offset >= 0`, `days >= 0`;
   defaults `hold: side`, `candidate: first`, `log: true`). Refused: two entries
   equal in `(offset, days, hold, candidate)`, `hold: offset` with `offset: 0`, or
   `candidate: any` with `hold: side` or `hold: home`. Set `log: false` on `days: 0` sensitivity
@@ -282,7 +286,7 @@ the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
   a depth-bin definition), each at most once, stored in that order; default `[east,
   north]`. `vertical` is absent, `{depth_bins: name}` (a name of
   `statistics.depth_bins`) or `{variable: name, edges: [e0, e1, ...]}` (a name of
-  `statistics.variables` with at least two finite, strictly increasing edges);
+  `statistics.variables` or `statistics.derived` with at least two finite, strictly increasing edges);
   exactly one of `depth_bins` and `variable`, and `edges` only with `variable`.
   `down` needs `vertical: {depth_bins: ...}`, whose edges are its faces. The item
   writes signed int64 arrays `east` `([vertical,] lat, lon_edge)`, `north`

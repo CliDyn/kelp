@@ -4,7 +4,8 @@
 \textsf{KELP} follows particles through the stored velocity fields of ocean models, forward or backward in
 time, in two or three dimensions. It works on unstructured and on structured meshes: the triangular and mixed
 triangular--quadrilateral meshes of the FESOM family (FESOM2, FESOM~1.4 and FESOM-C), fields remapped to the
-HEALPix grid, and the structured Arakawa C-grids of NEMO and MITgcm. All of them enter the engine in one form, a
+HEALPix grid, and the structured Arakawa C-grids of NEMO, MITgcm, Oceananigans, ROMS and CROCO. Currents given at the cell centres of a
+longitude--latitude grid are averaged onto the sides of the cells. All of them enter the engine in one form, a
 mesh of triangles and quadrilaterals with the velocity where the model stores it --- at the nodes, at the
 element centres or on the sides of the cells --- so that the search, the time stepping, the statistics and the
 physics modules are written once.

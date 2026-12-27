@@ -35,6 +35,7 @@ numerics:
   sample_interp: barycentric    # barycentric or nearest required for draft-mean T/S
   elem_search: local            # keep local for fused 3-D RK2 barycentric; use walk on C-grid or unfused runs (docs/localization.md)
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   temporal_reconstruction: linear
   output_freq: 4                # daily trajectory output at 6 h steps
   checkpoint_freq: 120
@@ -78,7 +79,7 @@ data:
 time:
   start_time_idx: 0
   n_steps: 1460                           # 365 days at 6 h steps
-  on_exhausted: stop                      # cycle is refused with auxiliary streams
+  on_exhausted: stop                      # cycle: the streams repeat with the ocean (docs/aux_streams/repeating.md)
   num_runs: 1
 
 modules:

@@ -1427,11 +1427,15 @@ class SeaIce:
         constants: Dict[str, float] = {}
         from_mesh = self.z_entrain is None
         if not two_d:
-            levels = np.asarray(context.z_levels, dtype=np.float64)
-            if levels[0] != 0.0:
+            levels = context.z_levels
+            if context.z_top != 0.0:
                 raise ValueError(f"a frozen-in particle sits at z = 0, and this mesh's top "
-                                 f"interface is at {levels[0]:g} m; valid: a level table "
+                                 f"interface is at {context.z_top:g} m; valid: a level table "
                                  "starting at 0")
+            if from_mesh and levels is None:
+                raise ValueError("z_entrain: null takes the top layer of the mesh, and here the layers "
+                                 "follow the bottom: it is as thick as the water is deep, from cell to "
+                                 "cell; valid: a depth in m, >= 0")
             z_entrain = float(levels[1] if from_mesh else self.z_entrain)
             _check_release_depth(self.z_release, z_entrain,
                                  " (z_entrain from the top layer)" if from_mesh else "")

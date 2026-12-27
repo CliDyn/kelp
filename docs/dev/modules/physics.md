@@ -13,20 +13,21 @@
   `w_sink` (m/s, positive down, written to trajectory output) either once at
   release (`w_sink`: `constant`, `seed_column` column `>= 7`, `uniform`,
   `normal`, or `lognormal`, with optional `reentrain: {tau, depth: [d1, d2]}`
-  in `post_step` on 3-D z-level and FESOM-C sigma meshes) or once per step for
+  in `post_step` on 3-D z-level, FESOM-C sigma and ROMS meshes, and `resuspend`: lift-off from the bed by the stress of
+  currents and waves) or once per step for
   `ALIVE` particles from one of nine published drag laws (`law`, `particle`,
   and primary `temp_var`/`salt_var` or `fixed_water` via `kelp.api.seawater`
   and `data.ts_convention`, with 1-D trajectory counters
-  `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` on 3-D z-level
-  meshes), applying `w_sink * time_dir` plus surface (`clamp_alive` /
+  `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` in runs that sample the
+  water), applying `w_sink * time_dir` plus surface (`clamp_alive` /
   `to_surfaced`) and bed (`clamp_alive` / `to_settled` / `to_retired`) outcomes
   inside the vertical column step; imports only `kelp.api`, NumPy, and the
   standard library; kernels enrolled in `tests/test_physics_ast.py`. Trap:
   `w_sink` is positive down in m/s (negative values rise), `to_surfaced` is
   refused when `z_levels[0] != 0`, absorbing outcomes and `reentrain` cannot
   run backward, `reentrain` requires `to_surfaced` (and `|dt| ≪ tau` to limit
-  residence bias), settling laws require a 3-D z-level run (refused on FESOM-C
-  sigma and with `reentrain`, and sampled water refuses PCHIP / HEALPix pixel),
+  residence bias), settling laws require a 3-D run (refused with
+  `reentrain`, and sampled water refuses PCHIP / HEALPix pixel),
   and the `|w_sink| > 0.1 m/s` notice is a Python `UserWarning` on stderr
   rather than a line of `plan.lines`. Notes: [engine.md](../engine.md); user
   reference [../buoyancy.md](../../buoyancy.md), [../configuration/module_buoyancy.md](../../configuration/module_buoyancy.md) §8.1.
@@ -35,7 +36,7 @@
   capped band velocity with `GAMMA = 1 - 2^-51` inside the vertical column step
   (`solar_switch`, `isolume` with clear-sky `solar` light or auxiliary-stream
   `swr`/`par0` light and `constant` or chlorophyll `chl` attenuation, or
-  `fixed_band`) on 3-D z-level and FESOM-C sigma meshes; stateless except for
+  `fixed_band`) in 3-D on z-levels, FESOM-C sigma layers and ROMS layers; stateless except for
   the optional `solar_switch` diagnostic `dvm_phase` (`write_phase: true`,
   `uint8`, `restart=False`, set via `update_state`), sums with `buoyancy` in
   each sub-step, imports only `kelp.api`, NumPy, and the standard library, and
@@ -151,7 +152,7 @@
   [../configuration/module_bgc_traits.md](../../configuration/module_bgc_traits.md) §8.6.
 - **`modules/biofouling.py`** — built-in physics module (`Biofouling`, id `39`,
   version `"2"`): algal biofouling of spherical microplastics (Kooi et al.
-  2017; Lobelle et al. 2021; Fischer et al. 2022) in 3-D z-level forward runs.
+  2017; Lobelle et al. 2021; Fischer et al. 2022) in 3-D forward runs on z-levels and ROMS layers.
   Updates `bf_a` (`m-2`), `bf_r_tot` (`m`), `bf_rho_tot` (`kg m-3`), and
   `bf_w` (`m s-1`, positive down) once per step via exponential sub-steps
   (`const_int.n_ode`, `ops.fori_loop`, `phi1`, held rule at `z <= z_top` for
@@ -168,7 +169,7 @@
 - **`modules/regulated_sinking.py`** — built-in physics module
   (`RegulatedSinking`, id `40`, version `"1"`): nutrient-regulated sinking of
   phytoplankton cells (`relax` and `logistic` laws; Richardson and Cullen
-  1995) in 3-D z-level forward runs. Advances `rs_s` (`[0, 1]`) and `rs_w`
+  1995) in 3-D forward runs on z-levels and ROMS layers. Advances `rs_s` (`[0, 1]`) and `rs_w`
   (`m s-1`, positive down) once per step from 3-D DIN (`din_var` or
   `bgc_stream`, by default a warning above 5 days between records, `field_has_depth`), writes 1-D
   `int32` trajectory counters `rs_invalid_din_steps` and
@@ -192,8 +193,8 @@
   or `huth2022` deterministic foot area with restart-only `berg_foot*`; booking
   `berg_calved`; 144 / 152 / 176 B per particle), and retiring (`RETIRED` /
   `MELTED` = 6). Exclusive run particle type (refused with diffusion and every
-  other physics module), forward only, `fesom2`, `healpix` `dual`, and C-grid
-  side-velocity (`nemo` `cgrid`, `mitgcm`) meshes.
+  other physics module), forward only, on `fesom2`, `healpix` `dual` and the
+  meshes with velocities on the cell sides (not in 3-D on ROMS layers).
   Companion tool `utils/iceberg_seeds.py` turns stores into fragment and
   meltwater seed files. Notes: [engine.md](../engine.md); user guide
-  [../iceberg.md](../../iceberg.md) (index of the five pages), [../configuration/module_iceberg.md](../../configuration/module_iceberg.md) §8.10.
+  [../iceberg.md](../../iceberg.md), [../configuration/module_iceberg.md](../../configuration/module_iceberg.md) §8.10.

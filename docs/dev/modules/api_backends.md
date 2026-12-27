@@ -35,7 +35,8 @@
   preflight types (`RunSubsteps`, `SubstepGuard`, `OuterGuard`, `Preflight`,
   `PreflightContext` incl. `ts_convention`, `release_z`,
   `statistics_weights()`, `field_units`, `field_has_depth`, `mesh_cut`,
-  `beaching_enabled`, `z_levels_full`, `bed_stepped`, and `mesh_share()`);
+  `beaching_enabled`, `z_levels_full`, `bed_stepped`, `depth_is_water`,
+  and `mesh_share()`);
   imports only the standard library and NumPy. Notes:
   [engine.md](../engine.md).
 - **`api/module.py`** — `Module` (incl. optional `for_run(shape)`, `preflight`,
@@ -110,7 +111,7 @@
   passes repeating the reference kernel's expressions, bit for bit with zero
   terms and unlocked particles), the unfused function with the terms (and
   `_LockHooks` when locked) as hooks, the `"side_3d"` family via
-  `numerics/side_velocity.py:side_step_3d` with `stage_hook` (velocity locks
-  refused), and refusals for the other families.
+  `numerics/side_velocity.py:side_step_3d` with `stage_hook` (both
+  kinds of velocity lock), and refusals for the other families.
   Imported only by `numerics/integrators.py:_run_generic`. Notes:
   [integrators.md](../integrators.md), [backends.md](../backends.md).

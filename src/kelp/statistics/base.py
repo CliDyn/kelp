@@ -950,6 +950,11 @@ class Statistic(abc.ABC):
         among them.  Set per instance next to ``declared`` (default
         ``(0, 1, 2, 3, 4)``: a run whose modules declare no other reason, or a
         run without modules).
+    releases_settled : bool
+        A module of the run lets a SETTLED particle move again
+        (``DeclaredCodes.releases_settled``): the ``failures`` item then has
+        the transition ``settled_to_alive``.  Set per instance next to
+        ``declared`` (default False).
     """
     type: ClassVar[str] = ""
     table_rule: ClassVar[Dict[str, str]] = {"shards": "concat", "legs": "last", "jobs": "concat"}
@@ -964,6 +969,7 @@ class Statistic(abc.ABC):
     expiry: bool = False
     declared: Tuple[int, ...] = ()
     reasons: Tuple[int, ...] = (0, 1, 2, 3, 4)
+    releases_settled: bool = False
 
     @classmethod
     def table_step_rule(cls, column: str) -> Optional[str]:

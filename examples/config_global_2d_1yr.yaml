@@ -23,6 +23,7 @@ numerics:
   uv_interp: barycentric      # REQUIRED for node-layout unod/vnod
   output_freq: 5              # record every 5 days
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   temporal_reconstruction: linear
   prefetch_size: 8
   checkpoint_freq: 100        # restart safety

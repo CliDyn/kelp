@@ -4,17 +4,17 @@
 each `(trajectory, time)` variable (format 1: `(trajectory, obs)`) with
 
     chunks = (traj_chunk, obs_chunk)
-    traj_chunk = n_particles if n_particles <= 500_000 else 500_000   # TODO 5.4, 2026-08-16
+    traj_chunk = n_particles if n_particles <= 500_000 else 500_000
     obs_chunk  = clamp( 4_000_000 // (traj_chunk * 8 bytes), 1, 256 )
 
-**Outputs written BEFORE 2026-08-16** (and any run ≤ 500k particles): the
+**One block (every run ≤ 500k particles, and larger stores of early versions):** the
 particle (trajectory) axis is a single chunk — it is never split. Only
 the record axis (`time`; format 1 `obs`) is chunked, and at large particle counts `obs_chunk` hits
 its floor of 1. So **one chunk = one full time column of ALL particles**
 (e.g. ~7.9 M particles → a 63 MB chunk per time step) — everything below
 applies fully.
 
-**Outputs written after that, with > 500k particles**: the trajectory axis is
+**Several blocks (runs with > 500k particles)**: the trajectory axis is
 split into 500k-particle blocks (~4 MB chunks). A particle SUBSET then only
 reads the blocks it touches — up to blocks-count× less I/O for compact
 cohorts — but a column read still touches all blocks, so the column-major
@@ -31,8 +31,7 @@ which layout a given store has.
   the *whole* column (all particles) took **1.82 s** — identical. ~101 ms per
   time column (63 MB). The histogram + matplotlib for that same data ≈ **0.25 s**
   — i.e. compute is noise; **time is ~100% reading.**
-- Therefore, **on single-block stores** (`chunks[0] == n_particles` — all
-  pre-2026-08-16 outputs and every run ≤ 500k): **read each time column once**
+- Therefore, **on single-block stores** (`chunks[0] == n_particles`): **read each time column once**
   (`isel(time=k)`, or a contiguous `time=slice(...)` block; format 1: `obs`), pull **all**
   particles, and index the ones you want **in memory**. Fan one column out to
   *all* consumers — every cohort, every product — in a **single pass**. Never
@@ -73,6 +72,5 @@ This chunk shape is **good** for streaming writes (a whole chunk is compressed
 once) and for whole-timeslice reads (`isel(time=k)` = exactly one chunk on a
 single-block store, one chunk per 500k block on a split store — how the
 statistics tables read). It is only a mismatch for *per-trajectory* reads on
-single-block stores, which is why you read column-major there. (The
-particle-axis chunking shipped 2026-08-16 — TODO 5.4; existing outputs keep
-their old layout, do NOT re-chunk them.)
+single-block stores, which is why you read column-major there. Do NOT re-chunk
+an existing store.

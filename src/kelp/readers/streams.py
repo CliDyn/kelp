@@ -16,9 +16,10 @@ registry name; the reader class provides three static methods:
     a requirement with ``north``): the mesh readers check the FESOM2
     vector-frame rule (``readers.check_fesom_frame``) on every file holding
     one of their variables; ``cf_latlon`` ignores it.
-``stream_grid(ds, spec, mesh, mode_cfg) -> MeshGrid | LatLonGrid``
-    Where the values sit: on the run's own mesh nodes (:class:`MeshGrid`) or
-    on a rectilinear latitude-longitude grid (:class:`LatLonGrid`).
+``stream_grid(ds, spec, mesh, mode_cfg) -> MeshGrid | LatLonGrid | HealpixGrid``
+    Where the values sit: on the run's own mesh nodes (:class:`MeshGrid`), on
+    a rectilinear latitude-longitude grid (:class:`LatLonGrid`) or on the
+    pixels of a HEALPix grid that is not the run's mesh (:class:`HealpixGrid`).
 ``read_stream_record(ds, index, grid, names, level, mode_cfg) -> Dict[str, np.ndarray]``
     One record, float64, on the grid; ``names`` maps a key (the role) to the
     source variables summed for it (:func:`role_names`); ``level="top"``
@@ -27,7 +28,8 @@ registry name; the reader class provides three static methods:
     ``(K_t - 1, N)`` for a layer field and ``(K_t, N)`` for an interface
     field of a 3-D run (``K_t`` the interfaces the run keeps), read by the
     reader's own ``read_scalar_fields``, so a stream field is cut exactly as
-    a sampled scalar of the same file.
+    a sampled scalar of the same file.  The other two grids give whole
+    records, ``(nlat, nlon)`` or ``(ncells,)``, of 2-D variables and top levels.
 
 A reader with ``stream_only = True`` reads streams only and is refused as
 ``mesh.type`` (:func:`kelp.readers.mesh_reader`).
@@ -69,6 +71,7 @@ __all__ = [
     "SourceVar",
     "MeshGrid",
     "LatLonGrid",
+    "HealpixGrid",
     "combine_source_variables",
     "source_vars",
     "stream_paths",
@@ -234,16 +237,44 @@ class LatLonGrid:
         default_factory=dict)
 
 
+@dataclass(frozen=True)
+class HealpixGrid:
+    """The pixels of a HEALPix store that is not on the run's own mesh.
+
+    Attributes
+    ----------
+    nside : int
+        The resolution.
+    order : str
+        ``"nest"`` or ``"ring"``: the order of the pixels in the store.
+    ncells : int
+        The pixels of a record (``12·nside²``, or those of a regional extract).
+    index : np.ndarray or None
+        int64, the increasing NEST numbers of the pixels of a regional extract;
+        None when the store holds the whole sphere.
+    verticals : mapping
+        ``{source variable: (vertical dimension, its size)}`` for every source
+        variable with more than one level.  The stores are surface first: the
+        top level is the first one.
+    """
+
+    nside: int
+    order: str
+    ncells: int
+    index: Optional[np.ndarray] = None
+    verticals: Mapping[str, Tuple[str, int]] = dataclasses.field(default_factory=dict)
+
+
 def surface_view(mode_cfg):
     """A 2-D view of ``mode_cfg`` that reads the surface row of a 3-D field.
 
     ``Fdrift3D`` off and ``sigma_layer`` None (a mesh reader then takes source
-    index 0), ``sigma_mean`` off, and ``uv_vertical`` back to ``"layer"`` (a
-    2-D mode cannot carry the depth-linear rule, which a 3-D run may set).
+    index 0), ``sigma_mean`` off, ``uv_vertical`` back to ``"layer"`` and
+    ``w_source`` to None (a 2-D mode cannot carry them, a 3-D run may set them).
     Every other setting is kept.
     """
     return dataclasses.replace(mode_cfg, Fdrift3D=False, sigma_layer=None,
-                               sigma_mean=False, uv_vertical="layer")
+                               sigma_mean=False, uv_vertical="layer", w_source=None)
 
 
 def role_names(names: Union[Mapping[str, Union[str, Sequence[str]]], Sequence[str]]
@@ -295,7 +326,7 @@ def stream_paths(spec: "AuxStreamConfig") -> List[str]:
     NetCDF, Zarr or reference suffix, sorted).  A path that names nothing is
     refused, and so is a GRIB file (by suffix or by its first four bytes).
     """
-    prefix = f"data.aux_streams.{spec.name}: "
+    prefix = spec.prefix
     out: List[str] = []
     for entry in spec.path:
         text = str(Path(str(entry)).expanduser())
@@ -443,8 +474,8 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
 
     Parameters
     ----------
-    spec : AuxStreamConfig
-        The stream (its name, path and clock).
+    spec : AuxStreamConfig or EddyVelocityConfig
+        The stream (its name, path and clock, and the head of its messages).
     names : sequence of str
         The source variables in role order (each name of each role); the
         first one gives the stream's axis.
@@ -469,9 +500,9 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
     Raises
     ------
     ValueError
-        Every refusal begins with ``data.aux_streams.<name>:``.
+        Every refusal begins with the head of ``spec`` (``data.aux_streams.<name>:``).
     """
-    prefix = f"data.aux_streams.{spec.name}: "
+    prefix = spec.prefix
     names = list(dict.fromkeys(names))
     paths = list(files) if files is not None else stream_paths(spec)
     # 1. header pass
@@ -519,7 +550,7 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
     # 3. one calendar for the whole stream
     every = [d for n in names for d in decoded[n]]
     try:
-        _ta._unify_calendars(every, f"data.aux_streams.{spec.name}", epochs=False)
+        _ta._unify_calendars(every, prefix.removesuffix(": "), epochs=False)
     except ValueError as exc:
         raise ValueError(f"{prefix}{exc}") from None
     # 4. per variable: order, records, grid, concatenation

@@ -65,14 +65,17 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: declares KernelSpec(..., needs_geo_pos=True)).  vertical_velocity: "n_j2000" is the solar time
 #: argument of the sub-step, the days since 2000-01-01 12:00 UT (JD(UT) - 2451545.0) on the calendar
 #: of the forcing time axis.
+#: vertical_velocity and update_state: "under_ice" (0/1), the particle was below the base of an ice
+#: shelf at the start of the step (0 on a mesh without cavities).  The "z_top" of vertical_velocity
+#: and post_step is that base where the particle is below one after the step.
 #: update_state (once per step, before the integrator, at the step start): "t", "age", "lon", "lat",
 #: "z", "status", "reason" the step-start values (after release and expiry; "status" is one of the
 #: kernel's KernelSpec.statuses, "reason" 0 in a run whose modules give no reasons); "dt" the
 #: configured step |numerics.dt|; "g" the global index of the step;
 #: "lon_geo", "lat_geo" the geographic step-start position (with needs_geo_pos); "n_j2000" the solar
 #: time argument at "t"; "layer", "layer_dz" the step-start layer index of the run's 3-D step and the
-#: full thickness of that layer, "on_bed" 1 where the step-start depth is at or below the bed at
-#: which the column step holds a particle, else 0 (the three in 3-D z-level runs only); "pid",
+#: full thickness of that layer (3-D runs only), "on_bed" 1 where the step-start depth is at or
+#: below the bed at which the column step holds a particle, else 0 (3-D z-level runs only); "pid",
 #: "release_g", "seed", "real_id", "module_id" the keys of the random draws, as in post_step.
 #: Outputs: properties of the module and write masks (KernelSpec.write_when).
 #: velocity_add (at every integrator stage k, for the particles the integrator moves): "t" the
@@ -118,7 +121,7 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "init_particles": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g",
                        "seed", "real_id", "module_id"),
     "vertical_velocity": ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub", "sub_step",
-                          "z_top", "z_bot", "lon_geo", "lat_geo", "n_j2000"),
+                          "z_top", "z_bot", "lon_geo", "lat_geo", "n_j2000", "under_ice"),
     "post_step": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
                   "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status",
                   "reason", "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
@@ -128,7 +131,7 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                   "held", "slid", "depth_map_ok"),
     "update_state": ("t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo",
                      "n_j2000", "status", "reason", "layer", "layer_dz", "on_bed", "pid",
-                     "release_g", "seed", "real_id", "module_id"),
+                     "release_g", "seed", "real_id", "module_id", "under_ice"),
     "velocity_add": ("t", "age", "dt", "time_dir", "stage", "c_stage", "lon", "lat", "z",
                      "lon_geo", "lat_geo", "u_base", "v_base", "status"),
     "velocity_lock": ("t", "g", "dt", "time_dir", "status", "reason", "pid", "release_g",
@@ -202,14 +205,15 @@ class FieldRequirement:
         record interval names.  None: the module's one key for its forcing
         interval, where it has one.
 
-    On ``stream="primary"`` four evaluators read the run's own output over a
+    On ``stream="primary"`` five evaluators read the run's own output over a
     depth or at it; ``north`` marks the run's own velocity (no ``source_var``):
     ``column_anomaly`` (``active_stage``, velocity: the mean over ``[0,
     depth_from]`` minus the top layer), ``column_mean`` (``passive_step``,
     velocity or scalar: the mean; for a scalar with ``params`` ``{c1, c2}`` the
     mean of ``max(c1 x + c2 x**2, 0)``), ``column_at`` (``passive_step``,
     velocity: the layer that holds ``depth_from``, the last wet one where that
-    lies below the bed) and ``column_top`` (``passive_step``,
+    lies below the bed), ``column_bottom`` (``passive_step``, velocity: the last
+    wet layer, also on sigma meshes) and ``column_top`` (``passive_step``,
     velocity: the top layer).
 
     Refused at construction: ``level`` other than None or ``"top"``, a limit
@@ -380,7 +384,8 @@ class BackwardPolicy(enum.Enum):
 class RunShape:
     """The shape of a run that a module's optional ``for_run`` receives.
 
-    ``vertical`` is ``"2d"``, ``"z_level"`` or ``"sigma"`` (FESOM-C in 3-D);
+    ``vertical`` is ``"2d"``, ``"z_level"``, ``"sigma"`` (FESOM-C in 3-D) or ``"terrain"``
+    (layers that follow the bottom);
     ``sigma_layer`` is ``mode.sigma_layer`` (None when not set),
     ``sigma_mean`` is ``mode.sigma_mean`` and ``uv_vertical`` is
     ``mode.uv_vertical`` (``"layer"`` or ``"linear"``).

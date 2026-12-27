@@ -8,7 +8,9 @@ unstructured and on structured meshes. It reads the output of
     that mix triangles and quadrilaterals;
   \item any model whose fields were remapped to the HEALPix grid \citep{gorski2005healpix};
   \item the structured C-grid models NEMO \citep{madec2026nemo}, in regional and global configurations, and
-    MITgcm \citep{marshall1997mitgcm}, on grids of a single face.
+    MITgcm \citep{marshall1997mitgcm}, on longitude--latitude, curvilinear and tiled grids, and Oceananigans on longitude--latitude grids;
+  \item the regional models ROMS \citep{shchepetkin2005roms} and CROCO, whose layers follow the bottom;
+  \item currents given at the cell centres of a longitude--latitude grid, as ocean services publish them.
 \end{itemize}
 Given a time sequence of stored velocity snapshots and a set of release positions, it integrates the trajectories
 of particles forward or backward in time, in two or three dimensions, optionally with a random walk that stands for
@@ -91,8 +93,8 @@ horizontal velocity may be defined at the element vertices
 (``node-layout'' fields, such as the FESOM2 variables \conf{unod} and
 \conf{vnod}, the FESOM~1.4 velocities and the HEALPix pixel-centre mesh), at the element centroids
 (``element-layout'' fields, such as the FESOM2 variables \conf{u} and \conf{v} and the FESOM-C
-velocities), or as one normal component on each side of a cell (``side-layout'' fields, the C-grids of NEMO and
-MITgcm). The
+velocities), or as one normal component on each side of a cell (``side-layout'' fields, the C-grids of NEMO,
+MITgcm, Oceananigans and ROMS). The
 vertical velocity and other interface quantities are defined at the vertical
 interfaces that bound the depth layers, while scalar fields such as temperature
 and salinity are defined at the nodes or, on a C-grid, for the whole cell. In the vertical, most producers store the three-dimensional
@@ -105,7 +107,7 @@ different interpolation stencil, a distinction that recurs throughout
 The engine ships with ready configurations that make these choices concrete: global two-dimensional
 runs on node velocities, a regional three-dimensional run with vertical velocity and sampled temperature
 and salinity, HEALPix runs, a three-dimensional run on level-wise FESOM~1.4
-output, its mesh recovered from the cell polygons of the data files, and runs on the C-grids of NEMO and MITgcm. Where this manual quotes a size it is usually that of
+output, its mesh recovered from the cell polygons of the data files, runs on the C-grids of NEMO, MITgcm, Oceananigans and ROMS, and a run on currents at cell centres. Where this manual quotes a size it is usually that of
 the FESOM2 \emph{core2} global mesh (\num{126858} nodes, 48 vertical interfaces reaching to about
 \SI{6250}{\metre}). The object of this document is the engine, not any experiment run with it.
 

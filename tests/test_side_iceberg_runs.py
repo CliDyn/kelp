@@ -287,6 +287,7 @@ def test_fold(tmp_path):
 # cut and split
 # ---------------------------------------------------------------------------
 
+@pytest.mark.chain
 def test_cut_and_split(tmp_path):
     """The case with breakup: a run cut into three jobs, one with a read-ahead of two records and a
     folder of shared snapshots, and two shards write the stores of the whole run.

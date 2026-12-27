@@ -107,7 +107,7 @@ segment to the position at which the particle is kept. In a run with
 not move in it: the path is that of its `N` steps of motion.
 
 **Extrema** (`extrema: [names]`, 1 to 16 distinct names from `z`, `u`, `v`, `w`, the
-names of `statistics.variables` and the names of `statistics.fields` entries without
+names of `statistics.variables` and `statistics.derived`, and the names of `statistics.fields` entries without
 a field dim). For each name `q` the table holds `min_<q>` and `max_<q>` (float64) and
 the instants `min_n_<q>` and `max_n_<q>` (int64) at which they were met. Samples are
 taken in the particle's order of instants and replace the running value only when
@@ -158,7 +158,7 @@ columns is refused). Per particle it costs 16 bytes for the path length (8 in 2-
 and 28 bytes for the contact, plus the checkpoint copy. Refused before any output: a
 field with several entries in `extrema`, a name that is both a variable and a field,
 two names whose columns would collide, `z` or `w` in `extrema` and `surface_contact`
-in a 2-D run, `w` on a sigma mesh, and the item together with
+in a 2-D run, `w` on a sigma mesh or with moving layers, and the item together with
 `numerics.periodic_lon` or `periodic_lat`. The table is binned after the run with
 `bin_table` ([§9](reading.md)).
 
@@ -179,6 +179,10 @@ belongs to the set, not to an item, and is written as columns of the `_set` tabl
 | `end_reason` | int8 | the reason code (the codes of `failure_reason` in the trajectory file; `flag_values`, `flag_meanings`), only when the run tracks failure reasons |
 | `end_lon`, `end_lat`, `end_z` | float64 | the geographic position (NaN for none); `end_z` is 0 in a 2-D run |
 | `resuspensions` | int32 | the number of resuspensions |
+
+**A particle that is still drifting has no outcome**, so its row holds no position: `end_n` is −1, `end_status` `none`,
+and `end_lon`, `end_lat`, `end_z` are NaN. Its last position comes from a `snapshots` item with
+`per_particle: true` whose `ages_days` holds the length of the run ([§6.11](snapshots.md)).
 
 **Read the codes by name.** `end_status` counts the ends of this run (0, 1, 2, ...),
 the trajectory file has one fixed code for every status, so the same number means
@@ -289,6 +293,9 @@ statistics:
 into `settled` once, in the cell where the particle landed. A `counts` item with
 `status: [settled]` is something else, particle-steps: a grain that landed early is
 counted again at every later step and weighs more than one that landed late.
+With `modules.buoyancy.resuspend` a grain that is lifted off the bed and lands again
+is counted at every landing; the deposit that remains is then `alive_to_settled` minus
+`settled_to_alive`, each in the cell where it happened.
 
 ```python
 from kelp.statistics import open_statistics

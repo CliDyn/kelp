@@ -14,8 +14,8 @@
   In a batch job the launch line is ALWAYS `python -u -m kelp.cli.main run …`
   — a bare `kelp run` in an sbatch loses the buffered log on a wall kill.
   **Thread rule:** 128 (= physical cores; not the 256 logical) only for the
-  FUSED paths (2-D leastsq/bary, 3-D RK2 node-layout barycentric with
-  `w_interp` set); the UNFUSED 3-D paths (rk4, sigma, `w_interp: leastsq`,
+  FUSED paths (2-D leastsq; 2-D barycentric with `temporal_interp: true`; 3-D RK2 node-layout barycentric with
+  `w_interp: barycentric` or `nearest`); the UNFUSED 3-D paths (rk4, sigma, `w_interp: leastsq`,
   `walk`) are memory-bandwidth-bound and saturate at 16–32 threads — more
   cores only queue, so use the shared partition with 16–32 CPUs, or shard the particles
   into several processes (the `kelp-experiment` skill). A 20 k-particle
@@ -38,11 +38,11 @@
   run; a job after the end prints one line and exits 0. The budget clock starts with
   the command (mesh load and compilation count), so size `--max-wall` from the job's
   `--time` minus what runs before `kelp` starts and your headroom, from your own
-  measured times (`docs/running.md`, "Sizing"). Several shards in one job: by default
+  measured times (`docs/running/resume.md`, "Sizing"). Several shards in one job: by default
   add `--stop-every N` so all stop at the same global step. A job without `--resume` replaces the existing output and
   starts again at step 0; a resumed job refuses a changed run-defining key (mesh,
   inputs, `dt`, `n_steps`, kelp version). Keep `checkpoint_freq` for hard kills. A
   custom driver with numbered kept restarts and per-chunk segments
   (`write_restart_file`) stays for chains that need them (kelp-experiment); see
-  [`docs/running.md`](../../../../docs/running.md) "Resumable runs" and
+  [`docs/running/resume.md`](../../../../docs/running/resume.md) and
   [`docs/io_and_time/restarts.md`](../../../../docs/io_and_time/restarts.md).

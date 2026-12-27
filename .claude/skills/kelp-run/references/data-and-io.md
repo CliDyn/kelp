@@ -21,16 +21,15 @@ storage, never the computation), and
 `prefetch_size: N` bulk-reads N snapshots per disk read instead of
 one-per-step. Pair them (float32 halves the prefetch window's RAM); size N so
 ~N snapshots fit in memory (global 3D u/v/w float32 ≈ 0.28 GB/snapshot →
-N≈8 ≈ 2.2 GB). When the log still shows a long `io=` on the read steps,
-`prefetch_background: 1` (or `2`) reads the next record or window on a helper thread
-while the steps run — bit-identical, one more resident snapshot (window) per depth step;
+N≈8 ≈ 2.2 GB). `prefetch_background: 1`, on in the template and the examples, off when the key
+is missing, reads the next record or window on a helper thread
+while the steps run — bit-identical, one more resident snapshot (window) per depth step
+(leave it out when memory is short; `2` when the log still shows a long `io=` on the read steps);
 with NetCDF or HDF5 inputs the NetCDF trajectory appends and the checkpoints wait for a read
 in flight (Zarr inputs never wait; `docs/performance.md` §3).
-With `temporal_reconstruction: pchip` set `prefetch_size >= 4` —
-which is why pchip and the shared snapshot cache (`shared_fields_dir`, forces
-`prefetch_size: 1`) exclude each other, and pchip also leaves the fused 3-D
-RK2 kernel: on a kerchunk/HEALPix multi-process campaign take the cache and
-buy time accuracy with `dt = file_dt/4` instead.
+With `temporal_reconstruction: pchip` prefer `prefetch_size >= 4`: one read then covers the four
+snapshots. With the shared snapshot cache (`shared_fields_dir`, forces `prefetch_size: 1`) pchip
+works too and keeps the four snapshots.
 
 **Multi-year FESOM2 output** (one file per variable per year,
 `<var>.fesom.<year>.nc`) is concatenated automatically across all years when
@@ -50,5 +49,6 @@ barycentric W).
 **Time accuracy on coarse file cadence:** with `temporal_interp: true` you may
 also set `numerics.temporal_reconstruction: pchip` — a 4-snapshot monotone-
 cubic time blend so RK4 separates from RK2 instead of collapsing to the linear
-`O(file_dt²)` floor. Default `linear` is byte-identical; `pchip` uses the
-unfused RK path and holds 4 snapshots in memory.
+`O(file_dt²)` floor. Default `linear` is byte-identical; `pchip` holds 4 snapshots in
+memory, is refused on C-grids, and runs in the fused kernels with RK2 (2-D `leastsq`, 3-D node layout with
+`barycentric`) and 2-D `leastsq` RK4; elsewhere it takes the unfused path.

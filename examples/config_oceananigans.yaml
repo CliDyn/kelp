@@ -1,0 +1,39 @@
+# ==========================================================================
+# kelp example — Oceananigans NetCDF output (0.96 or later) on a
+# LatitudeLongitudeGrid with a sea floor, 3-D (docs/oceananigans.md)
+# ==========================================================================
+# Needs u and v of all layers on the cell sides, the grid with side lengths and
+# bottom_height (the defaults of the writer), and eta when the layers of the
+# model move with the sea surface. w is computed from the flow through the
+# sides. Seeds: "lon lat depth_m" with depth positive down.
+
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  sample_vars: [T, S]          # tracers at the cell centres
+
+numerics:
+  dt: 600.0
+  integrator: rk4
+  output_freq: 6
+  temporal_interp: true        # blend between records
+  prefetch_background: 1       # the next record is read while the steps run; one record more in memory, same results
+
+mesh:
+  type: oceananigans           # numerics.uv_interp: side is set automatically
+  meshpath: path/to/ocean3d.nc # an output file with the grid, usually the data file itself
+  moving_layers: auto          # layers follow eta where the model has moving layers; off = at rest
+  # time_origin: "2024-01-01T00:00:00"   # date of second 0, for files without the attribute start_date
+
+data:
+  ncinput: path/to/ocean3d.nc  # file, glob, or list (all parts of split output)
+  inicloud: particles_3d.dat
+  output_path: ./.tmp/oceananigans_tracks_3d.zarr
+  time_averaging: instant      # snapshots; mean for AveragedTimeInterval (stamped at the end)
+  # ts_convention: teos10      # when the model runs with the TEOS-10 equation of state
+
+time:
+  start_time_idx: 0
+  n_steps: 288
+  on_exhausted: stop

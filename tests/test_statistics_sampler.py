@@ -1134,16 +1134,18 @@ def test_cgrid_2d_uses_the_surface_faces():
     np.testing.assert_array_equal(s.sample("thetao", "start", mask), T2.reshape(-1)[flat])
 
 
-def test_cgrid_scalar_is_the_cell_value(cgrid3d):
+def test_cgrid_scalar_is_that_of_the_cell(cgrid3d):
+    """On the line between the centres of the layers of the containing cell, 100 per 10 m."""
     from tests.test_nemo_cgrid import D
     lon, lat, z, cells = _cg_points()
     # one more point in a bump column below its floor (24 m): land, NaN
     lon, lat, z = (np.append(lon, 4.5 * D), np.append(lat, 2.5 * D), np.append(z, 30.0))
     want = np.array([cgrid3d.T[k, j * cgrid3d.NX + i] for j, i, k in cells] + [np.nan])
+    want[3:6] -= 40.0, 30.0, 20.0        # 4, 3 and 2 m above the centre; the others on or beyond the last
     st = _state(lon, lat, z)
     mask = st.alive_mask
     one = _bound(_cg_sampler(cgrid3d.mesh), st, st, _bracket(cgrid3d.a))
-    np.testing.assert_array_equal(one.sample("thetao", "end", mask), want)
+    np.testing.assert_allclose(one.sample("thetao", "end", mask), want, rtol=1e-12)
     two = _bound(_cg_sampler(cgrid3d.mesh), st, st, _bracket(cgrid3d.a, cgrid3d.b, 0.25))
     np.testing.assert_allclose(two.sample("thetao", "end", mask), want + 2.5, rtol=0,
                                atol=1e-12)

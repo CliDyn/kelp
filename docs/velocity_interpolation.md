@@ -22,11 +22,11 @@ polygon weights — link out to `interpolation.md` rather than expecting them
 here.
 
 
-Both methods start from the particle's **nearest node** delivered by the grid hash
+The methods for elements and nodes start from the particle's **nearest node** delivered by the grid hash
 (`localization.md`). That anchor is exact only where the window provably contains the true
 nearest node; where it does not (high latitude of a rotated frame, a small explicit cell) the
 least-squares ring and the containment start differ from the exact-anchor run — a stencil
-perturbation, not a failure — unless `mesh.exact_nearest` is on (2026-09-12).
+perturbation, not a failure — unless `mesh.exact_nearest` is on, which is the default.
 
 ## 1. Three methods, one registry
 
@@ -58,9 +58,8 @@ by `get_interpolator_single(name)`
 (`src/kelp/numerics/interpolate.py:get_interpolator_single` →
 `interp_leastsq_single` / `interp_barycentric_single` /
 `interp_edge_leastsq_single`); these are kept as the single-point API (tests
-and direct callers) — the 3-D Runge-Kutta stage loops nowadays evaluate their
-stages through the vectorised `_interp_uv_at` shim instead of a per-particle
-loop. The registry contract is simply: a name resolves to a
+and direct callers); the Runge-Kutta stages go
+through the vectorised `_interp_uv_at`. The registry contract is simply: a name resolves to a
 function with a fixed signature, and the rest of the code never needs to know
 which method is active.
 
@@ -249,8 +248,8 @@ again reverts the particle to OUTSIDE.
 
 ## 4. Node vs element velocity layout
 
-FESOM-family models can store horizontal velocity in two places on the mesh, and
-`VelocityField.uv_layout` records which one a given run uses:
+Meshes of triangles and quadrilaterals have horizontal velocity in one of two places, and
+`VelocityField.uv_layout` records which one a given run uses (`"side"`, the third value, is §8):
 
 - **element layout** (the FESOM default) — `u` and `v` live at element centres,
   one value per element. This is the natural input for the least-squares fit,
@@ -280,7 +279,7 @@ A **depth-linear** field (`uv_vertical` `"level"` or `"layer_linear"`, §7) is
 evaluated by the same layout rule: node layout (`"level"` or
 `"layer_linear"`) by `barycentric` only; element layout (`"layer_linear"`:
 FESOM2 or FESOM-C `u`/`v` with `mode.uv_vertical: linear`) by `leastsq`,
-`edge_leastsq` and `barycentric`. `leastsq` and `edge_leastsq` refuse a depth-linear node
+`edge_leastsq` and `barycentric`; side layout (`"layer_linear"`) by `side` (§8). `leastsq` and `edge_leastsq` refuse a depth-linear node
 field with a `ValueError` naming the layout and the interpolator; the
 nearest-element read and every single-particle entry refuse any depth-linear
 field; both before reading any data. With the option on, the tracking layer
@@ -307,7 +306,7 @@ substep, per alive particle (dead particles are skipped — see `localization.md
   monotone-cubic PCHIP blend; see `time_integration.md` §4). The leastsq kernel
   math *is* the least-squares fit, so those kernels are only eligible when
   `uv_interp == "leastsq"` on element-layout velocity.
-  **Exception (2026-08): node-layout `barycentric` with a next snapshot supplied**
+  **Node-layout `barycentric` with a next snapshot supplied**
   takes its own fused RK2/RK4 kernels (`_fused_rk{2,4}_step_2d_bary_tinterp` →
   `_interp_barycentric_core_tinterp`, the same nested time blend applied per
   VERTEX on the untouched barycentric geometry); with `mesh.exact_nearest:
@@ -326,16 +325,14 @@ substep, per alive particle (dead particles are skipped — see `localization.md
   paths.
 - **3-D Runge-Kutta stages** after the first evaluate at per-particle sample
   points fed through `_interp_uv_at` to the same vectorised (parallel) registry
-  kernels via a shallow stage state — multi-pass, but not per-particle serial
-  (the historical one-particle-at-a-time stage loop was parallelized in 2026-08;
-  the single-particle twins from `get_interpolator_single` remain for the
-  diffusion-kick revalidation and direct callers).
+  kernels via a shallow stage state. The single-particle twins from
+  `get_interpolator_single` serve the diffusion-kick revalidation and direct callers.
 
 In every case the interpolator returns `(u, v, ok)` per particle; `ok = False`
 sends that particle OUTSIDE as described in §2 and §3, and the integrator
 advances only the particles that interpolated successfully.
 
-## 6. 3-D layer-indexed barycentric cores (2026-08)
+## 6. 3-D layer-indexed barycentric cores
 
 The fused 3-D RK2 kernel interpolates node-layout u/v with layer-indexed
 twins of the barycentric time-blend cores:
@@ -344,20 +341,19 @@ vertex, endpoint shortcuts identical to `_make_stage_vels`) and
 `_interp_barycentric_core_pchip4_3d` (per-vertex 4-snapshot
 Fritsch–Carlson cubic via `_pchip_value_scalar`).  Geometry — containment
 search, compacted vertex ring, centroid-anchored dateline-safe metric
-projection, `_polygon_weights` — is byte-for-byte the untouched 2-D
-core's; the only difference is that every vertex read happens at the
+projection, `_polygon_weights` — is that of the 2-D core; the only difference is that every vertex read happens at the
 particle's mid-layer (`u[layer, node]`), because u/v are layer-piecewise
 in the vertical. A depth-linear field (§7) is read linearly in depth instead,
 by the `_dl` twins of these cores.
 
-## 7. Depth-linear horizontal velocity (`uv_vertical`, 2026-10)
+## 7. Depth-linear horizontal velocity (`uv_vertical`)
 
 With `mode.uv_vertical: linear` the layer-centred u/v are linear in depth
 between the layer centres (a reader with level data, `uv_vertical =
 "level"` — the FESOM 1.4 reader — between the levels); the rule — the data
 points, each column's last usable point, constant ends, never a point below
 the bed, a stencil member dry at the particle depth as a wall — is in
-`vertical.md` §2.1, with the note that for FESOM 1.4 this
+`vertical/uv_in_depth.md` §2.1, with the note that for FESOM 1.4 this
 barycentric-times-linear-in-depth reading is a prism-wise approximation of the
 model's own interpolation on tetrahedra. Every route below reads each particle
 at its own depth `state.z` (the `layer` argument is ignored) and trusts the
@@ -367,7 +363,7 @@ the routes are the same
 and `state.z` holds the stage's sigma fraction `s = clip(z / H_p, 0, 1)`,
 which the integrators put there; the table's points are the sigma layer
 centres in `s` and every column is wet to the bed (`bed = +inf`), so no member
-is ever a wall and no fallback runs (`vertical.md` §2.1, *Sigma columns*).
+is ever a wall and no fallback runs (`vertical/uv_in_depth.md` §2.1, *Sigma columns*).
 
 **Node layout.** `interp_barycentric` hands such a field to
 `_interp_barycentric_dl` → `_loop_interp_bary_dl` →
@@ -384,7 +380,7 @@ edge, which containment accepts down to `-1e-6`) counted as zero so that the
 result stays a convex blend of the wet vertex values: their equal-weight mean
 when those weights sum below 1e-12; with no vertex wet, the vertex with the
 largest bed (the first on ties) at its last usable point; with every vertex
-wet, the plain sum — the arithmetic of the layer kernel (`vertical.md` §2.1).
+wet, the plain sum — the arithmetic of the layer kernel (`vertical/uv_in_depth.md` §2.1).
 
 **Element layout** (`"layer_linear"`, FESOM2 or FESOM-C `u`/`v`). Each
 interpolator has its own route, on the element table `depth_points(mesh,
@@ -403,7 +399,7 @@ the nearest node with its metric, antimeridian gate, summation order, Sarrus
 determinant and singular guard; the `edge_leastsq` containment, compacted
 ring, ghosts and guard; the element `barycentric` containment, projection,
 `_polygon_weights` and area-weighted vertex mean — and leaves dry members out
-as `vertical.md` §2.1 describes: out of the `leastsq` fit, a boundary edge
+as `vertical/uv_in_depth.md` §2.1 describes: out of the `leastsq` fit, a boundary edge
 with the `edge_leastsq_bc` ghost for `edge_leastsq`, out of each vertex mean
 (and a vertex without a wet element out of the sum, the weights of the others
 renormalised as for nodes, a negative one counted as zero) for `barycentric`.
@@ -448,8 +444,8 @@ the two answers differ by design.
 ## 8. Exact C-grid interpolation (`side`)
 
 `uv_interp: side` (used for meshes with `Mesh.sides`, such as NEMO with
-`mesh.nemo_grid: cgrid` and MITgcm with `mesh.type: mitgcm`, see `nemo.md`,
-`mitgcm.md`, and `writing_a_cgrid_reader.md`) does not
+`mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, `oceananigans`, `roms` and `lonlat_centre`, see `nemo.md`,
+`mitgcm.md`, `oceananigans.md`, `roms.md`, `lonlat_centre.md`, and `writing_a_cgrid_reader.md`) does not
 interpolate a point velocity from nodes: it moves the particle with the model's
 side fluxes (Delandmeter and van Sebille 2019). The mesh elements are the
 quadrilateral cells (corners in order SW, SE, NE, NW); `SideGrid` maps each
@@ -476,20 +472,25 @@ Each record carries `VelocityField.u` of length `S` (the active cell sides;
   balance in a cell the interpolated field is non-divergent, for any `detJ`
   (the Piola identity). Uniform-flow reproduction is exact only up to the
   metric difference between the model widths and the plane.
-- **Vertical (3-D).** u and v are constant per layer (side fluxes of layer
-  `k`). The vertical coordinate is the fractional level `s = k + zeta`; W
+- **Vertical (3-D).** u and v are constant per layer by default (side fluxes of layer
+  `k`); with `mode.uv_vertical: linear` the speed of each side is linear in depth
+  between the centres of its layers, and the 3-D field is then not exactly
+  non-divergent inside a layer (`vertical/uv_in_depth.md` §2.1, *Cell sides*). The vertical coordinate is the fractional level `s = k + zeta`; W
   `(K+1, E)` is given at the cell interfaces (from continuity) and is linear in
   `zeta` inside the cell: `ds/dt = ((1-zeta) W[k] + zeta W[k+1]) * area / (|detJ| e3cell)`.
   The factor `area/|detJ|` (`cell_area` over the Jacobian of the plane map)
   keeps the 3-D field non-divergent; the discrete non-divergence holds up to
   the float32 rounding of the stored records. Partial bottom cells
-  (`ZLevelSides`) scale the side fluxes by `e3_side / e3_cell`.
+  (`ZLevelSides`) and all layers of ROMS scale the side fluxes by `e3_side / e3_cell`.
 - **Containment.** One search per evaluation gives the cell, the layer and the
   floor; a stage in a dry cell (`cell_levels[e] == 0`) or at or below a column's
   floor (`s >= cell_levels[e]`) reads zero velocity.
+- **Layers that move with the sea surface.** The kernel then receives the transports of the
+  layers at rest, and the step divides `u`, `v` and `ds/dt` by the stretch of the column
+  ([nemo/moving_layers.md](nemo/moving_layers.md)).
 
-Fused kernels compare `uv_interp` by name, so `side` always takes the unfused
-registry path (`side_step_3d` in 3-D).
+Fused kernels compare `uv_interp` by name, so `side` takes the unfused registry
+path in 2-D; in 3-D the step functions call `side_step_3d` directly.
 
 ## 9. References
 

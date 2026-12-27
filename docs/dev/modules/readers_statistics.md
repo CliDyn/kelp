@@ -7,7 +7,7 @@
 ## readers/
 
 - **`readers/__init__.py`** — the registry (`get_reader("fesomc" | "fesom2" | "fesom14" |
-  "nemo" | "mitgcm" | "healpix")`) and shared helpers: engine detection, the time axis and its
+  "nemo" | "mitgcm" | "oceananigans" | "lonlat_centre" | "roms" | "healpix")`) and shared helpers: engine detection, the time axis and its
   epoch, the sign rule for W in the file; the reader hook `prepare` (`_prepare_dataset`,
   which passes the run's mode to a hook that takes `mode_cfg`)
   and the stamp options with their rules (`_time_option_kwargs`; passed to a reader
@@ -67,8 +67,8 @@
   of the extractor before version 1.1 are recognised by their `tool` attribute.
   v, w and the sampled scalars may come from separate stores (`data.ncinput_v`,
   `ncinput_w`, `ncinput_scalars`; joined as bare variables after explicit checks,
-  a joined variable without data at a record is refused at that read unless
-  `allow_empty_vars` is set for pure-ice concentration), `mesh.wet_mask_vars`
+  a joined variable without data at a record is refused at that read, except
+  the concentration of a pure sea-ice run, which is open water there), `mesh.wet_mask_vars`
   builds the wet mask from record 0 of `meshpath` (e.g. an ocean-velocity store
   for a pure sea-ice run), `IceReadArgs` keeps non-finite ice velocities
   unzeroed and passes `conc_var`, velocity stores are checked with
@@ -98,14 +98,30 @@
   `ReaderDeclaration`, `declaration`, `declared_options`, `velocity_layout`,
   `resolve_mesh_options`, `split_mesh_section`, `record_mesh_section`) queried
   by `core/config.py`, `engine/capabilities.py`, `resume.py`, and `tracking.py`
-  without importing xarray or any reader. Notes: [readers.md](../readers.md),
+  without importing xarray or any reader; the declarations stand in `_fesom2_declare.py`, `_fesomc_declare.py`,
+  `_healpix_declare.py` and the `_declare.py` of each package. Notes: [readers.md](../readers.md),
   [config.md](../config.md).
 - **`readers/_sides.py`** — model-agnostic helpers for C-grid readers:
   `compact_sides`, `gather`, `w_from_side_fluxes`, `az_at_interfaces`,
-  `refuse_other_times`, `refuse_speeds_on_land`, and `SideStreams` (sea-ice
+  `refuse_other_times`, `refuse_speeds_on_land`, those of moving layers (`cell_stretch`,
+  `side_stretch`, `close_surface`, `surface_residual`), and `SideStreams` (sea-ice
   auxiliary streams on C-grid meshes). Notes:
   [readers.md](../readers.md); reader guide
   [../writing_a_cgrid_reader.md](../../writing_a_cgrid_reader.md).
+- **`readers/_raster.py`** — `QuadGrid`, `QuadIds`, `build_quad_mesh`: the
+  quadrilateral mesh with its `SideGrid` from single cells (wet cells, one ring of
+  land cells); `RasterGrid`, `RasterIds`, `build_raster_mesh`: the same from a raster
+  of cell corners. Used by `readers/mitgcm/`, `readers/oceananigans/`,
+  `readers/lonlat_centre/` and `readers/roms/`. Notes:
+  [readers/cgrid.md](../readers/cgrid.md).
+- **`readers/_tiles.py`** — grids stored as several tiles: `corners_from_sw`,
+  `join_corners`, `sides_across`, `without_corner`, `tile_dim`, `tiles_first`. Used by
+  `readers/_records.py` and `readers/mitgcm/`. Notes:
+  [readers/cgrid.md](../readers/cgrid.md).
+- **`readers/_records.py`** — files and records of readers with speeds on the cell
+  sides: `files`, `open_raw_file`, `is_time`, `decode`, `join`, `held`, `holders`,
+  `with_dims`, `open_scalars`, `side_speeds`, `cell_scalars`. Used by all C-grid readers and
+  `readers/lonlat_centre/`. Notes: [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/structured.py`** — maps a logically rectangular grid onto a quad
   `Mesh` (a quad of four neighbouring cell centres is kept only when all four are
   wet; the nodes are the wet cell centres that belong to at least one such quad).
@@ -122,13 +138,35 @@
   user page [../nemo.md](../../nemo.md).
 - **`readers/mitgcm/`** — MITgcm (a package: `_declare.py` with `DECLARATION`;
   `_grid.py` with `Grid`, `ReaderData`, `load_grid`, `build_mesh`; `reader.py`
-  with `MitgcmReader`; lazy `__init__.py`): single-face longitude-latitude or
-  curvilinear grids with fixed z-levels and partial bottom cells at rest
-  (`SideGrid`, `ZLevelSides` `"shrunk"`, W via `readers/_sides.py`), joined
+  with `MitgcmReader`; lazy `__init__.py`): longitude-latitude or curvilinear
+  grids of one face or several tiles (`readers/_tiles.py`) with z-levels, at rest or stretched by `r*`, and partial bottom cells
+  (mesh via `readers/_raster.py`, files and records via `readers/_records.py`, W
+  via `readers/_sides.py`), joined
   `pkg/mnc` NetCDF and `xmitgcm` NetCDF/Zarr, regional boxes and global
   periodic grids detected from `XG`/`YG`/`dxG`, optional `maskInC`, and
   `mesh.rotation`. Notes: [readers.md](../readers.md); user page
   [../mitgcm.md](../../mitgcm.md).
+- **`readers/oceananigans/`** — Oceananigans (a package: `_declare.py` with `DECLARATION`, options
+  `moving_layers` and `time_origin`; `_grid.py` with `Grid`, `ReaderData`, `load_grid`, `build_mesh`,
+  `outer_flow`; `reader.py` with `OceananigansReader`): `LatitudeLongitudeGrid` with a floor, W from
+  continuity, layers at rest or moving with eta. Notes: [readers/cgrid.md](../readers/cgrid.md); user page
+  [../oceananigans.md](../../oceananigans.md).
+- **`readers/lonlat_centre/`** — currents at the cell centres of a lon-lat grid (a package: `_declare.py`
+  with `DECLARATION`; `_grid.py` with `ReaderData`, `Currents`, `find_velocity`, `open_currents`, `load`;
+  `reader.py` with `LonLatCentreReader`): side speeds as means of two centres, w from the files. Notes:
+  [readers/cgrid.md](../readers/cgrid.md); user page [../lonlat_centre.md](../../lonlat_centre.md).
+- **`readers/roms/`** — ROMS and CROCO (a package: `_declare.py` with `DECLARATION`, options `vertical_transform` and
+  `time_origin`; `_grid.py` with `Layers`, `Grid`, `Rim`, `ReaderData`, `load_grid`, `build_mesh`; `reader.py` with
+  `RomsReader`): layers that follow the bottom, W from continuity, river sides. Notes:
+  [readers/roms.md](../readers/roms.md); user guide [../roms.md](../../roms.md).
+- **`readers/_velocities.py`** — what a run says about its velocities: `velocity_line` (the variables taken as u, v and w,
+  their files, the direction of w) and `exchanged_uv_text` (a warning when the files label u and v the other way round).
+  Notes: [readers/interface.md](../readers/interface.md).
+- **`readers/_w_source.py`** — `no_water_w`, `refuse_w_source`, `w_source_line`, `ZERO_HINT` for
+  `mode.w_source`. Notes: [readers/interface.md](../readers/interface.md).
+- **`readers/_eddy.py`** — `data.eddy_velocity`: `attach_eddy_velocity` (opens the files and places every record of the
+  current between their records), `EddySource.at` (the velocity at a position), the refusals, warnings, line and attributes.
+  Notes: [readers/interface.md](../readers/interface.md); user page [../eddy_velocity.md](../../eddy_velocity.md).
 
 ## statistics/
 

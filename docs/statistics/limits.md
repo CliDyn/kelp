@@ -14,8 +14,17 @@
   `numerics.temporal_reconstruction: pchip`, endpoint samples ([§6.3](quantities_and_sums.md)) linearly
   blend the two bracketing snapshots per particle, and can differ at roundoff
   from the trajectory writer's whole-field blend. Vertical velocity `w` sampling
-  is refused on sigma meshes (where vertical velocity is a dia-sigma flux) and in
-  2-D runs.
+  is refused on sigma meshes (where vertical velocity is a dia-sigma flux), in
+  runs whose layers move with the sea surface (where it is the flux through
+  the moving layers) and in 2-D runs.
+- **Fixed depths and the tide.** Where the layers move with the sea surface
+  ([nemo/moving_layers.md](../nemo/moving_layers.md), and always with ROMS, [roms/layers.md](../roms/layers.md) §4), `z` counts from the moving
+  surface, and a particle that stays in its water rises and falls in `z` with the
+  tide. It therefore crosses fixed depths (`depth_bins`, `depth_edges`,
+  `depth_range`, horizons) back and forth: counts of such crossings contain the
+  tide. Net transports over whole tidal periods and depth bins much thicker than
+  the tidal range are little affected; for shorter events use
+  a tracer such as salinity instead of a depth.
 - **One equation of state: TEOS-10 sigma2.** The only derived scalar is sigma2
   (`statistics.derived`, [§6.3](quantities_and_sums.md)), evaluated with Reference Salinity in place of
   Absolute Salinity under `data.ts_convention: eos80` (up to about 0.007 kg m-3

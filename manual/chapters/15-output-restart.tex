@@ -32,7 +32,6 @@ included; \code{kelp run} and \code{kelp info} name every file it replaces.
 \end{equation}
 so a chunk holds about \SI{4}{MB}. Up to half a million particles the particle axis is one block and a chunk
 is one or more complete time columns; above that, a subset of particles reads only the blocks it touches.
-Outputs written before this layout (August 2026) keep a single particle block.
 
 \section{What is written}\label{sec:out-schema}
 
@@ -91,7 +90,8 @@ the trajectory file, while an explicit \conf{statistics.output\_path} stays wher
 holds. With \conf{all}, the default, it is the file of the run without statistics. With \code{\{every\_nth: N\}}
 it holds the particles whose global index is a multiple of $N$, under their global identifiers, with the global
 attributes \code{statistics\_trajectories = "every\_nth:N"} and \code{n\_particles\_run}, and without an
-embedded checkpoint. With \conf{none} no trajectory file is written at all (\cref{sec:stats-traj}).
+embedded checkpoint. With \code{\{sample: p, seed: s\}} it holds a random share $p$ of the particles, chosen by a hash of
+the identifier, with \code{statistics\_trajectories = "sample:p:s"}. With \conf{none} no trajectory file is written at all (\cref{sec:stats-traj}).
 
 \paragraph{The record time.} The time is stored in seconds since the first record of the forcing time axis
 as it appears in the file --- with the FESOM~1.4 reader or the stamp keys, the first resolved record time ---
@@ -134,7 +134,8 @@ writes the same values; they are missing only for a run resumed from a checkpoin
 \paragraph{Velocities.} The velocity of a record is the one the integrator evaluated for
 the step that ends at the record, at the step's start position and time (for RK45, at its end); it therefore
 names no coordinates. \code{vel\_w} is the rate of depth change, positive down, and on a sigma mesh the
-dia-sigma flux (\cref{ch:vertical}). All components have the same sign in forward and
+dia-sigma flux (\cref{ch:vertical}); where the layers move with the sea surface it is the flow through them
+(\cref{sec:vert-moving}). All components have the same sign in forward and
 backward runs (the integrators carry $\tdir$ times the velocity; the record removes the factor). Without physics modules they are
 the velocity of the water. With windage, Stokes drift or an ice velocity, \code{vel\_u} and \code{vel\_v} are the velocity that moved
 the particle, and \code{vel\_w} never holds its own sinking, rising or swimming speed; the \code{long\_name} of each variable says
@@ -206,7 +207,9 @@ parameters only when they are on --- pulses, the release dates (\code{release\_d
 windows, sampling, a non-default horizontal scheme or element search, single-precision fields, read-ahead and
 the rotation angles --- so that an output written with the defaults carries none of them. When a reader
 provides \fn{mesh\_layout}, the output records that summary as the global attribute \code{mesh\_layout},
-and a three-dimensional side-velocity run records \code{partial\_cells} (\code{"shrunk"} or \code{"porous"}). A run is repeated
+and a three-dimensional side-velocity run records \code{partial\_cells} (\code{"shrunk"} or \code{"porous"}). A run whose layers move with the sea surface adds
+\code{moving\_layers = "yes"} and \code{side\_thickness} (\code{files}, \code{layer} or \code{column}), and the variable \code{z} has the
+comment ``metres below the moving surface''. A run is repeated
 from these attributes; the recorded grid-hash cell, for instance, can be pinned to reproduce the anchors of
 an earlier run. Two of them concern the additions of \cref{sec:vert-uvdepth,sec:input-timeavg}. A run with
 \conf{mode.uv\_vertical: linear} has the global attribute \code{uv\_vertical = "linear"}, and a run in

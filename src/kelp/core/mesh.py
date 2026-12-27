@@ -68,9 +68,12 @@ class Mesh:
         For z-level meshes (FESOM2), these are physical depth interfaces
         in meters, positive-down.
         For sigma meshes (FESOM-C), these are native sigma interfaces.
+        Where the layers follow the bottom (``"terrain"``) a nominal axis, to be read for its
+        size and its first value only: the depths are those of ``sides.vertical``.
         Empty (shape (0,)) for 2D.
     vertical_coord : str
-        Vertical coordinate family: ``"zlevel"`` or ``"sigma"``.
+        Vertical coordinate family: ``"zlevel"``, ``"sigma"`` or
+        ``"terrain"`` (velocities on the cell sides, layers that follow the bottom).
     r_earth : float
         Earth radius in metres used for mesh-derived areas/metrics.  The
         reader sets the per-family value (FESOM2 ``6_367_500.0``, FESOM-C
@@ -212,7 +215,8 @@ class Mesh:
         if self.vertical_coord != "zlevel":
             raise NotImplementedError(
                 "mesh.z_levels is only valid for z-level meshes; "
-                "sigma meshes require sigma-aware vertical geometry"
+                "sigma meshes require sigma-aware vertical geometry, and where the "
+                "layers follow the bottom mesh.sides.vertical has their depths"
             )
         return np.abs(self.sigma)
 

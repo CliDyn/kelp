@@ -1,13 +1,15 @@
 # Writing a C-grid reader: the mesh and `SideGrid`
 
-> **Covers:** building `Mesh`, `SideGrid`, and `ZLevelSides` in `load_mesh`, sign conventions, seams, folds, tile joints, `closed_sides`, open edges, and the optional dry ring.
+> **Covers:** building `Mesh`, `SideGrid`, `ZLevelSides` and `TerrainSides` in `load_mesh`, sign conventions, seams, folds, tile joints, `closed_sides`, open edges, and the optional dry ring.
 > **Index of the guide:** [writing_a_cgrid_reader.md](../writing_a_cgrid_reader.md); the sections keep their numbers over all its pages.
 > **Code:** `src/kelp/core/side_grid.py:SideGrid`, `src/kelp/core/side_grid.py:ZLevelSides`, `src/kelp/core/side_grid.py:coast_cells`, `src/kelp/core/side_grid.py:check_side_grid`, `src/kelp/readers/_sides.py:compact_sides`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 1. What `load_mesh` delivers, step by step
 
-Build the `Mesh` and its `SideGrid` in this order inside `load_mesh(mesh_cfg)`:
+Build the `Mesh` and its `SideGrid` in this order inside `load_mesh(mesh_cfg)`. A reader that needs more than the `mesh:` section names it: with the parameters `mode_cfg` or `data_cfg` in the signature it gets the sections `mode:` and `data:` as well (`kelp.readers.load_run_mesh`, which every entry of a run calls; `lonlat_centre` finds land in the first record of `data.ncinput`).
+
+**A short way for one raster.** When the corners of all cells lie on one array of rows and columns, `kelp.readers._raster.build_raster_mesh` does the steps 1 to 10 except for the reader's own state: give it a `RasterGrid` (corners, wet and land cells, side lengths, areas, interfaces) and a function that returns the levels and lowest thicknesses of cells and sides. The readers `mitgcm`, `oceananigans`, `lonlat_centre` and `roms` are built on it ([../dev/readers/cgrid.md](../dev/readers/cgrid.md)). For cells that do not lie on one raster, `build_quad_mesh` of the same file does the same steps from a `QuadGrid`: the four corners and the four side places of every cell. `kelp.readers._records` has the helpers that open files and join them along time. By hand the steps are:
 
 1. **Corner nodes.** Collect the unique corner nodes referenced by the cells as 1-D `float64` arrays `nodes_lon` and `nodes_lat` in degrees, and `depth` in metres positive downward (`np.zeros(n_nodes)` if no node depth is available).
 2. **Cells and corner order.** Assemble `elem_nodes` of shape `(E, 4)` and dtype `int32` with all wet cells first (`0 .. n_wet - 1`) and any dry cells after them (`n_wet .. E - 1`). List the four corners of every cell in the order **SW, SE, NE, NW** in the cell's own `(xi, eta)` axes. Validate convexity with `kelp.core.mesh.validate_quad_convexity(elem_nodes, nodes_lon, nodes_lat)` (convex quadrilaterals are a mesh contract for containment).
@@ -21,7 +23,7 @@ Build the `Mesh` and its `SideGrid` in this order inside `load_mesh(mesh_cfg)`:
    - `cell_metres`: `"shrunk"` (the partial bottom cell spans its own thickness `cell_bottom_e3` in metres) or `"porous"` (it spans the full reference layer in metres).
 6. **Element centres.** Compute `elem_center_lon` and `elem_center_lat` `(E,)` `float64` in degrees. Unwrap longitudes around the first corner before averaging so cells crossing the antimeridian do not average to the opposite side of the globe.
 7. **Node-to-element adjacency.** Call `kelp.core.mesh.build_node_to_elems(n_nodes, elem_nodes)` (note that `n_nodes` is the first argument).
-8. **Create `Mesh` and attach `SideGrid`.** Construct `Mesh(...)` and assign `mesh.sides = SideGrid(..., closed_sides=...)`, where `closed_sides` is a required `(S,)` `bool` array marking every side that carries no flow at any level (land behind the side, with or without a dry cell in the mesh). In 3-D, set `mesh.sigma = sides.vertical.zw` so `mesh.sigma` and `sides.vertical.zw` hold the exact same interface table; `kelp.side_checks.check_layout` refuses a 3-D mesh where they differ.
+8. **Create `Mesh` and attach `SideGrid`.** Construct `Mesh(...)` and assign `mesh.sides = SideGrid(..., closed_sides=...)`, where `closed_sides` is a required `(S,)` `bool` array marking every side that carries no flow at any level (land behind the side, with or without a dry cell in the mesh). In 3-D, set `mesh.sigma = sides.vertical.nominal`: the interfaces `zw` of a `ZLevelSides`, those of the deepest cell for layers that follow the bottom (`kelp.readers._sides.follow_the_bottom` sets both); `kelp.side_checks.check_layout` refuses a 3-D mesh where they differ.
 9. **Validate the side grid.** Call `kelp.core.side_grid.check_side_grid(mesh.sides, elem_nodes)`.
 10. **Save reader state and build spatial search.** Store the reader's private index maps (such as `used` and cell indices) in `mesh.reader_data`, and call `kelp.core.mesh.build_search(mesh)` before returning `mesh`.
 
@@ -42,14 +44,15 @@ Both dataclasses live in `kelp.core.side_grid` and are frozen. Their arrays are 
 | `cell_levels` | `(E,)` | `int32` | — | Number of wet layers in each cell (`>= 1` for `e < n_wet`, `0` for `e >= n_wet`). |
 | `n_wet` | scalar | `int` | — | Count of wet cells (`1 <= n_wet <= E`); wet cells occupy indices `0 .. n_wet - 1`. |
 | `closed_sides` | `(S,)` | `bool` | — | `True` where a side carries no flow at any level (land behind it, with or without a dry cell in the mesh). A single-cell side with `closed_sides == False` is an open edge of a regional mesh. |
-| `vertical` | `ZLevelSides` or `None` | — | — | Vertical level geometry; `None` for a 2-D mesh. |
+| `vertical` | `ZLevelSides`, `TerrainSides` or `None` | — | — | Vertical level geometry; `None` for a 2-D mesh. |
+| `moving` | `MovingLayers` or `None` | — | — | Set when the data are opened, not here: the layers move with the sea surface, and `vertical` is their state at rest ([records.md](records.md) §8). |
 
-`SideGrid.n_sides` is a cached property giving `S`, the length of the side axis of every velocity record.
+`SideGrid.n_sides` is a cached property giving `S`, the length of the side axis of every velocity record. `SideGrid.side_cells` is a cached `(S, 2)` `int32` array with the wet cells of every side, `-1` in the second place where a side has one cell only.
 
 `SideGrid.az_columns` is a cached property (3-D only; raises `ValueError` when `vertical is None`) returning `(z, floor)` as C-contiguous `float64` arrays for vertical diffusivity (`VelocityField.az`):
 
 - `floor` `(E,)`: each wet cell's actual sea-floor depth `zw[cell_levels[e] - 1] + cell_bottom_e3[e]`, and `0.0` in dry cells;
-- `z` `(M,)`: `vertical.zw`, with `deepest = floor.max()` appended when `deepest - zw[-1] >= 1e-3 m` so a bottom cell thicker than the last reference layer still has an interface at or below its floor.
+- `z` `(M,)`: `vertical.zw`, with `deepest = floor.max()` appended when `deepest - zw[-1] >= 1e-3 m` so a bottom cell thicker than the last reference layer still has an interface at or below its floor. With layers that follow the bottom (`TerrainSides`) `z` is `(K + 1, E)`, the interfaces of each cell, and the floor is the last of them.
 
 ### `ZLevelSides`
 
@@ -60,6 +63,19 @@ Both dataclasses live in `kelp.core.side_grid` and are frozen. Their arrays are 
 | `side_kb` | `(S,)` | `int32` | — | The single level index (`0 .. K - 1`) where a side has thickness `side_e3` instead of `zw[k + 1] - zw[k]`; `-1` means reference thickness at all levels. |
 | `side_e3` | `(S,)` | `float64` | m | Thickness of side `i` at level `side_kb[i]` (finite and `>= 0`; positive where two adjacent cells are open to each other at that level). |
 | `cell_metres` | scalar | `str` | — | Depth-in-metres convention in a partial bottom cell: `"shrunk"` or `"porous"`. Written to 3-D trajectory outputs as `partial_cells`. |
+
+### `TerrainSides`: layers that follow the bottom
+
+For a model with terrain-following layers every wet cell has all `K` layers, each with a thickness of its own; a side is open in all layers or closed.
+
+| Field | Shape | Dtype | Unit | Meaning |
+|---|---|---|---|---|
+| `cell_h` | `(K, E)` | `float64` | m | Thickness at rest of the layers of every cell, layer 0 at the top. Above `0` in dry cells too: in them the depth of a particle is measured that ended on land. |
+| `side_h` | `(K, S)` | `float64` | m | Thickness at rest of the layers of every side, as the model makes its transports (often the mean of the two cells); above `0` on open sides. |
+
+Build the mesh without levels (`zw=None` in `kelp.readers._raster.build_raster_mesh`), then call `kelp.readers._sides.follow_the_bottom(mesh, cell_h, side_h)`: it sets `cell_levels`, `sides.vertical`, `mesh.sigma` (a nominal axis), `mesh.vertical_coord = "terrain"` and `mesh.depth`, and checks the result. Declare `vertical=lambda options: "terrain"` ([declaration.md](declaration.md) §10). W, the stretch of moving layers and the closed surface come from the functions of [records.md](records.md) unchanged.
+
+A particle that crosses a side stays in its layer, so its depth in metres steps where the bottom slopes. Physics modules run as [capabilities.md](../capabilities.md) says. Refused, before any output: icebergs, `mode.sigma_layer` (0 too: in the files that may be the layer at the bed), `mode.sigma_mean`, and means over the water column.
 
 ---
 

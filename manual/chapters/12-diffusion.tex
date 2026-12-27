@@ -116,15 +116,14 @@ gradient of the fitted plane should the central difference be unavailable near a
 
 In three dimensions on a z-level, side-velocity, or sigma mesh, a vertical diffusivity $A_z$ adds a vertical
 random walk (\conf{az\_enabled}, with a constant \conf{az\_const} on every reader or a three-dimensional
-interface field \conf{var\_az} on FESOM2 z-level runs and NEMO \conf{cgrid} runs; MITgcm and NEMO
-\conf{tpoint} support \conf{az\_const} only).
+interface field \conf{var\_az} on FESOM2 z-level runs, FESOM-C sigma runs, NEMO \conf{cgrid} runs and ROMS runs; HEALPix,
+FESOM~1.4, MITgcm, Oceananigans and currents at cell centres support \conf{az\_const} only).
 
 With a constant diffusivity $A_z = \conf{az\_const} > 0$, each kick adds a Brownian increment in positive-down
 depth, $\Delta\depx = \sqrt{2A_z\lvert\dt\rvert}\,\xi$, and reflects any overshoot across the column bounds
 $[a, b]$: with $L = b - a$ and $y = (\depx - a) \bmod 2L$, the reflected depth is $a + y$ for $y \le L$ and
 $a + 2L - y$ otherwise, which handles any number of bounces. Reflection keeps a well-mixed column well mixed,
-whereas clamping would pile particles up at the boundaries. Constant $A_z$ and sigma meshes use this step
-unchanged.
+whereas clamping would pile particles up at the boundaries. This step is used for a constant $A_z$ on every mesh.
 
 With a spatially varying field (\conf{var\_az}), a naive explicit random walk accumulates particles where $A_z$
 is small; adding the explicit drift correction of \citet{visser1997random} keeps a well-mixed column even only
@@ -165,17 +164,39 @@ meshes (\code{Mesh.sides}), the field sits on the containing wet cell's column (
 to zero, sets $A_z = 0$ at each wet cell's actual floor across partial bottom cells and bottom cells thicker
 than their reference layer (appending the deepest floor to the $A_z$ axis when it extends below the last
 reference interface), and continues that lowest wet layer's linear profile through all deeper rows so the
-profile reaches zero at the exact floor. Before any output file is created (in \code{kelp run},
+profile reaches zero at the exact floor. On ROMS and CROCO, \conf{var\_az} reads \code{AKs} or \code{AKt} on the interfaces of the layers
+of each cell (\srcfile{docs/roms/mixing.md}). Where the layers move with the sea surface (\cref{sec:vert-moving}) the field is given on the
+layers at rest: the kick is made there, at the depth $\depx/J$ with the time $\dt_{\mathrm{sub}}/J^2$, and its result is multiplied by $J$;
+in metres the particles then spread as $A_z$ says, and an even column stays even. Before any output file is created (in \code{kelp run},
 \code{kelp info}, and \fn{FlowSampler}), \fn{readers.check\_az\_source} validates the reader, dimension, step
 keys, variable presence, vertical staggering, and starting-record wet values. The column bounds are the
-surface to the nearest node's floor on a z-level node or element mesh, the surface to the containing wet
-cell's bed ($\text{floor} - \SI{1e-3}{\metre}$) on a three-dimensional side-velocity mesh (with wet alive
+surface (under an ice shelf the base of the ice) to the nearest node's floor on a z-level node or element mesh, the surface to the containing wet
+cell's bed ($\text{floor} - \SI{1e-3}{\metre}$, with moving layers the floor at the end of the step) on a three-dimensional side-velocity mesh (with wet alive
 particles projected into $[z_{\text{top}}, \text{bed}]$ by \fn{into\_column} before kicks act, so a seed below
 a wet cell's floor moves to the bed on its first step, while surfaced particles receive the horizontal kick at
 $z_{\text{top}}$ and skip the vertical kick), and the particle's end-of-step column less $z_{0b}$ on a sigma
 mesh, the same bounds as the depth clamp of \cref{sec:vert-clamp}. The vertical kick composes only with the
 \conf{uniform} horizontal scheme; in runs without physics modules it runs inside the step function after the
 deterministic step and the horizontal kick, and with no source configured the facility is dormant.
+
+\paragraph{A field on sigma layers (FESOM-C).} Sigma layers are moving layers too. On the axis $1-\sigma$, from 0 at the
+surface to 1 at the bed, they are at rest in every column, and the stretch is the height $H_p$ of the water at the
+particle at the end of the step, the one from which the bed $H_p - z_{0b}$ is made. The kick is therefore made at
+$\depx/H_p$ with the time $\dt_{\mathrm{sub}}/H_p^2$, and its result is multiplied by $H_p$. An even column stays even while the
+tide moves the surface and the current carries the particles over a sloping bed, and a cloud spreads by
+$\sqrt{2A_z t}$ metres in shallow and in deep water. The profile is that of the nearest node.
+
+The variable stands on the nodes and on the interfaces between the sigma layers, as the vertical velocity does, in the
+files of \conf{data.ncinput} or \conf{data.ncinput\_w}. It is the eddy viscosity \code{snu} or the diffusivity of the
+model's tracers \code{Kv}, whichever the output holds. In the model's code \code{Kv} is \code{snu} times the constant
+\code{PR\_num}, which was 0.5 in one copy of the code and $10^{-4}$ in another, so its value has to be looked up in the
+source of the run (\code{fv\_var.F90}). With the small value \code{Kv} hardly mixes the particles, and \code{snu} or a
+field of one's own is the better choice. A variable on the layers or on the elements, such as the model's viscosity
+\code{Av}, is refused before any output, and a missing value counts as no mixing.
+
+On FESOM2 and FESOM-C meshes \conf{mode.max\_levels} cuts the field like the vertical velocity. The last interface that is
+kept, on sigma layers a fraction of the depth of the water, is then the bottom of the kick: a particle below it is moved
+up to it, and the run and \code{kelp info} warn.
 
 \paragraph{Sub-stepping and the vertical column step.} The key \conf{numerics.diffusion.az\_dt\_sub\_max}
 sets the longest sub-step of the vertical $A_z$ kick in runs both with and without physics modules, splitting
@@ -198,7 +219,8 @@ in passive runs and by \fn{apply\_side\_kicks} (\srcfile{numerics/side\_velocity
 side-velocity meshes, and handed over via \fn{hand\_over\_kick} to \fn{ColumnStep} (\srcfile{engine/column.py})
 when the vertical column step is active; \fn{az\_columns}, \fn{az\_dt\_sub\_max}, \fn{az\_sub\_steps}, and
 \fn{sub\_steps\_text} (\srcfile{numerics/az\_substeps.py}); pre-output validation in \fn{check\_az\_source}
-(\srcfile{readers/\_\_init\_\_.py}) and interface encoding in \fn{az\_at\_interfaces} (\srcfile{readers/\_sides.py}).}
+(\srcfile{readers/\_\_init\_\_.py}) and interface encoding in \fn{az\_at\_interfaces} (\srcfile{readers/\_sides.py}); the FESOM-C field in \fn{\_read\_az} and
+\fn{\_check\_az\_layout} (\srcfile{readers/fesomc.py}), tested in \srcfile{tests/test\_sigma\_az\_field.py}.}
 
 \section{Reproducibility: counter-based random numbers}\label{sec:diff-rng}
 
@@ -235,12 +257,13 @@ scheme. The spatially varying schemes do not combine with RK45.
 The kicked position is checked like any other: on node and element meshes (and in two dimensions on
 side-velocity meshes), a kick that leaves the mesh returns the particle to its position at the \emph{start}
 of the step with status \code{OUTSIDE}. In three dimensions only the \conf{uniform}/split combination is
-available for the horizontal kick; on node and element meshes the depth is clamped again at the kicked
-position, and on a sigma mesh the particle keeps its fraction of the column. On three-dimensional
+available for the horizontal kick, and the kick is made at constant depth. On node and element meshes a kick
+that would end below the bed there is refused, and the particle stays where the deterministic step has left it:
+kicks are then refused from both sides of a slope alike, and evenly filled water stays even. On three-dimensional
 side-velocity meshes (\conf{uv\_interp: side}), horizontal diffusion requires equal \conf{kh\_zonal} and
 \conf{kh\_meridional} and shrunk partial cells (\code{cell\_metres = "shrunk"}; porous partial cells and
 unequal $K_h$ are refused), and a horizontal kick ending in a dry cell or below the end cell's bed is
-rejected rather than lost or clamped, while a kick outside the mesh reverts to step start as \code{OUTSIDE}.
+rejected rather than lost, while a kick outside the mesh reverts to step start as \code{OUTSIDE}.
 The combined and split-with-Runge--Kutta modes are refused in three dimensions, before any output and by
 \code{kelp info}, rather than apply an unvalidated scheme. In time, the diffusivities are interpolated linearly with the velocity payload and are not included
 in the monotone-cubic reconstruction. In runs with a state-kind \code{velocity\_lock} module declaring

@@ -164,7 +164,7 @@ def test_a_grid_made_by_hand(tmp_path):
     np.testing.assert_array_equal(mesh.nodes_lat[mesh.elem_nodes], [[0, 0, 1, 1]] * 2)
     np.testing.assert_array_equal(mesh.depth, [30, 30, 20, 30, 30, 20])
     np.testing.assert_array_equal(mesh.elem_center_lon, [10.5, 11.5])
-    assert "4 wet cells left out" in mesh.reader_data.layout and "open in x" in mesh.reader_data.layout
+    assert "4 wet cells left out" in mesh.reader_data.layout and "all four edges open where wet" in mesh.reader_data.layout
 
 
 @pytest.mark.parametrize("west", [0.0, -180.0, 100.0])
@@ -248,7 +248,7 @@ def _pressure(g):
 
 
 REFUSED = {
-    "faces": (lambda g: g.expand_dims(face=2), ["'face'", "several faces"]),
+    "faces": (lambda g: g.expand_dims(face=2), ["XG ('XG',) does not have the dimension 'face'"]),
     "one tile": (lambda g: g.assign_attrs(Nx=24, Ny=10), ["12 x 10 of the 24 x 10", "gluemncbig"]),
     "pascal": (lambda g: g.assign_coords(Z=("Z", g.Z.values, {"units": "Pa"})),
                ["Z is in Pa", "pressure"]),
@@ -492,6 +492,7 @@ STATISTICS = {
 def _run_uneven(folder, tag, three_d=True, statistics=True, **more):
     more = {"mode": {"Fdrift2D": not three_d, "Fdrift3D": three_d, "sample_vars": ["SALT", "ETAN"]},
             **({"statistics": STATISTICS} if statistics else {}), **more}
+    more["numerics"] = {"sample_interp": "nearest", **more.get("numerics", {})}     # SALT names one layer
     out, *_ = _track(_yaml(folder, SEEDS, tag=tag, n_steps=N_RUN, three_d=three_d, **more))
     if statistics:
         res = open_statistics(str(folder / f"{tag}_stats.zarr"))
@@ -887,7 +888,8 @@ def test_seeds_by_transport(tmp_path, flat, monkeypatch):
 
 
 def test_a_grain_sinks_by_the_water_of_its_cell(tmp_path, flat):
-    """``buoyancy`` with Stokes' law in water at rest: temperature by layer, to the bed."""
+    """``buoyancy`` with Stokes' law in water at rest: temperature between the centres of the layers,
+    to the bed (the lowest layer ends at 48 m).  Red with the temperature of the layer (1.5.0)."""
     grid, data = make("gluemnc", uniform(0.0, 0.0), flat, dt_file=40 * 3600)
     temp = np.array([20.0, 12.0, 6.0, 2.0])
     for name, a in (("Temp", temp), ("S", np.full(4, 35.0))):
@@ -900,8 +902,8 @@ def test_a_grain_sinks_by_the_water_of_its_cell(tmp_path, flat):
                            modules={"buoyancy": law}))
     z = [1.0]
     for _ in range(n):
-        k = np.searchsorted(ZW, z[-1], side="right") - 1
-        z.append(min(z[-1] + float(_grain_speed(temp[k], 35.0, z[-1])) * dt, 48.0 - 1e-3))
+        here = np.interp(z[-1], [5.0, 20.0, 39.0], temp[:3])
+        z.append(min(z[-1] + float(_grain_speed(here, 35.0, z[-1])) * dt, 48.0 - 1e-3))
     np.testing.assert_allclose(out["z"][0], z[1:], rtol=1e-9)
     assert z[-1] == 48.0 - 1e-3 and z[5] < 30.0
 
@@ -1043,7 +1045,8 @@ def test_what_info_and_the_output_say(tmp_path, regional, capsys):
     said = capsys.readouterr().out
     layout = _mesh(tmp_path).reader_data.layout
     assert f"mesh layout: {layout}" in said and "5 interfaces" in said
-    assert "10 x 12 cells (rows x columns), 4 levels, open in x, layer thicknesses at rest" in layout
+    assert ("10 x 12 cells (rows x columns), 4 levels, all four edges open where wet, "
+            "thicknesses of the grid file (at rest)") in layout
     _track(path)
     attrs = xr.open_zarr(tmp_path / "run.zarr", decode_times=False).attrs
     assert (attrs["uv_interp"], attrs["mesh_type"], attrs["mesh_layout"]) == ("side", "mitgcm", layout)

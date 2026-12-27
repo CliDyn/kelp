@@ -459,7 +459,7 @@ narrow strip before it is gone. Run both and give the difference as part of the 
 - **Water at the coast.** Water particles that reach a coast leave run C as `outside`
   (§11.5).
 - **A warning of run C about the bed.** On FESOM2 and HEALPix, `berg_water_depth` includes
-  the elevation of the sea surface (on C-grids elevation is 0 m), so the water of a grounded
+  the elevation of the sea surface (on C-grids elevation is 0 m unless the layers move with the surface), so the water of a grounded
   iceberg can start a few decimetres below the bed of the mesh. Run C says so and moves it to
   the bed; this is no mistake.
 - **No sea ice in run C.** Run C is a passive ocean run without `modules.iceberg` and does

@@ -45,8 +45,8 @@ Localization relies on a handful of `Mesh` fields
 - **`nodes_lon`, `nodes_lat`** `(N,)` — node coordinates in degrees. The
   nearest-node search works directly on these.
 - **`elem_nodes`** `(E, max_verts)` — element→node connectivity, **0-based and
-  `-1` padded**. FESOM2 elements are triangles (`max_verts = 3`); FESOM-C allows
-  quads (`max_verts = 4`), where a triangle is stored either with its fourth
+  `-1` padded**. FESOM2 elements are triangles (`max_verts = 3`); FESOM-C, HEALPix and the
+  C-grids have quads (`max_verts = 4`), where a triangle is stored either with its fourth
   slot repeating the first node or set to `-1`. The containment test reads the
   vertex coordinates of a candidate element from here, after compacting away the
   pad/repeat.
@@ -87,7 +87,7 @@ buckets every node into the cell it falls in:
   times lat-span of the mesh's bounding box, land included), so on a mesh
   refined where the particles are the window holds far more nodes than the
   scan needs (CORE2: 67 nodes median, 189 at p95, at the particles). This
-  is the **legacy** cell. **Since 2026-09-22 the tracking entry points then
+  is the **legacy** cell. **The tracking entry points then
   apply `mesh.grid_hash_cell_rule`** (`run_tracking`, `track_particles`,
   `kelp info`; a driver calling `load_mesh` directly applies it itself, like
   the explicit cell and the exact-nearest flag): `choose_grid_hash_cell`
@@ -105,7 +105,7 @@ buckets every node into the cell it falls in:
   = ceil(θ/cell)`, all columns at the pole) plus the cells the growth visits
   (each new column pair over the current rows, each new row as a slice) plus
   one certificate evaluation per growth iteration (`max(rx, ry) + 1`, weight
-  `_GH_COST_CERT = 20` nodes; calibrated 2026-09-22 against the measured
+  `_GH_COST_CERT = 20` nodes; calibrated against the measured
   exact batch search per candidate on CORE2 and a 80–88 °N structured mesh —
   without it the argmin sat one ladder step below the measured optimum).
   Choice by the guard mode: `exact_nearest` on → the smallest mean scan
@@ -188,16 +188,12 @@ that node.
 - **Node coordinates come from a table.** `build_grid_hash` converts every
   node to unit-sphere Cartesian coordinates once (`Mesh._node_xyz`, `(N, 3)`
   float64, 24 bytes per node; 0.28 GB on the 11.5M-node global mesh) with a
-  Numba kernel (`_node_xyz_fill`) that evaluates exactly the scalar
-  expressions the scans used to evaluate per candidate, so every scan — the
-  3×3 window, the widening search, the exact search's row and cell scans,
-  the walk loop's fallback — reads three numbers per candidate instead of
-  calling `cos`/`sin` four times. The distances, the first-found-wins tie
-  rule and the certificate are unchanged, so the anchors are bit-identical
-  to the pre-table code (pinned kernel by kernel against frozen copies of
-  the old kernels in `tests/test_node_xyz.py`). Measured on CORE2 at the
-  automatic cell (80 nodes per window where particles are): 6.3× on the
-  scan, 3.2 → 0.5 µs per query at one thread. The query point's own
+  Numba kernel (`_node_xyz_fill`), so every scan — the
+  3×3 window, the widening search, the exact search's row and cell scans —
+  reads three numbers per candidate instead of
+  calling `cos`/`sin` four times. The anchors are those of a scan without
+  the table, bit for bit (`tests/test_node_xyz.py`), and the scan is about six times
+  faster (0.5 µs per query at one thread, 80 nodes per window). The query point's own
   coordinates are still computed per query. The table is rebuilt with every
   hash rebuild, from the raw node longitudes (not the branch-folded ones
   used for cell indexing). **Precondition of the bit-identity claim:** the
@@ -210,10 +206,10 @@ that node.
   library is active (`numba.config.USING_SVML` False: Intel SVML would
   vectorise the contiguous fill loop but not the gather/argmin scans).
   `build_grid_hash` verifies this on a sample of ~4096 nodes with a loop
-  shaped like the old scans (`_node_xyz_selfcheck`) and emits a
+  shaped like a scan (`_node_xyz_selfcheck`) and emits a
   `RuntimeWarning` naming `NUMBA_DISABLE_INTEL_SVML=1` if the table
   disagrees; the search stays exact and self-consistent either way, only
-  the equality with pre-table anchors at exact ties is at stake. Memory:
+  the choice at exact ties can differ. Memory:
   the table is per-process state — a node running k shard processes holds
   k copies (24 bytes × N each). Without Numba the table is filled by numpy
   (the KD-tree's own conversion, which serves the queries in that mode);
@@ -230,7 +226,7 @@ that node.
   90°/ring longitude gaps), or near-global meshes with an empty longitude
   gap wider than a cell, the 3×3 window can be entirely **empty**. With
   `mesh.exact_nearest: false` the two entry points then diverge deliberately
-  (2026-08-16; under the default guard both run the exact search of §4):
+  (under the default guard both run the exact search described below):
   the 3×3 core (`_grid_hash_nearest_3x3`) returns `-1`, and the BATCH path
   keeps that miss so `find_nearest_nodes` answers it with the **exact**
   KD-tree (see §4) — callers of the vectorized API always get the true
@@ -238,12 +234,10 @@ that node.
   which serves the fused/RK-stage numba callers where no KD-tree is
   reachable, instead **ring-widens** outward (one extra ring after the
   first hit) and returns an APPROXIMATE anchor — exact for quasi-uniform
-  gaps, possibly a marginally farther node in skewed geometries — which
-  is strictly better than the old `-1`: that used to kill RK stages
-  probing across a seam gap for no physical reason, and worse, wrapped
-  Python-style into `node_to_elems[-1]` in guardless kernels. The
-  grid-hash result is untouched (byte-identical) whenever the window
-  holds any node. A non-empty window can still anchor on a non-nearest
+  gaps, possibly a marginally farther node in skewed geometries. Without it an RK stage
+  that probes across a seam gap would end its particle for no physical reason. The
+  widening acts only when the window
+  holds no node. A non-empty window can still anchor on a non-nearest
   node in the polar regime — a cold-anchor limitation documented on the
   HEALPix builder (`src/kelp/readers/healpix.py`).
   `grid_hash_dense_for_elements(mesh)`
@@ -272,7 +266,7 @@ flowchart TD
 ```
 
 
-### Exactness of the 3×3 window and the `exact_nearest` guard (2026-09-12)
+### Exactness of the 3×3 window and the `exact_nearest` guard
 
 The 3×3 window returns the closest node **among the nodes it holds**. That is the true
 nearest only when no closer node can lie outside the window. Any node closer than the
@@ -295,7 +289,7 @@ configuration with a 0.5° cell: 0.1 % of the alive particles, 2.7 % of the mesh
 centres, 0.16 % of the statuses changed over 91 days; the automatic cell itself is
 approximate for 0.005 % of that mesh).
 
-`mesh.exact_nearest` (default `true` since 2026-09-12; `false` together with `mesh.grid_hash_cell_rule: legacy` = the pre-guard approximate anchors, bit for bit — the default rule may change the cell in that mode too) turns the guard on:
+`mesh.exact_nearest` (default `true`; `false` gives the approximate anchors of the 3×3 window, which depend on the cell, so also on `mesh.grid_hash_cell_rule`) turns the guard on:
 `run_tracking` calls `set_exact_nearest(mesh, True)` (stored in
 `mesh.metadata["exact_nearest"]`, survives hash rebuilds); `find_nearest_nodes` then runs
 the batch kernel in exact mode — every query goes through the in-kernel exact search below
@@ -316,14 +310,11 @@ thousands of empty cells but few nodes). Budget: `build_grid_hash` derives `mesh
 = the longest element edge in cells + 2, so a query whose nearest node is farther than that
 (in latitude terms) is outside every element — seeds far outside a regional extract, a point
 deep inside a land hole — and keeps the best node seen (or the plain widened-window anchor)
-instead of a scan of the grid; its particle dies this step either way. A fixed budget was
-wrong for the multi-resolution meshes the explicit cell exists for (coarse elements spanning
-50 cells of the fine patch's cell). Seeds on land inside a regional extract cost the rings up
-to the first hit at mid-latitude (cheap) and the budget band of full rows in the polar cap. (The
-fused 3-D RK2 barycentric kernels run the same in-kernel search under the guard; their 2026-08
-handshake — flag an unprovable stage anchor, KD-heal it in the runner, re-run the flagged subset, §6 —
-now serves only the guard-off empty-window case.) Before 2026-09-12 the
-2-D and 3-D Euler kernels were bypassed under the guard. `rk45` anchors its adaptive substeps
+instead of a scan of the grid; its particle ends this step either way. Seeds on land inside a regional extract cost the rings up
+to the first hit at mid-latitude (cheap) and the budget band of full rows in the polar cap. The
+fused 3-D RK2 barycentric kernels run the same in-kernel search under the guard; with the guard off
+they flag a stage with an empty window, the runner answers it with the KD-tree and runs the flagged
+particles again. `rk45` anchors its adaptive substeps
 through the same per-site helper, so it is exact under the guard as well.
 `utils/check_grid_hash_cell.py` reports the approximate-anchor fraction of a configuration
 before a run.
@@ -338,7 +329,7 @@ mesh.
 The KD-tree serves two fallback roles: (1) the whole-query path when the grid
 hash is unavailable — in practice, when Numba is not installed, so the compiled
 grid-hash kernel cannot run; and (2) per-query recovery of **grid-hash misses**
-(`-1` from an empty 3×3 window, §3) — only the missed entries are re-answered,
+(`-1` from an empty 3×3 window with `mesh.exact_nearest: false`, §3) — only the missed entries are re-answered,
 so grid-hash successes stay byte-identical. `find_nearest_nodes` prefers the
 grid hash whenever it is built and Numba is present, and only falls through to
 `_ensure_kdtree` in those two cases. The
@@ -493,8 +484,7 @@ Diffusion kicks, restarts, periodic folds, and coastal holds self-correct.
 pre-validated elements via `elems=` and skip their internal search.
 
 **Default and outputs.** When `numerics.elem_search` is unset or `null`, KELP
-chooses `walk` on meshes with velocities on the cell sides (NEMO
-`nemo_grid: cgrid`, `mesh.type: mitgcm`, or any reader with
+chooses `walk` on meshes with velocities on the cell sides (all C-grids:
 `velocity_layout == "side"`) and `local` on every other mesh; a value named
 explicitly in the YAML is kept. On cell-side meshes the results are bit for bit
 the same as `local`, and there is no whole-step compiled kernel that `walk`
@@ -540,7 +530,7 @@ The table below follows `src/kelp/numerics/integrators.py:_fused_choice` (plus
 | Node layout | 3-D z-level | `rk2` | `barycentric` with `w_interp` `nearest` or `barycentric` (steady, linear, or PCHIP) | yes | `local` (`walk` switches the kernel off) |
 | Node layout | 3-D z-level | `rk4` (any `w_interp`); `euler`; `rk2` with `w_interp` `leastsq`/`idw` | `barycentric` | no (RK4 in 3-D has none) | `walk` |
 | Sigma (`fesomc`, element or node layout) | 3-D sigma | `euler`, `rk2`, `rk4` | any | no | `walk` (`leastsq` warns once and uses `walk` for the domain check only) |
-| Cell sides (NEMO `nemo_grid: cgrid`, `mitgcm`, any `velocity_layout == "side"`) | 2-D and 3-D | `euler`, `rk2`, `rk4` | `side` (including diffusion, sea ice, icebergs) | no | `walk` (automatic default when unset or `null`) |
+| Cell sides (NEMO `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `roms`, `lonlat_centre`, any `velocity_layout == "side"`) | 2-D and 3-D | `euler`, `rk2`, `rk4` | `side` (including diffusion, sea ice, icebergs) | no | `walk` (automatic default when unset or `null`) |
 
 **Measured speed** (1e6 particles, 4 threads, nanoseconds per particle and step):
 

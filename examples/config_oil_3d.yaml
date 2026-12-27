@@ -34,6 +34,7 @@ numerics:
   uv_interp: barycentric        # required for node-layout unod/vnod
   w_interp: barycentric         # engages the fused 3-D RK2 kernel
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   temporal_reconstruction: linear
   output_freq: 60               # hourly trajectory output
   checkpoint_freq: 1440
@@ -83,7 +84,7 @@ data:
 time:
   start_time_idx: 0
   n_steps: 14400                          # 10 days at 60 s
-  on_exhausted: stop                      # cycle is refused in runs with auxiliary streams
+  on_exhausted: stop                      # cycle: the streams repeat with the ocean (docs/aux_streams/repeating.md)
   num_runs: 1
 
 modules:

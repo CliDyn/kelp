@@ -776,9 +776,10 @@ def rotate_record_vectors(record: Mapping[str, np.ndarray], grid,
     grid
         The stream's grid.  A mesh grid (``grid.mesh``: the run's mesh) on a
         rotated mesh rotates the pairs node by node
-        (:func:`rotate_node_vectors`); a latitude-longitude grid (no
-        ``mesh``) keeps geographic components, which
-        :func:`sample_latlon_vector` rotates at the sample position; a speed
+        (:func:`rotate_node_vectors`); a latitude-longitude or HEALPix grid (no
+        ``mesh``) keeps geographic components, which are rotated at the sample
+        position (:func:`sample_latlon_vector`,
+        :func:`kelp.numerics.healpix_sampling.sample_healpix_vector_stage`); a speed
         through a cell side (``mesh.sides``) is the same in every frame.
     pairs : sequence of (east key, north key)
         The vector roles of the stream (``StreamField.role``,
@@ -859,6 +860,10 @@ def _to_slots(values, rows, n):
     return field, ok
 
 
+#: a depth (m) at which a column holds the value of its lowest layer
+_BELOW_EVERY_BED = 1.0e5
+
+
 def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: float,
                    three_d: bool, depths: Optional[Mapping[str, np.ndarray]] = None
                    ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
@@ -877,10 +882,13 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     A missing value in a wet layer stays missing.
 
     **With velocities on the cell sides** (``mesh.sides``) a sample is the value
-    of the containing cell and layer, without interpolation
+    in the containing cell, linear in depth between the centres of its layers, with
+    ``sample_interp`` ``"nearest"`` that of the layer
     (:func:`kelp.numerics.side_velocity.sample_side_cells`, one containment
     search for all variables and both snapshots); the lowest wet layer holds at
-    and below the cell's floor, and a dry cell gives no value.
+    and below the cell's floor, and a dry cell gives no value.  Where the layers move, the
+    place among them is that of the depth at the instant (the ``stretch`` of ``payload``), one
+    for both snapshots.
 
     **In space** elsewhere the run's scalar sampler
     (:func:`kelp.numerics.sampling.sample_scalars_bracketed_compact`, one call
@@ -890,6 +898,9 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     none yet (−1: the first step of a call, the step a particle is released
     at — the integrator fills it later in the step) gets the nearest node of
     its position in a local copy.  ``state`` is not changed.
+
+    On a sigma mesh a ``SETTLED`` particle is read in the lowest layer of each record: the bed it
+    rests on lies at another depth below the surface in each of them.
 
     Parameters
     ----------
@@ -901,7 +912,7 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     state : ParticleState
         The step-start state.
     sample_interp : str
-        ``numerics.sample_interp`` (not read with ``mesh.sides``).
+        ``numerics.sample_interp``.
     Dmin : float
         ``numerics.Dmin``.
     three_d : bool
@@ -972,14 +983,20 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
         both = scalars(snap_a) + ([] if snap_b is None else scalars(snap_b))
         values = sample_side_cells(both, mesh, state.lon[rows], state.lat[rows],
                                    state.z[rows] if three_d else None, nearest=nearest[rows],
-                                   hold_bed=True)
+                                   hold_bed=True, stretch=getattr(payload, "stretch", None),
+                                   method=sample_interp)
         if snap_b is not None:
             k = len(names)
             values = [(1.0 - alpha) * xa + alpha * xb for xa, xb in zip(values[:k], values[k:])]
     else:
+        z = state.z if three_d else None
+        at_rest = np.asarray(state.status) == int(S.SETTLED)
+        if three_d and mesh.vertical_coord == "sigma" and at_rest.any():
+            # the bed of either record: its depth below the surface of that record is not state.z
+            z = np.where(at_rest, _BELOW_EVERY_BED, z)
         values = sample_scalars_bracketed_compact(
             scalars(snap_a), None if snap_b is None else scalars(snap_b), alpha, mesh, state.lon,
-            state.lat, rows, state.z if three_d else None, nearest=nearest, eta_a=snap_a.eta,
+            state.lat, rows, z, nearest=nearest, eta_a=snap_a.eta,
             eta_b=None if snap_b is None else snap_b.eta, method=sample_interp, Dmin=float(Dmin),
             alpha_snap=0.0, hold_bed=True)
     got = {name: _to_slots(v, rows, n) for name, v in zip(names, values)}

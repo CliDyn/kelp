@@ -22,6 +22,11 @@ Depth `d >= 0` is the particle's depth below the sea surface in metres:
 `z` is the depth below the sea surface on every KELP mesh, so the mesh's
 first vertical level (`z_levels[0]`) is **never** subtracted.
 
+Under an ice shelf (3-D runs on a FESOM2 mesh with cavities) wind and waves are 0. A floating particle does not get there
+from the open sea: the front of the shelf stops it, with `surface_outcome` `to_surfaced` and `clamp_alive` alike and also
+where the ice is thin, and it drifts along the front with the part of the push that points along it
+([ice_shelves.md](../vertical/ice_shelves.md) §6.4, §6.5).
+
 ### 1.1 Windage (`modules.windage`)
 
 From a balance of air and water drag (Wagner et al. 2022, Eq. 6), the added
@@ -236,14 +241,14 @@ attribute `stokes_velocity_caveat` ([§6.2](output.md)):
 
 ### 1.5 Side-velocity (C-grid) meshes in 3-D
 
-On a 3-D side-velocity mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`;
+On a 3-D side-velocity mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`;
 [cgrid_modules.md](../cgrid_modules.md)), `windage` and `stokes` (`source: waves`) enter
 every Runge-Kutta stage right after the ocean velocity is interpolated:
 
-- **Depth below the resting sea surface.** The depth `d` passed to the windage
-  taper and the Stokes profile is measured below the resting sea surface
-  `z = 0 = zw[0]` (fixed z-levels; sea-surface height is not in the mesh
-  geometry). At every stage, `d` is converted from the stage's fractional level
+- **Depth below the sea surface.** The depth `d` passed to the windage
+  taper and the Stokes profile is the depth `z` of the particle: below the sea
+  surface at rest on fixed z-levels, below the moving surface where the layers move
+  with it (always with ROMS). At every stage, `d` is converted from the stage's fractional level
   `s` in the cell containing the stage position, so a partial bottom cell uses
   its own thickness. With `mesh.nemo_partial_cells: porous`, the depth inside a
   partial bottom cell is measured on the full reference layer.

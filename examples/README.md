@@ -13,9 +13,15 @@ in [docs/configuration.md](../docs/configuration.md).
 | `config_healpix_2d.yaml`, `config_healpix_3d.yaml` | HEALPix stores | surface and 3-D tracks |
 | `config_nemo.yaml`, `config_nemo_cgrid_3d.yaml` | NEMO | the exact C-grid path in 2-D and 3-D |
 | `config_mitgcm.yaml` | MITgcm | the exact C-grid path in 3-D |
+| `config_ecco_v4r4.yaml` | MITgcm: ECCO v4r4 | 13 tiles, layers that stretch with the sea surface, monthly means; the way from the published files: [docs/mitgcm/ecco_v4r4.md](../docs/mitgcm/ecco_v4r4.md) |
+| `config_oceananigans.yaml` | Oceananigans | 3-D tracks, layers that move with the sea surface |
+| `config_roms.yaml` | ROMS (CROCO: same keys), layers that follow the bottom and the tide | 3-D tracks with the vertical mixing of the model, on published files of Hood Canal |
+| `config_lonlat_centre.yaml` | currents at cell centres, for example Copernicus Marine | 3-D tracks, sea floor from the static file, the two keys of the time stamps |
 | `config_statistics.yaml` | HEALPix | a `statistics:` section: maps, strandings, section and depth crossings, positions at three ages, budget, path records, face transports |
 | `config_surface_drift.yaml` | FESOM2, wind and waves from `cf_latlon` files | wind drag and Stokes drift in 3-D |
 | `config_dvm_field_light.yaml` | FESOM2, short-wave radiation and chlorophyll | diel vertical migration along a light level |
+| `config_sediment.yaml` | FESOM2, hourly; waves from `cf_latlon` files as a commented block | sand, silt and mud that settle, rest on the bed and are lifted again by the current and the waves |
+| `config_sediment_fesomc.yaml` | FESOM-C (sigma layers), hourly | the same on FESOM-C: roughness of the bed, the ocean model's own mixing and dry limit |
 | `config_bgc_traits.yaml` | FESOM2 | larval mortality that depends on temperature, weights that change in the statistics |
 | `config_biofouling.yaml` | FESOM2 with biogeochemistry every five days | 1 mm polyethylene spheres on which algae grow |
 | `config_oil_3d.yaml` | FESOM2, wind, waves, ice | an oil slick with evaporation, entrainment by waves and a daily mass budget |

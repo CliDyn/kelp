@@ -68,7 +68,7 @@ done
 scheduler records as a failed job, so an `afterok` chain stops after the first leg. A queue of
 jobs with one job name and `--dependency=singleton` works the same way (`docs/running.md`).
 
-**The default chain: `kelp run` in resume mode** (`docs/running.md`, "Resumable runs"). Every leg
+**The default chain: `kelp run` in resume mode** (`docs/running/resume.md`). Every leg
 runs the SAME command on the SAME config; the run itself finds its last checkpoint, appends to the
 same trajectory store and continues the same statistics store, so there are no segments to
 concatenate and no `--kind legs` merge. In `chain.sbatch`, in place of the preamble's last line:
@@ -180,11 +180,11 @@ a driver that adds its own steps between chunks). It is forward-only and refuses
 WITHOUT `--resume` starts again at step 0 in every job and never advances:
 ```python
 # leg_driver.py  <config> <segment_dir> <restart_dir> <restart_every_steps> <leg_budget_s>
-import glob, inspect, os, re, sys, time, warnings
+import glob, os, re, sys, time, warnings
 import numpy as np
 from kelp.core.config import load_config
 from kelp.core.mesh import set_grid_hash_cell, set_exact_nearest, apply_grid_hash_cell_rule
-from kelp.readers import get_reader, extract_time_info, time_axis_epoch, default_time_averaging, _time_option_kwargs, _open_run_dataset, _prepare_dataset, _record_time_mode, _time_metadata
+from kelp.readers import get_reader, load_run_mesh, extract_time_info, time_axis_epoch, default_time_averaging, _time_option_kwargs, _open_run_dataset, _prepare_dataset, _record_time_mode, _time_metadata
 from kelp.tracking import run_single_realization, _shift_to_midpoints, _validate_restart_frame, _validate_restart_uv_vertical, _validate_restart_max_age, _shared_fields_tag, _resolve_particle_offset, _resolve_start_date
 from kelp.core.release import resolve_max_age_steps, release_clock_origin, release_date_offsets
 from kelp.writers import TrajectoryWriter, load_restart, write_restart_file
@@ -195,7 +195,7 @@ os.makedirs(SEG, exist_ok=True); os.makedirs(RDIR, exist_ok=True)   # a missing 
 reader = get_reader(cfg.mesh.type)
 _time_option_kwargs(cfg)   # the stamp options, checked before anything is read
 poff = _resolve_particle_offset(cfg)   # the shard's place in the release: keys its random draws (header or data.particle_offset)
-mesh = reader.load_mesh(cfg.mesh, mode_cfg=cfg.mode) if "mode_cfg" in inspect.signature(reader.load_mesh).parameters else reader.load_mesh(cfg.mesh)   # healpix, fesom14
+mesh = load_run_mesh(reader, cfg)   # hands the reader the sections it asks for
 # --- what run_tracking does after load_mesh; the CLI would do it for you, a driver must not skip it ---
 set_exact_nearest(mesh, bool(cfg.mesh.exact_nearest))                 # before the cell rule, whose mode depends on it
 if cfg.mesh.grid_hash_cell_size is not None: set_grid_hash_cell(mesh, cfg.mesh.grid_hash_cell_size); CELL_RULE = "explicit"
@@ -218,6 +218,7 @@ start_idx, t_start = _resolve_start_date(ds, cfg.time.start_date, ft, cfg.numeri
 NMAX = resolve_max_age_steps(cfg.time.max_age_days, dt)   # time.max_age_days in whole steps of dt (None = no maximum age); refused off the step grid
 assert cfg.mode.time_dir == 1.0, "this driver is forward-only: resume_point does not walk the axis backward"
 assert cfg.time.on_exhausted == "stop", "this driver does not resume cycled forcing: resume_point clamps at the last record"
+assert not cfg.modules, "this driver does not run physics modules: the particles would move as plain water; use kelp run --resume"
 def resume_point(gstep):
     sim_t = t_start + gstep * dt
     if not cfg.numerics.temporal_interp:               # discrete: one record per step, so the record IS start + global step
@@ -314,17 +315,15 @@ release step from the restart, so pulses still in flight cross the restarts unch
 `time.max_age_days` the driver resolves the age once in whole steps of `dt` (`NMAX`), passes it
 to every chunk and to every numbered restart (attribute `restart_max_age_steps`), and refuses a
 resume whose restart was written under another maximum age or another `dt`, or without the key
-(`_validate_restart_max_age`): a particle's expiry step must not change mid-run. A leg driver
-copied from an older template passes no maximum age: a run with a `statistics:` section is then
-refused at its first chunk, one without it tracks every particle past its age — copy this block. Output format 2 needs no
+(`_validate_restart_max_age`): a particle's expiry step must not change mid-run. **Physics modules:** the
+driver hands no `modules:` section to the run, so it refuses a configuration with one; use `kelp run --resume`,
+which carries modules, their streams and their maps. Output format 2 needs no
 line here: the release positions ride in the state through `load_restart` → `write_restart_file`,
 so every segment writes the same `release_*`, and the `time` labels equal the uncut run's because
 every leg passes the same `ft` (midpoint-shifted under `time_averaging: mean`, resolved at the open
 with `data.time_stamp` / `time_window` or `fesom14`) and the global step. A segment of a run with the
 stamp options writes the same time attributes as `run_tracking` (`_time_metadata`); one without them
-writes `time_averaging` as before. A leg driver copied from the 1.1.0 template opens the data with
-`reader.open_dataset` itself and never applies the stamp options (1.1.0 refused them outside `fesom14`;
-now they are accepted), so it would track on the raw stamps: copy this driver before setting them. In a driver chain the per-leg `chain.sbatch`
+writes `time_averaging`. In a driver chain the per-leg `chain.sbatch`
 calls `python -u leg_driver.py configs/shard_$K.yaml segments/p$K restarts/p$K $RESTART_EVERY $LEG_BUDGET_S`
 inside the `srun` block above, in place of `python -u -m kelp.cli.main run …`; `LEG_BUDGET_S`
 = the job's `--time` minus what runs before and after the driver and the headroom you want, in
@@ -333,10 +332,9 @@ step: in discrete mode the record is `start_idx + gstep` (one record per step �
 `t_start + gstep·dt` lands one record early whenever the stamps sit a fraction of a second off the
 `dt` grid, which the discrete-dt check allows, and that leg repeats a record); with
 `temporal_interp` the bracket of `sim_time = t_start + gstep·dt` by `searchsorted` (`dt < file_dt`
-has no one-record-per-step index). A stronger reader found the first version of this block lacked the grid-hash cell,
-the exact-anchor guard, `max_levels`, the shared cache and the budget stop — every one a
-silent divergence from the CLI run; keep those lines (the `max_levels` cut now runs inside
-`_open_run_dataset`, with the stamp options). What `run_tracking` does and this
+has no one-record-per-step index). Keep the lines of the grid-hash cell, the exact-anchor guard,
+the shared cache and the budget stop: without one of them the run differs silently from
+`kelp run` (the `max_levels` cut runs inside `_open_run_dataset`, with the stamp options). What `run_tracking` does and this
 driver does NOT: part of the writer metadata (`diffusion_*`, `beaching_*`, sampled-variable
 units; the driver writes the rest, and `run_single_realization` stamps `particle_offset`,
 `random_draws`, `kelp_version` and the time treatment itself) and the startup fail-fasts (`use_eta` without ssh, a missing sample variable) — run one
@@ -433,7 +431,7 @@ assert is the expected first outcome; soften nothing):**
 from kelp.core.config import load_config; import os
 NODE_TMPFS = NODE_TMPFS_ROOT                          # the same root the generator was given
 c = load_config(p)
-if CELL is None:                             # the automatic cell (occupancy rule, the default since 2026-09-22)
+if CELL is None:                             # the automatic cell (occupancy rule, the default)
     assert c.mesh.grid_hash_cell_size is None and c.mesh.grid_hash_cell_rule == "occupancy"
 else:                                         # an explicit cell chosen with check_grid_hash_cell.py
     assert isinstance(c.mesh.grid_hash_cell_size, float) and c.mesh.grid_hash_cell_size == CELL

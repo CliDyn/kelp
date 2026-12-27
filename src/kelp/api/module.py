@@ -47,6 +47,10 @@ class Module(Protocol):
     - ``capability_name() -> str``: the name the capability matrix matches the module by (a
       module that runs in several modes may name its mode, e.g. ``"sea_ice/pure"``); default
       the module's ``name``.
+    - ``kernels_under_ice() -> Sequence[KernelSpec]``: the kernels of a run with particles below
+      the base of an ice shelf (``PreflightContext.under_ice``), in place of ``kernels()``: the
+      same hooks and outputs, but they may read ``under_ice``, for a module that takes the light
+      of the sun from the time and the position; default: ``kernels()``.
     - ``leg_summary(arrays) -> Optional[str]``: one line for the run log at the end of each leg,
       from the live arrays of the module's properties (``arrays``: name -> array) and
       ``arrays["status"]``, the final status of every particle, or None for no line; a
@@ -62,6 +66,9 @@ class Module(Protocol):
       particle of the module must not return to the water, or None.  With a reason, a run with
       ``numerics.beaching.enabled: true`` and ``numerics.beaching.resuspension`` other than
       ``never`` is refused when the configuration is loaded; default None.
+    - ``releases_settled() -> bool``: a ``SETTLED`` particle of the module can move again (a grain
+      lifted off the bed).  Such a particle then reaches ``time.max_age_days`` as one in the water
+      does, and the ``failures`` statistic counts ``settled_to_alive``; default False.
     - ``backward_refusal() -> Optional[str]``: the text that refuses a backward run
       (``mode.time_dir < 0``) of a module whose ``backward_policy()`` is ``REFUSE``, with the
       setting that allows one; it stands before the checks of the module's outcomes and

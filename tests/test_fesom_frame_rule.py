@@ -376,6 +376,7 @@ Config: <TMP>/config.yaml
     elements: 128
     sigma:    3 interfaces (zlevel)
     grid hash: cell 0.8889 deg by occupancy/exact (legacy 0.8889): window median 24 / p95 36 nodes (legacy 24 / 36), empty 0.0 %, widening 0.0 % (legacy 0.0 %), scan cost 53 vs 53 nodes/query, far_rows 4, 128 centres — keep the legacy cell: the cheapest eligible candidate 0.3143 deg predicts only 1.62x (< 2.75x) on the scan cost (32.8 vs 53.1 nodes/query)
+  Velocity:          u = u, v = v (vel.nc)
   Time range: 10 steps
     2001-01-31T00:00:00.000000000  →  2001-01-31T09:00:00.000000000
   Seeds:             6, of them 0 outside the mesh
@@ -409,8 +410,7 @@ def test_ocean_run_kelp_info_unchanged(tmp_path, capsys):
     capsys.readouterr()
     assert main(["info", str(cfg)]) == 1
     err = capsys.readouterr().err
-    assert err == (f"error: could not open dataset {str(tmp / 'vel.nc')!r}: "
-                   f"{_refusal(str(tmp / 'vel.nc'), -1)}\n")
+    assert err == f"error: {_refusal(str(tmp / 'vel.nc'), -1)}\n"
 
 
 # ---------------------------------------------------------------------------

@@ -83,17 +83,17 @@
   the model's own), NaN for a negative salinity or a value not finite, no
   warning outside the fitted range. How the inputs enter the polynomial follows
   `data.ts_convention` (default `eos80`, matched exactly): under `eos80`
-  (FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`, MITgcm default) `theta` is potential
+  (FESOM2, FESOM 1.4, FESOM-C, ROMS, NEMO with `ln_eos80`, MITgcm default) `theta` is potential
   temperature and `salinity` is practical salinity (using Reference Salinity in
   place of Absolute Salinity, up to ~0.007 kg m-3 in the Southern Ocean); under
-  `teos10` (NEMO with `ln_teos10`, MITgcm TEOS-10) `theta` is Conservative Temperature and
+  `teos10` (NEMO with `ln_teos10`, MITgcm or Oceananigans with TEOS-10) `theta` is Conservative Temperature and
   `salinity` is Absolute Salinity taken directly (`sigma2_teos10_ct_sa`). Set
   `data.ts_convention` from the model run's namelist or documentation (file
   labels cannot decide it: some stores call the salinity "practical salinity"
   with units `g/kg` either way); a wrong choice biases sigma2 by about 0.02 to
   0.17 kg m-3 (0.13 at CT 10 °C, SA 35 g/kg). `theta` must carry a `units`
   attribute `K`, `kelvin`, `Kelvin` (minus 273.15) or `degC`, `deg_C`,
-  `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`;
+  `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`;
   any other or none is refused before output and by `kelp info`. Salinity units
   are not checked.
 

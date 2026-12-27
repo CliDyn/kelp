@@ -38,6 +38,11 @@ CGRID = {"type": "nemo", "nemo_grid": "cgrid"}
 
 # -- the configuration --------------------------------------------------------------------------
 
+#: the options of the NEMO reader at their defaults
+_NEMO = {"nemo_grid": "tpoint", "nemo_partial_cells": "shrunk", "moving_layers": "auto",
+         "nemo_side_thickness": "layer"}
+
+
 @pytest.mark.parametrize("named", [None, "nemo_cgrid", "side"])
 def test_a_cgrid_configuration(tmp_path, named):
     """The option stays a key of the YAML's mesh section; the interpolator is
@@ -45,7 +50,7 @@ def test_a_cgrid_configuration(tmp_path, named):
     with warnings.catch_warnings():
         warnings.simplefilter("error")                              # no unknown key
         cfg = _load(tmp_path, CGRID, **({"uv_interp": named} if named else {}))
-    assert cfg.mesh.options == {"nemo_grid": "cgrid", "nemo_partial_cells": "shrunk"}
+    assert cfg.mesh.options == {**_NEMO, "nemo_grid": "cgrid"}
     assert cfg.numerics.uv_interp == "side"
 
 
@@ -67,7 +72,7 @@ def test_python_spelling():
     cfg = AppConfig(mesh=MeshConfig(type="nemo", options={"nemo_grid": "cgrid"}))
     assert cfg.numerics.uv_interp == "side"
     assert AppConfig(mesh=MeshConfig(type="nemo")).numerics.uv_interp == "leastsq"
-    assert MeshConfig(type="nemo").options == {"nemo_grid": "tpoint", "nemo_partial_cells": "shrunk"}
+    assert MeshConfig(type="nemo").options == _NEMO
     assert MeshConfig(type="fesom2").options == {} == MeshConfig(type="no_such_model").options
     again = dataclasses.replace(cfg.mesh, meshpath="other")
     assert again.options == cfg.mesh.options and again.options is not cfg.mesh.options
@@ -76,7 +81,8 @@ def test_python_spelling():
     with pytest.raises(ValueError, match="numerics.uv_interp must be one of .*'side'.*'nemo_cgrid'"):
         NumericsConfig(uv_interp="nemo_cgrid")
     with pytest.raises(ValueError, match="mesh.options: 'nemo_gird' is an option of no reader; "
-                                         "valid: nemo_grid, nemo_partial_cells"):
+                                         "valid: nemo_grid, nemo_partial_cells, moving_layers, "
+                                         "nemo_side_thickness"):
         MeshConfig(type="nemo", options={"nemo_gird": "cgrid"})
 
 
@@ -99,6 +105,9 @@ def test_a_stray_mesh_key_changes_nothing(tmp_path, stray):
     ("nemo", "nemo_partial_cells", None,
      "mesh.nemo_partial_cells must be 'shrunk' or 'porous', got None"),
     ("fesom2", "nemo_grid", "x", "mesh.nemo_grid must be 'tpoint' or 'cgrid', got 'x'"),
+    ("fesom2", "moving_layers", "off",
+     "mesh.moving_layers applies to mesh.type 'nemo' or 'mitgcm' or 'oceananigans' only"),
+    ("nemo", "time_origin", "2024-01-01", "mesh.time_origin applies to mesh.type 'oceananigans' or 'roms' only"),
 ])
 def test_option_refusals(tmp_path, mesh_type, key, value, text):
     for call in (lambda: _load(tmp_path, {"type": mesh_type, key: value}),
@@ -143,6 +152,52 @@ def test_mesh_section_of_a_cgrid_run():
     mesh = MeshConfig(type="nemo", options={"nemo_grid": "cgrid", "nemo_partial_cells": "porous"})
     assert record_mesh_section(mesh) == {"type": "nemo", **_SECTION, "nemo_grid": "cgrid",
                                          "nemo_partial_cells": "porous"}
+
+
+def test_what_the_oceananigans_reader_declares():
+    """One option has the name of another reader's and stays its own; both are recorded only off
+    their defaults."""
+    from kelp.core.config import var_az_refusal
+    from kelp.readers import default_time_averaging
+    from kelp.readers._declare import declaration, record_mesh_section
+    cfg = AppConfig(mesh=MeshConfig(type="oceananigans"))
+    assert cfg.numerics.uv_interp == "side"
+    assert cfg.mesh.options == {"moving_layers": "auto", "time_origin": None}
+    assert record_mesh_section(cfg.mesh) == {"type": "oceananigans", **_SECTION}
+    set_ = MeshConfig(type="oceananigans", options={"moving_layers": "off", "time_origin": "2024-01-01"})
+    assert record_mesh_section(set_) == {"type": "oceananigans", **_SECTION, "moving_layers": "off",
+                                         "time_origin": "2024-01-01"}
+    assert default_time_averaging("oceananigans") == "instant"
+    assert declaration("oceananigans").scalar_files(cfg.mesh.options)
+    assert "constant az_const only" in var_az_refusal("oceananigans", cfg.mesh.options)
+
+
+def test_what_the_roms_reader_declares():
+    """Layers that follow the bottom; its options are recorded only where they are set."""
+    from datetime import date
+
+    from kelp.core.config import var_az_refusal
+    from kelp.readers import default_time_averaging
+    from kelp.readers._declare import declaration, record_mesh_section, vertical_form
+    cfg = AppConfig(mesh=MeshConfig(type="roms"))
+    assert cfg.numerics.uv_interp == "side" and vertical_form(cfg.mesh) == "terrain"
+    assert cfg.mesh.options == {"vertical_transform": None, "time_origin": None}
+    assert record_mesh_section(cfg.mesh) == {"type": "roms", **_SECTION}
+    set_ = MeshConfig(type="roms", options={"vertical_transform": 1})
+    assert record_mesh_section(set_) == {"type": "roms", **_SECTION, "vertical_transform": 1}
+    with pytest.raises(ValueError, match="mesh.vertical_transform must be None or 1 or 2, got 3"):
+        MeshConfig(type="roms", options={"vertical_transform": 3})
+    assert default_time_averaging("roms") == "instant" and declaration("roms").stamps_centred
+    assert var_az_refusal("roms", cfg.mesh.options) is None
+    raw = {"mesh": {"type": "roms", "time_origin": date(2020, 1, 2)}}
+    assert declaration("roms").normalise_yaml(raw)["mesh"]["time_origin"] == "2020-01-02"
+
+
+@pytest.mark.parametrize("options", [{"moving_layers": "rstar"}, {"nemo_grid": "cgrid"}])
+def test_an_unknown_type_is_named_before_its_options(options):
+    with pytest.raises(ValueError, match="unknown mesh type 'ecco': No reader registered for 'ecco'. "
+                                         "Available: .*mitgcm"):
+        MeshConfig(type="ecco", options=options)
 
 
 def test_an_option_of_one_reader_stays_in_its_records(monkeypatch):
@@ -200,17 +255,17 @@ def test_the_reader_is_found_after_its_declaration():
                  "d = declaration('nemo')\nprint([o.name for o in d.mesh_options])\n"
                  "r = get_reader('nemo')\nfrom kelp.readers.nemo import NemoReader\n"
                  "print(r is NemoReader)")
-    assert out.splitlines() == ["['nemo_grid', 'nemo_partial_cells']", "True"]
+    assert out.splitlines() == [str(list(_NEMO)), "True"]
 
 
 def test_the_reader_answers_for_var_az():
     """Whether a run may name an ``A_z`` field is the reader's answer, asked without the reader."""
     from kelp.core.config import var_az_refusal
-    assert var_az_refusal("fesom2") is None
-    for name in ("healpix", "fesomc", "fesom14", "no_such_model"):
+    assert var_az_refusal("fesom2") is None and var_az_refusal("fesomc") is None
+    for name in ("healpix", "fesom14", "no_such_model"):
         assert var_az_refusal(name, MeshConfig(type=name).options) == (
-            "diffusion.var_az is supported on the fesom2 reader only (v1); "
-            f"mesh.type={name!r} runs must use the constant az_const source")
+            f"diffusion.var_az: the reader of mesh.type {name!r} reads no field of the vertical "
+            "diffusivity; valid: the constant az_const")
     assert var_az_refusal("mitgcm") == (
         "diffusion.var_az: mesh.type 'mitgcm' runs support the constant az_const only "
         "(the value of its diagnostics at the sea floor is not established)")
@@ -306,6 +361,17 @@ def test_the_diffusion_block_goes_to_a_reader_that_takes_it(monkeypatch):
 
 
 # -- the engine ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mesh_type", ["fesomc", "roms"])
+def test_a_file_of_the_sea_surface_for_a_reader_that_takes_none(mesh_type):
+    """Refused by its key.  Old source: ``unexpected keyword argument 'eta_path'``."""
+    from types import SimpleNamespace
+    mesh = SimpleNamespace(sigma=np.array([0.0]), sides=None, metadata={})
+    cfg = AppConfig()
+    cfg.mesh.type, cfg.data.ncinput, cfg.data.ncinput_eta = mesh_type, "d.nc", "eta.nc"
+    with pytest.raises(ValueError, match=f"data.ncinput_eta: the reader of mesh.type '{mesh_type}' takes no"):
+        readers._open_run_dataset(readers.get_reader(mesh_type), mesh, cfg)
+
 
 def test_the_engine_reads_the_layout_from_the_declaration():
     from kelp.engine.capabilities import check_capabilities, run_facts

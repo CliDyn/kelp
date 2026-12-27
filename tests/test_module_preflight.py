@@ -224,7 +224,8 @@ def test_outer_guard_warning(sandbox, tmp_path):
     got, warned = _preflight(tmp_path, {"outer_sinker": {"guard_warn": 250.0, "n_sub": 3}})
     assert warned == ["modules.outer_sinker: the outer-step guard 'layer crossing' needs |dt| <= "
                       "250 s; the run's dt is 600 s; a dt of at most 250 s that fits the records "
-                      "satisfies it (more sub-steps do not help)"]
+                      "satisfies it (more sub-steps do not help); a second run with "
+                      "half the present step shows whether the result needs it"]
     assert got.plan.n_sub == 3
     _, warned = _preflight(tmp_path, {"outer_sinker": {"guard_warn": 250.0}}, dt=200.0)
     assert warned == []
@@ -427,21 +428,18 @@ def test_attributes_equal_for_shards(sandbox, tmp_path):
 
 def test_refusals_of_preflight(sandbox, tmp_path):
     """Each refusal of the preflight names the key and the valid values: the two keys (above),
-    an ``A_z`` field on a sigma mesh with the kick, a ``const.<name>`` the module does not give,
-    a constant that is not a finite real number, a guard bound that is not a finite number > 0,
-    a seed column the seed file lacks and a run without a seed file."""
-    # an A_z field on a sigma mesh (the capability row of sigma runs is lifted for the test)
+    a ``const.<name>`` the module does not give, a constant that is not a finite real number, a
+    guard bound that is not a finite number > 0, a seed column the seed file lacks and a run
+    without a seed file.  An ``A_z`` field on a sigma mesh passes: its column driver takes the
+    height of the water as the stretch; that of a constant does not."""
+    # the capability row of sigma runs is lifted for the test
     sandbox.setattr(capabilities, "ROWS", tuple(r for r in capabilities.ROWS
                                                 if r.row_id != "fesomc_sigma"))
     sigma_mesh = _mesh(20.0, sigma=np.array([0.0, 0.5, 1.0]))
-    with pytest.raises(ValueError) as err:
-        _preflight(tmp_path, {"sinker": {}}, mesh_type="fesomc", mesh=sigma_mesh,
-                   diffusion={**KICK, "var_az": "Kv"})
-    assert str(err.value) == ("numerics.diffusion.var_az: 'Kv': an A_z field is not supported on "
-                              "sigma meshes; valid: the constant az_const")
-    got, _ = _preflight(tmp_path, {"sinker": {}}, mesh_type="fesomc", mesh=sigma_mesh,
-                        diffusion=KICK)
-    assert got.plan.kick
+    for more, stretch in (({"var_az": "Kv"}, True), ({}, False)):
+        got, _ = _preflight(tmp_path, {"sinker": {}}, mesh_type="fesomc", mesh=sigma_mesh,
+                            diffusion={**KICK, **more})
+        assert got.plan.kick and got.plan.kick_stretch is stretch
     # run constants
     sandbox.setattr(ConstSinker, "CONSTS", {})
     with pytest.raises(ValueError) as err:
@@ -680,8 +678,8 @@ def test_var_az_off_fesom2_refused_before_the_first_record(sandbox, tmp_path, mo
            "modules": {"sinker": {"w": 1e-3}}}
     path = tmp_path / "hp.yaml"
     path.write_text(yaml.safe_dump(doc, sort_keys=False))
-    message = ("diffusion.var_az is supported on the fesom2 reader only (v1); "
-               "mesh.type='healpix' runs must use the constant az_const source")
+    message = ("diffusion.var_az: the reader of mesh.type 'healpix' reads no field of the vertical "
+               "diffusivity; valid: the constant az_const")
     reads = []
     build = pre.build_context
 

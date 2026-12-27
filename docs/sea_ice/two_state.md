@@ -37,7 +37,8 @@ with the run's own reader on the same grid, [§14](cgrid.md)), with:
   runs on node meshes with `rk2` or `rk4` also `em` / `m1` with
   `composition: split_rk` (`combined` is refused, and in 3-D and on C-grid
   meshes every scheme but `uniform`);
-- `time.on_exhausted: stop` (`cycle` is refused with auxiliary streams);
+- `time.on_exhausted: stop`, or `cycle`: the ice stream repeats with the ocean
+  ([aux_streams/repeating.md](../aux_streams/repeating.md));
 - in 2-D runs, `mode.sigma_layer` null or `0` and `mode.sigma_mean: false`
   (two-state mode follows ice at the sea surface);
 - any ocean `numerics.uv_interp` accepted by the run (`leastsq`, `barycentric`,
@@ -97,7 +98,7 @@ the ocean wet mask) and `data.aux_streams.ice` points at the ice store with
 | `N_out` | `1` | integer `>= 1` | Consecutive ice-free step ends (`A_p < A_out` or invalid) before proposing release. |
 | `N_res_water` | `1` | integer `>= 1` | Minimum number of steps in water before a particle may enter ice. |
 | `N_res_ice` | `1` | integer `>= 1` | Minimum number of steps in ice before a particle may release into water. |
-| `z_entrain` | `null` (`mesh.z_levels[1]` in 3-D) | finite `>= 0` (m, positive down) or `null` | Deepest particle depth eligible to freeze in (inclusive: `z <= z_entrain`; `0` admits only particles at the surface). Defaults to the first layer interface (`mesh.z_levels[1]`, the bottom of the top model layer; compare Mountford & Morales Maqueda 2021). Refused in 2-D runs when set. |
+| `z_entrain` | `null` (`mesh.z_levels[1]` in 3-D) | finite `>= 0` (m, positive down) or `null` | Deepest particle depth eligible to freeze in (inclusive: `z <= z_entrain`; `0` admits only particles at the surface). Defaults to the first layer interface (`mesh.z_levels[1]`, the bottom of the top model layer; compare Mountford & Morales Maqueda 2021). On layers that follow the bottom it must be given: the top layer has another thickness in every cell, and the run is refused without it. Refused in 2-D runs when set. |
 | `H_entrain` | `null` | finite `> 0` (m) or `null` | Optional bed-depth gate: entry occurs only where the water depth satisfies `H_p <= H_entrain` (nearest-node depth on node meshes, or the containing cell's floor on C-grid meshes with levels, [§14](cgrid.md); e.g. `30` m for shelf sediment suspension freezing, Krumpen et al. 2019, 2020 and Harms et al. 2000; 20-50 m in Pfirman et al. 1997 and Wang et al. 2014). Refused at preflight if the mesh has no bathymetry (every `mesh.depth <= 0`). |
 | `z_release` | `0.0` | `0 <= z_release <= z_entrain` (m, positive down) | Target depth upon release from ice in 3-D, clamped to the local bed `min(z_release, z_bot)`. Refused in 2-D runs when explicitly set (even to `0`). |
 | `initial_state` | `"water"` | `"water"`, `"ice"` | State at particle activation. `"ice"` starts every particle frozen in (`SURFACED` / `FROZEN_IN`) at the sea surface (`z = 0`), with its first step already locked to the ice; `release_z` still records the seed depth. |
@@ -229,6 +230,9 @@ step-end time `t_end`:
   act on `ALIVE` particles only. After release into water, ocean `w`, `A_z`,
   and any vertical module (`buoyancy`, `dvm`) act from `min(z_release, z_bot)`
   starting on the next step.
+- **Under an ice shelf** nothing freezes in: a particle on the base of the shelf stays `ALIVE`, one released there with
+  `initial_state: ice` begins in the water, and one in the sea ice is held at the front of the shelf
+  ([ice_shelves.md](../vertical/ice_shelves.md) §6.4, §6.5).
 - **Horizontal diffusion:** the horizontal kicks (`uniform` with `split`; in 2-D
   also `em` and `m1` with `split_rk`) run as normal on water particles (`kh_scale = 1`); for locked
   particles (`kh_scale = 0`), every array modified by the horizontal kick
@@ -281,7 +285,7 @@ forward run's final positions to retrace the forward path.
 | Stage | Condition | Refusal |
 |---|---|---|
 | Config load (`parse_config`) | Missing `stream`, pure-mode key in two-state (or vice versa), `A_in < A_out`, `conc_floor > A_out`, count `< 1` or non-integer, `z_release > z_entrain` (both set), `thickness_source` without `diagnostics: true`, invalid `initial_state` or `backward` | `ValueError` prefixed `modules.sea_ice: ` naming the key and valid range. |
-| Config load (`for_run`, `resolve_modules`) | `z_entrain` or `z_release` set in 2-D; 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean: true`; `stream` missing from `data.aux_streams` or not the reader of the run's mesh (`fesom2`, `healpix`, `nemo`, or `mitgcm`); missing stream role (`u`, `v`, `conc`, or `thickness_source` role); unsupported mesh, integrator (`rk45`), `pchip`, `mode.uv_vertical: linear`, HEALPix `pixel`, `diffusion.composition: combined`, or `time.on_exhausted: cycle` | Refused before any output and in `kelp info`. |
+| Config load (`for_run`, `resolve_modules`) | `z_entrain` or `z_release` set in 2-D; 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean: true`; `stream` missing from `data.aux_streams` or not the reader of the run's mesh (`fesom2`, `healpix`, `nemo`, or `mitgcm`); missing stream role (`u`, `v`, `conc`, or `thickness_source` role); unsupported mesh, integrator (`rk45`), `pchip`, `mode.uv_vertical: linear`, HEALPix `pixel`, or `diffusion.composition: combined` | Refused before any output and in `kelp info`. |
 | Config load (`statistics`) | Any horizontal-velocity consumer (`u`, `v`, `u_eddy`, `v_eddy`, `references`, `FlowSampler`/`sample_velocity`) or item types not extended for module statuses (`field_events`, `field_excursions`, `regions`, `age_moments`, `along_path`, `pair_separation`) | Refused naming the offending key with the velocity-lock or status message. |
-| Stream open / preflight (`resolve_streams`, `preflight`) | Stream grid mismatch or rotated FESOM2 vector frame; missing coverage at any stage time or step end `t_end`; first stream file holds no ice (or ambiguous `(1.01, 15]`) or units change across files; 3-D mesh with `z_levels[0] != 0`; resolved `z_release > z_entrain`; `H_entrain` or `landfast_gate: depth` on a mesh without bathymetry; backward run with `backward: refuse` | Refused before any output and in `kelp info` (exit 1). |
+| Stream open / preflight (`resolve_streams`, `preflight`) | Stream grid mismatch or rotated FESOM2 vector frame; missing coverage at any stage time or step end `t_end`; first stream file holds no ice (or ambiguous `(1.01, 15]`) and the stream declares no units for `conc` ([§7](data_checks.md)), or units change across files; 3-D mesh with `z_levels[0] != 0`; resolved `z_release > z_entrain`; `H_entrain` or `landfast_gate: depth` on a mesh without bathymetry; backward run with `backward: refuse` | Refused before any output and in `kelp info` (exit 1). |
 | Record read (HEALPix or C-grid stream) | On HEALPix: more than 5 % non-finite `u` or `v` over wet pixels with `A * scale >= conc_floor`. On C-grid: any finite non-zero speed on a closed side ([§14](cgrid.md)) | Refused at that record's read naming `data.aux_streams.<name>` and the record (or the closed-side count and variable names). |

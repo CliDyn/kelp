@@ -78,6 +78,7 @@ from .vertical import (
     _interp_w_linear_single_tinterp, _interp_w_linear_single_pchip4,
     _interp_w_bary_single_tinterp, _interp_w_bary_single_pchip4,
 )
+from .az_substeps import az_columns
 from .diffusion import (
     _fill_uniform_kicks, DiffusionStepArgs,
     _loop_em_combined_2d, _loop_em_split_rk_2d,
@@ -731,6 +732,11 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
     )
 
 
+#: The height of the water over a flat sigma bed is interpolated with a rounding error, other at
+#: every point: a kick that ends less than this below the bed (m) ends on it and is not refused.
+_BED_ROUNDING_M = 1e-6
+
+
 def _apply_split_diffusion_kick(pre_state: ParticleState,
                                 post_det: ParticleState,
                                 mesh: Mesh, dt: float,
@@ -753,17 +759,15 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     ``pre_state`` and marked ``OUTSIDE`` — the same revert-on-failure
     policy the deterministic path already uses (docs/diffusion.md §5).
 
-    For 3D particles, the kick changes the horizontal location and
-    therefore the local bottom (and sigma column).  After re-validation
-    the surviving particles' depths are reclamped via ``_clamp_z`` so a
-    deep-water particle kicked into shallow water cannot end up below
-    the local bottom.  ``vel`` provides the eta context required by the
-    sigma-coordinate column geometry; for z-level meshes ``vel`` is not
-    consumed by the clamp (only ``mesh.depth`` matters).  On sigma meshes
-    the steps pass ``sigma_col = (eta_end, w_interp)``: the kick keeps the
-    particle's sigma fraction ``s = z / H_p`` (horizontal diffusion acts
-    along the sigma surfaces) and clamps in the END-of-step column the
-    deterministic step placed it in (review of PR #102).
+    In 3-D the kick is made at constant depth, on every mesh.  One that
+    ends below the bed of the column at its end (the bed of ``_clamp_z``)
+    is refused: the particle keeps every array of ``post_det``.  A particle
+    put on the shallower bed, or one that keeps its fraction of the column,
+    does not come back to its depth with the kick back, and the deep water
+    beside a slope is emptied.  z-levels: the bed of the nearest node.
+    Sigma: that of the END-of-step column at the end of the kick, from
+    ``sigma_col = (eta_end, w_interp)`` which the steps pass (without it
+    the nearest node's column with ``vel.eta``).
 
     Bit-identical short-circuit: if both ``kh_x`` and ``kh_y`` are
     zero, return ``post_det`` unchanged.  This guarantees that a
@@ -848,27 +852,25 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     if elem_new is not None:
         elem_new = np.where(kick_failed, pre_state.elem, elem_new)
 
-    # 3D: reclamp z in the column at the kicked position (z-level: the
-    # nearest node's bottom; sigma with the step's column: keep s = z/H_p
-    # and clamp in H_p at the new position), so a particle that was valid
-    # in deep water cannot end up below the bottom in shallow water.  Skip
-    # for 2D and for runs with no surviving kicks.
+    # 3-D: the depth stays; _clamp_z tells which kicks end below the bed
+    refused = None
     if _is_3d(vel):
         survived = alive_post & ~kick_failed
+        if diffusion.surfaced is not None:      # they lie on the water: w of the step is not theirs
+            top = 0.0 if mesh.vertical_coord == "sigma" else float(_get_z_levels(mesh)[0])
+            z_final = np.where(diffusion.surfaced & survived, top, z_final)
         if np.any(survived):
             H_k = None
             if sigma_col is not None and mesh.vertical_coord == "sigma":
                 eta_end, w_interp = sigma_col
-                H_post = _sigma_col_H(mesh, post_det.lon, post_det.lat,
-                                      post_det.nearest_node, eta_end,
-                                      survived, w_interp, Dmin)
                 H_k = _sigma_col_H(mesh, lon_final, lat_final, nn_final,
                                    eta_end, survived, w_interp, Dmin)
-                z_final = np.where(survived, z_final / H_post * H_k, z_final)
-            z_final = _clamp_z(
+            z_in = _clamp_z(
                 z_final, vel, mesh, nn_final, survived,
                 Dmin=Dmin, z0b_min=z0b_min, H_col=H_k,
             )
+            refused = z_final - z_in > _BED_ROUNDING_M
+            z_final = z_in
 
     # Brownian kick can only fail by leaving the domain (no interp
     # involvement), so all kick_failed particles get OUT_OF_BOUNDS.
@@ -877,11 +879,14 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
         {FailureReason.OUT_OF_BOUNDS: kick_failed},
     )
 
-    return post_det.replace(
+    kicked = post_det.replace(
         lon=lon_final, lat=lat_final, z=z_final,
         status=new_status, nearest_node=nn_final, elem=elem_new,
         failure_reason=new_failure_reason,
     )
+    if refused is None:
+        return kicked
+    return _restore_locked_kick(post_det, kicked, np.where(refused, 0.0, 1.0))
 
 
 def _lock_kh_scale(terms) -> Optional[np.ndarray]:
@@ -893,12 +898,14 @@ def _lock_kh_scale(terms) -> Optional[np.ndarray]:
 
 def _restore_locked_kick(post_det: ParticleState, kicked: ParticleState,
                          kh_scale: np.ndarray) -> ParticleState:
-    """Take the horizontal diffusion kick back where ``kh_scale == 0``.
+    """Take the horizontal diffusion kick back where ``kh_scale == 0``: under a velocity lock,
+    and (0 for a refused kick) where it ends below the bed or in the ice of a shelf
+    (:func:`kelp.engine.ceiling.refuse_kicks`).
 
     The kick (``_apply_split_diffusion_kick`` / ``_apply_split_rk_em_kick``) has run on
     every moving particle as without a velocity lock (its draws are keyed per particle, so
     the others keep their bits); for the particles a lock module gives ``kh_scale = 0``,
-    every array the kick may change — ``lon``, ``lat``, ``z`` (the 3-D kick re-clamps it),
+    every array the kick may change — ``lon``, ``lat``, ``z``,
     ``nearest_node``, ``elem``, ``status``, ``failure_reason`` — is selected from
     ``post_det``, the state of the deterministic step before the kick.  A select, never
     arithmetic, so a ``-0.0`` survives.  ``kh_scale`` is 0.0 or 1.0 per particle (the lock
@@ -1006,7 +1013,8 @@ def _apply_split_az_kick(pre_state: ParticleState,
                          Dmin: float = 0.5,
                          z0b_min: float = 0.1,
                          sigma_col=None,
-                         column: Optional["SideColumn"] = None) -> ParticleState:
+                         column: Optional["SideColumn"] = None,
+                         tops: Optional[np.ndarray] = None) -> ParticleState:
     """Apply the vertical Az kick after the deterministic step (+ the
     horizontal split kick), TODO 2.2b.  On sigma meshes the reflective
     bounds are the particle's END-of-step column (``sigma_col = (eta_end,
@@ -1015,7 +1023,10 @@ def _apply_split_az_kick(pre_state: ParticleState,
     names the cell of every particle and its bed (a
     :class:`.side_velocity.SideColumn`): the kick reads Az in that cell
     (``mesh.sides.az_columns``) and folds at that bed; particles on land and
-    SURFACED ones (``diffusion.surfaced``) get none.
+    SURFACED ones (``diffusion.surfaced``) get none.  With moving layers the
+    field is read on the axis at rest (``column.stretch``).  On a z-level mesh with ice-shelf
+    cavities ``tops`` ``(P,)`` is the top of each particle's column (m; 0 in the open sea): the
+    kick folds there and at the bed of the nearest node, or at the top where that bed lies above it.
 
     A constant source: ``Δz = sqrt(2·Az·|dt|)·ξ``; a field:
     :func:`.diffusion.az_field_kick`, which keeps an even column even.
@@ -1028,8 +1039,9 @@ def _apply_split_az_kick(pre_state: ParticleState,
 
     Az source: ``vel.az`` (``(K, N)`` at interfaces per node, or per cell
     with ``column``; set by the reader for ``var_az`` runs) when present, else the scalar
-    ``diffusion.az_const``.  Sigma meshes support the constant source
-    only (v1); a sigma mesh with a field raises.
+    ``diffusion.az_const``.  A field on a sigma mesh is read in the column of the nearest node
+    on the axis ``1 - sigma`` (:func:`.az_substeps.az_columns`), whose stretch is the height of
+    the water at the particle, the one the bed is made of.
 
     Byte-identity short-circuits: ``diffusion is None``, ``az_enabled``
     false, or a zero source (no field and ``az_const == 0``) return
@@ -1063,16 +1075,11 @@ def _apply_split_az_kick(pre_state: ParticleState,
         moving = alive & column.wet
         if diffusion.surfaced is not None:
             moving &= ~diffusion.surfaced
-        z_levels = mesh.sides.az_columns[0]
+        z_levels = None if az_field is None else mesh.sides.az_columns[0]
         return post_det.replace(z=_az_sub_steps(
-            post_det.z, moving, column.bed, z_levels[0], column.cell, az_field, az_const,
-            z_levels, abs(sdt), n_sub, diffusion, z_out))
+            post_det.z, moving, column.bed, mesh.sides.vertical.nominal[0], column.cell, az_field, az_const,
+            z_levels, abs(sdt), n_sub, diffusion, z_out, column.stretch))
     if mesh.vertical_coord == "sigma":
-        if az_field is not None:
-            raise ValueError(
-                "diffusion.var_az is not supported on sigma meshes (v1) "
-                "— use the constant az_const source instead"
-            )
         if sigma_col is not None:
             eta_end, w_interp = sigma_col
             H_col = _sigma_col_H(mesh, post_det.lon, post_det.lat,
@@ -1082,11 +1089,15 @@ def _apply_split_az_kick(pre_state: ParticleState,
             nn_c = np.clip(post_det.nearest_node, 0, mesh.n_nodes - 1)
             H_col = np.asarray(mesh.depth, dtype=np.float64)[nn_c] + \
                 np.asarray(vel.eta, dtype=np.float64)[nn_c]
-        if n_sub > 1:
-            bed = np.maximum(np.maximum(H_col, float(Dmin)) - float(z0b_min), 0.0)
+        if n_sub > 1 or az_field is not None:
+            height = np.maximum(H_col, float(Dmin))
+            bed = np.maximum(height - float(z0b_min), 0.0)
+            axis = stretch = None
+            if az_field is not None:
+                axis, stretch = az_columns(mesh)[0], height
             return post_det.replace(z=_az_sub_steps(
-                post_det.z, alive, bed, 0.0, post_det.nearest_node, None, az_const, None,
-                abs(sdt), n_sub, diffusion, z_out))
+                post_det.z, alive, bed, 0.0, post_det.nearest_node, az_field, az_const, axis,
+                abs(sdt), n_sub, diffusion, z_out, stretch))
         _loop_az_kick_sigma(
             post_det.z, alive, np.ascontiguousarray(H_col, dtype=np.float64),
             az_const, float(Dmin), float(z0b_min), sdt,
@@ -1097,15 +1108,18 @@ def _apply_split_az_kick(pre_state: ParticleState,
     else:
         has_field = az_field is not None
         field = az_field if has_field else _AZ_DUMMY_FIELD
-        if n_sub > 1:
+        if n_sub > 1 or tops is not None:
+            # with tops also for one kick: the loop takes the top of each particle
             z_levels = _get_z_levels(mesh)
             top = float(z_levels[0])
-            bed = np.full(post_det.n_particles, top)
+            bed = (np.full(post_det.n_particles, top) if tops is None
+                   else np.array(tops, dtype=np.float64))
             bed[alive] = np.maximum(
-                np.asarray(mesh.depth, dtype=np.float64)[post_det.nearest_node[alive]], top)
+                np.asarray(mesh.depth, dtype=np.float64)[post_det.nearest_node[alive]],
+                bed[alive])
             return post_det.replace(z=_az_sub_steps(
                 post_det.z, alive, bed, top, post_det.nearest_node, az_field, az_const, z_levels,
-                abs(sdt), n_sub, diffusion, z_out))
+                abs(sdt), n_sub, diffusion, z_out, tops=tops))
         _loop_az_kick_zlevel(
             post_det.z, alive, post_det.nearest_node, has_field,
             np.ascontiguousarray(field), az_const,
@@ -1118,13 +1132,17 @@ def _apply_split_az_kick(pre_state: ParticleState,
 
 
 def _az_sub_steps(z, alive, bed, top, index, az_field, az_const, z_levels, dt, n_sub, diffusion,
-                  z_out):
+                  z_out, stretch=None, tops=None):
     """The kick of :func:`_apply_split_az_kick` in ``n_sub`` equal parts of ``dt`` seconds
     (:func:`.az_substeps.az_sub_steps`): the new depths, written into ``z_out``.
 
     ``index`` is each particle's column (a node or a cell) of ``az_field``, whose interfaces
-    are ``z_levels``; ``bed`` is the lower end of each particle's fold."""
+    are ``z_levels``; ``bed`` is the lower end of each particle's fold; ``stretch`` (moving
+    layers, and a field on a sigma mesh) the stretch of its column; ``tops`` (ice shelves) the
+    upper end of each particle's fold in place of ``top``."""
     has_field = az_field is not None
+    given = {name: np.ascontiguousarray(a, dtype=np.float64)
+             for name, a in (("stretch", stretch), ("tops", tops)) if a is not None}
     _loop_az_kick_sub_steps(
         np.ascontiguousarray(z, dtype=np.float64), alive,
         np.ascontiguousarray(bed, dtype=np.float64), float(top),
@@ -1134,7 +1152,7 @@ def _az_sub_steps(z, alive, bed, top, index, az_field, az_const, z_levels, dt, n
         np.ascontiguousarray(z_levels if has_field else _AZ_DUMMY_FIELD[0], dtype=np.float64),
         dt / n_sub, int(n_sub),
         np.uint64(diffusion.seed), np.uint64(diffusion.real_id), np.uint64(diffusion.step_i),
-        z_out, np.uint64(diffusion.pid_offset))
+        z_out, np.uint64(diffusion.pid_offset), **given)
     return z_out
 
 

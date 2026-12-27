@@ -23,7 +23,7 @@ remaining built-in modules and the settling-law mode of \conf{buoyancy} are deve
 \crefrange{ch:seaice}{ch:iceberg}. \Cref{sec:mod-layer} presents the \fn{Module} contract, the seven driven hooks
 and their placement in the per-step pipeline, auxiliary and primary forcing sources, the registry, resource
 graph, pair rules, capability matrix, and portable scalar \fn{ops} vocabulary. \Cref{sec:mod-statuses} defines
-the three module statuses (\code{SURFACED}, \code{SETTLED}, \code{RETIRED}), the twelve reason codes, the
+the three module statuses (\code{SURFACED}, \code{SETTLED}, \code{RETIRED}), the thirteen reason codes, the
 status resolver, and their treatment in trajectory output and in-run statistics. \Cref{sec:mod-column} develops
 the sub-stepped vertical column step, its guards, and its interaction with vertical diffusion.
 \Cref{sec:mod-drivers} describes generated driver code, in-memory fingerprinting, cache-folder resolution, and
@@ -44,7 +44,7 @@ version.
 \toprule
 Id & Name & Ver. & Physical process & Manual \\
 \midrule
-32 & \code{buoyancy} & 1 & Prescribed settling or rise speed \code{w\_sink} with surface/bed outcomes and optional surface re-entrainment, or nine drag-based settling laws from in-situ seawater state. & \cref{sec:mod-buoyancy,sec:col-buoyancy} \\
+32 & \code{buoyancy} & 1 & Prescribed settling or rise speed \code{w\_sink} with surface/bed outcomes and optional surface re-entrainment, or nine drag-based settling laws from in-situ seawater state; optional lift of settled grains off the bed by current and waves. & \cref{sec:mod-buoyancy,sec:col-buoyancy} \\
 33 & \code{dvm} & 1 & Diel vertical migration toward a target band (\code{solar\_switch}, \code{isolume} from clear-sky or auxiliary light with constant or chlorophyll attenuation, or \code{fixed\_band}) with optional \code{dvm\_phase}. & \cref{sec:mod-dvm} \\
 34 & \code{sea\_ice} & 3 & Pure 2-D concentration-masked sea-ice drift (ice-end retirement, optional \code{LANDFAST} anchoring, year class) or 2-D/3-D two-state ocean--ice switching via a state \code{velocity\_lock}. & \cref{ch:seaice} \\
 35 & \code{windage} & 1 & Direct horizontal 10-m wind drag (\code{velocity\_add}) from an auxiliary wind stream, with constant or seed-column wind factor, optional relative wind, and 3-D depth taper. & \cref{sec:surf-windage} \\
@@ -84,11 +84,11 @@ configuration directory before \fn{parse\_config} runs (used by \code{oil} for i
 \begin{table}[htbp]
 \centering
 \caption{The \fn{kelp.api.Module} structural protocol (\srcfile{api/module.py}, \srcfile{api/specs.py},
-\srcfile{api/preflight.py}, \srcfile{engine/registry.py}). The eight methods in \fn{OPTIONAL\_METHODS} and the
+\srcfile{api/preflight.py}, \srcfile{engine/registry.py}). The ten methods in \fn{OPTIONAL\_METHODS} and the
 additional optional hooks have the listed defaults when omitted.}
 \label{tab:mod-contract}
 \footnotesize
-\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.26\linewidth}>{\raggedright\arraybackslash}X@{}}
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{0.29\linewidth}>{\raggedright\arraybackslash}X@{}}
 \toprule
 Member & Kind / Return type & Role and contract \\
 \midrule
@@ -113,8 +113,10 @@ Member & Kind / Return type & Role and contract \\
 \texttt{initial\_pairs()} & \fn{OPTIONAL\_METHODS} & Pairs \texttt{init\_particles} may emit under \texttt{status.initial}; default \texttt{()}. \\
 \texttt{capability\_name()} & \fn{OPTIONAL\_METHODS} & Non-empty key matched in the capability matrix (e.g.\ \texttt{"sea\_ice/pure"}, \texttt{"buoyancy/v3"}); default \texttt{cls.name}. \\
 \texttt{reads\_ts\_convention()} & \fn{OPTIONAL\_METHODS} & If \texttt{True}, a \texttt{teos10} run records \texttt{data.ts\_convention} in the run and compatibility records; default \texttt{False}. \\
+\texttt{releases\_settled()} & \fn{OPTIONAL\_METHODS} & \texttt{True} when the module lets a \texttt{SETTLED} particle move again (\texttt{buoyancy} with \texttt{resuspend}); such a particle also expires at its maximum age; default \texttt{False}. \\
 \texttt{refuses\_resuspension()} & \fn{OPTIONAL\_METHODS} & Reason string refusing beaching with a resuspension other than \texttt{never} (used by \texttt{oil}); default \texttt{None}. \\
 \texttt{backward\_refusal()} & \fn{OPTIONAL\_METHODS} & Refusal text of a backward run under policy \texttt{REFUSE}, before the outcome and proposal rules; default \texttt{None}. \\
+\texttt{bed\_map()} & \fn{OPTIONAL\_METHODS} & Which map of \texttt{data.maps} gives the sea bed, how it is read (\texttt{footprint} or \texttt{centre}) and which property holds the length (used by \texttt{iceberg}); default \texttt{None}. \\
 \texttt{preflight(ctx)} & optional $\to$ \texttt{Preflight} & Data-aware checks, sub-step/outer guards, run constants, notes, and metadata from \texttt{PreflightContext}; default \texttt{Preflight()}. \\
 \texttt{attributes(pf, sub)} & optional $\to$ \texttt{Mapping[str, Any]} & Global trajectory attributes, each named \texttt{<name>\_...} (str, int, finite float, or tuple of finite floats); default none. \\
 \texttt{leg\_summary(arrays)} & optional $\to$ \texttt{Optional[str]} & One run-log line from the property arrays and the final \texttt{status} at leg end; default none. \\
@@ -152,9 +154,11 @@ Five immutable data containers in \srcfile{api/specs.py} carry the static declar
     \fn{warn\_\allowbreak interval\_s}, optional core evaluator (\code{"masked\_uv"} or \code{"conc\_at"}) with
     read-only float \fn{params}, or a primary-dataset scalar variable \fn{source\_var} when
     \code{stream} is \code{"primary"} and \code{role} is \code{"passive\_step"}. On the primary stream,
-    \fn{depth\_from} names a property that gives a depth, and the evaluators \code{"column\_mean"},
-    \code{"column\_anomaly"}, and \code{"column\_top"} read the run's own output from the surface down to it
-    (\cref{sec:berg-column}).
+    \fn{depth\_from} names a property that gives a depth. The evaluators \code{"column\_mean"} and
+    \code{"column\_anomaly"} read the run's own output from the surface down to it (\cref{sec:berg-column}), and
+    \code{"column\_at"} reads the velocity of the layer that holds it. \code{"column\_top"} and
+    \code{"column\_bottom"} take no depth: they read the velocity of the top layer and of the lowest wet layer.
+    \code{"column\_bottom"} is the only one of the five that also runs on sigma meshes.
   \item \fn{Resources(writes, reads)} stores frozen sets of resource names (refusing bare strings or bytes).
   \item \fn{BackwardPolicy} is an enumeration with members \code{ALLOW}, \code{FREEZE\_STATE}, and
     \code{REFUSE}.
@@ -252,8 +256,10 @@ kernel of the hook has written it. A property of another module belongs in \fn{r
 \code{extras.<p>}: this puts its writer first in the run order (\cref{sec:mod-registry}). The comment above
 \fn{HOOK\_INPUTS} defines every name; among them, \code{cal\_md0} and \code{cal\_md} are
 $100\cdot\text{month} + \text{day} + \text{(seconds of the day)}/86400$ at the step start and end, \code{cal\_dyear}
-is the change of the calendar year over the step, \code{depth\_nn} is the bed depth at the nearest node, and
-\code{coastal} is~1 in a coastal element. The calendar inputs and \code{n\_j2000} need a time axis with a calendar
+is the change of the calendar year over the step, \code{depth\_nn} is the bed depth at the nearest node (on a side-velocity
+mesh with levels the floor of the containing cell; with \fn{bed\_map} the depth of the map, and \code{depth\_map\_ok} is
+then~1), \code{coastal} is~1 in a coastal element, and \code{under\_ice} is~1 below the base of an ice shelf, where
+\code{z\_top} is that base. The calendar inputs and \code{n\_j2000} need a time axis with a calendar
 epoch.
 
 \begin{table}[htbp]
@@ -275,7 +281,7 @@ One own \code{float64}/\code{int64} property; or with \code{status.initial}, \co
 \addlinespace
 \code{update\_state} &
 \code{t}, \code{age}, \code{dt}, \code{time\_dir}, \code{g}, \code{z}, \code{lon}, \code{lat},
-\code{lon\_geo}, \code{lat\_geo}, \code{n\_j2000}, \code{status}, \code{reason}, \code{layer}, \code{layer\_dz}, \code{on\_bed} (3-D z-level),
+\code{lon\_geo}, \code{lat\_geo}, \code{n\_j2000}, \code{status}, \code{reason}, \code{layer}, \code{layer\_dz} (3-D), \code{on\_bed} (3-D z-level), \code{under\_ice},
 \code{pid}, \code{release\_g}, \code{seed}, \code{real\_id}, \code{module\_id}; plus passive \code{field.<v>}/\code{field\_ok.<v>}. &
 Own properties and \code{mask.<name>} outputs (\fn{write\_when}). \\
 \addlinespace
@@ -294,7 +300,7 @@ State kind: \code{(alpha,)} or \code{(alpha, kh\_scale)} in $\{0, 1\}$. Field ki
 \addlinespace
 \code{vertical\_velocity} &
 \code{t}, \code{age}, \code{dt}, \code{time\_dir}, \code{lon}, \code{lat}, \code{z\_refl}, \code{dt\_sub},
-\code{sub\_step}, \code{z\_top}, \code{z\_bot}, \code{lon\_geo}, \code{lat\_geo}, \code{n\_j2000}; plus
+\code{sub\_step}, \code{z\_top}, \code{z\_bot}, \code{lon\_geo}, \code{lat\_geo}, \code{n\_j2000}, \code{under\_ice}; plus
 passive \code{field.<v>}/\code{field\_ok.<v>}. &
 Single scalar vertical velocity term ($\Delta w$, \si{\metre\per\second}, positive down). \\
 \addlinespace
@@ -303,7 +309,7 @@ Single scalar vertical velocity term ($\Delta w$, \si{\metre\per\second}, positi
 \code{release\_g}, \code{g}, \code{seed}, \code{real\_id}, \code{module\_id}, \code{z\_top}, \code{z\_bot}
 (3-D), \code{status0}, \code{reason0}, \code{status}, \code{reason}, \code{depth\_nn}, \code{lon\_geo},
 \code{lat\_geo}, \code{cal\_md0}, \code{cal\_md}, \code{cal\_dyear}, \code{coastal}, \code{ice\_*},
-\code{u\_start}, \code{v\_start}, \code{eta\_nn}, \code{held}; plus
+\code{u\_start}, \code{v\_start}, \code{eta\_nn}, \code{held}, \code{slid}, \code{depth\_map\_ok}; plus
 passive \code{field.<v>}/\code{field\_ok.<v>}. &
 Head \code{(status, reason[, z])} (\code{SURFACED} and \code{SETTLED} require \code{z}; in 2-D only \code{SETTLED} with a reason other than \code{GROUNDED}), then own
 properties and \code{mask.<name>} outputs. \\
@@ -326,9 +332,9 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     \srcfile{engine/streams.py}, \cref{sec:surf-streams}), explicit stream clocks, CF calendar classes,
     closed-span coverage checks, unshifted source-stamp cadence checks, and strict no-conversion verification
     across six unit classes (\code{W m-2}, \code{umol m-2 s-1}, \code{mg m-3}, \code{m s-1}, \code{m}, \code{s}
-    in \srcfile{engine/units.py}; accumulated energy \code{J m-2} is refused). Unused streams and
-    \conf{time.on\_exhausted: cycle} alongside auxiliary streams are refused; mesh-stream vectors are frame-checked
-    and rotated at load, while \code{cf\_latlon} vectors are rotated at sample positions.
+    in \srcfile{engine/units.py}; accumulated energy \code{J m-2} is refused). Unused streams are
+    refused; under \conf{time.on\_exhausted: cycle} a stream repeats with the ocean; mesh-stream vectors are frame-checked
+    and rotated at load, while the vectors of \code{cf\_latlon} and of HEALPix pixels that are not nodes of the run are rotated at the sample positions.
   \item \emph{Primary passive scalars} (\fn{PrimaryField}): declared with \code{stream} set to \code{"primary"},
     \code{role} set to \code{"passive\_step"}, \code{evaluator=None}, and \fn{source\_var} naming a dataset variable (such as
     temperature, salinity, or a biogeochemical tracer). Preflight checks the units class and compares the record interval
@@ -337,7 +343,7 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     (\srcfile{numerics/\allowbreak stream\_\allowbreak sampling.py}) samples them once per step at $t_{\text{start}}$
     alongside passive auxiliary fields. Primary passive scalars are refused with \conf{pchip} or HEALPix
     \code{pixel} geometry; on side-velocity meshes (\code{mesh = "side"}), \fn{sample\_primary} reads the
-    containing cell and layer (\cref{sec:samp-modules,sec:mod-sides}).
+    containing cell, linear in depth between the centres of its layers (\cref{sec:samp-modules,sec:mod-sides}).
   \item \emph{Ice sources} (\fn{IceSource}): a run accepts at most one \code{masked\_uv} requirement
     (\code{params=\{"floor": f\}}, $0 < f < 1$) and at most one \code{conc\_at} thickness or volume requirement
     (\code{params=\{"volume": 0|1\}}) on the same source. When \code{stream} is \code{"primary"} (pure sea-ice
@@ -438,8 +444,8 @@ connects writer $A$ to distinct reader $B$ over single-writer resources (includi
 by Kahn's algorithm with a min-heap keyed on module name so independent modules run alphabetically. An iterative
 Tarjan pass detects cycles and raises \code{ValueError} naming their members.
 
-Cross-module and module-with-run-fact exclusions beyond single-writer conflicts are enforced by twelve
-declarative rules in \fn{PAIR\_RULES} (\srcfile{engine/resources.py}) together with two module-level
+Cross-module and module-with-run-fact exclusions beyond single-writer conflicts are enforced by 21
+declarative rules in \fn{PAIR\_RULES}, nine of them for icebergs (\srcfile{engine/resources.py}) together with two module-level
 \fn{preflight} checks in \srcfile{modules/windage.py} and \srcfile{modules/oil.py} (\cref{tab:mod-pair-rules}).
 Single-writer resources further prevent pairing two modules that both claim \code{velocity.lock},
 \code{boundary.surface}, \code{boundary.bottom}, or \code{status.initial}. A run also takes at most one
@@ -486,7 +492,7 @@ Rule / Source & Matched pair or condition & Verdict and physical/numerical reaso
 validation executes in a fixed order: (1) section shape; (2) module lookup and class checks; (3) per-module
 \fn{parse\_config}, strict JSON \fn{canonical\_config}, \fn{for\_run(RunShape)}, property checks (including
 clashes with \conf{mode.sample\_vars}, hook inputs, and \code{seed\_column\_*}), field requirements, driven
-hooks, \fn{rng\_streams}, \fn{backward\_policy}, \fn{resources}, all eight \fn{OPTIONAL\_METHODS}, and
+hooks, \fn{rng\_streams}, \fn{backward\_policy}, \fn{resources}, all ten \fn{OPTIONAL\_METHODS}, and
 backward-tracking checks (\fn{backward\_refusal} first when \code{REFUSE}, then absorbing outcomes in 3-D,
 then \code{post\_step} proposals outside \fn{backward\_proposals()}, then \code{BackwardPolicy.REFUSE});
 (4) cross-module ice source (\fn{\_ice\_source}), stream role consistency, writer/reader checks, topological
@@ -494,7 +500,7 @@ order, combined property checks, and full kernel signature/output/\code{int64}-w
 checks; (5) capability matrix, the element search of icebergs, primary-mask facts, facts of averages over a depth, primary-passive facts, 2-D \code{post\_step} checks,
 stream-use checks, and \fn{\_check\_velocity\_terms} (which restricts \code{velocity\_add} and
 \code{velocity\_lock} runs to \code{fesom2}, \code{healpix} dual meshes, and side-velocity
-meshes in 2-D and 3-D z-level on Euler, RK2, and RK4 with linear time reconstruction, \code{uv\_vertical: layer}, no
+meshes in 2-D and 3-D on Euler, RK2, and RK4 with linear time reconstruction, \code{uv\_vertical: layer}, no
 \code{combined} diffusion, and no primary mask); and
 (6) \fn{PAIR\_RULES}.
 
@@ -505,8 +511,8 @@ Which solver paths a module may join is governed by the declarative capability m
 configuration (backend, mesh with \code{side} for any side-velocity reader and \conf{mesh.type} otherwise, vertical mode,
 integrator, diffusion scheme and resolved composition, time direction, \conf{max\_age}, \conf{sample\_vars},
 interpolation and search options, PCHIP, sigma-layer/mean flags, HEALPix geometry, \conf{on\_exhausted},
-explicit velocity names, declared clock, wet-mask variables, \conf{uv\_vertical}, auxiliary stream summary, and \conf{sample\_interp}).
-For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 41 rows of
+explicit velocity names, declared clock, wet-mask variables, \conf{uv\_vertical}, auxiliary stream summary, \conf{sample\_interp}, and the names in \conf{data.maps}).
+For each active module, \fn{check\_capabilities} matches its \fn{capability\_name()} against the 47 rows of
 \fn{ROWS} (\cref{tab:mod-capabilities}) from top to bottom; the first matching row decides.
 
 {\setlength{\tabcolsep}{3pt}%
@@ -520,8 +526,11 @@ Wildcard \code{*} matches any value; rows are evaluated top to bottom and the fi
 \normalfont\scriptsize Row & \normalfont\scriptsize Mesh & \normalfont\scriptsize Vert. & \normalfont\scriptsize Int. & \normalfont\scriptsize Diff. & \normalfont\scriptsize Module key & \normalfont\scriptsize Allow & \normalfont\scriptsize Reason \\
 \midrule \endhead
 rk45 & * & * & rk45 & * & * & no & Adaptive RK45 has no module hooks. \\
+side\_terrain & side & terrain & * & * & buoyancy, buoyancy/v3, dvm, biofouling, regulated\_\allowbreak sinking, bgc\_traits, windage, stokes, oil, sea\_ice/\allowbreak two\_state & yes & Bed, layer, and fields of the containing cell, whose layers follow the bottom. \\
+side\_terrain\_\allowbreak other & side & terrain & * & * & * & no & \conf{resuspend} and icebergs do not run on layers that follow the bottom. \\
 side\_3d\_\allowbreak buoyancy & side & z\_level & * & * & buoyancy & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak buoyancy\_v3 & side & z\_level & * & * & buoyancy/v3 & yes & Bed, layer, and fields of containing cell. \\
+side\_3d\_\allowbreak buoyancy\_\allowbreak resuspend & side & z\_level & * & * & buoyancy/\allowbreak resuspend & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak dvm & side & z\_level & * & * & dvm & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak biofouling & side & z\_level & * & * & biofouling & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak regulated\_\allowbreak sinking & side & z\_level & * & * & regulated\_\allowbreak sinking & yes & Bed, layer, and fields of containing cell. \\
@@ -538,6 +547,9 @@ buoyancy\_sigma & fesomc & sigma & * & * & buoyancy & yes & Column step on end-o
 dvm\_2d & * & 2d & * & * & dvm & no & Needs \conf{mode.Fdrift3D: true}. \\
 dvm\_sigma & fesomc & sigma & * & * & dvm & yes & Column step on end-of-step sigma column. \\
 buoyancy\_v3\_2d & * & 2d & * & * & buoyancy/v3 & no & Settling laws need a 3-D run. \\
+buoyancy\_\allowbreak resuspend\_2d & * & 2d & * & * & buoyancy/\allowbreak resuspend & no & Needs \conf{mode.Fdrift3D: true}. \\
+buoyancy\_v3\_\allowbreak sigma & fesomc & sigma & * & * & buoyancy/v3 & yes & Water and layer of step-start sigma column. \\
+buoyancy\_\allowbreak resuspend\_sigma & fesomc & sigma & * & * & buoyancy/\allowbreak resuspend & yes & Lowest layer and bed of end-of-step sigma column. \\
 oil\_fesom2\_2d & fesom2 & 2d & * & * & oil & yes & Oil on the FESOM2 mesh. \\
 oil\_fesom2\_z & fesom2 & z\_level & * & * & oil & yes & Oil on the FESOM2 mesh. \\
 oil\_healpix\_2d & healpix & 2d & * & * & oil & yes & Oil on the HEALPix dual mesh. \\
@@ -553,7 +565,7 @@ regulated\_sinking\_2d & * & 2d & * & * & regulated\_\allowbreak sinking & no & 
 fesomc\_sigma & fesomc & sigma & * & * & * & no & No other module supports sigma yet. \\
 sea\_ice\_two\_state\_\allowbreak fesom2 & fesom2 & * & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on FESOM2 node mesh. \\
 sea\_ice\_two\_state\_\allowbreak healpix & healpix & * & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on HEALPix dual mesh. \\
-sea\_ice\_two\_state\_\allowbreak side & side & * & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on C-grid cell sides. \\
+sea\_ice\_two\_state\_\allowbreak side & side & 2d & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on C-grid cell sides. \\
 sea\_ice\_two\_state\_\allowbreak other & * & * & * & * & sea\_ice/\allowbreak two\_state & no & Runs on \code{fesom2}, \code{healpix}, or C-grid only. \\
 sea\_ice\_fesom2 & fesom2 & 2d & * & off & sea\_ice/pure & yes & Pure ice on FESOM2 node mesh. \\
 sea\_ice\_healpix & healpix & 2d & * & off & sea\_ice/pure & yes & Pure ice on HEALPix dual mesh. \\
@@ -602,7 +614,7 @@ The 5 random-number operations (\fn{RNG\_NAMES}) implement the stateless counter
     \end{equation}
     with $0 \le \text{sub\_step} < 2^{32}$, $0 \le \text{stream\_id} < 2^{16}$, and
     $0 \le \text{module\_id} < 2^{16}$. Core draws (\fn{CORE\_COMPONENTS}: horizontal $= 0$, vertical $= 1$,
-    beach $= 10$, resuspend $= 11$) occupy module ids below \fn{MODULE\_ID\_MIN} $= 32$, keeping every module
+    vertical acceptance $= 2$, beach $= 10$, resuspend $= 11$) occupy module ids below \fn{MODULE\_ID\_MIN} $= 32$, keeping every module
     stream strictly disjoint from core draws and from every other module. A module kernel draws with the key
     \code{(seed, real\_id, pid, g, comp\_code(0, stream\_id, module\_id))}, which makes its draws independent of
     shards and threads. Modules drawing in both
@@ -664,8 +676,9 @@ five core statuses and records their membership in the engine's five semantic st
     belongs to \fn{IMMOBILE\_STATUSES} $= (2, 7)$ and is excluded from horizontal advection, column sub-steps,
     periodic folding, coastal beaching, and maximum-age expiry. On FESOM-C sigma meshes, \fn{ColumnStep.step}
     updates the depth of every \code{SETTLED} particle to the end-of-step bed
-    $\max(\max(H_p, D_{\min}) - z_{0b,\min}, 0)$. An iceberg aground (\code{GROUNDED}) is the one
-    \code{SETTLED} particle that stays at $z = 0$ and that does expire.
+    $\max(\max(H_p, D_{\min}) - z_{0b,\min}, 0)$; where the layers of a C-grid model move, a \code{SETTLED} particle moves with them. An iceberg aground (\code{GROUNDED}) is the one
+    \code{SETTLED} particle that stays at $z = 0$; it does expire, and so do settled grains in a run with
+    \conf{buoyancy.resuspend} (\cref{sec:mod-buoy-resuspend}), which can return to \code{ALIVE}.
   \item \code{RETIRED} (8, \code{"retired"}) --- permanent module removal, emitted by \conf{bed\_outcome:
     to\_retired} (\conf{buoyancy}, \conf{biofouling}, \conf{regulated\_sinking}), pure \conf{sea\_ice}
     (\code{ICE\_ABSENT}), \conf{bgc\_traits} (\conf{retire\_below}, \code{MORTALITY}), and \conf{iceberg} (\code{MELTED}). It belongs to
@@ -683,7 +696,7 @@ five core statuses and records their membership in the engine's five semantic st
 \toprule
 Code & Name & Rank & Mobile & Column & Reversibility & Set membership and built-in module writers \\
 \midrule
-1 & \code{ALIVE} & 1 & yes & yes & active & \code{MOBILE}, \code{COLUMN}, \code{COASTAL}; proposed by \code{buoyancy} (\code{reentrain}), \code{sea\_ice}, \code{oil} (entrainment). \\
+1 & \code{ALIVE} & 1 & yes & yes & active & \code{MOBILE}, \code{COLUMN}, \code{COASTAL}; proposed by \code{buoyancy} (\code{reentrain}, \code{resuspend}), \code{sea\_ice}, \code{oil} (entrainment). \\
 2 & \code{BEACHED} & 4 & no & no & reversible & \code{IMMOBILE}; core beaching, plus \code{sea\_ice} (\code{LANDFAST}). \\
 3 & \code{OUTSIDE} & 7 & no & no & terminal & \code{TERMINAL}, \code{IGNORE\_PROPOSALS}; core lateral exit or failed stage. \\
 4 & \code{NOT\_RELEASED} & --- & no & no & once & \code{IGNORE\_PROPOSALS}; activates once at release step. \\
@@ -714,7 +727,7 @@ kernel reading \code{reason0}, \code{reason}, or \code{reason\_base}, \fn{resolv
 \toprule
 Code & Name & Declaration & Set by \\
 \midrule
-0 & \code{NONE} & Base (always) & Default; restored on re-entrainment (\code{buoyancy}, \code{oil}) and ice/landfast release (\code{sea\_ice}). \\
+0 & \code{NONE} & Base (always) & Default; restored on re-entrainment (\code{buoyancy}, \code{oil}), lift off the bed (\code{buoyancy}) and ice/landfast release (\code{sea\_ice}). \\
 1 & \code{INTERPOLATION\_FAILED} & Base (always) & Core integrators (including \code{velocity\_add} returning \code{fail} $= 1$). \\
 2 & \code{OUT\_OF\_BOUNDS} & Base (always) & Core integrators on failed arrival containment. \\
 3 & \code{SURFACE\_HIT} & Base (always) & \code{buoyancy} (\code{to\_surfaced}), \code{oil} (initial \code{SURFACED} and \code{to\_surfaced}). \\
@@ -739,7 +752,7 @@ against its resources:
     \code{TO\_SETTLED}~(2, bed only), and \code{TO\_RETIRED}~(3, surface or bed). A non-default outcome requires
     writing \code{boundary.surface} or \code{boundary.bottom}, and vice versa.
   \item \fn{proposals()} lists every \code{(status, reason)} pair a module's \code{post\_step} kernels may emit
-    (status in $\{1, 2, 3, 6, 7, 8\}$, reason in $\{0, \dots, 11\}$), paired bidirectionally with
+    (status in $\{1, 2, 3, 6, 7, 8\}$, reason in $\{0, \dots, 12\}$), paired bidirectionally with
     \code{status.proposal}. At runtime, \fn{PostStep.\_check} (\srcfile{engine/column.py}) refuses any
     undeclared fired pair, any 3-D \code{SURFACED} or \code{SETTLED} / \code{GROUNDED} proposal with $z \ne z_{\text{top}}$ (an
     iceberg aground stays at the surface), and any other \code{SETTLED} proposal with $z \ne z_{\text{bot}}$.
@@ -854,18 +867,19 @@ created:
     \code{ICE\_ABSENT} are declared, and \code{beached\_to\_}\allowbreak\code{surfaced} when \code{SURFACED},
     \code{LANDFAST} and \code{FROZEN\_IN} are. With \code{SETTLED} and \code{GROUNDED} declared the list ends
     with \code{settled\_to\_}\allowbreak\code{surfaced}, \code{settled\_to\_}\allowbreak\code{retired} and (with
-    expiry) \code{settled\_to\_}\allowbreak\code{expired}.
+    expiry) \code{settled\_to\_}\allowbreak\code{expired}; with \conf{buoyancy.resuspend} it ends with
+    \code{settled\_to\_}\allowbreak\code{alive} and (with expiry) \code{settled\_to\_}\allowbreak\code{expired}.
   \item \code{snapshots} counts any configured status set (requiring \code{alive}) in \code{count}/\code{outside}
     and places declared module statuses outside that set into \code{ended}; \code{budget}
     (\cref{sec:stats-budget}) appends declared module statuses in code order; \code{end\_record}
     (\cref{sec:stats-end-record}) appends \code{settled} and \code{retired} where declared (never
     \code{surfaced}); \code{crossings}, \code{horizon\_crossings}, and \code{face\_transports} test particles
-    in \fn{MOBILE\_STATUSES} before the step and in $\{1, 2, 5, 6, 7, 8\}$ after it; \code{sums} stays
+    in \fn{MOBILE\_STATUSES} before the step (and, with \conf{buoyancy.resuspend}, \code{SETTLED} ones) and in $\{1, 2, 5, 6, 7, 8\}$ after it; \code{sums} stays
     \code{ALIVE}-only.
   \item Six item types --- \code{field\_events}, \code{field\_excursions}, \code{regions}, \code{age\_moments},
     \code{along\_path}, and \code{pair\_separation} --- are refused whenever a run declares any module status
     6--8.
-  \item In runs with \code{velocity\_add}, \code{velocity\_lock}, or a primary \code{masked\_uv} field,
+  \item Where a run has \code{velocity\_add}, \code{velocity\_lock}, or a primary \code{masked\_uv} field,
     \fn{check\_velocity\_terms} and \fn{check\_pure\_ice} refuse statistics items that sample primary horizontal
     velocity (\code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy}, velocity references, or velocity moments),
     because the endpoint sampler interpolates the primary ocean field rather than the modified drift velocity
@@ -900,7 +914,7 @@ vertical diffusion into a dedicated \emph{vertical column step} (\srcfile{engine
 The vertical column step is \emph{active} (\fn{column\_active} in \srcfile{engine/registry.py}) in any 3-D run
 where at least one module writes \code{velocity.vertical}, \code{boundary.surface}, or \code{boundary.bottom}.
 When active, the step \emph{runs} (\code{plan.runs = has\_terms or kick}) whenever a \code{vertical\_velocity}
-kernel is present or vertical diffusion runs (\fn{\_kick\_runs}: \conf{diffusion.enabled} and
+kernel is present or vertical diffusion runs (\fn{az\_kick\_runs} in \srcfile{core/config.py}: \conf{diffusion.enabled} and
 \conf{diffusion.az\_enabled}, with \conf{var\_az} set or \conf{az\_const} $> 0$). When \code{plan.active} is
 true, \fn{hand\_over\_kick} (\srcfile{engine/column.py}) keeps the refusal of the \code{em} and \code{m1}
 schemes with $A_z$ (\fn{\_reject\_em\_m1\_az} in \srcfile{numerics/integrators.py}) and passes a copy of
@@ -958,7 +972,8 @@ from the mesh geometry, independent of particle positions:
     $H_p \ll \operatorname{median}(\text{depth})$ have thinner physical layers than $\Delta z_{\min}$.
   \item \emph{Side-velocity meshes:} \fn{\_dz\_min\_sides} takes the smallest layer thickness across all wet
     cells overlapping $[z_{\text{lo}}, z_{\text{hi}}]$, using each cell's own partial bottom thickness
-    (\fn{cell\_thickness}) for its lowest wet layer. A single thin partial bottom cell sets $\Delta z_{\min}$
+    (\fn{cell\_thickness}) for its lowest wet layer, times the smallest stretch found before the run where the layers move
+    (\cref{sec:vert-moving}). A single thin partial bottom cell sets $\Delta z_{\min}$
     for the whole run (\cref{sec:mod-sides}).
 \end{itemize}
 
@@ -971,7 +986,7 @@ only the warning summary and are stripped before attributes or drivers are built
 
 At the start of \fn{ColumnStep.step}, the host prepares end-of-step column bounds $[z_{\text{top}},
 z_{\text{bot}}]$ for every \code{ALIVE} particle: on node z-level and HEALPix meshes, $z_{\text{top}} =
-z_{\text{levels}}[0]$ and $z_{\text{bot},i} = \max(\text{depth}[\text{nn}_i], z_{\text{top}})$; on
+z_{\text{levels}}[0]$ (under an ice shelf the base of the ice) and $z_{\text{bot},i} = \max(\text{depth}[\text{nn}_i], z_{\text{top}})$; on
 side-velocity meshes, \fn{module\_bed} sets $z_{\text{bot},i} = \max(\text{cell\_floor}_i - \text{\fn{BED\_GAP}},
 z_{\text{top}})$ with $\text{\fn{BED\_GAP}} = \SI{1e-3}{\metre}$ (\cref{sec:mod-sides}); on FESOM-C
 sigma meshes, $z_{\text{top}} = 0$ and
@@ -986,7 +1001,8 @@ Inside the compiled parallel loop (\srcfile{backends/numba/hook\_drivers.py:\_re
 \code{ALIVE} particle starts at $z^{(0)} = z_{\text{in},i}$ and executes $k = 0, \dots, N_{\text{sub}} - 1$
 (\cref{fig:mod-column-substep}):
 \begin{enumerate}[leftmargin=1.5em]
-  \item \emph{Vertical diffusive kick (if \code{kick}).} On a z-level mesh with \conf{var\_az},
+  \item \emph{Vertical diffusive kick (if \code{kick}).} With a field \conf{var\_az} (on z-levels, and on sigma layers
+    on the axis $1-\sigma$ with the stretch $H_{p,i}$),
     \fn{az\_field\_kick} (\cref{sec:diff-vertical}) advances $z^{(k)}$ across $\Delta t_{\text{sub}}$ in
     $[z_{\text{top}}, z_{\text{bot},i}]$ using a Metropolis-adjusted Langevin step with proposal key
     $(\text{seed}, \text{real\_id}, \text{pid}, g, (k \ll 32)\mathbin{|}1)$ and acceptance key
@@ -1087,7 +1103,7 @@ strictly against $z_{\text{top}}$ and $z_{\text{bot}}$.}
 
 \codeanchor{\fn{ColumnPlan}, \fn{dz\_min}, \fn{preflight\_clock},
 \fn{build\_context}, \fn{preflight\_modules}, \fn{preflight\_realizations} (\srcfile{engine/preflight.py});
-\fn{hand\_over\_kick}, \fn{run\_outcomes}, \fn{\_sigma\_bed}, \fn{ColumnStep} (\srcfile{engine/column.py});
+\fn{hand\_over\_kick}, \fn{run\_outcomes}, \fn{\_sigma\_column}, \fn{\_sigma\_bed}, \fn{ColumnStep} (\srcfile{engine/column.py});
 \fn{\_render\_column} (\srcfile{backends/numba/hook\_drivers.py}).}
 
 % =====================================================================
@@ -1318,12 +1334,13 @@ The built-in \conf{buoyancy} module (\srcfile{modules/buoyancy.py}, \fn{Buoyancy
 with \conf{w\_sink}, documented in this section), it assigns each particle a constant settling or rise velocity
 $w_{\text{sink}}$ (\si{\metre\per\second}, positive down: sinking $> 0$, rising $< 0$) once at release,
 integrates it in the vertical column step alongside vertical diffusion, applies surface and bed outcomes, and
-optionally re-entrains \code{SURFACED} particles. In \emph{settling-law mode} (configured with \conf{law},
+optionally re-entrains \code{SURFACED} particles or lifts \code{SETTLED} ones off the bed again
+(\cref{sec:mod-buoy-resuspend}). In \emph{settling-law mode} (configured with \conf{law},
 capability key \code{buoyancy/v3}, \fn{reads\_ts\_convention() = True}), it recomputes $w_{\text{sink}}$ once
-per step for \code{ALIVE} particles via \code{update\_state} from nine published drag laws and in-situ seawater
-density and viscosity (\srcfile{api/seawater.py}) on 3-D z-level meshes; that mode is developed in full in
-\cref{sec:col-buoyancy}. Prescribed-speed \conf{buoyancy} runs on 3-D z-level meshes (FESOM2, FESOM~1.4,
-HEALPix, and side-velocity meshes such as NEMO with \conf{mesh.nemo\_grid: cgrid}; \cref{sec:mod-sides}) and
+per step for \code{ALIVE} particles (with \conf{resuspend} also for grains at rest) via \code{update\_state} from nine published drag laws and in-situ seawater
+density and viscosity (\srcfile{api/seawater.py}); that mode is developed in full in
+\cref{sec:col-buoyancy}. Both modes run on 3-D z-level meshes (FESOM2, FESOM~1.4,
+HEALPix, and side-velocity meshes; \cref{sec:mod-sides}), on the bottom-following layers of ROMS and on
 3-D FESOM-C sigma meshes; 2-D runs and \conf{rk45} are refused
 (\cref{tab:mod-capabilities}).
 
@@ -1381,7 +1398,7 @@ Both \conf{surface\_outcome} and \conf{bed\_outcome} are mandatory (\cref{tab:mo
 \cref{fig:mod-buoyancy-outcomes}). \conf{clamp\_alive} realizes the no-flux boundary condition ($j_{\text{tot}}
 = 0$), whereas \conf{to\_surfaced}, \conf{to\_settled}, and \conf{to\_retired} realize the no-diffusive-flux
 condition ($j_{\text{tot}} = w C$; \citealp{north2006random,nordam2019numerical,nordam2023comparison}).
-Preflight refuses \conf{to\_surfaced} whenever $z_{\text{levels}}[0] \ne 0$. Without \conf{reentrain},
+Preflight refuses \conf{to\_surfaced} whenever $z_{\text{levels}}[0] \ne 0$. Under an ice shelf a rising particle stays \code{ALIVE} on the base of the ice with either value (\cref{sec:vert-ice-shelf}). Without \conf{reentrain},
 \conf{to\_surfaced} holds a particle at the surface for good and vertical diffusion acts on it no more, which
 the run log states; \conf{clamp\_alive} gives the exchange with the water below, a layer of depth $A_z/|w|$.
 In backward runs, \fn{backward\_policy()} returns \code{ALLOW} only when both outcomes are \conf{clamp\_alive}
@@ -1472,6 +1489,133 @@ state enforces one-step minimum residence in \code{SURFACED} (geometric mean res
 \tau/\lvert\dt\rvert + \tfrac{1}{2}$ step ends), and same-step stranding (\code{BEACHED}, rank~4) outranks
 \code{ALIVE} (rank~1) in \fn{resolve\_state}.
 
+\subsection{Lift off the bed (\texorpdfstring{\texttt{resuspend}}{resuspend})}\label{sec:mod-buoy-resuspend}
+
+With \conf{resuspend} a grain of sand, silt or mud that settled can return to the water. The block needs
+\conf{bed\_outcome: to\_settled}, runs forward in 3-D with \conf{w\_sink} and with \conf{law}, on z-level meshes
+(side-velocity meshes included) and on FESOM-C sigma meshes, and is refused on the layers of ROMS, with PCHIP and with \conf{rk45}
+(\cref{tab:mod-capabilities}, capability key \code{buoyancy/resuspend}). It is a \code{post\_step} kernel
+(\fn{resuspend}, or \fn{resuspend\_waves} with waves; \fn{resuspend\_sigma} and \fn{resuspend\_waves\_sigma} on sigma
+layers) that proposes \code{ALIVE} for a grain which was
+\code{SETTLED} with reason \code{BOTTOM\_HIT} at the start of the step. 
+
+\paragraph{Stress of the current.} With the velocity $(u_b, v_b)$ of the lowest wet layer at the position of the
+grain and at the start of the step,
+\begin{equation}\label{eq:mod-buoy-tauc}
+  \tau_c = \rho_0\,C_d\,(u_b^2 + v_b^2), \qquad \rho_0 = \SI{1025}{\kilogram\per\cubic\metre},
+\end{equation}
+with $C_d$ = \conf{drag\_coefficient} (default $0.0025$; on sigma layers there is no default). Without waves the stress
+on the grain is $\tau = \tau_c$. A run on z-levels that does not read the lowest layer of every wet column
+(\conf{mode.max\_levels}, or an extract cut in depth) is refused.
+
+\paragraph{Roughness of the bed on sigma layers.} On a FESOM-C mesh the lowest layer is a fixed share of the depth: its
+middle lies centimetres above the bed in one place and metres above it in another, so one drag coefficient cannot fit the
+whole mesh. The key \conf{roughness} gives the roughness length $z_r$ of the bed (\si{\metre}) instead. The drag then follows
+from the logarithmic profile of the current above the bed \citep{soulsby1997dynamics}:
+\begin{equation}\label{eq:mod-buoy-rough}
+  C_d = \left(\frac{0.4}{\ln(1 + z_b/z_r)}\right)^{2}, \qquad
+  z_b = \tfrac{1}{2}\,\lvert\Delta\sigma\rvert\,H_p, \qquad H_p = \max(d+\eta,\, D_{\min}),
+\end{equation}
+where $\lvert\Delta\sigma\rvert$ is the share of the lowest layer and $H_p$ the depth of the water at the grain at the end of
+the step. On sigma layers one of the two keys has to be given; both together are refused, and \conf{roughness} is refused
+on all other meshes. Table~1 of \citet{whitehouse1994seabed} gives \SI{2.0e-4}{\metre} for mud, \SI{4.0e-4}{\metre} for flat sand and
+\SI{6.0e-3}{\metre} for rippled sand. The value of a rippled bed contains the resistance of the ripples as a whole, which
+lifts no grain, so the value of a flat bed is the better choice there too. The profile holds for a few metres above the bed
+\citep{dalyander2012documentation}: the run warns when $z_b$ is above \SI{5}{\metre} at the median depth of the mesh. FESOM-C
+takes its own lowest layer to be at least its smallest water depth thick when it computes the friction, so in very shallow
+water its stress is smaller than this one. Where the water is no deeper than $D_{\min}$ the bed counts as dry and no
+grain is lifted, with either key, so \conf{numerics.Dmin} and \conf{numerics.z0b\_min} should have the values of the ocean
+model's namelist. A \conf{mode.max\_levels} that cuts off the lowest layer is refused. With \conf{numerics.w\_interp} set to
+\conf{barycentric} the depth of the water at a grain is that of the mesh; the default \conf{leastsq} lays a plane through the
+nodes around it, and on a rough bed grains rest above or below the bed of the mesh. The speed near the bed is an average
+over the cells around the grain, and cells that have fallen dry enter it with the speed zero. On tidal flats grains are
+therefore lifted far too seldom.
+
+\paragraph{Probability and new depth.} The excess stress of \citet{partheniades1965erosion} is read as the chance
+that one grain leaves the bed:
+\begin{align}
+  P &= 1 - \exp\!\left(-\lvert\dt\rvert\, r\, \max\!\left(\frac{\tau}{\tau_{\text{cr}}} - 1,\, 0\right)\right),
+  \label{eq:mod-buoy-lift-p}\\
+  z_{\text{new}} &= \max\!\left(z_{\text{bot}} - h_{\text{lift}}\,u_2,\; z_{\text{top}}\right), \label{eq:mod-buoy-lift-z}
+\end{align}
+where $\tau_{\text{cr}}$ = \conf{critical\_stress} (\si{\newton\per\square\metre}, one number or a seed column),
+$r$ = \conf{rate} (\si{\per\second}, the rate of leaving the bed at twice the critical stress),
+$h_{\text{lift}}$ = \conf{height} (\si{\metre}), and the grain leaves when $u_1 < P$. The last lift of the step was the
+time $t_1 = -\ln(1-u_1)/\bigl(r\max(\tau/\tau_{\text{cr}}-1,0)\bigr)$ before its end, and the grain has fallen since then, so
+that the new depth is $z_{\text{new}} + w_{\text{sink}}\,t_1$; a grain that is back on the bed by then stays at rest and is not
+counted. With \conf{law} this is the speed in the water at the bed at the start of the step: the law is evaluated for
+grains at rest too, without counting these steps in its two counters. A grain drifts in whole steps, and this fall keeps the mean time in the water right where a flight is shorter than
+a step and a rest is many steps long. A grain is never lifted in the step in which it settles, so where rests are short
+the time in the water comes out too short: with a chance $q$ to be lifted in a step at rest by up to about $q/2$ of it.
+The share $q$ of the lifts then comes in the first step at rest; the end of a run gives this share and warns above
+\SI{30}{\percent}. With mixing an error of first order in $\dt$ remains: choose $w_{\text{sink}}\lvert\dt\rvert \le h_{\text{lift}}/3$. For the profile
+near the bed or the surface take a twentieth of $h_{\text{lift}}$, and a sub-step of the mixing in which a grain falls a
+twentieth of the thinnest layer: longer steps leave too many grains at the bed and too few in thin layers at the surface. The pair $(u_1, u_2)$
+is uniform in $[0, 1)$ and comes from stream \code{"resuspend": 2}, keyed as that of \conf{reentrain}, so that
+shards, resumed runs and any number of threads give the same bytes. Under a steady stress the share of grains that has
+not left the bed even once does not depend on $\dt$; the share recorded at rest, which also holds the grains that fell
+back, does. In the record of a lift the three velocity components are NaN; the
+grain moves from the next step on. \conf{rate} and \conf{height} are free parameters: a study repeats the run with
+other values and reports the spread.
+
+\paragraph{Critical stress.} For grains of clean silt and sand of diameter $d$ and density $\rho_s$ the function
+\fn{critical\_stress\_soulsby\_whitehouse1997} evaluates the curve of \citet{soulsbywhitehouse1997threshold}:
+\begin{equation}\label{eq:mod-buoy-taucr}
+  \tau_{\text{cr}} = \theta\,(\rho_s - \rho_0)\,g\,d, \quad
+  \theta = \frac{0.30}{1 + 1.2 D_*} + 0.055\left(1 - e^{-0.020 D_*}\right), \quad
+  D_* = d\left(\frac{g\,(\rho_s/\rho_0 - 1)}{\nu^2}\right)^{1/3},
+\end{equation}
+with $\nu = \SI{1.36e-6}{\square\metre\per\second}$. Quartz of 16, 63, 200 and \SI{500}{\micro\metre} gives about
+0.055, 0.12, 0.18 and \SI{0.26}{\newton\per\square\metre}. Mud that sticks together resists more, and there is no
+formula for it here: published values usually lie between 0.1 and \SI{5}{\newton\per\square\metre}
+\citep{winterwerp2012conceptual}.
+
+\paragraph{Waves.} The optional block \conf{resuspend.waves} reads the significant wave height $H_s$ and a period
+from an auxiliary stream (\cref{sec:surf-streams}). The zero-crossing period is $T_z = T_{m02}$, or $T_p/1.28$ with \conf{period\_kind:
+tp}. With the water depth $h$ at the end of the step (of the moment, where the layers move; on sigma layers the whole
+depth $H_p$) and $H = \min(H_s, 0.6\,h)$ (breaking waves), the orbital speed at the bed follows
+\citet{soulsby2006simplified}:
+\begin{equation}\label{eq:mod-buoy-urms}
+  U_{\text{rms}} = \frac{H}{4}\sqrt{\frac{g}{h}}\,
+  \exp\!\left[-\left(\frac{3.65}{T_z}\sqrt{\frac{h}{g}}\right)^{2.1}\right], \qquad
+  U_w = \sqrt{2}\,U_{\text{rms}}, \qquad A = \frac{1.28\,T_z}{2\pi}\,U_w .
+\end{equation}
+The friction factor is the largest of those of a rough bed, a smooth bed and laminar flow
+\citep{soulsby1997dynamics,soulsby2005bed}, with $z_0 = d_g/12$, $d_g$ = \conf{grain\_diameter} and
+$\mathit{Re} = U_w A/\nu$:
+\begin{equation}\label{eq:mod-buoy-fw}
+  f_w = \min\!\left[\max\!\left(1.39\left(\frac{A}{z_0}\right)^{-0.52},\; 0.0521\,\mathit{Re}^{-0.187},\;
+  2\,\mathit{Re}^{-0.5}\right),\, 0.3\right], \qquad \tau_w = \tfrac{1}{2}\,\rho_0\,f_w\,U_w^2 .
+\end{equation}
+Waves and current together give \citep{soulsby1995bed}
+\begin{equation}\label{eq:mod-buoy-tauwc}
+  \tau = \tau_c\left[1 + 1.2\left(\frac{\tau_w}{\tau_c + \tau_w}\right)^{3.2}\right] + \tau_w .
+\end{equation}
+This is the largest stress for waves along the current. The angle between them is not read; for waves across the
+current the value is too large by a factor of at most $\sqrt{2}$. Where the height or the period has no value, or the
+period is 0, the current acts alone, and \code{buoyancy\_n\_no\_waves} counts the step. Waves are refused where a
+partial bottom cell is counted on the full thickness of its layer (\conf{mesh.nemo\_partial\_cells: porous}): the
+tracked depth is not the depth of the water there.
+
+\paragraph{Output, warnings and limits.} \code{buoyancy\_n\_lifts} (\code{int32}, one value per particle, kept in
+restarts) counts the lifts. \fn{kelp info} prints the threshold as a current,
+$\sqrt{\tau_{\text{cr}}/(\rho_0 C_d)}$ (with \conf{roughness} at the median depth of the mesh, together with $C_d$ and
+$z_b$ there), and with waves the depth below which a wave of \SI{1}{\metre} and
+\SI{5}{\second} alone lifts nothing. The run warns when records of the current or the waves are more than \SI{3}{\hour}
+apart, since daily means lose the peaks of the stress, when \conf{roughness} is above \SI{0.03}{\metre} (a value in millimetres),
+when the field \conf{var\_az} is too small in the first record to hold a grain in the water (not with \conf{law}), on sigma meshes with
+\conf{w\_interp: leastsq}, and when a grain falls further than half of $h_{\text{lift}}$ in one
+step (not with \conf{law}). With \conf{time.max\_age\_days} a grain at rest expires at its age. Waves change only the
+stress on the bed, not the mixing of the water. Grains do not clump, sand that rolls along the bed is not
+described, the stock of the bed is not limited, and the bed does not change. The user guide is
+\srcfile{docs/sediment.md}; \srcfile{examples/config\_sediment.yaml} is a complete configuration.
+
+\codeanchor{\fn{resuspend}, \fn{resuspend\_waves}, \fn{resuspend\_sigma}, \fn{resuspend\_waves\_sigma},
+\fn{\_sigma\_drag}, \fn{Resuspension}, \fn{BedWaves},
+\fn{critical\_stress\_soulsby\_whitehouse1997} (\srcfile{modules/buoyancy.py}); validation suites
+\srcfile{tests/test\_buoyancy\_resuspend.py}, \srcfile{tests/test\_buoyancy\_resuspend\_waves.py} and
+\srcfile{tests/test\_buoyancy\_resuspend\_sigma.py}.}
+
 \subsection{Preflight guards, attributes, and validation}\label{sec:mod-buoy-val}
 
 In prescribed-speed \fn{preflight}, the module checks all particle speeds $w_i$ (warning if any
@@ -1479,7 +1623,7 @@ $\lvert w_i\rvert > \SI{0.1}{\metre\per\second}$) and forms the whole-column lay
 $b = c_w\,\Delta z_{\min} / \max_i\lvert w_i\rvert$ ($c_w = \conf{guard.layer\_fraction}$, default $0.5$),
 emitting an \fn{OuterGuard} whenever some $w_i \ne 0$ and, also then, a warn-only \fn{SubstepGuard} when $A_z$ runs. Global attributes
 prefixed with \code{buoyancy\_} record the outcomes, source, parameters, sub-step count, $\Delta z_{\min}$,
-guard fraction, and re-entrainment parameters. Prescribed-speed buoyancy is verified in
+guard fraction, and the parameters of re-entrainment and of the lift off the bed. Prescribed-speed buoyancy is verified in
 \srcfile{tests/\allowbreak test\_buoyancy\_module.py}, \srcfile{tests/\allowbreak test\_buoyancy\_runs.py},
 \srcfile{tests/\allowbreak test\_buoyancy\_reentrain.py}, and the slow-tier suite
 \srcfile{tests/\allowbreak test\_buoyancy\_validation.py} (covering well-mixed and mixed-layer
@@ -1564,8 +1708,8 @@ passes it to the capped band-velocity law (\cref{sec:mod-dvm-vel}):
       z_t = \operatorname{clip}\!\bigl(\operatorname{select}(D, z_t^{\text{day}}, z_t^{\text{night}}),\, z_{\text{top}},\, z_{\text{bot}}\bigr),
     \end{equation}
     with $z_b$ clipped identically. Both classical (deeper by day) and reverse migration are supported
-    \citep{bandara2021two}, and lowering $h_c$ to nautical ($-6^{\circ}$) or astronomical ($-12^{\circ}$)
-    twilight models high-latitude migrators \citep{last2016moonlight}. With \conf{write\_phase: true}, the
+    \citep{bandara2021two}, and lowering $h_c$ to the end of civil ($-6^{\circ}$) or nautical
+($-12^{\circ}$) twilight models high-latitude migrators \citep{last2016moonlight}. With \conf{write\_phase: true}, the
     \code{update\_state} kernel \fn{dvm\_phase\_of} writes \code{dvm\_phase} $= 1$ when $\sin h > \sin h_c$ at
     step start and $0$ otherwise.
   \item \emph{Isolume following} (\conf{rule: isolume}): computes surface irradiance $I_0$ from one of three
@@ -1741,10 +1885,10 @@ Richardson-extrapolated Eulerian advection--diffusion solution).
 % =====================================================================
 \section{Physics Modules on Side-Velocity (C-Grid) Meshes}\label{sec:mod-sides}
 
-On a side-velocity mesh (\code{Mesh.sides}, such as NEMO with \conf{mesh.nemo\_grid: cgrid} or MITgcm;
-\cref{sec:mesh-sides}), depths, layer thicknesses, and cell tracers belong to the containing tracer cell
-rather than to its corner nodes. Three-dimensional runs support \conf{buoyancy} (constant speeds and settling
-laws), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage},
+On a side-velocity mesh (\code{Mesh.sides}, such as NEMO with \conf{mesh.nemo\_grid: cgrid}, MITgcm,
+Oceananigans, ROMS or \code{lonlat\_centre}; \cref{sec:mesh-sides}), depths, layer thicknesses, and cell tracers belong to the containing tracer cell
+rather than to its corner nodes. Three-dimensional runs support \conf{buoyancy} (constant speeds, settling
+laws and, on z-levels, \conf{resuspend}), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage},
 \conf{stokes} (\code{source: waves}), \conf{oil} (\cref{ch:oil}), \conf{sea\_ice} (\code{mode: two\_state}
 with a \code{nemo} or \code{mitgcm} sea-ice stream), and \conf{iceberg} (alone, forward, diffusion off;
 \cref{ch:iceberg}; capability rows \code{side\_3d\_*} and \code{iceberg\_side} in
@@ -1755,22 +1899,24 @@ with a \code{nemo} or \code{mitgcm} sea-ice stream), and \conf{iceberg} (alone, 
 three-dimensional runs support beaching (\conf{numerics.beaching} with \conf{on\_failure} in \conf{criteria};
 \cref{sec:life-beach}). Three-dimensional runs also support uniform isotropic horizontal diffusion
 (\conf{kh\_zonal} $= \conf{kh\_meridional}$ with shrunk partial cells) and vertical mixing $A_z$
-(\conf{az\_const} on every side-velocity reader, and W-point \conf{var\_az} on NEMO \conf{cgrid};
+(\conf{az\_const} on every side-velocity reader, W-point \conf{var\_az} on NEMO \conf{cgrid}, and \code{AKs} or \code{AKt} on ROMS;
 \cref{ch:diffusion}). Still refused on a side-velocity mesh are \conf{iceberg} with diffusion or another
 module or \conf{boundaries\_as\_coast: true}, \conf{sea\_ice} (\code{mode: pure}) in 3-D or with diffusion,
 beaching without \conf{on\_failure} or with \conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth},
 unequal $K_h$ or porous partial cells with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45},
-\conf{pchip}, and plain (non-ice) auxiliary fields on C-grid stream readers (\code{nemo} and \code{mitgcm}
-streams carry sea ice on the run's own mesh alone; use \code{cf\_latlon} for wind, waves, light, or other
-scalars).
+\conf{pchip}, \conf{mode.uv\_vertical: linear} with a module that adds a velocity (as on every mesh; \cref{sec:vert-uvdepth}), and plain (non-ice) auxiliary fields on C-grid stream readers (\code{nemo} and \code{mitgcm}
+streams carry sea ice on the run's own mesh alone; use \code{cf\_latlon} or \code{healpix} for wind, waves, light, or other
+scalars). Oceananigans, ROMS and \code{lonlat\_centre} give no sea-ice stream, so \conf{sea\_ice}, the ice options of \conf{oil} and
+\conf{iceberg} with an \conf{ice\_stream} do not run on their meshes. On the layers of ROMS, which follow the bottom, one capability row, \code{side\_terrain}, admits the modules of a
+three-dimensional run; an iceberg is refused there (\srcfile{docs/roms/modules.md}).
 
 \paragraph{Fields of the cell.}
 Scalars of the run's own output read once per step by a module (temperature, salinity, nitrate, plankton)
-take the value of the containing cell and layer without spatial interpolation, blended linearly in time
+take the value of the containing cell at the depth of the particle, linear between the centres of its layers
+(\conf{numerics.sample\_interp: nearest}: the value of the layer) and without interpolation between cells, blended linearly in time
 between the two bracketing records (\fn{sample\_primary} calling \fn{sample\_side\_cells} with
 \code{hold\_bed=True}; \cref{sec:samp-modules}). At and below the floor of a wet cell the lowest wet layer
-holds, and a dry cell never yields a valid value. Because a node mesh interpolates a profile between layer
-midpoints, the two mesh types give slightly different speeds in a strong vertical gradient. For a
+holds, and a dry cell never yields a valid value. For a
 side-velocity reader, the vertical dimension of such a field must be named \code{z} or a known depth name
 (\fn{primary\_depths} in \srcfile{engine/preflight.py}).
 
@@ -1805,7 +1951,7 @@ intermediate Runge--Kutta trial point on land is not an exit (it sees zero curre
 beaching is off, the end of the run prints separately how many particles left the water at the coast (pushed
 onto or across land) and how many started in a land cell (with beaching on, steps onto or across land enter the
 \code{beached} count); seeds further inland lie outside the mesh and are counted at the start. Keep $\dt$ short
-against the scales of the flow and the coast: a step spanning several cells can no longer jump over land, but
+against the scales of the flow and the coast: a step spanning several cells does not jump over land, but
 when stopped it ends at its start position. Without a physics module and without beaching the rule does not
 run, and a two-dimensional diffusion kick may place a particle in the first dry cell, where it stays
 \code{ALIVE} and only the kicks move it.
@@ -1834,23 +1980,25 @@ silent fallbacks:
   \item \emph{Excluded solver and mesh paths.} Physics modules are refused on adaptive \conf{rk45}; on 3-D
     side-velocity runs, \conf{buoyancy} (constant speeds and settling laws), \conf{dvm},
     \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage}, \conf{stokes}
-    (\code{source: waves}), \conf{oil}, and \conf{sea\_ice} (\code{mode: two\_state}) are supported
-    (\cref{tab:mod-capabilities,sec:mod-sides}). On 3-D FESOM-C sigma
-    meshes, only prescribed-speed \conf{buoyancy} and \conf{dvm} are supported, and \conf{var\_az} remains
-    restricted to FESOM2 z-level and NEMO \conf{cgrid} meshes. Runs with \code{velocity\_add} or
+    (\code{source: waves}), \conf{oil}, \conf{sea\_ice} (\code{mode: two\_state}), and \conf{iceberg} are supported
+    (\cref{tab:mod-capabilities,sec:mod-sides}); on the layers of ROMS \conf{iceberg} and \conf{resuspend} are not. On 3-D FESOM-C sigma
+    meshes, only \conf{buoyancy} (constant speeds, settling laws and \conf{resuspend}) and \conf{dvm} are supported.
+    The field \conf{var\_az} is restricted to FESOM2 z-level, FESOM-C sigma, NEMO \conf{cgrid} and ROMS meshes. Runs with \code{velocity\_add} or
     \code{velocity\_lock} (the generic RK driver) are restricted to \code{fesom2}, \code{healpix} dual meshes,
     and side-velocity meshes (2-D via the unfused path, 3-D via \fn{side\_step\_3d}) on Euler, RK2, and RK4
     with linear time reconstruction, \conf{mode.uv\_vertical: layer}, no \code{combined} diffusion, and no
     primary \code{masked\_uv} field.
     Primary passive scalars (\fn{PrimaryField}) are refused on \conf{pchip} and HEALPix
     \code{pixel} meshes.
-  \item \emph{Auxiliary streams and cycling.} Three-dimensional fields on \code{cf\_latlon} streams require
-    \code{level: "top"} (full 3-D rectilinear sampling is refused). \conf{time.on\_exhausted: cycle} is refused
-    with any auxiliary stream and with pure sea-ice mode.
+  \item \emph{Auxiliary streams and cycling.} Three-dimensional fields on \code{cf\_latlon} streams, and on HEALPix pixels that are not nodes of the
+    run, require \code{level: "top"} (sampling them over the depth is refused). Under \conf{time.on\_exhausted: cycle} a
+    stream repeats with the period of the ocean records and has none of its own; pure sea-ice mode refuses
+    \code{cycle}.
   \item \emph{Clear-sky light.} The \code{solar} light source of \conf{modules.dvm} knows neither clouds, sea-ice
     shading, nor refraction; use an auxiliary light stream where they matter.
   \item \emph{Lifecycle and oil-release scope.} Particles in \code{SETTLED} and \code{RETIRED} states do not
-    expire under \conf{time.\allowbreak max\_age\_days}, except icebergs aground (\code{GROUNDED}). The
+    expire under \conf{time.\allowbreak max\_age\_days}, except icebergs aground (\code{GROUNDED}) and grains in a run with
+    \conf{modules.buoyancy.resuspend}. The
     \fn{StatusReason} code \code{TRAPPED}~(8) is available in the protocol but unused by the built-in modules. Subsurface initial releases (\code{release\_z != 0}) are refused by \conf{modules.oil}
     (\cref{sec:oil-limits}).
   \item \emph{In-run statistics coverage.} Six statistics item types (\code{field\_events},

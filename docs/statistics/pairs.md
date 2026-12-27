@@ -179,9 +179,8 @@ the pair index (16 bytes per pair, formed at every start), the state (28 bytes p
 pair, and its checkpoint copy), the per-step scratch (17 bytes per pair) and the
 arrays; the integer headroom counts up to `ceil((max_cluster − 1)/2)` pairs per
 particle, and `sum_tau` takes at most `ceil(steps·dt)` seconds per pair and scale.
-Each active pair costs two separations per step. **[The measured cost of a
-`pair_separation` item (run (t) of `benchmarks/single_node/statistics_cost.py`) is
-not yet in this document; it will be added from the cost benchmark.]**
+Each active pair costs two separations per step; the cost of the item in seconds has
+not been measured.
 
 ```yaml
 statistics:

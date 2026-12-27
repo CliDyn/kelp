@@ -5,7 +5,8 @@ temperature, over the past 60 days on the Arctic monthly means."*
 → FESOM2 3D (`Fdrift3D: true`, `max_levels: null` — trim only if RAM forces it),
 `mesh.rotation: fesom2` (poleward of 60°), `time_dir: -1.0`,
 `sample_vars: [temp]`, `temporal_interp: true` (12 monthly snapshots),
-`dt: 86400`, `n_steps: 60`, `time_averaging: mean`; seeds = the rotate-in /
+`dt: 3600`, `n_steps: 1440` (the middles of months lie 29.5 or 30.5 days apart, so `dt`
+must divide 12 h), `time_averaging: mean`; seeds = the rotate-in /
 unrotate-out recipe of step 2 at (3, 70), n=500, plus a depth column if a
 release depth is given; output `.nc`; command = the SLURM sbatch at 16 threads
 (500 particles do not fill a node — the thread scan decides). Verify with

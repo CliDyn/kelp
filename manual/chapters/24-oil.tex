@@ -304,8 +304,8 @@ evaluates \conf{temp\_var} and \conf{salt\_var} from the run's own ocean dataset
 \code{SURFACED} particle's position ($z = 0$ for slicks, $z$ for droplets). Preflight inspects the
 \code{units} attribute of \conf{temp\_var} through \fn{seawater.temp\_offset} (\srcfile{api/seawater.py}),
 accepting only the three kelvin spellings (\code{K}, \code{kelvin}, \code{Kelvin}, offset
-$\Delta T_{\mathrm{off}} = \SI{273.15}{\kelvin}$) and eight Celsius spellings (\code{degC}, \code{deg\_C},
-\code{degree\_C}, \code{degree\_Celsius}, \code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C},
+$\Delta T_{\mathrm{off}} = \SI{273.15}{\kelvin}$) and nine Celsius spellings (\code{degC}, \code{deg\_C},
+\code{degree\_C}, \code{degree\_Celsius}, \code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C}, \code{grad C},
 offset $\Delta T_{\mathrm{off}} = 0$) and refusing missing or unrecognized units.
 
 A sample is declared usable by \fn{seawater.ts\_valid} when both variables were sampled validly and
@@ -456,9 +456,11 @@ where $V_{\mathrm{raw}}(\mathbf{w})$ is evaluated once at preflight from the fre
 Over one outer step $\dt$, \fn{\_fractions} advances the seven fractions with a two-stage
 midpoint-exponential integrator (\fn{\_decay}):
 \begin{equation}\label{eq:oil-frac-step}
-  c_i' = c_{i,n}\,\exp\!\left(-\tfrac{1}{2}\,a_i\,v(\mathbf{c}_n)\,\dt\right), \qquad
-  c_{i,n+1} = c_{i,n}\,\exp\!\left(-a_i\,v(\mathbf{c}')\,\dt\right), \qquad
-  F_{n+1} = \max\!\left(F_n,\; 1 - w_{\mathrm{res}} - \sum_{i=1}^{7} c_{i,n+1}\right).
+\begin{aligned}
+  c_i' &= c_{i,n}\,\exp\!\left(-\tfrac{1}{2}\,a_i\,v(\mathbf{c}_n)\,\dt\right), \qquad
+  c_{i,n+1} = c_{i,n}\,\exp\!\left(-a_i\,v(\mathbf{c}')\,\dt\right), \\
+  F_{n+1} &= \max\!\left(F_n,\; 1 - w_{\mathrm{res}} - \sum_{i=1}^{7} c_{i,n+1}\right).
+\end{aligned}
 \end{equation}
 This update is second-order accurate in $\dt$, exact whenever $v$ is constant (such as a single fraction
 without residue), guarantees $0 \le c_{i,n+1} \le c_{i,n}$ and $F_{n+1} \ge F_n$, and imposes no stability
@@ -707,8 +709,8 @@ constant oil properties with temperature-, evaporation-, and emulsion-dependent 
 $T_K = T + 273.15$ and step-start $(F_n, Y_n)$ (plus step-start fractions $\mathbf{c}_n$ under
 \code{fractions}):
 \begin{align}
-  \rho_{\mathrm{line}}(T_K) &= \rho_a + \rho_b\,T_K, \qquad
-  \rho_{\mathrm{oil}} = \begin{cases}
+  \rho_{\mathrm{line}}(T_K) &= \rho_a + \rho_b\,T_K, \notag \\
+  \rho_{\mathrm{oil}} &= \begin{cases}
     \rho_{\mathrm{line}}(T_K), & \code{fingas\_log},\;\code{medslik},\;\code{none}, \\[0.5ex]
     \rho_{\mathrm{line}}(T_K)\,V_{\mathrm{raw}}(\mathbf{w})\,\dfrac{w_{\mathrm{res}} + \sum_{i=1}^7 c_{i,n}}{V_{\mathrm{raw}}(\mathbf{c}_n)}, & \code{fractions},
   \end{cases} \label{eq:oil-fit-state} \\
@@ -1281,12 +1283,12 @@ Properties / record &
   \code{oil\_pour\_point\_c} (when the record gives one), \code{oil\_emulsification}. \\
 \addlinespace
 Column \& entrainment &
-  \code{oil\_vertical}, \code{oil\_entrainment}, \code{oil\_sea\_state}, \code{oil\_fetch\_m} or
+  \code{oil\_vertical}, \code{oil\_entrainment}; with entrainment \code{oil\_sea\_state}, \code{oil\_fetch\_m} or
   \code{oil\_wave\_period\_role}, \code{oil\_sigma\_log10}, \code{oil\_rise\_law},
-  \code{oil\_dt\_vert\_s}, \code{oil\_n\_sub}, \code{oil\_entrainment\_caveat}. \\
+  \code{oil\_entrainment\_caveat}; with \conf{vertical} \code{oil\_dt\_vert\_s}, \code{oil\_n\_sub}. \\
 \addlinespace
 Drift, ice \& mass &
-  \code{oil\_windage}, \code{oil\_windage\_stokes\_attribution}, \code{oil\_ice\_ramp},
+  \code{oil\_windage}, \code{oil\_windage\_stokes\_attribution} (with \conf{stokes}), \code{oil\_ice\_ramp},
   \code{oil\_ice\_ramp\_limits} $= (0.3, 0.8)$ and \code{oil\_kh\_scale} $= 1.0$ (with \conf{ice\_ramp}),
   \code{oil\_mass\_quantum\_kg}, \code{oil\_mass\_max\_kg}, \code{oil\_particle\_mass\_kg} (without seed
   weights), \code{oil\_max\_forcing\_interval\_s} (when reading wind or waves). \\
@@ -1324,14 +1326,19 @@ mode:
   track_failure_reason: true
 
 numerics:
-  dt: 300.0
+  dt: 60.0
+
   integrator: rk2
   uv_interp: barycentric
   w_interp: barycentric
   temporal_interp: true
+  prefetch_background: 1
+
   temporal_reconstruction: linear
-  output_freq: 12
-  checkpoint_freq: 288
+  output_freq: 60
+
+  checkpoint_freq: 1440
+
   beaching:
     enabled: true
     criteria: [coastal_element]
@@ -1366,7 +1373,8 @@ data:
 
 time:
   start_time_idx: 0
-  n_steps: 2880
+  n_steps: 14400
+
   on_exhausted: stop
   num_runs: 1
 
@@ -1424,12 +1432,12 @@ is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-
 (\srcfile{engine/resources.py}), \fn{Oil.for\_run}, registry checks, and preflight:
 \begin{itemize}[leftmargin=1.5em]
   \item \emph{Meshes and dimensions:} allowed by rows \code{oil\_fesom2\_2d}, \code{oil\_fesom2\_z},
-    \code{oil\_healpix\_2d}, \code{oil\_healpix\_z}, \code{oil\_side\_2d}, and \code{side\_3d\_oil} on
-    \code{fesom2}, \code{healpix} (\conf{mesh.healpix\_geometry: dual}), and C-grid side-velocity meshes
-    (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, and \code{mitgcm}) in 2-D and 3-D z-level runs. On
-    C-grid meshes, temperature and salinity come from the containing cell and layer (lowest wet layer holding
-    at the bed), sea ice comes from a stream using the reader of the run's own mesh (\cref{sec:ice-cgrid}),
-    wind and waves come from \code{cf\_latlon} streams, the droplet bed is the containing cell's floor minus
+    \code{oil\_healpix\_2d}, \code{oil\_healpix\_z}, \code{oil\_side\_2d}, \code{side\_3d\_oil}, and \code{side\_terrain} on
+    \code{fesom2}, \code{healpix} (\conf{mesh.healpix\_geometry: dual}), and all side-velocity meshes
+    (\cref{sec:mesh-sides}) in 2-D and 3-D. On
+    these meshes, temperature and salinity come from the containing cell, linear in depth between the centres of its layers (lowest wet layer holding
+    at the bed), sea ice comes from a stream using the reader of the run's own mesh, which only NEMO and MITgcm have (\cref{sec:ice-cgrid}),
+    wind and waves come from \code{cf\_latlon} or \code{healpix} streams, the droplet bed is the containing cell's floor minus
     \SI{1}{\milli\metre} (\fn{BED\_GAP}, \fn{module\_bed} in \srcfile{numerics/side\_velocity.py}), and steps
     ending on land strand as \code{BEACHED} / \code{NONE} with beaching (\conf{criteria: [on\_failure]},
     \conf{resuspension: never}) or end as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} without beaching, keeping
@@ -1461,8 +1469,8 @@ is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-
   \item \emph{Statistics restrictions:} declaring \code{SURFACED}~(6) refuses the six interval, path, and
     pair items (\code{field\_events}, \code{field\_\allowbreak excursions}, \code{regions},
     \code{age\_moments}, \code{along\_path}, \code{pair\_separation}; \cref{sec:mod-status-out-stats});
-    whenever \conf{oil} declares wind drag or the ice lock, horizontal-velocity statistics (\code{sums} on
-    \code{u}/\code{v}, \code{age\_moments} velocity, \fn{FlowSampler}) are also refused.
+    whenever \conf{oil} declares wind drag or the ice lock, statistics of the horizontal velocity (\code{u}, \code{v},
+    \code{u\_eddy}, \code{v\_eddy}; the full list is in \cref{tab:surf-scope}) are also refused.
 \end{itemize}
 
 \begin{table}[htbp]
@@ -1495,13 +1503,14 @@ Partner module & Verdict & Enforcement and physical reason \\
   Pair rule \code{oil\_windage}: \conf{oil} carries its own slick wind drag (\conf{oil.windage}). \\
 \conf{sea\_ice} (\code{pure} or \code{two\_state}) & refused &
   Pair rule \code{oil\_sea\_ice}: different particle type; oil in ice uses \conf{oil.ice\_ramp}. \\
+\conf{iceberg} & refused &
+  Pair rule \code{iceberg\_oil}: every particle of a run with icebergs is a berg. \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-A run that reads any auxiliary stream refuses \conf{time.on\_exhausted: cycle} (\fn{resolve\_streams}). This
-holds for \conf{oil} with wind drag, entrainment, MEDSLIK or \code{fractions} evaporation, emulsification,
-or the ice ramp; an \conf{oil} run without any stream can cycle its ocean records.
+Under \conf{time.on\_exhausted: cycle} the wind, the waves and the sea ice of an \conf{oil} run repeat with the
+period of the ocean records (\fn{resolve\_streams}).
 
 \codeanchor{\fn{ROWS} (\srcfile{engine/capabilities.py}); \fn{PAIR\_RULES} (\srcfile{engine/resources.py});
 \fn{\_check\_primary\_passive\_facts}, \fn{\_check\_velocity\_terms}, \fn{\_check\_resuspension}
@@ -1511,7 +1520,7 @@ or the ice ramp; an \conf{oil} run without any stream can cycle its ocean record
 % =====================================================================
 \section{Verification and Validation}\label{sec:oil-validation}
 
-The oil module and the core engine mechanisms it exercises are verified in fifteen test files against
+The oil module and the core engine mechanisms it exercises are verified in these test files against
 independent reference modules (\srcfile{tests/\_oil\_reference.py},
 \srcfile{tests/\_seawater\_\allowbreak reference.py}), analytical solutions, and end-to-end configured runs:
 \begin{itemize}[leftmargin=1.5em]
@@ -1569,8 +1578,8 @@ independent reference modules (\srcfile{tests/\_oil\_reference.py},
     pair rules, \conf{resuspension} refusal, backward policy, checks of the record interval, global attributes,
     64-bit \fn{leg\_summary} sums, and scalar AST/finite-branch compliance of all 20 functions in
     \fn{KERNEL\_FUNCTIONS}.
-  \item \emph{Evaporation by boiling fractions} (\srcfile{tests/test\_oil\_fractions.py},
-    \srcfile{tests/test\_oil\_fractions\_runs.py}, \srcfile{tests/test\_oil\_golden.py}): verifies
+  \item \emph{Evaporation by boiling fractions} (\srcfile{test\_oil\_golden.py},
+    \srcfile{test\_oil\_fractions.py} and \srcfile{test\_oil\_fractions\_runs.py}): verifies
     \fn{record\_fractions} on hand-worked mass- and volume-fraction curves and all refusals; checks
     fraction vapour pressures, molar masses, and densities, the two-stage midpoint-exponential step against
     \SI{1}{\second} integration (within $0.05$ percentage points over two days at $\dt = \SI{3600}{\second}$),

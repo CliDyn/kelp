@@ -8,7 +8,8 @@ Two paths, chosen by ``mesh.nemo_grid``:
   raster (:mod:`._layout`: E-W seam, T- and F-point-pivot north fold, with or
   without the halo); u/v stay on the faces, the cell sides of the mesh
   (``uv_layout="side"``, interpolated by :mod:`kelp.numerics.side_velocity`).  2-D, and 3-D on z-levels
-  with partial bottom cells, W from continuity (:mod:`._vertical`).
+  with partial bottom cells, W from continuity (:mod:`._vertical`); the layers move with
+  the sea surface where the thickness ``e3t`` in grid_T does (``mesh.moving_layers``).
   ``mesh.rotation`` is supported.
 - ``tpoint`` (default): 2-D, grids whose axes are aligned with east / north
   only (a grid whose axes deviate > 2 deg is refused).  The mesh is the
@@ -31,7 +32,9 @@ back to the grid_T file's ``nav_lon``/``nav_lat`` with an all-wet mask.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
+import warnings
 from functools import partial
 from pathlib import Path
 from typing import Optional, Sequence
@@ -42,9 +45,14 @@ import xarray as xr
 from ...core.config import az_kick_runs
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
-from .. import register, _detect_engine, files_text, set_meshpath
-from .._sides import (SideStreams, az_at_interfaces, gather, refuse_other_times,
-                      refuse_speeds_on_land, velocity_names, w_from_side_fluxes)
+from ...core.side_grid import MovingLayers
+from .. import (SCALARS_HINT, register, _detect_engine, extract_time_info, files_text,
+                set_meshpath)
+from .._records import uneven_records
+from .._sides import (SIDE_RULES, SideStreams, az_at_interfaces, cell_stretch, close_surface,
+                      gather, refuse_other_times, refuse_speeds_on_land, side_stretch,
+                      surface_residual, velocity_names, w_from_side_fluxes)
+from .._w_source import no_water_w
 from ..structured import build_structured_mesh, c_grid_to_t, field_to_nodes
 from ._declare import is_cgrid
 from ._layout import _read_layout_flags, detect_nemo_cgrid_layout, nemo_cgrid_to_canonical
@@ -206,6 +214,18 @@ def _squeeze_to_2d(arr: np.ndarray) -> np.ndarray:
     return a
 
 
+def _refuse_axes(ds, path) -> None:
+    """Refuse a file with one axis of longitudes and one of latitudes: no output of the model
+    on its own grid, but currents an ocean service has put on a regular one."""
+    axes = [_first(ds, names) for names in (_LON_ALIASES, _LAT_ALIASES)]
+    if "glamf" not in ds.variables and all(n is not None and ds[n].ndim == 1 for n in axes):
+        raise ValueError(
+            f"NEMO reader: {path} has one axis of longitudes and one of latitudes "
+            f"({', '.join(axes)}, 1-D), which files on the grid of the model never have. Currents "
+            "at the points of a longitude-latitude grid, as ocean services deliver them, are read "
+            "with mesh.type: lonlat_centre (docs/lonlat_centre.md)")
+
+
 def _surface_2d(da: xr.DataArray) -> np.ndarray:
     """Select the surface level + squeeze a NEMO field to (y, x).
 
@@ -229,7 +249,7 @@ def _read_raster(da, layout, kind, name, *, vector=False, check=False, surface=F
     fold copy of the raw raster differs from its canonical point: used for
     every raster that defines the flux (u, v of every record, tmask, e1t / e2t,
     e2u / e1v, e3t_0 / e3u_0 / e3v_0).  The T / S samples, bathymetry
-    and the file's ``e3t`` are canonicalised silently (their stale copies
+    and the file's ``e3t``, ``e3u``, ``e3v`` are canonicalised silently (their stale copies
     -- ``bathy_metry`` on the fold row, eddy-induced velocities -- are real).
     ``keep_gaps`` keeps missing values, which are 0 otherwise."""
     a = _surface_2d(da) if surface else np.asarray(da)
@@ -271,6 +291,123 @@ def _read_sides(ds, timestep, mesh, vd, *, surface, ice_names=None) -> np.ndarra
                          keep_gaps=True)
     out[closed] = 0.0
     return out
+
+
+#: layers whose stretch differs from 1 by no more than this in the records looked at are at rest
+_AT_REST = 1e-4
+#: one factor per column is said to miss layers that differ from it by more than this
+_UNEVEN = 1e-3
+#: a residual below this part of the motion of the surface does not question the side rule
+_CLOSED = 0.01
+
+
+def _read_stretch(ds, timestep, mesh) -> tuple:
+    """``J`` of the cells in one record and the uneven part (:func:`.._sides.cell_stretch`), from
+    ``e3t`` of ``ds``."""
+    rd = mesh.reader_data
+    a = _read_raster(ds["e3t"].isel(time=timestep), rd.layout, "T", "e3t", keep_gaps=True)
+    return cell_stretch(gather(a.reshape(a.shape[0], -1), rd.cells[:mesh.sides.n_wet]), mesh.sides,
+                        f"e3t of the record of {ds['time'].values[timestep]}")
+
+
+def _read_side_stretch(ds, timestep, mesh) -> np.ndarray:
+    """``e3u`` and ``e3v`` of one record over the thickness of the sides at rest, ``(K, S)``;
+    1 where the file has no thickness: on land, also behind the edge of a crop (the speeds
+    are 0 there)."""
+    rd, zl = mesh.reader_data, mesh.sides.vertical
+    K, n_u = zl.zw.size - 1, rd.u_faces.size
+    out = np.empty((K, mesh.sides.n_sides))
+    for nm, kind, faces, part in (("e3u", "U", rd.u_faces, np.s_[:, :n_u]),
+                                  ("e3v", "V", rd.v_faces, np.s_[:, n_u:])):
+        # a thickness: no change of sign across the fold
+        a = _read_raster(ds[nm].isel(time=timestep), rd.layout, kind, nm, keep_gaps=True)
+        out[part] = gather(a.reshape(a.shape[0], -1), faces)
+    for k in range(K):
+        rest = np.where(zl.side_kb == k, zl.side_e3, zl.zw[k + 1] - zl.zw[k])
+        known = np.isfinite(out[k]) & (out[k] > 0) & (rest > 0)
+        out[k] = np.divide(out[k], rest, out=np.ones_like(rest), where=known)
+    return out
+
+
+def _side_rule_residuals(ds, mesh, stretch, records, seconds) -> tuple:
+    """``{rule: m/s}`` for every side rule, and the motion of the surface: the numbers of
+    :func:`.._sides.surface_residual` between two neighbouring ``records``, ``seconds`` apart.
+    ``stretch`` holds ``J`` of both."""
+    sides, found, motion = mesh.sides, {}, 0.0
+    J = [stretch[r] for r in records]
+    speeds = [_read_sides(ds, r, mesh, np.float64, surface=False) for r in records]
+    for rule in SIDE_RULES:
+        top = [w_from_side_fluxes(u * side_stretch(j, sides, rule), sides)[0]
+               for u, j in zip(speeds, J)]
+        found[rule], motion = surface_residual(top, J, seconds, sides)
+    return found, motion
+
+
+def _decide_moving_layers(ds, thickness, mesh) -> xr.Dataset:
+    """Whether the layers of a 3-D C-grid run move: once per opened dataset, from up to six records
+    of ``e3t``, never record by record.
+
+    ``thickness`` holds those of ``e3t``, ``e3u``, ``e3v`` that the files have with a time axis.
+    Sets ``mesh.sides.moving`` when the layers move and returns ``ds`` with ``e3t``, and with
+    ``e3u`` and ``e3v`` when both are there; else returns ``ds`` as it is.  Prints one line and
+    warns; refuses nothing but a wet column without a thickness.
+    """
+    if "e3t" not in thickness:
+        if "ssh" in ds:
+            print("  moving layers: no thickness (e3t) in the grid_T files; the layers are taken at rest")
+        return ds
+    with_e3 = ds.assign({nm: da.variable for nm, da in thickness.items()
+                         if nm == "e3t" or {"e3u", "e3v"} <= set(thickness)})
+    n, stretch, uneven = ds.sizes["time"], {}, np.zeros(mesh.sides.n_wet)
+
+    def look(record):
+        if record not in stretch:
+            stretch[record], part = _read_stretch(with_e3, record, mesh)
+            np.maximum(uneven, part, out=uneven)
+
+    def limits():
+        return min(float(J.min()) for J in stretch.values()), max(float(J.max()) for J in stretch.values())
+
+    for record in uneven_records(n):
+        look(record)
+    moves = max(abs(j - 1.0) for j in limits()) > _AT_REST
+    if moves:
+        source = mesh.reader_data.side_rule
+        if "e3u" in with_e3:
+            source = said = "files"
+        else:
+            (other,) = (r for r in SIDE_RULES if r != source)
+            seconds = extract_time_info(ds)[0]
+            if n < 2 or seconds is None:
+                why = "one record" if n < 2 else "no readable time"
+                said = f"{source} rule (not compared with the {other} rule: {why})"
+            else:
+                a = min(n // 2, n - 2)                      # the middle record and a neighbour
+                look(a), look(a + 1)
+                found, motion = _side_rule_residuals(ds, mesh, stretch, (a, a + 1),
+                                                     float(seconds[a + 1] - seconds[a]))
+                said = (f"{source} rule (surface residual {found[source]:.1e} m/s; {other} rule "
+                        f"{found[other]:.1e})")
+                if found[other] < 0.5 * found[source] and found[source] > _CLOSED * motion:
+                    warnings.warn(
+                        f"NEMO C-grid 3-D: mesh.nemo_side_thickness: {source} leaves a flow of "
+                        f"{found[source]:.1e} m/s (rms) through the sea surface, the {other} rule "
+                        f"{found[other]:.1e}: the model seems to use that one; valid: "
+                        f"mesh.nemo_side_thickness: {other}", RuntimeWarning, stacklevel=2)
+        least, most = limits()
+        print(f"  moving layers: J from {least:.5f} to {most:.5f} ({len(stretch)} of {n} records), "
+              f"side thickness: {said}; J = thickness of the layers over that at rest")
+        mesh.sides = dataclasses.replace(mesh.sides, moving=MovingLayers(source, least, most))
+    else:
+        print(f"  moving layers: at rest (e3t of {len(stretch)} of {n} records is that of the mesh file)")
+    bad = np.count_nonzero(uneven > _UNEVEN)
+    if bad:
+        warnings.warn(
+            f"NEMO C-grid 3-D: {bad} column{'s are' if bad > 1 else ' is'} not stretched evenly (e3t of a "
+            f"layer differs by up to {uneven.max():.1%} from that of its column); "
+            + ("one factor per column is used" if moves else "the layers are taken at rest"),
+            RuntimeWarning, stacklevel=2)
+    return with_e3 if moves else ds
 
 
 def _max_axis_misalignment_deg(lon2d: np.ndarray, lat2d: np.ndarray) -> float:
@@ -418,14 +555,14 @@ def _refuse_unsupported_mode(mode_cfg, where):
         return
     if getattr(mode_cfg, "sigma_mean", False):
         raise NotImplementedError(
-            "the NEMO T-point path tracks the surface level only; "
+            "a 2-D run on NEMO output tracks the surface level only; "
             "mode.sigma_mean (a vertical mean) is not supported "
             "(3-D: mesh.nemo_grid: cgrid with mode.Fdrift3D).")
     layer = getattr(mode_cfg, "sigma_layer", None)
     if layer not in (None, 0):
         # _surface_2d always takes index 0 of every depth dimension.
         raise NotImplementedError(
-            "the NEMO T-point path tracks the surface level only; "
+            "a 2-D run on NEMO output tracks the surface level only; "
             f"mode.sigma_layer = {layer!r} is not supported (use 0 or null; "
             "3-D: mesh.nemo_grid: cgrid with mode.Fdrift3D).")
 
@@ -446,6 +583,11 @@ class NemoReader(SideStreams):
     @staticmethod
     def load_mesh(mesh_cfg) -> Mesh:
         options = getattr(mesh_cfg, "options", {})
+        if not is_cgrid(options):
+            for name, default in (("moving_layers", "auto"), ("nemo_side_thickness", "layer")):
+                if options.get(name, default) != default:
+                    raise ValueError(f"mesh.{name}: {options[name]} is an option of 3-D runs with "
+                                     "mesh.nemo_grid: cgrid; the T-point path has no layers")
         if (getattr(mesh_cfg, "rotation", None) is not None
                 and not is_cgrid(options)):
             # The T-point path has no vector-rotation of its averaged u/v
@@ -458,6 +600,7 @@ class NemoReader(SideStreams):
         path = set_meshpath(mesh_cfg)
         ds = _open_nemo(path)
         try:
+            _refuse_axes(ds, path)
             if is_cgrid(options):
                 return NemoReader._load_nemo_cgrid_mesh(ds, path, mesh_cfg)
             lon_n = _first(ds, _LON_ALIASES)
@@ -520,9 +663,8 @@ class NemoReader(SideStreams):
         layout, notes = detect_nemo_cgrid_layout(
             _squeeze_to_2d(ds[tl].values), _squeeze_to_2d(ds[tp].values), glamf, gphif,
             _read_layout_flags(ds))
-        print(f"  NEMO C-grid layout: {layout.label()}")
         for n in notes:
-            print(f"    note: {n}")
+            print(f"  NEMO C-grid: {n}")
 
         def rd(nm, kind, check=True):
             return _read_raster(ds[nm].squeeze(), layout, kind, nm, check=check)
@@ -616,7 +758,6 @@ class NemoReader(SideStreams):
         angles = _resolve_rotation_angles(mesh_cfg)
         max_lat = float(np.nanmax(np.abs(gphif)))
         if angles is None and max_lat > POLE_WARN_LAT:
-            import warnings
             warnings.warn(
                 f"NEMO C-grid mesh reaches |lat| = {max_lat:.2f} deg - the "
                 "lon/lat cell geometry degenerates near the pole (containment "
@@ -637,11 +778,15 @@ class NemoReader(SideStreams):
                                 r_earth=getattr(mesh_cfg, "r_earth", None),
                                 zps_refusal=zps_refusal, **widths, **vert)
         mesh.rotation_angles = angles
+        mesh.reader_data = dataclasses.replace(
+            mesh.reader_data, moving_layers=mesh_cfg.options.get("moving_layers", "auto"),
+            side_rule=mesh_cfg.options.get("nemo_side_thickness", "layer"))
         return mesh
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, u_path=None,
-                     diffusion=None, scalar_paths=None, scalar_names=None) -> xr.Dataset:
+                     diffusion=None, scalar_paths=None, scalar_names=None,
+                     mesh=None) -> xr.Dataset:
         """Assemble grid_T (+ derived/overridden grid_U, grid_V) into
         ONE dataset with vars u, v, ssh, temp, salt sharing (time, [z],
         y, x) — so the per-step reader and the prefetch ``isel(time=slice)`` work.
@@ -660,6 +805,10 @@ class NemoReader(SideStreams):
         files above do not hold, of ``scalar_names`` (in place of ``mode_cfg.sample_vars``,
         ``var_az`` included); a name in none of them is refused.  The attribute
         ``scalar_sources`` names the files (:func:`kelp.readers.scalar_sources`).
+
+        ``mesh``: the mesh of the run; ``mesh.sides.moving`` is set for this dataset, to None
+        unless this is a 3-D run on the C-grid whose layers move
+        (:func:`_decide_moving_layers`).  Without it the layers are at rest.
         """
         _refuse_unsupported_mode(mode_cfg, "open_dataset")
         if w_path:
@@ -670,6 +819,9 @@ class NemoReader(SideStreams):
         u_files = _expand(u_path) if u_path else _siblings(t_files, "U")
         v_files = _expand(v_path) if v_path else _siblings(t_files, "V")
         if u_files is None or v_files is None:
+            if Path(t_files[0]).exists():
+                with _open_nemo(t_files[0]) as first:
+                    _refuse_axes(first, t_files[0])
             raise FileNotFoundError(
                 "NEMO reader: could not locate the grid_U / grid_V files of "
                 f"{path!r}. They must be name-siblings of the grid_T files (the "
@@ -758,7 +910,15 @@ class NemoReader(SideStreams):
                                  f"{data[nm].sizes['z']} levels, {u_n} ({files_text(u_files)}) {levels}")
 
         merged = xr.Dataset({k: v.variable for k, v in data.items()})
-        if getattr(cfg, "Fdrift3D", False) and "e3t" in dsT.variables:
+        for role, name in (("u", u_n), ("v", v_n)):
+            merged[role].attrs["name_in_files"] = name
+        three_d, sides = getattr(cfg, "Fdrift3D", False), None if mesh is None else mesh.sides
+        if sides is not None and sides.moving is not None:
+            mesh.sides = dataclasses.replace(sides, moving=None)       # of a dataset opened before
+        decide = (three_d and sides is not None and sides.vertical is not None
+                  and mesh.reader_data.moving_layers == "auto")
+        if (three_d and not decide and "e3t" in dsT.variables
+                and "time" in _rename_tz_da(dsT["e3t"]).dims):
             merged.attrs["nemo_t_files"] = t_files     # prepare() reads e3t from them (z*/vvl check)
         if sources:
             merged.attrs["scalar_sources"] = json.dumps(sources)
@@ -781,6 +941,11 @@ class NemoReader(SideStreams):
             # bare dim that KeyErrors in extract_time_info / the writer.
             merged = merged.assign_coords(
                 time=np.arange(merged.sizes["time"], dtype=np.int64))
+        if decide:
+            thickness = {nm: _rename_tz_da(d[nm]) for nm, d in (("e3t", dsT), ("e3u", dsU), ("e3v", dsV))
+                         if nm in d.variables}
+            merged = _decide_moving_layers(
+                merged, {nm: da for nm, da in thickness.items() if "time" in da.dims}, mesh)
         return merged
 
     @staticmethod
@@ -855,7 +1020,8 @@ class NemoReader(SideStreams):
             scal = (NemoReader.read_scalar_fields(ds, timestep, mesh, sample_vars,
                                                   mode_cfg) if sample_vars else None)
             if getattr(mode_cfg, "Fdrift3D", False):
-                vel = NemoReader._read_nemo_cgrid_3d(ds, timestep, mesh, vd, scal)
+                vel = NemoReader._read_nemo_cgrid_3d(ds, timestep, mesh, vd, scal,
+                                                     no_w=no_water_w(mode_cfg))
                 if az_kick_runs(diffusion) and diffusion.var_az:
                     vel.az = NemoReader._az_field(ds, timestep, mesh, diffusion.var_az)
                 return vel
@@ -893,11 +1059,11 @@ class NemoReader(SideStreams):
 
     @staticmethod
     def prepare(mesh, ds) -> None:
-        """z*/vvl check (3-D C-grid only; changes nothing): when ``grid_T`` carries
-        ``e3t`` (read here from the files ``open_dataset`` recorded, never merged
-        into the run's fields), warn if records 0 / last deviate from the
-        reference thickness.  Fixed reference thicknesses (``e3*_0``) are
-        used either way, so z* transports are off by about eta/H."""
+        """z*/vvl check of a 3-D C-grid run whose layers are taken at rest although ``grid_T``
+        carries ``e3t`` (``mesh.moving_layers: off``, or a dataset opened without its mesh);
+        changes nothing: ``e3t`` is read here from the files ``open_dataset`` recorded, never merged
+        into the run's fields.  Warn if records 0 / last deviate from the reference
+        thickness ``e3*_0``: the transports are then off by about eta/H."""
         sides = mesh.sides
         if sides is None or sides.vertical is None or "nemo_t_files" not in ds.attrs:
             return
@@ -917,24 +1083,41 @@ class NemoReader(SideStreams):
         finally:
             raw.close()
         if dev > 1e-4:
-            import warnings
             warnings.warn(
                 f"NEMO C-grid 3-D: the file's e3t differs from the reference "
                 f"e3t_0 by up to {dev:.1%} (records 0 and last): z*/vvl "
-                "detected. Fixed reference thicknesses (e3*_0) are used, so "
-                "the transports are off by about eta/H (z* is not supported "
-                "yet).", RuntimeWarning, stacklevel=2)
+                "detected. The layers are taken at rest (e3*_0), so the "
+                "transports are off by about eta/H; mesh.moving_layers: auto "
+                "moves them.", RuntimeWarning, stacklevel=2)
 
     @staticmethod
-    def _read_nemo_cgrid_3d(ds, timestep, mesh, vd, scalars):
+    def _read_nemo_cgrid_3d(ds, timestep, mesh, vd, scalars, no_w=False):
         """3-D side speeds of one record on the partial-step cells, plus the W
         that makes them non-divergent up to float32 rounding
-        (:func:`~kelp.readers._sides.w_from_side_fluxes`, on the stored speeds)."""
+        (:func:`~kelp.readers._sides.w_from_side_fluxes`, on the stored speeds).
+
+        Moving layers (``mesh.sides.moving``): the speeds are times the thickness of the side
+        now over that at rest, so that they carry the model's transport through the sides at
+        rest; W is the flow through the moving interfaces; ``stretch`` is that of the cells.
+
+        ``no_w`` (``mode.w_source: zero``): W is 0, everything else as it is."""
         _refuse_mesh_without_3d(mesh)
+        sides, stretch = mesh.sides, None
         u = _read_sides(ds, timestep, mesh, vd, surface=False)
+        if sides.moving is not None:
+            stretch, _ = _read_stretch(ds, timestep, mesh)
+            rule = sides.moving.side_thickness
+            u *= (_read_side_stretch(ds, timestep, mesh) if rule == "files"
+                  else side_stretch(stretch, sides, rule))
+        if no_w:
+            w = np.zeros((u.shape[0] + 1, mesh.n_elements))
+        else:
+            w = w_from_side_fluxes(u, sides)
+            if stretch is not None:
+                w = close_surface(w, sides)
         return VelocityField(
-            u=u, v=np.empty(0, vd), w=w_from_side_fluxes(u, mesh.sides).astype(vd, copy=False),
-            eta=np.zeros(mesh.n_nodes), uv_layout="side", scalars=scalars)
+            u=u, v=np.empty(0, vd), w=w.astype(vd, copy=False),
+            eta=np.zeros(mesh.n_nodes), uv_layout="side", scalars=scalars, stretch=stretch)
 
     @staticmethod
     def check_var_az(mesh, ds, var_az: str, records: Sequence[int]) -> None:
@@ -990,7 +1173,7 @@ class NemoReader(SideStreams):
                 if nm not in ds.variables:
                     raise ValueError(f"NEMO reader: sampled variable {nm!r} not "
                                      "in the dataset (grid_T, mode.sample_vars or "
-                                     "statistics.variables).")
+                                     f"statistics.variables){SCALARS_HINT}")
                 a = _read_raster(ds[nm].isel(time=timestep), rd.layout, "T", nm,
                                  surface=not three, keep_gaps=True)
                 a = a.reshape(a.shape[:-2] + (-1,))

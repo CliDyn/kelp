@@ -51,7 +51,7 @@ from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
 from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, DerivedLabels, build_grid, geographic_positions, input_sha256,
                     label_layer, load_labels)
-from .lines import build_line_set, load_lines
+from .lines import build_line_set, load_lines, short_way_text
 from .quantities import DERIVED_UNITS, resolve_quantities
 from .records import SetRecords, release_columns
 from .store import EVENT_FLUSH_ROWS, EventStream, StatisticsStore
@@ -224,16 +224,19 @@ def resolve_inputs(stats: StatisticsConfig, shared: Any = None) -> ResolvedInput
         provenance[f"labels.{n}"] = {"sha256": sha, "grid": s.grid, "path": path}
     depth_bins = {n: DepthBins(n, e) for n, e in stats.depth_bins.items()}
     age_bins = {n: AgeBins.from_spec(s) for n, s in stats.age_bins.items()}
-    line_sets = {}
+    line_sets, lines_of = {}, {}
     for it in stats.items:
         if it.type != "crossings":
             continue
         spec = it.options["lines"]
-        line_sets[it.name] = build_line_set(load_lines(spec),
+        lines_of[it.name] = load_lines(spec)
+        line_sets[it.name] = build_line_set(lines_of[it.name],
                                             max_piece_km=float(it.options["max_piece_km"]))
         path = spec.get("file")
         sha = input_sha256(path) if path is not None else _json_sha256(spec["inline"])
         provenance[f"lines.{it.name}"] = {"sha256": sha, "grid": None, "path": path}
+    if (text := short_way_text(lines_of)) is not None:
+        warnings.warn(f"statistics: {text}", UserWarning, stacklevel=2)
     fields = {}
     for n, s in stats.fields.items():
         grid = grids[s.grid]
@@ -1958,9 +1961,10 @@ _COMPAT_SKIP = {
 }
 #: Keys dropped from the compatibility record while at their ``None`` default
 #: so stores written without them stay byte-identical.
-_COMPAT_DROP_IF_NONE = {"time": ("max_age_days", "release_dates"),
+_COMPAT_DROP_IF_NONE = {"mode": ("w_source",),
+                        "time": ("max_age_days", "release_dates"),
                         "mesh": ("wet_mask_vars",),
-                        "data": ("aux_streams", "maps")}
+                        "data": ("aux_streams", "maps", "eddy_velocity")}
 
 
 def _canonical_json(obj: Any) -> str:
@@ -1991,18 +1995,22 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       ``output_flush_every``, ``checkpoint_freq``, ``prefetch_size``,
       ``prefetch_background``, ``shared_fields_dir``, ``shared_fields_generation``,
       ``resume``, ``max_wall_minutes``, ``stop_every`` and ``output_float32``
-      (``data.aux_streams`` and ``data.maps`` only when set, in their canonical form;
+      (``data.aux_streams``, ``data.maps`` and ``data.eddy_velocity`` only when set, in
+      their canonical form;
       ``data.ts_convention`` is there as ``teos10`` when a module reads it);
     - ``resolved``: what the run resolved — ``dt``, ``integrator``,
       ``temporal_interp``, the diffusion composition, the time averaging,
       ``uv_interp``, ``w_interp``, ``sample_interp``,
       ``temporal_reconstruction``, the rotation angles, the grid-hash cell,
-      ``exact_nearest``, ``track_failure_reason`` and the kelp version, and
-      ``primary_scalars`` (the variables of the run's own output the modules
-      read once per step) only when there are any;
+      ``exact_nearest``, ``track_failure_reason`` and the kelp version,
+      ``moving_layers`` (where the thickness of the cell sides comes from) only
+      when the layers move, ``moving_layers_from`` only when their motion is read from
+      ``data.ncinput_scalars``, and ``primary_scalars`` (the variables of the
+      run's own output the modules read once per step) only when there are any;
     - ``data_stat``: ``(name, size, mtime)`` of the mesh path, of every
       set ``data.ncinput*`` path and of every path of each auxiliary stream
-      (``aux_streams.<name>``) and map (``maps.<name>``) (``resume.path_fingerprint``);
+      (``aux_streams.<name>``) and map (``maps.<name>``), and of the files of the
+      eddy-induced velocity (``eddy_velocity``) (``resume.path_fingerprint``);
     - ``statistics``: ``StatisticsConfig.compat_dict(ts_convention=
       config.data.ts_convention)`` (the convention enters each ``derived``
       entry, and only as ``teos10``);
@@ -2050,6 +2058,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     primary = primary_scalars_of(config)
     if primary:
         resolved["primary_scalars"] = list(primary)
+    if getattr(getattr(getattr(mesh, "sides", None), "moving", None), "in_scalar_files", False):
+        resolved["moving_layers_from"] = "data.ncinput_scalars"
     provenance = {name: v.get("sha256") for name, v in inputs.provenance.items()}
     record = {"run": _section(run), "resolved": _section(resolved),
               "data_stat": _section(data_stat),
@@ -2199,6 +2209,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
         sigma = str(mesh_type).lower() == "fesomc"
     else:
         sigma = False
+    moving = getattr(getattr(mesh, "sides", None), "moving", None) is not None
     periodic = [k for k in ("periodic_lon", "periodic_lat")
                 if getattr(numerics, k, None) is not None]
     if not three_d and stats.cohorts is not None and "release_depth" in stats.cohorts.by:
@@ -2275,6 +2286,13 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
                     f"{p}.{key}: w is refused on a sigma mesh: the vertical velocity there is "
                     "the flux through the sigma surfaces, not the velocity of the trajectory "
                     "output; valid: the names without w")
+            if moving and "w" in names:
+                raise ValueError(
+                    f"{p}.{key}: w is refused where the layers move with the sea surface: the "
+                    "vertical velocity there is the flux through the moving layers, not that of "
+                    "a particle; valid: the names without w" + (
+                        "" if mesh.vertical_coord == "terrain"      # they always move there
+                        else ", or mesh.moving_layers: off"))
     # a reference is stored as int32: the bounds of u and v need i_max < 2**31 - 1;
     # age_moments release velocities are int32 with two reserved values (same limit)
     need_q_uv = bool(stats.references) or any(
@@ -2321,7 +2339,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
 THETA_KELVIN: Tuple[str, ...] = ("K", "kelvin", "Kelvin")
 #: ... and in degrees Celsius (taken as is).
 THETA_CELSIUS: Tuple[str, ...] = ("degC", "deg_C", "degree_C", "degree_Celsius",
-                                  "degrees_Celsius", "celsius", "Celsius", "C")
+                                  "degrees_Celsius", "celsius", "Celsius", "C", "grad C")
 #: The offset subtracted from a theta of each accepted ``units`` spelling.
 _THETA_OFFSETS: Dict[str, float] = {**{u: 273.15 for u in THETA_KELVIN},
                                     **{u: 0.0 for u in THETA_CELSIUS}}
@@ -2756,6 +2774,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         item.expiry = expiry
         item.declared = declared
         item.reasons = reasons
+        item.releases_settled = run_declared is not None and run_declared.releases_settled
         if getattr(item, "needs_pairs", False):
             item.bind_pairs(pairs)
         items[it.name] = item

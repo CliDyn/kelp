@@ -100,7 +100,7 @@ modules:
     wind_fraction: 0.015              # u_s0 = 0.015 * U10, at the surface
 ```
 
-### 2.4 Wind on the run's own mesh (`fesom2`, `healpix`) and foreign-`nside` HEALPix stores
+### 2.4 Wind on the run's own mesh (`fesom2`) and on HEALPix pixels (`healpix`)
 
 A forced FESOM2 run that wrote its forcing wind as daily node files
 (`uwind.fesom.<year>.nc`, `vwind.fesom.<year>.nc`) reads it as a `fesom2`
@@ -127,18 +127,21 @@ modules:
     max_forcing_interval_h: 24        # no warning for daily records (default 6 h)
 ```
 
-A HEALPix run (`mesh.healpix_geometry: dual`) reads wind stored at the run's
-own `nside` and pixel ordering directly as a `healpix` auxiliary stream.
+Wind or waves on HEALPix pixels are read directly, at any `nside` and pixel ordering and
+on any ocean mesh. A remap to a latitude-longitude grid is not needed
+([aux_streams/healpix.md](../aux_streams/healpix.md)):
 
-**Foreign-`nside` HEALPix atmosphere streams.** A `healpix` auxiliary stream
-must match the run's dual mesh `nside` and ordering ([aux_streams.md](../aux_streams.md) §3, §9).
-When an atmosphere product lives on a different HEALPix `nside` (for example
-an hourly atmosphere store at another resolution than the ocean store), remap
-`u10` and `v10` offline to a regular latitude-longitude NetCDF or Zarr file
-first — preserving geographic east/north components, `units = "m s-1"`, and
-exact timestamps (e.g. `cdo remapbil,r720x361` or `healpy` / `easygems` onto a
-regular lon-lat grid) — and read the resulting file through a `cf_latlon`
-auxiliary stream.
+```yaml
+data:
+  aux_streams:
+    atmos:
+      reader: healpix
+      path: path/to/wind_hourly.zarr
+      variables:
+        u10: {name: 10u, units: m s-1}
+        v10: {name: 10v, units: m s-1}
+      time_averaging: instant         # snapshots
+```
 
 ## 3. Configuration keys and exact refusal messages
 
@@ -260,15 +263,16 @@ Because both modules declare `velocity_add` kernels, they inherit the
 
 - **Supported:** `mesh.type: fesom2` or `healpix` (`dual`) in 2-D or 3-D
   z-level with `mode.uv_vertical: layer`, and side-velocity C-grid meshes
-  (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, [cgrid_modules.md](../cgrid_modules.md))
-  in 2-D and 3-D z-level (with diffusion off or `uniform` horizontal diffusion
+  (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` or
+  `lonlat_centre`, [cgrid_modules.md](../cgrid_modules.md)) in 2-D and 3-D, also on
+  the layers of `roms` that follow the bottom (with diffusion off or `uniform` horizontal diffusion
   -- isotropic `kh_zonal == kh_meridional` in 3-D -- and vertical `A_z` mixing
   in 3-D); integrators `euler`, `rk2`, or `rk4`, `temporal_reconstruction: linear`,
   diffusion off or `split`/`split_rk` (`fesom2` and `healpix`), vertical `A_z`
   kick (3-D), and any `mesh.rotation`.
 - **Refused:** `fesomc`, `fesom14`, `nemo` with `nemo_grid: tpoint`,
   HEALPix `pixel`, `rk45`, `pchip`, `uv_vertical: linear`, `combined`
-  diffusion, `time.on_exhausted: cycle`, `stokes` with `source: wind_fraction`
+  diffusion, `stokes` with `source: wind_fraction`
   in 3-D, and in-run statistics consumers of horizontal velocity (`sums`
   `u`/`v`/`u_eddy`/`v_eddy`, `statistics.references`, `age_moments`
   `velocity`/`davis`, `log_properties` or `along_path.extrema` naming `u`/`v`,
@@ -319,8 +323,12 @@ without vertical mixing, which gives practically the 2-D tracks;
   stages lie slightly below the surface; `ALIVE` particles below `D` get no
   windage and depth-attenuated Stokes drift `u_s0 · F(d)`; `SETTLED` particles
   get neither term and are not counted in `stokes_missing_steps`.
+- **`data.eddy_velocity`:** a warning. The eddy-induced velocity moves the properties of the
+  water, not bodies at the surface, but particles with `windage` or `stokes` get it too.
 - **`dvm`:** allowed; both horizontal terms act at each particle's current
   depth.
 - **`oil`:** `windage` + `oil` is refused (rule `oil_windage`: `oil` carries its
   own wind drag on the slick, `oil.windage`). `stokes` with `source: waves` is
   allowed with `oil`; `source: wind_fraction` is refused (`oil/setup.md` §6.3).
+- **`iceberg`:** refused with both modules. The drift of a berg already contains the drag
+  of the wind, and it has no term for the Stokes drift ([iceberg.md](../iceberg.md)).

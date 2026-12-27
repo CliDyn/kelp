@@ -573,7 +573,8 @@ def test_preflight_layer_crossing_guards(w, need, outer, tmp_path):
                        "satisfies it"]
     assert out == ([f"modules.buoyancy: the outer-step guard 'layer crossing' ({why}) needs "
                     f"|dt| <= {bound:g} s; the run's dt is 600 s; a dt of at most {bound:g} s that "
-                    "fits the records satisfies it (more sub-steps do not help)"] if outer else [])
+                    "fits the records satisfies it (more sub-steps do not help); a second run with "
+                    "half the present step shows whether the result needs it"] if outer else [])
     for text in sub + out:
         assert f"  warning: {text}" in got.plan.lines
     got, warned = _preflight(tmp_path, section)
@@ -627,7 +628,7 @@ def test_guard_line_counts_fast_particles(tmp_path):
     assert sub[0].endswith(f"N_sub = {math.ceil(600.0 / (reach / speed.max()))} satisfies it; "
                            f"the dt_sub of 200 s exceeds the own bound of {sub_n} of {n} "
                            f"particles ({sub_n / n:.3%})"), sub[0]
-    assert out[0].endswith(f"(more sub-steps do not help); the dt of 600 s exceeds the own bound of "
+    assert out[0].endswith(f"shows whether the result needs it; the dt of 600 s exceeds the own bound of "
                            f"{out_n} of {n} particles ({out_n / n:.3%})"), out[0]
     for text in sub + out:
         assert f"  warning: {text}" in got.plan.lines
@@ -651,7 +652,7 @@ def test_guard_count_excludes_a_particle_on_its_bound(tmp_path):
     got, warned = _preflight(tmp_path, _section("seed_column"), n=3, columns=[values])
     out = [t for t in warned if "outer-step guard" in t]
     assert len(out) == 1
-    assert out[0].endswith("(more sub-steps do not help); the dt of 600 s exceeds the own bound of "
+    assert out[0].endswith("shows whether the result needs it; the dt of 600 s exceeds the own bound of "
                            "1 of 3 particles (33.333%)"), out[0]
 
 
@@ -700,20 +701,20 @@ def test_preflight_seed_column_and_sources(tmp_path, capsys):
                     "|dt| <= 250 s") in out
 
 
-def test_preflight_var_az_on_sigma_refused(tmp_path):
-    """An ``A_z`` field on a sigma mesh with the kick is refused by the core's preflight (now
-    reachable: buoyancy is allowed on FESOM-C in 3-D); the constant ``az_const`` is accepted.
+def test_preflight_kick_on_sigma(tmp_path):
+    """On a sigma mesh the column step kicks with an ``A_z`` field, whose driver takes the
+    height of the water, and with the constant ``az_const``, whose driver does not.
 
-    Mutant: the core's sigma refusal dropped -> red."""
+    Mutant: the stretch of the kick planned on moving layers only -> red."""
     from tests.test_module_preflight import _mesh
     sigma_mesh = _mesh(20.0, sigma=np.linspace(0.0, 1.0, 11))
-    with pytest.raises(ValueError, match="numerics.diffusion.var_az: 'Av': an A_z field is not "
-                                         "supported on sigma meshes"):
-        _preflight(tmp_path, _section(), mesh=sigma_mesh, mesh_type="fesomc",
-                   diffusion={"enabled": True, "az_enabled": True, "var_az": "Av"})
+    got, _ = _preflight(tmp_path, _section(), mesh=sigma_mesh, mesh_type="fesomc",
+                        diffusion={"enabled": True, "az_enabled": True, "var_az": "Kv"})
+    assert got.plan.kick and got.plan.kick_stretch
     got, _ = _preflight(tmp_path, _section(), mesh=sigma_mesh, mesh_type="fesomc",
                         diffusion=KICK)
-    assert got.plan.kick and got.modules[0].capability.row_id == "buoyancy_sigma"
+    assert got.plan.kick and not got.plan.kick_stretch
+    assert got.modules[0].capability.row_id == "buoyancy_sigma"
     # Δz_min on sigma: the smallest Δσ times the median wet depth
     assert got.plan.attributes["buoyancy_dz_min_m"] == pytest.approx(0.1 * 20.0)
 
@@ -1153,28 +1154,24 @@ def test_reentrain_codes_match_the_api():
 
 def test_reentrain_backward_refused(tmp_path):
     """A backward 3-D run with ``reentrain`` is refused with the ``to_surfaced`` outcome message
-    (the outcome check comes before the proposals rule); a forward 2-D run with the same section
-    keeps the capability message of the ``buoyancy_2d`` row, not the message of a ``post_step``
-    kernel in a 2-D run; a backward 2-D run gets the proposals message.
+    (the outcome check comes before the proposals rule); a 2-D run with the same section, forward or
+    backward, gets the capability message of the ``buoyancy_2d`` row, not the message of a ``post_step``
+    kernel in a 2-D run or of the proposals: no setting of the module repairs it.
 
-    Mutant: the 2-D refusal of a ``post_step`` kernel checked before the capability rows -> red
-    (the forward 2-D case)."""
+    Mutant: the capability rows read only after the module's own checks -> red (the backward
+    2-D case)."""
     section = _surfacing(reentrain=REENTRAIN)
     with pytest.raises(ValueError) as exc:
         _load(tmp_path, {"buoyancy": section}, time_dir=-1.0)
     assert str(exc.value) == ("modules.buoyancy: the surface outcome to_surfaced cannot run "
                               "backward (an absorbing outcome is not time-reversible); valid: "
                               "clamp_alive at both boundaries in a backward run")
-    with pytest.raises(ValueError) as exc:
-        _load(tmp_path, {"buoyancy": section}, three_d=False, name="2d.yaml")
-    assert str(exc.value).endswith("row 'buoyancy_2d': buoyancy needs a 3-D run "
-                                   "(mode.Fdrift3D: true)"), str(exc.value)
-    assert "post_step" not in str(exc.value)
-    with pytest.raises(ValueError) as exc:
-        _load(tmp_path, {"buoyancy": section}, three_d=False, time_dir=-1.0, name="2d_bwd.yaml")
-    assert str(exc.value) == ("modules.buoyancy: the status proposals alive/none cannot run "
-                              "backward (a proposed status change is not time-reversible); "
-                              "valid: a forward run")
+    for direction, name in ((1.0, "2d.yaml"), (-1.0, "2d_bwd.yaml")):
+        with pytest.raises(ValueError) as exc:
+            _load(tmp_path, {"buoyancy": section}, three_d=False, time_dir=direction, name=name)
+        assert str(exc.value).endswith("row 'buoyancy_2d': buoyancy needs a 3-D run "
+                                       "(mode.Fdrift3D: true)"), str(exc.value)
+        assert "post_step" not in str(exc.value)
 
 
 def test_reentrain_kelp_info(tmp_path, capsys, monkeypatch):

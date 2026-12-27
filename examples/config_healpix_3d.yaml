@@ -41,6 +41,7 @@ numerics:
   w_interp: barycentric       # nearest/barycentric take the fused 3-D RK2 kernel; leastsq runs unfused
   sample_interp: leastsq
   temporal_interp: true
+  prefetch_background: 1        # the next record is read while the steps run; one record more in memory, same results
   velocity_float32: true      # halves 3-D snapshot memory
 
 mesh:
@@ -53,7 +54,7 @@ data:
   # avg_zos comes from the auto-derived 2D sibling store
   # ncinput_w: path/to/w.zarr          # w from its own store (same time axis and cells), e.g. the output of
   #                                    # utils/reconstruct_w_healpix.py for a store without w (docs/w_reconstruction.md §6)
-  # ncinput_scalars: path/to/ts.zarr   # store(s) searched for sample_vars and the beaching dry mask (healpix only)
+  # ncinput_scalars: path/to/ts.zarr   # store(s) searched for sample_vars and the beaching dry mask
   inicloud: seeds_3d.dat      # "lon lat depth" per line (metres, positive-down)
   output_path: tracks_healpix_3d.zarr
   time_averaging: mean        # stamps at the window END; START-stamped stores:

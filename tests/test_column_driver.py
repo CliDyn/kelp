@@ -547,7 +547,7 @@ def test_layout_and_argument_refusals(sinker):
                n_sub=1, kick=True, zlevel=True, has_field=False, az_field=None, az_const=0.0,
                z_levels=None, z_top=0.0, top=R.TOP[C], bottom=R.BED[C],
                consts=None, particle={"w_col": case["w_col"]})
-    with pytest.raises(ValueError, match="needs a z-level mesh"):
+    with pytest.raises(ValueError, match="on a sigma mesh needs a driver"):
         sinker(case["alive"], case["z"], case["z_bot"], case["nn"], case["release_g"],
                pid_offset=0, seed=0, real_id=0, g=0, t_n=0.0, time_dir=1.0, dt=60.0, dt_sub=60.0,
                n_sub=1, kick=True, zlevel=False, has_field=True, az_field=np.zeros((7, 1)),

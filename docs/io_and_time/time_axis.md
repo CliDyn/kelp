@@ -35,8 +35,7 @@ file step exists. `cftime` axes are differenced in their own calendar (noleap,
 
 When `temporal_interp` is requested and no physical axis can be decoded (and no
 `numerics.file_dt` declares the interval), the run stops before the output is
-created. Until 2026-09-23 it fell back silently to one snapshot per step — with an
-explicit `dt` that changed the physics without a word.
+created.
 
 ### The simulation step versus the file step
 
@@ -63,8 +62,7 @@ accepted while small cumulative drift is refused; a resumed run is checked on
 the start record and the boundaries of the uncut run; see `sea_ice/pure.md` §3).
 In temporal-interpolation mode RK2, RK4 and RK45 refuse a `dt` that does not
 put every record the run reaches on the step grid (`readers._check_step_grid`,
-shared with `kelp info` via `readers.refuse_step_grid_starts`;
-a step that straddled a snapshot ran on a steady velocity), and a step that
+shared with `kelp info` via `readers.refuse_step_grid_starts`), and a step that
 reaches a snapshot to within `1e-5·dt`, the roundoff of the run clock, ends
 exactly on it and sets the clock to it ([time_integration.md](../time_integration.md)).
 
@@ -80,10 +78,15 @@ at the *end* of the window. But the velocity that average best represents is the
 one at the *middle* of the window. So when `data.time_averaging` is set to
 `"mean"`, `_shift_to_midpoints` moves every timestamp back to the midpoint of its
 window — record `i` is re-timed to halfway between records `i-1` and `i`, and the
-very first record is extrapolated back by half the first interval. Setting
+very first record is extrapolated back by half the first interval. Where the files declare the length of
+the window (Oceananigans), every record moves back by half of it instead, a single one too. Setting
 `time_averaging` to `"instant"` (snapshots that already represent a single
 instant) skips the shift. If the key is left unset, the tracker warns and guesses
-a sensible default for the model family. The config keys are in
+a sensible default for the model family; `lonlat_centre` guesses nothing and requires
+`data.time_stamp` and `data.time_window`. In files of averages of Oceananigans the
+first record, a snapshot of the start, is left out ([oceananigans.md](../oceananigans.md) §5).
+ROMS and CROCO stamp an average at the centre of its window, so both their history files and their averages take
+`"instant"` ([roms/files.md](../roms/files.md) §2). The config keys are in
 [configuration/time.md](../configuration/time.md) §6.
 
 The shift moves the time *values*, not the origin they are measured from: the
@@ -211,9 +214,7 @@ starts at the requested instant itself, exact stamp or not; under
 `time_averaging: mean` the velocity at that instant is interpolated between the
 window centres, and the last stamp — past the last window centre, with nothing
 to interpolate towards — keeps the record start (with a warning). In discrete mode an exact stamp starts its
-record, whose time under `mean` is the window centre. Until 2026-10-04 an exact
-stamp started at the window centre in both modes — half a record before the
-requested date — while a date one second later started at the date. A date outside the file's time range is also
+record, whose time under `mean` is the window centre. A date outside the file's time range is also
 rejected. The date is built in the axis's own calendar — the ISO components are
 read without Gregorian validation, so `2001-02-30` is a valid start on a
 360-day axis — and an undecoded numeric CF axis is decoded with its `units` and
@@ -249,9 +250,8 @@ the period, by what is known about the records:
   and the seam is the period minus the span from the first to the last record.
   Twelve monthly means of a common year repeat after 365 days (366 in a leap
   year), and the seam from the December centre to the January centre of the
-  next pass is 31 days. The old rule below would give 364.5 days and a seam of
-  30.5 days, so the forcing would drift half a day earlier with every pass.
-- **Everything else** keeps the old rule, bit for bit: the period is the span
+  next pass is 31 days.
+- **Everything else**: the period is the span
   from the first to the last record plus the last interval, and the seam is
   that last interval. This is exact for equally spaced records — means over
   windows of equal length (daily, a fixed duration) and snapshots at a fixed
@@ -263,7 +263,7 @@ record's window), which `readers.apply_time_options` and the FESOM 1.4 reader
 attach for means and leave out for snapshots. `readers.exact_cycle` reads it
 and selects the first rule only when the window lengths of the records the run
 uses differ by more than 1 ms. Records whose windows are not known — set with
-`data.time_averaging` — take the old rule; when they are irregularly spaced (for
+`data.time_averaging` — take the second rule; when they are irregularly spaced (for
 example monthly means under `time_averaging: mean`), the run warns once that the
 period is exact only for equally spaced records and that `data.time_stamp` with
 `data.time_window` gives the sum of the windows. Discrete mode
@@ -279,7 +279,7 @@ linear blend, as the first and last brackets do. The output attribute
 dataset to `run_single_realization` or `track_particles` directly gets the sum
 of the windows only from a dataset resolved by `apply_time_options` or opened
 by the FESOM 1.4 reader; any other dataset, and an axis built from
-`numerics.file_dt` without record times, keeps the old rule.
+`numerics.file_dt` without record times, takes the second rule.
 
 A cycled run on means starts within the record times: a `start_date` before
 the first record's centre (1 January 00:00 for monthly means, whose first

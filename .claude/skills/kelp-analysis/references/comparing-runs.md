@@ -29,6 +29,10 @@
   The owner may ask for each run's own-survivor value (an earlier table, FSLE pairs per run): give it,
   with the counts per run and the label "own-survivor sets — includes who died"; the common-set value
   goes beside it. A number the owner asks for is never held back for a check the owner did not ask for.
+- **KELP against another program: pair the records by time, never by index.** The first record of KELP is one output
+  interval after the start, and the start stands only in `release_*`; another program often writes the start as its first
+  record. Paired by index, everything is one interval apart: on one real case that gave a median distance of 7 km
+  where 0.23 km was right.
 - **Trajectory errors:** median + p90 + p99 + max, normalized TWICE — by path
   length and by the local grid cell (median element edge); **cut by dynamical regime** — a global median hides the effect
   (a dt comparison whose global median was kilometres hid a regional median

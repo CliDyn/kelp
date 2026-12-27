@@ -2,20 +2,22 @@
 
 In a three-dimensional run the particle also moves vertically, driven by the model vertical velocity
 $\Wvel$. This chapter describes the sign convention of $\Wvel$ and how each reader establishes it,
-how the depth coordinate is organized for the two vertical-coordinate families, how the layer
+how the depth coordinate is organized, how the layer
 containing a particle is found, how the horizontal velocity is read in depth --- per layer or linearly
 between its data points --- how $\Wvel$ is interpolated to the particle in the vertical and then
 in the horizontal, how a step advances the depth on a terrain-following mesh, and how a particle is
-held within the water column. The two families are the fixed depth levels (z-levels) of FESOM2, FESOM~1.4
+held within the water column. On meshes with velocities at nodes or elements there are two families: the fixed depth levels (z-levels) of FESOM2, FESOM~1.4
 and the HEALPix products, and the terrain-following sigma coordinate of FESOM-C; they are implemented by
-\emph{separate} routines throughout, and we give each explicitly. Depth $\depx$ and vertical velocity
+\emph{separate} routines throughout, and we give each explicitly. On C-grids the step runs in the layers of the cell, which may move with the
+sea surface or follow the bottom (\cref{sec:vert-moving}). Depth $\depx$ and vertical velocity
 $\Wvel$ are positive downward (\cref{sec:intro-conv}). On a z-level mesh the vertical position update
 is
 \begin{equation}\label{eq:vert-update}
   \depx_{n+1} = \depx_n + \Wvel\,\dt ,
 \end{equation}
 which deepens a particle wherever the flow is downwelling; on a sigma mesh the step advances the
-particle's fraction of the water column instead (\cref{sec:vert-sigma-step}).
+particle's fraction of the water column instead (\cref{sec:vert-sigma-step}). The last section treats particles under an
+ice shelf (\cref{sec:vert-ice-shelf}).
 
 \section{The sign of the vertical velocity}\label{sec:vert-wsign}
 
@@ -39,6 +41,19 @@ stores do, into a store that a three-dimensional run reads through \conf{data.nc
 width of \SI{13}{km} was calibrated for ICON on the DestinE nside-1024 stores only; the method, its
 calibration and its limits are described in \srcfile{docs/w\_reconstruction.md}, section~6.
 
+\paragraph{Water without vertical motion.} Many archives hold no vertical velocity. \conf{mode.w\_source: zero} runs them in three
+dimensions with every reader: no vertical velocity is looked for or computed, and the water does not move relative to the layers. On
+z-levels with velocities at nodes or elements a particle without own motion keeps its depth, on a side-velocity mesh its fractional
+level, and on sigma levels its share of the water column. Settling, swimming and vertical mixing act as before. The setting fits particles that
+sink or rise much faster than the water, and short runs near the surface; it does not fit upwelling, fronts or the deep circulation.
+\conf{file} states the opposite, that the velocity comes from the files, and is refused where the reader computes it. Unset, every
+reader works as described above. The output carries the attribute \code{w\_source} when the key is set.
+
+\paragraph{The vertical part of the eddy-induced velocity.} With \conf{data.eddy\_velocity} (\cref{sec:hvel-eddy}) the field
+\code{bolus\_w} on the interfaces of the nodes is added to the vertical velocity of the current. Its sign is resolved from its own
+attributes, otherwise positive up; \conf{mode.w\_positive} speaks of the file of the current only. It cannot be left out: the
+eddy-induced flow closes only with its vertical part.
+
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}p{30mm}p{20mm}p{62mm}p{16mm}@{}}
@@ -48,19 +63,18 @@ producer (reader) & variable & file convention & conversion \\
 FESOM2 (\code{fesom2}) & \code{w} & positive up; in the zstar coordinate the velocity \emph{through} the moving interfaces & negated \\
 HEALPix products (\code{healpix}) & \code{wo}, \code{avg\_wo} & positive up (``upward sea water velocity'') & negated \\
 FESOM-C (\code{fesomc}) & \code{w} & positive up; the flux through the sigma interfaces per unit area, zero at the surface and the bottom & negated \\
-offline reconstruction & \code{w} & positive down, attribute \code{positive = "down"} & none \\
+FESOM~1.4 (\code{fesom14}) & \code{wo} & positive up & negated \\
+currents at cell centres (\code{lonlat\_centre}) & \code{wo} & positive up & negated \\
+offline reconstruction for FESOM2 & \code{w} & positive down, attribute \code{positive = "down"} & none \\
 \bottomrule
 \end{tabular}
 \caption{Vertical-velocity conventions of the supported producers and the conversion each reader
-applies. The FESOM-C diagnostic \code{w\_cart} is refused: its flux term lacks the dia-sigma part of the
+applies. The other C-grid readers compute the vertical velocity from the flow through the sides and read none. The FESOM-C diagnostic \code{w\_cart} is refused: its flux term lacks the dia-sigma part of the
 Cartesian vertical velocity.}
 \label{tab:vert-wsign}
 \end{table}
 
-\codenote{Engine versions before September 2026 applied no conversion, so their three-dimensional
-FESOM2 and HEALPix runs moved particles vertically in the wrong direction. The sign is now tested
-against the equatorial upwelling in real model output. A vertical-velocity file written by the offline
-reconstruction before that date carries no attribute and is read with \conf{w\_positive: down}.}
+The sign is tested against the equatorial upwelling in real model output.
 
 \paragraph{The zstar coordinate of FESOM2.} FESOM2's interfaces move with the sea surface, and its
 \code{w} is the flow through them. The engine integrates it on the fixed reference levels, where the
@@ -69,8 +83,8 @@ error $\eta/H$ in the vertical rate, about $10^{-4}$ in the deep ocean and \SIra
 shelf \SIrange{50}{100}{\metre} deep. The recorded depth is the zstar (reference) depth, which differs
 from the physical depth by $\eta\,(1-\depx/H)$, at most $|\eta|$.
 
-\codeanchor{\fn{resolve\_w\_sign} in \srcfile{readers/\_\_init\_\_.py}, applied by the FESOM2,
-HEALPix and FESOM-C readers; the key \conf{mode.w\_positive} is validated in \srcfile{core/config.py}.}
+\codeanchor{\fn{resolve\_w\_sign} in \srcfile{readers/\_\_init\_\_.py}, applied by the readers of
+\cref{tab:vert-wsign}; the key \conf{mode.w\_positive} is validated in \srcfile{core/config.py}.}
 
 \section{Vertical coordinate: z-levels and sigma}\label{sec:vert-coord}
 
@@ -93,7 +107,8 @@ column from a fixed set of fractions $\sigma_k$ and the local column thickness $
 where $d$ is the still-water depth, $\eta$ the sea-surface height, and $D_{\min}$ a configurable minimum
 thickness (default \SI{0.5}{\metre}). With this convention $\sigma=1$ maps to $z=0$ (the surface) and
 $\sigma=0$ maps to $z=H$ (the floor). The key \conf{mode.max\_levels} keeps the top
-\conf{max\_levels} interfaces of either family.
+\conf{max\_levels} interfaces of either family, at least two in three dimensions. On side-velocity meshes a cut below all interfaces is refused
+in three dimensions.
 
 \paragraph{The vertical axes of a HEALPix store.}\label{sec:vert-healpix-axes} The HEALPix reader finds the
 vertical axis of each variable on its own, so the vertical velocity may lie on an axis of its own (for
@@ -147,7 +162,8 @@ The horizontal velocity of a three-dimensional run is stored at a few discrete d
 and the engine offers two rules for reading it in between, selected by \conf{mode.uv\_vertical}.
 Most producers write $u$ and $v$ once per layer, at the layer centre: the FESOM2 node fields
 \code{unod}/\code{vnod} and element fields \code{u}/\code{v}, the HEALPix \code{uo}/\code{vo}, and the
-FESOM-C \code{u}/\code{v} on its sigma layers, $K-1$ rows each. Under the default, \conf{layer}, the
+FESOM-C \code{u}/\code{v} on its sigma layers, $K-1$ rows each; on side-velocity meshes the speeds through the cell sides are
+stored per layer too. Under the default, \conf{layer}, the
 velocity is \emph{piecewise constant in depth}: every member of the horizontal stencil of \cref{ch:hvel}
 --- a vertex or an element --- reads the row of the particle's layer, found by the rule of
 \cref{sec:vert-layer} in the nearest node's column (on a sigma mesh, in the particle's own column), so a
@@ -156,7 +172,7 @@ particle that crosses a level sees the velocity jump. Under \conf{linear} the sa
 writes $u$ and $v$ on the levels themselves, and its fields are always read linearly in depth. Inside the
 engine the rule is a property of the field, its \emph{placement} \code{VelocityField.uv\_vertical}, with the
 three values of \cref{tab:vert-uv-placement}. This section gives the rule, the treatment of a stencil
-member whose sea floor lies above the particle, its form on sigma meshes and for FESOM~1.4, and the
+member whose sea floor lies above the particle, its form on sigma meshes, for FESOM~1.4 and on cell sides, and the
 combinations the engine refuses.
 
 \begin{table}[t]
@@ -166,7 +182,7 @@ combinations the engine refuses.
 placement & rows of $u$, $v$ & data points $p_k$ (positive down) & set by \\
 \midrule
 \code{"layer"} & $K-1$ & none: one value per layer & every reader; the default \\
-\code{"layer\_linear"} & $K-1$, node or element layout & the layer centres $\tfrac12(z_k+z_{k+1})$; on a sigma mesh $1-\tfrac12(\sigma_k+\sigma_{k+1})$, in the sigma fraction & \conf{mode.uv\_vertical: linear}; the tracking layer marks every field it reads \\
+\code{"layer\_linear"} & $K-1$, node, element or side layout & the layer centres $\tfrac12(z_k+z_{k+1})$; on a sigma mesh $1-\tfrac12(\sigma_k+\sigma_{k+1})$, in the sigma fraction & \conf{mode.uv\_vertical: linear}; the tracking layer marks every field it reads \\
 \code{"level"} & $K$, node layout & the levels $z_k$ & the FESOM~1.4 reader; the option is refused there \\
 \bottomrule
 \end{tabular}
@@ -415,6 +431,40 @@ therefore call it a \emph{prism-wise approximation} of FESOM~1.4's own interpola
 velocity of FESOM~1.4 is also stored on the levels, which serve as the interfaces of
 \cref{sec:vert-wprofile}.
 
+\paragraph{Cell sides.} On side-velocity meshes with levels (\cref{sec:mesh-sides}: NEMO \conf{cgrid}, MITgcm,
+Oceananigans, ROMS, currents at cell centres) no table is built; \conf{linear} works on every side of a cell by itself. The
+speed through a side follows straight lines between the centres of the layers of this side, with the thickness $h_k$ that
+the side has in layer $k$; a partial lowest layer counts with its own thickness. At the interface between the layers
+$k-1$ and $k$ the speed is
+\begin{equation}\label{eq:vert-uv-side}
+  u_{k-1/2} = \frac{u_{k-1}\,h_k + u_k\,h_{k-1}}{h_{k-1}+h_k}.
+\end{equation}
+Above the centre of the first layer and below the centre of the last open layer of the side the speed is that of the
+layer. A side that is closed in the layer of the particle lets nothing through, and a layer in which the side is closed is
+not used for the layers above it. Between two opposite sides of a cell the speed is interpolated as with \conf{layer}. The interpolator
+stays \conf{side}, set automatically, and Euler, RK2 and RK4 run, forward and backward. With moving layers
+(\cref{sec:vert-moving}) the rule is exact where all layers of a side are stretched by one factor; where the side
+thickness follows the rule \code{layer}, the lowest, partial layer can have another factor than the layer above it, and the
+speed near this one interface is off by a part of the difference.
+
+The vertical velocity is the same under both rules, since it balances the flow of whole layers. Under \conf{layer} every
+cell keeps its volume. Under \conf{linear} the flow inside a layer is not exactly free of divergence. We compared both rules
+with the particles that Oceananigans moved itself, in our own test case ($60\times60\times15$ cells, first layer
+\SI{5}{\metre} thick, moving layers, 2000 particles, 30 days). The median distance after one day fell from
+\SI{1.6}{\kilo\metre} with \conf{layer} to \SI{25}{\metre} with \conf{linear} for starts at \SI{5}{\metre}, between the
+first two layers, from \SI{16}{\metre} to \SI{5}{\metre} at \SI{30}{\metre}, and from \SI{260}{\metre} to
+\SI{144}{\metre} on the shelf; at \SI{300}{\metre} it was \SI{3}{\metre} with both. After 30 days it was
+\SI{25}{\kilo\metre} and \SI{0.7}{\kilo\metre} at \SI{5}{\metre}, \SI{2.6}{\kilo\metre} and \SI{1.6}{\kilo\metre} at
+\SI{30}{\metre}, \SI{8.7}{\kilo\metre} and \SI{5.7}{\kilo\metre} on the shelf, and \SI{1.8}{\kilo\metre} and
+\SI{1.7}{\kilo\metre} at \SI{300}{\metre}. The particles of the model are one more interpolation, not the truth. The
+price of \conf{linear} is that the flow inside a layer is not exactly free of divergence: next to an interface it is off by up
+to half the difference between the two layers, with opposite signs above and below a centre, so that it nearly cancels over a
+layer. We advise \conf{linear} for tracks near the surface and in strong shear,
+and \conf{layer} for transports and volumes.
+
+\codeanchor{\fn{\_side\_speed} in \srcfile{numerics/side\_velocity.py}, called by the kernel of the step
+\fn{side\_step\_3d}.}
+
 \paragraph{The record check.} Every record a run reads with a depth-linear field is checked once, when the
 run stores it: a non-finite $u$ or $v$ at a point $k\le\ell_c$ of any column stops the run, and the message
 names the component, the node or element, the point and the record. The time blends of
@@ -423,15 +473,16 @@ again. Points below $\ell_c$ may hold anything. With the option the HEALPix read
 missing values, so a surface mask that drifts between records is refused rather than zeroed.
 
 \paragraph{Refusals.} The option \conf{linear} is refused for two-dimensional tracking
-(\conf{Fdrift3D: false}); for a mesh that is neither z-level nor sigma; for an interpolator outside the
+(\conf{Fdrift3D: false}); for a mesh whose layers are neither z-levels, sigma layers nor layers that follow the bottom (ROMS); for an interpolator outside the
 layout's row --- node layout takes \conf{barycentric} only, element layout \conf{leastsq},
-\conf{edge\_leastsq} or \conf{barycentric}; for the \conf{rk45} integrator, which is two-dimensional only
+\conf{edge\_leastsq} or \conf{barycentric}, side layout \conf{side}; together with a physics module that adds a velocity
+(\conf{windage}, \conf{stokes}, \conf{oil}, \conf{iceberg}, and \conf{sea\_ice} with \conf{mode: two\_state}); for the \conf{rk45} integrator, which is two-dimensional only
 (the step's entry gate refuses a depth-linear field for it as well); for a reader whose $u$ and $v$ sit
 on the levels (FESOM~1.4); for element-layout data on a z-level mesh without element bottoms (a mesh
 diagnostic with neither \code{nlevels} nor \code{zbar\_e\_bottom}, an ASCII mesh directory, or a region
 extracted before the extraction tool kept them, \cref{sec:mesh-elem-bottoms}); and for element-layout data
-on a mesh with ice-shelf cavities (\code{ulevels}${}>1$ anywhere). Ice-shelf cavities are not supported in
-the code yet and are planned. Every one of these refusals comes before the output file exists: the value of
+on a mesh with ice-shelf cavities (\code{ulevels}${}>1$ anywhere), where every three-dimensional run needs
+velocities on the nodes (\cref{sec:vert-ice-shelf}). Every one of these refusals comes before the output file exists: the value of
 the key and the two-dimensional case when the configuration is loaded; the mesh type, the interpolator and
 the reader right after the mesh is loaded; the layout and the element bottoms at the metadata-only probe
 that precedes the writer (\cref{sec:hvel-leastsq}).
@@ -618,10 +669,85 @@ flux, not the rate of the particle's depth.
 (\srcfile{numerics/integrators.py}); the surface at the step boundaries is \fn{\_eta\_at\_time}
 (\srcfile{tracking.py}). Sigma meshes always take the unfused path (\cref{ch:fused}).}
 
+\section{Layers that move with the sea surface}\label{sec:vert-moving}
+
+In most NEMO setups the layers of a column become thicker when the sea surface rises and thinner when it falls (the
+$z^*$ coordinate). A three-dimensional run on the exact C-grid (\conf{mesh.nemo\_grid: cgrid}) follows them when the layer
+thickness \code{e3t} in the \code{grid\_T} files changes in time. Each column has one stretch factor per record,
+\begin{equation}\label{eq:vert-stretch}
+  J = \frac{\sum_k h_k}{H_0} = \frac{H_0+\eta}{H_0},
+\end{equation}
+with the thicknesses $h_k$ (\code{e3t}) of the wet levels and the depth $H_0$ of the sea floor at rest. A point that lies a
+fraction $\zeta$ into layer $k$, whose top is at $d_k$ and whose thickness is $h_k^0$ at rest, has the depth
+\begin{equation}\label{eq:vert-moving-depth}
+  \depx = J\,(d_k + \zeta\,h_k^0).
+\end{equation}
+Every depth in metres therefore counts from the moving surface, that of the seeds and of the output included, and the sea
+floor lies at $J H_0$. The step runs in the fractional level $s = k+\zeta$. A particle that stays in its layer keeps $s$, and
+its depth rises and falls with the tide.
+
+The speed of a side is multiplied by the thickness of the side now over that at rest, so that the flux through each side is
+the model's. Continuity, integrated upward from the floor, gives $F_k$ at the interfaces (positive down). The part that only
+moves the interfaces is taken out:
+\begin{equation}\label{eq:vert-moving-w}
+  \Wvel_k = F_k - \Bigl(1-\frac{d_k}{H_0}\Bigr) F_0 , \qquad
+  \frac{ds}{dt} = \frac{(1-\zeta)\,\Wvel_k+\zeta\,\Wvel_{k+1}}{J\,h_k^0}.
+\end{equation}
+Nothing flows through the surface, $\Wvel_0=0$. The horizontal rates are divided by $J$ in the same way. The fluxes and $J$ are
+blended linearly between two records at every stage. Depth is turned into $s$ with $J$ at the start of the step and back with $J$ at
+its end; the end of one step and the start of the next take $J$ from one function of time. The recorded
+\code{vel\_w} is the flow through the moving layers, not the rate of the particle's depth.
+
+\paragraph{Thickness of the sides.} When the \code{grid\_U} and \code{grid\_V} files hold \code{e3u} and \code{e3v}, these are used.
+Otherwise \conf{mesh.nemo\_side\_thickness} names the rule: \conf{layer} (default) averages the change of the same level in the two
+cells beside the side, weighted by their areas; \conf{column} averages the change of the whole columns and shares it out in
+proportion to the layers of the side at rest. NEMO 3.6 to 4.0.6 follow the first rule. NEMO 5, and version 4.2 with
+\code{key\_qco}, follow the second. In 4.0.7 and in 4.2 without that key the namelist switch \code{nn\_vvl\_interp} decides (0: \conf{layer},
+2: \conf{column}).
+
+\codenote{\conf{mesh.moving\_layers: off} keeps the layers at rest; the transports are then wrong by about $\eta/H_0$. One
+factor per column is used: coordinates that stretch the layers of a column differently are followed only in the mean, with a warning. The
+product of a mean speed and a mean thickness is not the mean transport, which leaves a small error with hourly means and
+tides. The statistic \code{w} is refused, and particles cross fixed depth edges with the tide. Messages, limits and a comparison with
+model output: \srcfile{docs/nemo/moving\_layers.md}, \srcfile{docs/nemo/validation.md}.}
+
+\paragraph{Oceananigans.} The same step serves Oceananigans output whose vertical axes are \code{r\_aac} and \code{r\_aaf} and whose files
+hold \code{eta}: $J=1+\eta/H_0$, and a side is stretched by the plain mean of $\eta$ in its two cells over its own depth, the rule of
+that model. Without \code{eta} the layers stay at rest, with a warning (\srcfile{docs/oceananigans.md}, section~4).
+
+\paragraph{MITgcm.} With \conf{mesh.moving\_layers: rstar} the layers of an MITgcm run stretch by $J=1+\eta/H_0$, with $\eta$ from
+\code{ETAN}, as in the $r^*$ coordinate of the model \citep{adcroft2004rescaled}. No file tells how the layers of a run moved, so there is no
+\conf{auto}: the user takes the value from the namelist of the model (\conf{rstar} for \code{select\_rStar} above 0, else \conf{off}). The
+transport form \code{UVELMASS}, \code{VVELMASS} is the speed times the open part of the side at that moment. Divided by the open part at
+rest it gives the transport of the model exactly, for means too, and no rule for the thickness of the sides is needed. The speeds \code{UVEL},
+\code{VVEL} are multiplied by the stretch of the side: the mean of $\eta$ in its two cells, weighted by their areas, over the depth of the side at rest; this was tested on
+synthetic files only. In two dimensions the tracks move with $J$ times the speed when \code{UVELMASS} is given. In the ECCO v4r4 state
+estimate $J$ lies between 0.70 and 1.07 in 2010, the small values in shallow cells at high latitudes
+(\srcfile{docs/mitgcm/moving\_layers.md}).
+
+\paragraph{ROMS and CROCO.} The layers of these models follow the bottom and always move with the sea surface. With the depth at rest $h$, the
+stretching curve $C$ and the depth $h_c$, the interface at $\sigma\in[-1,0]$ lies at rest at the height \citep{shchepetkin2005roms}
+\begin{equation}\label{eq:vert-roms}
+  z_0 = h\,\frac{h_c\,\sigma + h\,C(\sigma)}{h_c+h} \quad (\code{Vtransform}=2), \qquad
+  z_0 = h_c\,\sigma + (h-h_c)\,C(\sigma) \quad (\code{Vtransform}=1),
+\end{equation}
+and in both cases at $z=\zeta+z_0\,(1+\zeta/h)$ with the sea surface $\zeta$. All layers of a column are thus stretched by $J=1+\zeta/h$, and the step above
+serves them, with a table of thicknesses for each cell in place of one for all. A side is as thick as the mean of its two cells in each layer. When the
+files do not name the transform, \conf{mesh.vertical\_transform} must. The depth of a particle counts from the moving surface, and a seed deeper than
+$h+\zeta$ lies below the bed. The variable \code{w} of the files is refused: it holds the motion along the sloping layers, which the particle
+has already by staying in its layer. In the output of a tidal fjord that would be an error of 44 to 81\,\% of \code{w} (rms). The computed flow through the
+layers together with the motion of the layers gives \code{w} of the files to 1 to 3\,\% (\srcfile{docs/roms/layers.md}). The statistic \code{w}, three-dimensional icebergs and the lift-off of grains from the bed are
+refused on such layers.
+
+\codeanchor{The decision is \fn{\_decide\_moving\_layers} (\srcfile{readers/nemo/reader.py}); \fn{cell\_stretch},
+\fn{side\_stretch} and \fn{close\_surface} are in \srcfile{readers/\_sides.py}; the step is \fn{side\_step\_3d}
+(\srcfile{numerics/side\_velocity.py}) with \code{VelocityField.stretch}; layers that follow the bottom are \fn{TerrainSides}
+(\srcfile{core/side\_grid.py}) and \fn{Layers} (\srcfile{readers/roms/\_grid.py}).}
+
 \section{Depth clamping at the surface and the floor}\label{sec:vert-clamp}
 
 After the vertical position is advanced, the depth is clamped into the admissible range, and the
-limits differ by family. On a z-level mesh the depth is clamped into $[\,z_0,\ d_{\text{nn}}\,]$ --- the
+limits differ by family. On a z-level mesh with velocities at nodes or elements the depth is clamped into $[\,z_0,\ d_{\text{nn}}\,]$ --- the
 surface interface and the per-node sea floor of the nearest node --- and neither $\eta$ nor any
 minimum-thickness parameter enters. On a sigma mesh the depth is clamped into
 $[\,0,\ \max(H_p-z_{0b},\,0)\,]$, with $H_p$ the end-of-step column at the particle and $z_{0b}$ (default
@@ -629,20 +755,26 @@ $[\,0,\ \max(H_p-z_{0b},\,0)\,]$, with $H_p$ the end-of-step column at the parti
 step, so in a passive run a particle that reaches the floor is not removed but tracks along it, in contrast to
 a particle that leaves the horizontal domain, which is flagged and removed (\cref{ch:lifecycle}).
 
+On a side-velocity mesh the depth is held at the surface only. A particle that the flow brings below the floor of its cell stays
+\code{ALIVE} there with zero velocity; where a module adds a velocity or a random kick acts, it is put on the bed of the cell,
+\SI{1}{\milli\metre} above the floor.
+
+On a FESOM2 mesh with ice-shelf cavities the clamp does not know the ice; a rule of its own follows it
+(\cref{sec:vert-ice-shelf}).
+
 \paragraph{Vertical motion from physics modules.} When a three-dimensional run configures physics modules that
 write a vertical velocity or a vertical boundary outcome (\code{velocity.vertical}, \code{boundary.surface} or
 \code{boundary.bottom}, such as the built-in \code{buoyancy} and \code{dvm} modules), an additional
 \emph{vertical column step} runs immediately after the deterministic step and before the periodic fold
 (\cref{sec:mod-column}). Operating on every \code{ALIVE} particle within the same column bounds as the clamp
 above --- $[z_0, d_{\text{nn}}]$ on z-level meshes and $[0, \max(H_p - z_{0b}, 0)]$ from the end-of-step
-surface on sigma meshes --- the column step advances the depth through $N_{\mathrm{sub}}$ sub-steps of length
+surface on sigma meshes, and on side-velocity meshes from the surface to \SI{1}{\milli\metre} above the floor of the containing cell --- the column step advances the depth through $N_{\mathrm{sub}}$ sub-steps of length
 $\dt_{\mathrm{sub}} = \dt_{\text{step}} / N_{\mathrm{sub}}$, combining the vertical $A_z$ diffusion kick (taken
 over from the integrator step function when active; \cref{sec:diff-vertical}) with the sum of all configured
 \code{vertical\_velocity} module terms (positive down) on top of the ocean vertical advection already applied
 by the integrator. Strict crossings of $z_{\text{top}}$ or $z_{\text{bot}}$ inside a sub-step apply the
 configured surface or bed outcome --- either clamping the particle \code{ALIVE} or proposing \code{SURFACED},
-\code{SETTLED} or \code{RETIRED} to the status resolver (\cref{sec:mod-statuses}) --- and on a sigma mesh a
-\code{SETTLED} particle tracks the moving end-of-step bed depth at every step.
+\code{SETTLED} or \code{RETIRED} to the status resolver (\cref{sec:mod-statuses}) --- and on a sigma mesh and with moving layers a \code{SETTLED} particle tracks the moving end-of-step bed depth at every step.
 
 \codenote{The keys \conf{Dmin} ($D_{\min}$) and \conf{z0b\_min} ($z_{0b}$) are consumed only on sigma
 meshes; the z-level clamp uses neither (nor $\eta$). $z_{0b}$ is a geometric clamp offset, not a
@@ -654,3 +786,81 @@ rather than at $(1-\sigma_0)H$, so it coincides with the top interface only when
 invoked by \fn{\_clamp\_z} (\srcfile{numerics/integrators.py}); the defaults
 $D_{\min}=\SI{0.5}{\metre}$, $z_{0b}=\SI{0.1}{\metre}$ are set in \srcfile{core/config.py}. The vertical column
 step is \fn{ColumnStep} (\srcfile{engine/column.py}).}
+
+\section{Under an ice shelf}\label{sec:vert-ice-shelf}
+
+On a FESOM2 mesh with ice-shelf cavities the water of an element $e$ begins at the base of the ice,
+\begin{equation}\label{eq:vert-ice-top}
+  a_e = z_{\code{ulevels}_e-1}, \qquad \delta_e = z_{\code{ulevels}_e} - a_e ,
+\end{equation}
+with $\delta_e$ the thickness of its first layer of water. A three-dimensional run keeps its particles below $a_e$ of the element that
+contains them. The base at the nearest node is not used, because a node begins at the shallowest element around it.
+Nothing has to be switched on; a two-dimensional run knows no base.
+
+\paragraph{The rule after a step.} The step function does not know the ice. After it the run compares the end of the step
+with the limit of the element $e$ there:
+\begin{itemize}
+  \item \emph{The front is a wall.} A particle that came from an element $e_0$ without ice into one with $\depx < a_e$ is
+    stopped by the ice, however small the difference is.
+  \item \emph{A step of the base under the ice.} For a particle that came from an element $e_0$ under the ice the height of
+    the step is $a_e - \max(\depx, a_{e_0})$.
+    A step of more than $\delta_e$ is a wall, and a lower one is followed: the particle is put on the base, $\depx = a_e$. The base
+    in the model is a stair of whole layers, and water that follows it must be able to go down a stair.
+  \item Where \conf{mode.max\_levels} keeps no layer of water below the ice, $a_e = \infty$: such an element is closed at every
+    depth.
+  \item A particle that rose into the ice within its element is put on the base, $\depx = a_e$.
+  \item For a particle that floats at the sea surface (\code{SURFACED}) every element under ice is a wall.
+\end{itemize}
+On an edge or a node that several elements share, within the tolerance of the element search, the smallest $a_e$ of
+them counts, so a particle released on a node of the front keeps its depth.
+The model lets no water through these faces, but the velocity interpolated between the nodes at the front can point into
+the ice.
+
+\paragraph{Along the wall.} Let $\boldsymbol{\Delta}$ be the horizontal displacement of the step in metres (longitude times the
+cosine of the latitude, and latitude) and $\mathbf{n}$ the unit normal of the first edge on the straight line behind which the
+base lies below the particle. The particle comes to
+\begin{equation}\label{eq:vert-ice-along}
+  \mathbf{x}_0 + \boldsymbol{\Delta} - (\boldsymbol{\Delta}\cdot\mathbf{n})\,\mathbf{n} .
+\end{equation}
+If this place lies in the ice, outside the mesh or behind land, the particle stays at $\mathbf{x}_0$. In both cases it keeps its new
+depth, as far as the water there reaches.
+
+\paragraph{The horizontal random walk.} $\boldsymbol{\Delta}$ is the displacement by the current and the modules alone. The horizontal
+kick (\cref{ch:diffusion}) is made after the rule, from the place where the rule has left the particle. If it ends in an
+element with $\depx < a_e$, it is refused as a whole, however low the step of the base is. A refusal in full is
+symmetric between any two places, so water at rest stays evenly filled. Neither the part of a kick along the wall nor a particle put on
+a deeper base has this symmetry: the first thins out the water beside a corner of the ice, the second gathers it below the base.
+
+The statuses do not change. A seed inside the ice is put on the base when it is released, or is \code{OUTSIDE} where
+\conf{mode.max\_levels} keeps no water below the ice; the recorded release depth stays
+the one asked for. The vertical $A_z$ kick (\cref{sec:diff-vertical}) is made after the rule and is reflected at $a_e$, so
+that an evenly filled column below the ice stays even. The rule has no sign of time, but a backward run is not the exact
+reverse of a forward run where the ice held a particle.
+
+\paragraph{Water values beside the ice.} The layers of a node above its base hold the value of its first layer of water, for $u$, $v$ and
+for variables on the layers. Inner stages of the integrators and samples just below the ice therefore read water. The rule holds
+for each node: in an element at the front a node in open water gives its own value at the depth of the particle, and the
+interpolation mixes it with the first layer of water of the nodes under the ice.
+Interface fields such as $\Wvel$ stay as the file has them.
+
+\paragraph{Modules, wind, waves and light.} The column of a physics module begins at $a_e$. A particle that reaches the
+ice stays \code{ALIVE} on it, whatever \conf{surface\_outcome} says. Below the ice there is no wind, there are no waves and it is
+night for \conf{dvm}; every field of an auxiliary stream without a depth counts as 0. This is decided at the start of the step: at the inner
+stages of the one step that crosses the face the wind and the waves of the file still act, if the file has values under
+the ice.
+
+\paragraph{What is needed and what is refused.} The mesh file must hold \code{ulevels} and \code{ulevels\_nod2D}, with
+\code{nlevels} or \code{zbar\_e\_bottom}; one of the first two alone is refused. The methods \conf{leastsq} (the
+default) and \conf{idw} of \conf{numerics.w\_interp} (unless \conf{mode.w\_source: zero} is set), the same of \conf{numerics.sample\_interp} when variables with a depth are
+sampled, and velocities on the elements are refused before any output, because
+they take values of neighbours that may lie in the ice: set \conf{barycentric} or \conf{nearest} and use the
+velocities on the nodes. A run of icebergs alone is not refused, because icebergs never come below the ice.
+
+\codenote{\raggedright In a corner of the front the way along one edge can end in the ice behind the next; the particle then stays
+where the step began, and a steady current can hold it there. Only the two ends of a step are compared, so a step longer than an element can
+jump over a narrow piece of ice, or end at the edge of the mesh behind it. A particle under the ice can go down with the base by up to one layer per step. The ice does not
+melt. Settings, printed lines and all limits: \srcfile{docs/vertical/ice\_shelves.md}, section~6.}
+
+\codeanchor{\fn{keep\_below}, \fn{refuse\_kicks} and \fn{place\_released} (\srcfile{engine/ceiling.py}), \fn{along\_the\_ice}
+(\srcfile{engine/coast.py}), \fn{ceiling\_of} and
+\fn{fill\_above} (\srcfile{numerics/ceiling.py}), \fn{refuse\_under\_ice} (\srcfile{side\_checks.py}).}

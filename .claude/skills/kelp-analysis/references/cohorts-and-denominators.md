@@ -24,12 +24,9 @@
   format 1: its first non-NaN record (dormant `NOT_RELEASED` positions are written as NaN —
   up to one record interval after the true release); a restart file gives the step directly
   (`restart_release_step`).
-- **Derive the time axis from the data, never from the cadence.** A resumed
-  chain written before 2026-09-22 has *segment-local* record cadence: one chain wrote
-  18 records per 91-step segment at 5 days with a **6-day interval at every one of its
-  hundreds of seams** (since then the cadence follows the global step; the rule below
-  holds for both).
-  `k = k0 + years·365/cadence` is wrong there; use
+- **Derive the time axis from the data, never from the cadence.** `k = k0 + years·365/cadence` goes wrong
+  as soon as one interval differs (a chain whose segments count their records from their own
+  start has a longer interval at every seam; calendar months differ anyway); use
   `np.searchsorted(time, t_release + tau)` per particle (`time` and `release_time` in seconds:
   `decode_times=False`; a backward run counts DOWN — with `sgn = np.sign(time[-1] - time[0])`,
   `np.searchsorted(sgn * time, sgn * t_release + tau)`), and print the REALISED lag

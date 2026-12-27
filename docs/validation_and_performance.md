@@ -55,8 +55,8 @@ at (5°, 5°) with constant or analytically prescribed velocity — so the suite
 runs anywhere with no external files to download. The real-mesh smoke test
 (`tests/test_real_mesh.py`) exercises the readers against small committed
 fixtures cut from genuine model meshes (it skips only if those files are
-missing); the suites that need external model data — the HEALPix twin and
-W-sign suites — read their location from `KELP_TEST_DATA` and skip without it.
+missing); the tests that need external model data read its place from environment
+variables ([dev/testing.md](dev/testing.md)) and skip without them.
 
 
 ## 2. Analytical benchmarks
@@ -72,7 +72,7 @@ prescribes a constant velocity. With constant flow the displacement per step is
 exactly `Δlon ≈ U·dt / (cos(lat)·METERS_PER_DEG_LAT)` in the horizontal and
 `W·dt` in the vertical, so the particle's position after any number of steps is
 a closed form. Running this at several latitudes catches metric-term mistakes
-(the `cos(lat)` longitude scaling) and confirms all three integrators reproduce
+(the `cos(lat)` longitude scaling) and confirms that Euler, RK2 and RK4 reproduce
 a straight line exactly, which they must, since a first-order scheme is already
 exact on a constant field.
 
@@ -141,7 +141,8 @@ low-diffusivity regions — a well-known spurious accumulation. The
 variable-diffusivity schemes carry a deterministic drift-correction term
 precisely to prevent this, and the tests verify that the resulting particle
 distribution has the predicted shape with no false accumulation. Several of
-these distribution-shape and moment test cases were adapted from Parcels to
+these distribution-shape and moment test cases were adapted from Parcels
+(Delandmeter and van Sebille, 2019) to
 cross-check the results against an independent implementation of the same
 stochastic model. Those cross-checks are marked slow (they need a sibling
 reference setup), so they are deselected from the default run.
@@ -159,6 +160,84 @@ node fallback (least squares within 10 % of it on the coarse mesh; barycentric
 strictly better than nearest and idw on the fine one), turning a physical
 conservation law into a numerical ranking.
 
+### ROMS: output of a tidal fjord
+
+`mesh.type: roms` was run on hourly output of Hood Canal (cells of 200 m, 30 layers, tides of 3.5 m; data: https://doi.org/10.5281/zenodo.10810102,
+CC BY 4.0) and compared with an independent program that follows volume fluxes in the moving layers (after Blanke and Raynaud, 1997). 2000 particles at all depths, 23 hours,
+step 60 s, positions every hour. A particle moved 1.5 km (median).
+
+| Positions | Distance, km: median | 90 % | 99 % | Depth, m: median |
+|---|---|---|---|---|
+| before a particle met the coast or thin layers | 0.002 | 0.15 | 2.1 | 0.04 |
+| after a cell at the coast or at the edge | 0.011 | 0.73 | 4.3 | 0.06 |
+| after a cell with layers below 0.5 m | 0.010 | 0.66 | 3.7 | 0.03 |
+
+- The computed flow through the layers plus the motion of the layers gives `w` of the files to 1 to 3 % (rms).
+- Vertical mixing with `AKs` of the files keeps an evenly mixed water column even within chance (5000 particles, 23 hours).
+- One idealised CROCO run (flat bottom, no coast; https://doi.org/10.5281/zenodo.3988614): 0.02 m (median) and 3.4 m (largest) from the second program after up to 9 hours.
+- Files of the UCLA version and of ROMS-AGRIF were tried as synthetic files only.
+
+The other checks, the errors against the time step and what was not tried: [roms/validation.md](roms/validation.md) §10, [roms/time_step.md](roms/time_step.md) §5.
+
+### Readers for Oceananigans and for currents at cell centres
+
+`mesh.type: oceananigans` and `mesh.type: lonlat_centre` were tested on synthetic files with a known answer
+(`tests/test_oceananigans_reader.py`, `tests/test_lonlat_centre_mesh.py`, `tests/test_lonlat_centre_records.py`).
+
+Both were then run on real files and compared with programs written in numpy from the user pages, which do not use KELP. These programs follow the same
+method, so they check the code; the last column shows what another method gives.
+
+| Files | Particles, time | Largest distance to the numpy program after a day | Another method after a day, 2-D for the products (median) |
+|---|---|---|---|
+| Copernicus Marine, Danish straits ([10.48670/moi-00010](https://doi.org/10.48670/moi-00010)), daily means | 5000, 20 days | below 1 mm | linear between the points: 0.12 km |
+| Gulf of Lions ([10.48670/mds-00359](https://doi.org/10.48670/mds-00359)), w from its own dataset | 5000, 20 days | below 1 mm | 0.14 km |
+| German Bight ([10.48670/moi-00054](https://doi.org/10.48670/moi-00054)), hourly | 5000, 3 days | below 1 mm | 0.13 km |
+| Atlantic, GLORYS12 ([10.48670/moi-00021](https://doi.org/10.48670/moi-00021)), no w | 5000, 9 days | below 1 mm | 0.21 km |
+| Oceananigans 0.120, a regional case of 60 x 60 x 15 cells with tide and shelf, layers at rest and moving | 2000, 30 days | below 1 mm | the model's own particles: 3 m at 100 to 600 m, 0.26 km on the shelf, 0.5 to 1.6 km at 5 m; with `mode.uv_vertical: linear` 3 m, 0.14 km and 25 m |
+
+- Wet cells, layers and side lengths equal those of the files. Temperature and salinity along the tracks equal the values of the files, with
+  `numerics.sample_interp: nearest` those of the layer, by default the line between the centres of the layers.
+- With `mode.uv_vertical: linear` the program with the same rule and KELP differ by less than 1 mm after a day too (Oceananigans, layers at rest and moving).
+- The vertical velocity from the fluxes equals that of Oceananigans to 4e-11 m/s (rms) for snapshots and to 9e-8 m/s for daily means with moving layers.
+- After 30 days the centre of the cloud of particles is at most 2.8 km from that of the model's own particles (`mode.uv_vertical: layer`).
+  What `linear` changes in this test, up to 30 days, stands in [vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1, *Cell sides*.
+- 800 grains that sink 20 m a day settle in the same step as in the numpy program and lie on the floor of the moment, which the tide moves by up to 5.6 m.
+
+### MITgcm on several tiles: ECCO v4r4
+
+The published monthly fluxes of the ECCO Version 4 Release 4 ocean state estimate (llc90, 13 tiles, layers that stretch with the sea surface;
+https://doi.org/10.5281/zenodo.21479854) were tracked with KELP and with a second program that does not use KELP. The second program
+computes the exact path inside each cell from the fluxes through its sides (Blanke and Raynaud, 1997; Döös et al., 2013), while KELP takes
+steps of 1 h with RK4. 2000 particles started at depths of 5 to 2000 m in all oceans, near the turned joints of the tiles, and in the Arctic. The table
+gives the distance between the two tracks at positions 5 days apart.
+
+"Before" and "after" mean before and after a particle first was in a cell with a side lower than the cell itself, that is at a step of the
+sea floor. 8 % of the positions are "after" in the first case and 6 % in the second. "Joint" is a joint of two tiles that are turned against each other.
+
+| Flow | Particles | Positions | Median (km) | 90 % (km) | 99 % (km) | Largest (km) | Depth, median (m) | Depth, 90 % (m) |
+|---|---|---|---|---|---|---|---|---|
+| January 2010, held for 365 days | all oceans, before | 55849 | 0.27 | 1.8 | 7.7 | 94 | 0.02 | 0.13 |
+| | seeds near a joint, before | 40972 | 0.31 | 2.0 | 9.0 | 275 | 0.02 | 0.15 |
+| | north of 70 N, before | 37261 | 0.14 | 0.8 | 3.7 | 71 | 0.02 | 0.32 |
+| | crossed a joint, before | 26363 | 0.53 | 3.2 | 14 | 275 | 0.02 | 0.18 |
+| | **all, before** | 134082 | **0.23** | **1.6** | 7.2 | 275 | 0.02 | 0.17 |
+| | all, after | 11918 | 0.42 | 3.2 | 62 | 1057 | 0.18 | 1.8 |
+| Twelve monthly means, 180 days from 1 February 2010 | all oceans, before | 27995 | 0.16 | 1.1 | 4.1 | 42 | 0.01 | 0.06 |
+| | seeds near a joint, before | 20636 | 0.17 | 1.0 | 4.4 | 125 | 0.01 | 0.07 |
+| | north of 70 N, before | 19373 | 0.08 | 0.4 | 1.3 | 8 | 0.01 | 0.20 |
+| | crossed a joint, before | 9938 | 0.32 | 1.8 | 7.8 | 125 | 0.01 | 0.10 |
+| | **all, before** | 68004 | **0.13** | **0.9** | 3.6 | 125 | 0.01 | 0.09 |
+| | all, after | 3996 | 0.15 | 1.2 | 7.8 | 42 | 0.07 | 0.81 |
+
+- **No particle was lost**, and none stood on land or below the floor. "Crossed a joint" overlaps with the other groups.
+- **Where the difference comes from.** With the geometry of KELP put into the second program, the median falls to 6 m and the 90 % value to 0.06 km
+  (365 days, step of 15 min). Most of the 0.23 km is the length of a degree: KELP counts 111 120 m, the files 111 177.5 m, so the tracks are 0.1 % too fast.
+- **Large distances** belong to places where the flow pulls neighbouring particles apart. The six largest lie in fast tropical currents at 10 to 44 m depth.
+- **The comparison sees errors.** With the layers taken at rest (`mesh.moving_layers: off`) the 90 % value of the first case is 9.1 km instead of 1.6 km. With the sign of
+  the flow reversed at the turned joints, the median of the particles that crossed one is 207 km instead of 0.53 km.
+- **Time step.** The error halves with the step; the table for steps of 30 min to 4 h stands in [mitgcm/ecco_v4r4.md](mitgcm/ecco_v4r4.md) §12.
+- Vertical velocity, temperature, salinity, sinking and the random walk on these files: [mitgcm/validation.md](mitgcm/validation.md) §9.
+
 
 ## 4. Determinism and regression
 
@@ -167,8 +246,8 @@ safe to optimise: any rewrite that alters a trajectory by even one bit fails
 loudly.
 
 **Fused vs unfused bit-identity.**
-Every integrator exists as a readable, dispatcher-style "unfused" path and an
-optimised, single-kernel "fused" path (see `time_integration.md`). The fused
+Euler, RK2 and RK4 exist as a readable "unfused" path and, for the most used
+options, as an optimised "fused" path in one kernel (see `time_integration.md`). The fused
 path is only justified if it is numerically indistinguishable from the
 reference. Regression tests run both on the same inputs and assert the
 trajectories are **bit-identical**, which also nails down summation order — a
@@ -190,8 +269,10 @@ component)` rather than a running stream (see `diffusion.md`). The tests in
 inputs give identical draws; and changing any one key changes the draw. From
 that follows, by construction, the most important property: the result is
 **independent of thread count and execution order**, because each draw depends
-only on its key. No test varies the thread count; the property was measured on
-the HEALPix twin (bit-identical across 1–64 Numba threads, `healpix.md`). This
+only on its key. Tests run the draws, the column step of the modules and the
+random walk in depth on cell sides with different numbers of threads and compare
+the bits;
+on a HEALPix store runs with 1 to 64 threads were identical (`healpix.md`). This
 is what lets diffusion run on many threads and still reproduce the
 single-threaded answer exactly. The same property is what makes restart reproducibility above possible:
 resuming at `step_index = N` regenerates the identical continuation.
@@ -221,7 +302,7 @@ numbers stand on their own as a description of what a run will cost.
 - **Per-step cost** — the loop time per step, in milliseconds; `--verbose`
   breaks it into the orchestration phases `io` (snapshot read and blend),
   `step` (the integrator, incl. its nearest-node and containment searches),
-  `beach` (when beaching is on) and `rec` (record writing) — the phases inside
+  `beach` (when beaching is on), `stat` (with a `statistics:` section) and `rec` (record writing) — the phases inside
   a fused kernel are not separable.
 - **Throughput** — particle-updates per second, derived from the above.
 - **Peak memory** — the high-water resident set, which scales with mesh size and
@@ -338,4 +419,6 @@ guidance, and sizing recipes are in `performance.md`.
 
 ## 7. References
 
+- Blanke, B., & Raynaud, S. (1997). Kinematics of the Pacific Equatorial Undercurrent: an Eulerian and Lagrangian approach from GCM results. *Journal of Physical Oceanography*, 27(6), 1038-1053. https://doi.org/10.1175/1520-0485(1997)027<1038:KOTPEU>2.0.CO;2
 - Delandmeter, P., & van Sebille, E. (2019). The Parcels v2.0 Lagrangian framework: new field interpolation schemes. *Geoscientific Model Development*, 12(8), 3571-3584. https://doi.org/10.5194/gmd-12-3571-2019
+- Döös, K., Kjellsson, J., & Jönsson, B. (2013). TRACMASS - a Lagrangian trajectory model. In *Preventive Methods for Coastal Protection* (pp. 225-249). Springer. https://doi.org/10.1007/978-3-319-00440-2_7

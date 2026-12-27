@@ -38,8 +38,8 @@ lines of longitude, crossed by eastward or westward motion), `north` (the faces 
 lines of latitude) and `down` (the depth edges of a depth-bin definition); the
 default is `[east, north]`. `vertical` adds a vertical axis to the `east` and
 `north` faces: `{depth_bins: <name>}` (the depth bins of `statistics.depth_bins`)
-or `{variable: <name>, edges: [e0, e1, ...]}` (a scalar of `statistics.variables`
-with at least two finite, strictly increasing edges, for an axis of temperature,
+or `{variable: <name>, edges: [e0, e1, ...]}` (a scalar of `statistics.variables` or
+`statistics.derived` with at least two finite, strictly increasing edges, for an axis of temperature,
 salinity or density). `down` needs `vertical: {depth_bins: ...}`, whose edges are
 then the depth faces. `by` takes `window`, `cohort`, `class` and `group`; the
 window of a crossing is the window of its crossing instant. `weighted` (default
@@ -52,6 +52,8 @@ reference).
 **Who is counted.** The steps of a line crossing ([§4](clock_and_status.md)): mobile before the step
 (`ALIVE` or `SURFACED`), not `OUTSIDE` or `NOT_RELEASED` after the beaching hook
 (`ALIVE`, `BEACHED`, `EXPIRED`, `SURFACED`, `SETTLED` or `RETIRED`), and moved.
+In a run with `modules.buoyancy.resuspend` a step begun `SETTLED` counts too, so a grain that is lifted off the bed
+counts on `down` with its way up.
 A step from the
 position before the step to the position after the hook is the straight segment
 of [§5.4](places.md) in the chart of degrees, lifted continuously across the antimeridian;
@@ -185,10 +187,9 @@ resumed or continued run equals the uncut run.
    KELP's trajectories: exact as bookkeeping, and non-divergent only as far as the
    trajectories conserve volume. Velocities interpolated from nodes or elements
    do not conserve volume exactly, so closed paths are rare in long runs and the
-   divergence of a cell holds the trajectories' own convergence; on the NEMO
-   C-grid path the trajectories follow the model's flux field, which conserves
-   volume up to the time stepping. Faces of the model's own grid are not available
-   in this version.
+   divergence of a cell holds the trajectories' own convergence; with velocities on
+   the cell sides (a C-grid) the trajectories follow the model's flux field, which conserves
+   volume up to the time stepping. Faces of the model's own grid are not available.
 3. **A scalar axis needs a scalar the data hold or derive.** `vertical: {variable:
    ...}` samples a variable of the dataset or a derived scalar: a density axis takes
    a density variable of the data or the derived sigma2 of `statistics.derived`

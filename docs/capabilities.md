@@ -7,6 +7,9 @@
 > **Code:** `src/kelp/engine/capabilities.py:render_markdown`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
+The mesh kind `side` in the table stands for every reader with velocities on the cell sides: `nemo` with
+`nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `roms` and `lonlat_centre`.
+
 A physics module written against `kelp.api.Module` and configured under the
 optional `modules:` section (`configuration/modules.md` §8) declares its per-particle
 properties (record-scope or 1-D trajectory-scope), the resources it writes and
@@ -27,8 +30,8 @@ booking outcomes after status resolution against the pre-activation baseline).
 Ten built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
 `32`: per-particle settling or rise velocity — prescribed at release or
 computed each step from nine published drag laws and seawater density and
-viscosity via `kelp.api.seawater` — with sea-surface and bed outcomes and
-optional surface re-entrainment; `buoyancy.md`), `dvm` (`kelp.modules.dvm`, id `33`: diel
+viscosity via `kelp.api.seawater` — with sea-surface and bed outcomes,
+optional surface re-entrainment and lift-off from the bed; `buoyancy.md`, `sediment.md`), `dvm` (`kelp.modules.dvm`, id `33`: diel
 vertical migration toward a depth band set by the sun or by an isolume of
 clear-sky or auxiliary-stream light with constant or chlorophyll attenuation,
 plus optional `dvm_phase` diagnostic via `update_state`; with `buoyancy` the
@@ -50,10 +53,9 @@ optional oil-record weathering and emulsification; `oil.md`), `bgc_traits`
 under constant, log-normal drawn, or field mortality with optional Q10
 temperature scaling and retirement below a threshold; `bgc_traits.md`),
 `biofouling` (`kelp.modules.biofouling`, id `39`: algal biofouling of
-microplastic spheres that sink and rise with their film, 3-D z-level forward
-runs; `biofouling.md`), `regulated_sinking`
+microplastic spheres that sink and rise with their film, 3-D forward runs on z-levels or ROMS layers; `biofouling.md`), `regulated_sinking`
 (`kelp.modules.regulated_sinking`, id `40`: nutrient-regulated phytoplankton
-sinking, 3-D z-level forward runs; `regulated_sinking.md`), and `iceberg`
+sinking, 3-D forward runs on z-levels or ROMS layers; `regulated_sinking.md`), and `iceberg`
 (`kelp.modules.iceberg`, id `41`, version `"1"`: icebergs that drift
 with the current averaged over their draft, the wind and dense sea ice, melt,
 capsize, run aground and float again, and slide along coasts and ice shelves;
@@ -69,13 +71,44 @@ integrator, and diffusion scheme) using the capability table below. The table
 is generated from `kelp.engine.capabilities.ROWS` by `render_markdown()` and
 pinned against the code by `tests/test_engine_capabilities.py::test_docs_table_is_rendered`;
 rows are evaluated from top to bottom and the first matching row decides.
+Whether the layers of a NEMO, Oceananigans or MITgcm run move with the sea surface
+(`nemo/moving_layers.md`, `mitgcm/moving_layers.md`) changes none of these answers.
+
+**MITgcm grids of several tiles** (`mitgcm/tiles.md`) are meshes of the kind `side` too, so the table holds for them. What has been run there:
+
+| On several tiles | Modules |
+|---|---|
+| synthetic files, equal to the run on one array | `windage`, `stokes`, `sea_ice` (`pure`, `two_state`), `iceberg`, `oil`, `buoyancy` (a law with temperature and salinity); also the random walk, beaching and the in-run statistics |
+| real files (ECCO v4r4) | `buoyancy` (constant speed), and the random walk |
+| not run | `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits` |
+
+Layers that follow the bottom (`vertical: terrain`, the 3-D runs of `mesh.type: roms`) have one row for all modules
+that ask only for the bed, the layer and the fields of the cell a particle is in. `sea_ice` with `mode: two_state` needs
+there a depth for `z_entrain`, since the top layer has another thickness in every cell, and a reader with a stream of the
+sea ice on the cells of the run, which `roms` has not yet. An iceberg takes means over its draft from one table of depths
+for all cells (`numerics/column_mean.py`), which such layers do not have. What was run on real files, and an example: [roms/modules.md](roms/modules.md) §7.
+
+One option of the run has a rule of its own, which the table does not show: `mode.uv_vertical: linear` is refused
+together with every module that adds a velocity (`windage`, `stokes`, `oil`, `iceberg`, `sea_ice` with `mode: two_state`), on
+C-grids as on every mesh. The other modules run with it in 3-D wherever the option itself runs (`vertical/uv_in_depth.md` §2.1).
+
+The block `data.eddy_velocity` (FESOM2, 3-D) is refused with `iceberg` and with the lift off the bed
+(`buoyancy` with `resuspend`), and warns with `windage`, `stokes` and `oil` (`eddy_velocity.md` §6).
+
+A FESOM2 mesh with ice-shelf cavities has rules of its own too, for 3-D runs with and without modules: `leastsq` (the
+default) and `idw` are refused for `numerics.w_interp`, and for `numerics.sample_interp` when variables with a depth are
+sampled; currents on the elements are refused too (`vertical/ice_shelves.md` §6.3). Every
+module that runs on `fesom2` in 3-D runs there.
 
 <!-- capability-matrix: generated by kelp.engine.capabilities.render_markdown; do not edit by hand -->
 | Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
+| side_terrain | numba | side | terrain | any | any | buoyancy, buoyancy/v3, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, sea_ice/two_state | yes | the bed, the layer and the fields of the containing cell, whose layers follow the bottom |
+| side_terrain_other | numba | side | terrain | any | any | any | no | on layers that follow the bottom a 3-D run takes buoyancy without resuspend, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: two_state; an iceberg needs means over the water column, which are not there on such layers |
 | side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |
+| side_3d_buoyancy_resuspend | numba | side | z_level | any | any | buoyancy/resuspend | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_dvm | numba | side | z_level | any | any | dvm | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_biofouling | numba | side | z_level | any | any | biofouling | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_regulated_sinking | numba | side | z_level | any | any | regulated_sinking | yes | the bed, the layer and the fields of the containing cell |
@@ -92,12 +125,15 @@ rows are evaluated from top to bottom and the first matching row decides.
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
 | dvm_sigma | numba | fesomc | sigma | any | any | dvm | yes | the vertical column step on the end-of-step sigma column |
 | buoyancy_v3_2d | any | any | 2d | any | any | buoyancy/v3 | no | buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true) |
+| buoyancy_resuspend_2d | any | any | 2d | any | any | buoyancy/resuspend | no | buoyancy with resuspend needs a 3-D run (mode.Fdrift3D: true) |
+| buoyancy_v3_sigma | numba | fesomc | sigma | any | any | buoyancy/v3 | yes | the settling law with the water and the layer of the step-start sigma column |
+| buoyancy_resuspend_sigma | numba | fesomc | sigma | any | any | buoyancy/resuspend | yes | the lowest layer and the bed of the end-of-step sigma column |
 | oil_fesom2_2d | numba | fesom2 | 2d | any | any | oil | yes | oil on the FESOM2 mesh |
 | oil_fesom2_z | numba | fesom2 | z_level | any | any | oil | yes | oil on the FESOM2 mesh |
 | oil_healpix_2d | numba | healpix | 2d | any | any | oil | yes | oil on the HEALPix dual mesh |
 | oil_healpix_z | numba | healpix | z_level | any | any | oil | yes | oil on the HEALPix dual mesh |
 | oil_side_2d | numba | side | 2d | any | any | oil | yes | oil with the water and the ice of the containing cell |
-| oil_other | any | any | any | any | any | oil | no | oil runs on fesom2, on healpix or on meshes with velocities on the cell sides (z-levels in 3-D) in this version |
+| oil_other | any | any | any | any | any | oil | no | oil runs on fesom2, on healpix or on meshes with velocities on the cell sides in this version |
 | iceberg_fesom2 | numba | fesom2 | any | any | off | iceberg | yes | icebergs on the FESOM2 mesh |
 | iceberg_healpix | numba | healpix | any | any | off | iceberg | yes | icebergs on the HEALPix dual mesh |
 | iceberg_other | any | any | any | any | off | iceberg | no | icebergs run on fesom2, on healpix or on meshes with velocities on the cell sides (z-levels in 3-D) in this version |
@@ -108,7 +144,7 @@ rows are evaluated from top to bottom and the first matching row decides.
 | sea_ice_two_state_fesom2 | numba | fesom2 | any | any | any | sea_ice/two_state | yes | two-state ice on the FESOM2 node mesh |
 | sea_ice_two_state_healpix | numba | healpix | any | any | any | sea_ice/two_state | yes | two-state ice on the HEALPix dual mesh |
 | sea_ice_two_state_side | numba | side | 2d | any | any | sea_ice/two_state | yes | two-state ice of the containing cell |
-| sea_ice_two_state_other | any | any | any | any | any | sea_ice/two_state | no | two-state ice runs on fesom2, on healpix or on meshes with velocities on the cell sides (z-levels in 3-D) in this version |
+| sea_ice_two_state_other | any | any | any | any | any | sea_ice/two_state | no | two-state ice runs on fesom2, on healpix or on meshes with velocities on the cell sides in this version |
 | sea_ice_fesom2 | numba | fesom2 | 2d | any | off | sea_ice/pure | yes | pure-ice mode on the FESOM2 node mesh |
 | sea_ice_healpix | numba | healpix | 2d | any | off | sea_ice/pure | yes | pure-ice mode on the HEALPix dual mesh |
 | sea_ice_side | numba | side | 2d | any | off | sea_ice/pure | yes | pure-ice mode with the ice of the containing cell |

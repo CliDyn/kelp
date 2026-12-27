@@ -6,6 +6,8 @@ All runs are small synthetic FESOM2 runs (``tests/_shelf_case``).
 from __future__ import annotations
 
 import dataclasses
+import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -192,7 +194,7 @@ def test_end_line_and_what_outside_holds(sloping, tmp_path):
     cfg = shelf.config(sloping, tmp_path, rows, n_steps=6, modules=law)
     out = kelp("run", cfg).out
     assert line(out, "Particles at end:") == (
-        "Particles at end: alive 1, outside (interpolation_failed) 1, settled 2")
+        "Particles at end: alive 1, outside (beyond the grid or no data there) 1, settled 2")
     assert "outside also holds the particles that reached the coast" in out
     beach = shelf.config(sloping, tmp_path / "b", rows, n_steps=6, modules=law,
                          numerics={"beaching": {"enabled": True, "criteria": ["coastal_element",
@@ -367,7 +369,12 @@ def test_one_record_is_one_step(tmp_path):
     cycle = shelf.config(one, tmp_path / "c", [[*IN, 0.0]], n_steps=9, numerics={"output_freq": 4},
                          time={"on_exhausted": "cycle"})
     ran = kelp("run", cycle)
-    assert "9 steps; one record" in line(ran.out, "Run:") and "Ended early" not in ran.out
+    held = "; the only record is held for the whole run"
+    assert line(ran.out, "Run:").endswith(f"9 steps; one record, at its stamp (mean){held}")
+    keys = shelf.config(one, tmp_path / "k", [[*IN, 0.0]], n_steps=9, time={"on_exhausted": "cycle"},
+                        data={"time_averaging": None, "time_stamp": "centre", "time_window": "1 d"})
+    assert line(kelp("info", keys).out, "Run:").endswith(f"data.time_stamp and data.time_window{held}")
+    assert "Ended early" not in ran.out
     assert not _about(ran.warned, "wrote no record")
 
 
@@ -419,6 +426,10 @@ def test_a_stop_that_was_asked_for_is_no_early_end(flat, tmp_path):
 CLOCKS = {
     "start_date": ({"time": {"start_date": "2010-02-01T00:00", "start_time_idx": None}},
                    "start_date '2010-02-01T00:00' is outside the file time range"),
+    "start_date of snapshots": (
+        {"time": {"start_date": "2010-02-01T00:00", "start_time_idx": None}, "data": {"time_averaging": "instant"}},
+        "2010-01-09T00:00:00.000000000); with temporal interpolation a start must lie between the first and the "
+        "last record."),
     "discrete dt": ({"numerics": {"temporal_interp": False, "integrator": "euler"}},
                     "numerics.dt = 3600 s differs from the file step 86400 s in discrete mode"),
     "step grid": ({"numerics": {"dt": 5000.0}, "time": {"n_steps": 60}}, "numerics.dt"),
@@ -440,6 +451,26 @@ def test_info_refuses_the_clock_and_the_seeds_of_the_run(flat, tmp_path, case):
     info = kelp("info", cfg)
     head = "data.inicloud: " if case == "seeds" else ""
     assert info.code == 1 and f"error: {head}{exc.value}" in info.err.splitlines()
+
+
+@pytest.mark.parametrize("on_exhausted", ["stop", "cycle"])
+def test_a_start_in_the_first_half_window(flat, tmp_path, on_exhausted):
+    """The records are daily means at noon; the message says what the first half day lacks."""
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]],
+                       time={"start_date": "2010-01-01T00:00", "on_exhausted": on_exhausted},
+                       data={"time_averaging": None, "time_stamp": "end", "time_window": "calendar_day"})
+    doc = yaml.safe_load(cfg.read_text())
+    del doc["time"]["start_time_idx"]
+    cfg.write_text(yaml.safe_dump(doc))
+    with pytest.raises(ValueError) as exc:
+        kelp("run", cfg)
+    text = str(exc.value)
+    assert "time_averaging" not in text
+    for part in ("start_date '2010-01-01T00:00' is outside the file time range (2010-01-01T12:00",
+                 "at the centre of their averaging windows", "the first half of the first window (from 2010-01-01T00:00",
+                 "(to 2010-01-09T00:00", "on_exhausted: cycle does not change that", "one more file before or after"):
+        assert part in text, (part, text)
+    assert f"error: {text}" in kelp("info", cfg).err.splitlines()
 
 
 # ---------------------------------------------------------------------------
@@ -563,7 +594,6 @@ def test_a_misspelt_section_is_named_before_it_is_missed(flat, tmp_path):
 
 
 def test_the_shipped_configurations_have_no_unknown_key():
-    from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     files = [root / "config.yaml", *sorted((root / "examples").glob("*.yaml"))]
     assert len(files) > 5
@@ -602,6 +632,29 @@ def test_the_stores_a_run_replaces_are_named(flat, tmp_path, case):
     assert [x.code for x in first + again] == [0] * 4
 
 
+def test_the_variables_taken_as_velocities_are_named(flat, tmp_path):
+    """In the run and in ``kelp info``, with their files.  Mutant: the sign of w not turned."""
+    cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], n_steps=2)
+    text = ("Velocity: u = unod (unod.fesom.2010.nc in ocean/), v = vnod (vnod.fesom.2010.nc in ocean/), "
+            "w = w (w.fesom.2010.nc in ocean/, positive up)")
+    assert [line(kelp(command, cfg).out, "Velocity:") for command in ("info", "run")] == [text] * 2
+    cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], n_steps=2, mode={"w_source": "zero", "var_w": None})
+    assert line(kelp("info", cfg).out, "Velocity:") == text[:text.index(", w = ")]
+
+
+def test_the_first_of_the_yearly_files_of_a_folder_is_called_so(flat, tmp_path):
+    folder = Path(shutil.copytree(flat.data, tmp_path / "ocean"))
+    for old in sorted(folder.glob("*.fesom.2010.nc")):
+        with xr.open_dataset(old, decode_times=False) as ds:
+            whole = ds.load()
+        half = whole.sizes["time"] // 2
+        whole.isel(time=slice(half)).to_netcdf(old)
+        whole.isel(time=slice(half, None)).to_netcdf(old.with_name(old.name.replace("2010", "2011")))
+    cfg = shelf.config(flat._replace(data=folder), tmp_path, [[*IN, 5.0]], n_steps=2)
+    assert line(kelp("info", cfg).out, "Velocity:").startswith(
+        "Velocity: u = unod (unod.fesom.2010.nc, the first of its files in ocean/), v = vnod (")
+
+
 def test_a_run_that_goes_on_replaces_nothing(flat, tmp_path):
     cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=4, statistics=STATS)
     assert kelp("run", cfg, "--resume", "--stop-every", "2").code == 75
@@ -621,6 +674,7 @@ def test_the_step_a_guard_asks_for_is_one_the_run_takes(flat, tmp_path):
     assert "needs |dt| <= 500 s; the run's dt is 3600 s; dt = 480 s satisfies it and fits the " \
            "records (more sub-steps do not help)" in text
     assert "the depth stays right in a longer step" in text
+    assert "a second run with half the present step shows whether the result needs it" in text
     assert f"  warning: {text}" in run("info", 3600.0).out.splitlines()
     ran = run("run", 480.0)
     assert ran.code == 0 and not _about(ran.warned, "outer-step guard")
@@ -670,7 +724,7 @@ def test_a_mean_stamped_at_the_centre_of_its_bounds(tmp_path, stamp, width, warn
     assert text == (
         "data.time_averaging is 'mean', which takes each stamp as the END of its averaging "
         "window, but the time bounds of the files put it at the CENTRE. The records are placed "
-        "half a window early. Set data.time_stamp: centre and data.time_window (calendar_month, "
+        "half a window early. Set data.time_stamp: centre and data.time_window (calendar_year, calendar_month, "
         "calendar_day or a length such as '5 d') in place of data.time_averaging")
     assert info.err.splitlines() == [f"warning: {text}"]
 
@@ -692,3 +746,30 @@ def test_a_mean_after_a_missing_one(tmp_path, missing, warns):
     text, = _about(ran.warned, "placed too early")
     assert "but 2 days lie between the stamps 2010-01-04" in text and "usually 1. Where" in text
     assert info.err.splitlines() == [f"warning: {text}"]
+
+
+@pytest.mark.parametrize("coords, told", [([[179.0, 60.2], [-179.0, 60.2]], True),
+                                          ([[0.55, 60.0], [0.55, 60.4]], False)])
+def test_section_lines_taken_the_short_way(flat, tmp_path, coords, told):
+    items = [{"name": name, "type": "crossings", "by": ["line"],
+              "lines": {"inline": [{"name": "gate", "coords": coords}]}} for name in ("one", "two")]
+    cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], top={"statistics": {"items": items}})
+    ran, info = kelp("run", cfg), kelp("info", cfg)
+    assert ran.code == info.code == 0, info.err
+    texts = _about(ran.warned, "short way")
+    lines = [ln.strip() for ln in info.out.splitlines() if "short way" in ln]
+    assert len(texts) == len(lines) == told
+    if told:
+        assert "2 of 2 section lines" in texts[0] and "line 'gate' of item 'one'" in texts[0]
+        assert [f"statistics: {ln.removeprefix('warning: ')}" for ln in lines] == texts
+
+
+def test_a_section_line_round_the_earth_in_one_edge(flat, tmp_path):
+    items = [{"name": "s60", "type": "crossings", "by": ["line"],
+              "lines": {"inline": [{"name": "ring", "coords": [[-180, -60], [180, -60]]}]}}]
+    cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], top={"statistics": {"items": items}})
+    with pytest.raises(ValueError) as exc:
+        kelp("run", cfg)
+    info = kelp("info", cfg)
+    assert info.code == 1 and info.err.strip() == f"error: statistics: {exc.value}"
+    assert "line 'ring'" in info.err and "[[-180, -60], [-60, -60], [60, -60], [180, -60]]" in info.err

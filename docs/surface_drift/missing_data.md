@@ -12,6 +12,7 @@
 |---|---|
 | Stream or required role absent from `data.aux_streams` | Refused before any output (and by `kelp info`). |
 | `u10`/`v10` missing where `α · w(d) > 0` | Stage fails: particle reverts to step start as `OUTSIDE` (`INTERPOLATION_FAILED`), subject to any configured `beaching.on_failure` remap and resuspension. |
+| `u10`/`v10` or `ust0`/`vst0` missing under an ice shelf (3-D) | No added term and no failure: wind and waves are 0 there ([ice_shelves.md](../vertical/ice_shelves.md) §6.5). |
 | `u10`/`v10` missing where `α · w(d) = 0` (e.g. `α = 0`, below taper `d >= D`, or `surface_only` at `d > 0`) | No added term and no failure. |
 | `ust0`/`vst0` missing, `on_missing: zero` (default) | `Δu_s = +0.0` (exact positive zero, also backward), no failure; step counted in `stokes_missing_steps` when the step-start sample is missing (not for a particle that starts the step frozen in, see below). A stage sample missing while the step-start sample is valid gives zero drift at that stage and is not counted. |
 | `ust0`/`vst0` missing, `on_missing: fail` | Stage fails (`OUTSIDE` / `INTERPOLATION_FAILED`, subject to `beaching.on_failure`). |
@@ -31,7 +32,7 @@ the stream), and warn when seeds lie outside; the end of the run counts them:
     Stream atmos:      12 of 50 particles were stopped because they left the area of the stream (longitude -9 .. -7.5, latitude 50.5 .. 51.5); their status is 'outside' although they are still inside the ocean mesh
 
 A second line counts the particles stopped at a missing value inside the area; for a
-stream on the run's own mesh (`fesom2`, `healpix`) it is the only one. A particle counts
+stream on the nodes of the run's own mesh (`fesom2`, `healpix` at the run's `nside` and ordering) or on its C-grid it is the only one. A particle counts
 for the streams of the module that stopped it: a wave field with `on_missing: zero` stops
 none.
 The remedy is a forcing file that covers the region the particles can reach. The
@@ -96,8 +97,9 @@ coasts, and KELP checks the straight line of each step against the coast on
 every mesh so a step cannot jump across land ([beaching.md](../beaching.md)
 section 7); the core's beaching and resuspension rules apply unchanged. On a
 side-velocity C-grid mesh ([cgrid_modules.md](../cgrid_modules.md) section 3) in
-both 2-D and 3-D, a particle whose step (including any horizontal diffusion
-kick) ends in a dry cell or crosses land is marked `OUTSIDE` (`OUT_OF_BOUNDS`)
+both 2-D and 3-D, a particle whose step (in 2-D with the horizontal
+diffusion kick) ends in a dry cell or crosses land is marked `OUTSIDE` (`OUT_OF_BOUNDS`)
 at its step-start position when beaching is off, or strands as `BEACHED`
 (reason `NONE`) at its step-start position when `numerics.beaching` is enabled
-with `criteria: [on_failure]` ([beaching.md](../beaching.md) section 6).
+with `criteria: [on_failure]` ([beaching.md](../beaching.md) section 6). In 3-D a diffusion kick onto or across
+land is not made, and the particle stays where the flow has brought it.

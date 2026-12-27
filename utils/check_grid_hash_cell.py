@@ -185,14 +185,11 @@ def main(argv=None) -> int:
     warnings.filterwarnings("ignore")
     from kelp.core.config import load_config
     from kelp.core.particles import make_state
-    from kelp.readers import get_reader
+    from kelp.readers import get_reader, load_run_mesh
     from kelp.tracking import _maybe_rotate_seeds
     cfg = load_config(a.config)
     reader = get_reader(cfg.mesh.type)
-    try:
-        mesh = reader.load_mesh(cfg.mesh, mode_cfg=cfg.mode)
-    except TypeError:
-        mesh = reader.load_mesh(cfg.mesh)
+    mesh = load_run_mesh(reader, cfg)
     seeds = np.loadtxt(a.seeds or cfg.data.inicloud, ndmin=2)
     if seeds.shape[0] > a.max_seeds:
         seeds = seeds[:: int(np.ceil(seeds.shape[0] / a.max_seeds))]

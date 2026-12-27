@@ -1,6 +1,6 @@
 ---
 name: kelp-modules
-description: Use when KELP particles are more than passive water — microplastics, eggs, detritus or aggregates that sink or rise, zooplankton with diel vertical migration, biofouled plastic, sinking phytoplankton, larvae with mortality, floating debris pushed by wind or waves, oil spills, sea-ice floes, icebergs and their meltwater — or when a `modules:` section of a config is written, checked or refused, two modules are to run together, or an output variable of a module (`w_sink`, `berg_mass`, `oil_mass`, `ice_*`, `bf_*`, `bgc_n`) has to be read.
+description: Use when KELP particles are more than passive water — microplastics, eggs, detritus or aggregates that sink or rise, sediment (sand, silt, mud) that settles and is lifted off the bed again, zooplankton with diel vertical migration, biofouled plastic, sinking phytoplankton, larvae with mortality, floating debris pushed by wind or waves, oil spills, sea-ice floes, icebergs and their meltwater — or when a `modules:` section of a config is written, checked or refused, two modules are to run together, or an output variable of a module (`w_sink`, `buoyancy_n_lifts`, `berg_mass`, `oil_mass`, `ice_*`, `bf_*`, `bgc_n`) has to be read.
 ---
 
 # Physics modules (`modules:`)
@@ -14,6 +14,7 @@ reference file** — not the others. The run itself follows **kelp-run**, the re
 | Particles | Module | Read |
 |---|---|---|
 | sink or rise at a speed you know, or by size, shape and density (microplastics, eggs, detritus) | `buoyancy` | [references/buoyancy.md](references/buoyancy.md) |
+| sand, silt, mud that settles, rests and is lifted again | `buoyancy` | [references/sediment.md](references/sediment.md) |
 | swim up and down with the day, follow the light, or keep a depth band | `dvm` | [references/dvm.md](references/dvm.md) |
 | plastic spheres on which algae grow, so that they sink and rise again | `biofouling` | [references/biofouling.md](references/biofouling.md) |
 | phytoplankton that sinks faster when nitrate runs out | `regulated_sinking` | [references/regulated_sinking.md](references/regulated_sinking.md) |
@@ -26,30 +27,36 @@ reference file** — not the others. The run itself follows **kelp-run**, the re
 Water without own motion needs no module, also with T and S sampled along the track or with
 vertical mixing (`numerics.diffusion.az_enabled`).
 
+A data set **without a vertical velocity of the water** still carries a 3-D module run with `mode.w_source: zero`: the particle then
+moves up and down only by the speed of its module and by mixing. Compare that speed with the w of the region first, and say it in the
+result (`docs/vertical/w.md` §3.1).
+
 ## Where each module runs
 
 | Module | Dimension | Meshes | Backward |
 |---|---|---|---|
-| `buoyancy` | 3-D | z-levels, C-grid; FESOM-C sigma without `law` | with `clamp_alive` at both boundaries |
+| `buoyancy` | 3-D | z-levels, C-grid, FESOM-C sigma | with `clamp_alive` at both boundaries |
 | `dvm` | 3-D | z-levels, C-grid, FESOM-C sigma | no |
 | `biofouling`, `regulated_sinking` | 3-D | z-levels, C-grid | no |
 | `bgc_traits` | 2-D, 3-D | z-levels, C-grid | weights frozen |
 | `windage`, `stokes` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid (`stokes` `wind_fraction`: 2-D only) | yes |
 | `oil` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | with `vertical: false` |
 | `sea_ice` | `pure` 2-D; `two_state` 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | `pure` yes; `two_state` with `backward: symmetric` |
-| `iceberg` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid (`nemo` `cgrid`, `mitgcm`) | no |
+| `iceberg` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | no |
 
-None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it. For what is common to C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`), see `docs/cgrid_modules.md`.
+None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it. For what is common to C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms`, `lonlat_centre`), see `docs/cgrid_modules.md`. On `oceananigans`, `roms` and `lonlat_centre` there is no stream of sea ice: no `sea_ice`, no ice options of `oil`, no `iceberg` with an `ice_stream`. On `roms` no 3-D `iceberg` at all; the bed of a module is the moving bed `h + zeta` (`docs/roms/modules.md`).
 
 ## Which modules run together
 
 - `buoyancy` + `dvm`: the two speeds are added.
 - `biofouling` and `regulated_sinking` each set the whole vertical speed: not with each other, `buoyancy` or `dvm`.
-- `windage`, `stokes` and `bgc_traits` go with all of these and with `sea_ice` `two_state`.
+- `windage`, `stokes` and `bgc_traits` go with all of these and with `sea_ice` `two_state`; `bgc_traits` also with `sea_ice` `pure`.
 - `windage` + `stokes` (`source: waves`) needs `windage.stokes_attribution`; not with `source: wind_fraction`.
 - `sea_ice` `pure`: not with `windage` or `stokes`.
 - `oil`: only with `stokes` (`source: waves`); it has wind drag and ice of its own.
 - `iceberg`: alone, and without diffusion.
+- With `data.eddy_velocity` (FESOM2, 3-D): no `iceberg`, no `buoyancy` with `resuspend`; `oil`, `windage` and `stokes`
+  run with a warning (`docs/eddy_velocity.md` §6).
 
 ## Steps
 
@@ -69,6 +76,9 @@ None runs with `integrator: rk45`. The table that decides is in `docs/capabiliti
 5. After the run read the last lines of the log (what happened to the particles) and the counters of missing
    input (`*_invalid_*_steps`, `*_missing_steps`, `berg_n_no_*`): they must be small, else the result
    rests on gaps in the forcing.
+
+Under an ice shelf (3-D on a FESOM2 mesh with cavities) a rising particle stays `ALIVE` on the base of the ice whatever `surface_outcome`
+says, wind and waves are 0 and it is night: `docs/vertical/ice_shelves.md` §6.5.
 
 An unknown module, an unknown key or a key of another variant is refused at load, unlike in the core
 sections. All keys with defaults: `docs/configuration/modules.md` §8.

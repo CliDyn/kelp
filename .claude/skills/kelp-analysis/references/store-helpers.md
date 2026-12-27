@@ -133,7 +133,7 @@ Optional post-processing module (never imported by a tracking run); operates on 
 - **Two-pass groups helper:**
   - `write_groups(path, res, values, var="group")` — writes a NetCDF groups file
     pairing each row of `res.table("_set")` with its non-negative int32 group label,
-    stamping `group_values`, `trajectory_key`, `kelp_version`, and per-job entries
+    stamping `group_values`, `trajectory_key`, `kelp_version`, `realization`, and per-job entries
     (`job`, `n_particles`, `t_g0_hex`, `release_fingerprint`) for a second pass with
     `statistics.groups`.
 - **Exploratory stream helpers** (require a `field_events` item run with `stream`

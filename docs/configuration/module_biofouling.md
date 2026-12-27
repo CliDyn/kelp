@@ -67,17 +67,17 @@ modules:
 | `npp_denom_vars` | — | `null` (uses `algae_vars`) | List of one primary variable name; refused when present beside `bgc_stream`; ignored when `growth: none` without `bgc_stream`. |
 | `bgc_stream` | — | `null` | Name of a `data.aux_streams` entry (cannot be `"primary"`) providing `algae`, `npp` (`growth: npp`), and `npp_denom` (`npp_denom: true`). |
 | `npp_denom` | — | `false` | Boolean (`true` valid only with `bgc_stream` and `growth: npp`; ignored with `growth: none`). |
-| `algae_units` | — | `null` | `mmol_m3` (`1`) or `mol_m3` (`1e3`); overrides the `units` attribute for both `algae` and `npp_denom`. Recognised attributes: `mmol/m3`, `mmol m-3`, `mol/m3`, `mol m-3`. |
-| `npp_units` | — | `null` | `mmol_m3_d`, `mmol_m3_s`, `mol_m3_s`, `mol_m3_d`, or (`basis: carbon` only) `mgC_m3_d`; ignored with `growth: none`. Recognised attributes: `mmol/m3/s`, `mol/m3/s`, `molC/m3/s`. |
+| `algae_units` | — | `null` | `mmol_m3` (`1`) or `mol_m3` (`1e3`); overrides the `units` attribute for both `algae` and `npp_denom`. Recognised attributes: `mmol/m3`, `mmol m-3`, `mmol m**-3`, `mmol m^-3` and the same with `mol`. |
+| `npp_units` | — | `null` | `mmol_m3_d`, `mmol_m3_s`, `mol_m3_s`, `mol_m3_d`, or (`basis: carbon` only) `mgC_m3_d`; ignored with `growth: none`. Recognised attributes: `mmol/m3/s`, `mmol m-3 s-1`, `mmol m**-3 s**-1`, the same with `mol`, and `molC/m3/s`. |
 | `temp_var`, `salt_var` | — | `temp`, `salt` | Non-empty primary dataset variable names (`temp_var` requires kelvin or Celsius `units`; `salt_var` units not checked; follows `data.ts_convention`). |
 | `guard` | `{layer_fraction: 0.5}` | `{layer_fraction: 0.5}` | Optional mapping with `w_max` (finite `> 0` `m s-1`, optional) and `layer_fraction` (finite in `(0, 1]`). |
-| `surface_outcome` | — | *(required)* | `clamp_alive` only (`to_surfaced` is refused). |
+| `surface_outcome` | — | *(required)* | `clamp_alive` only (`to_surfaced` is refused). On the base of an ice shelf algae grow too fast: [ice_shelves.md](../vertical/ice_shelves.md) §6.5. |
 | `bed_outcome` | — | *(required)* | `clamp_alive` (stays `ALIVE` on the bed, only loses biofilm there, and rises when it is lighter than the water), `to_settled`, or `to_retired`. |
 | `max_bgc_interval_s` | s | `432000.0` | Finite `> 0`. The run warns where BGC records are further apart (plus `60 s`, on the unshifted source stamps; [biofouling.md](../biofouling.md) §5.3). |
 
 - **Scope, incompatibilities, and output:**
-  - **3-D z-level forward runs only** (`fesom2`, `fesom14`, `healpix` `dual`,
-    and C-grid meshes `mesh.nemo_grid: cgrid` / `mesh.type: mitgcm`, row `side_3d_biofouling`,
+  - **3-D forward runs on z-levels or the layers of `roms` only** (`fesom2`, `fesom14`, `healpix` `dual`,
+    and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`, row `side_3d_biofouling` (ROMS: `side_terrain`),
     [cgrid_modules.md](../cgrid_modules.md); `euler`/`rk2`/`rk4`; `temporal_reconstruction: linear`).
     Refused in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, with
     `pchip`, and in backward runs (`BackwardPolicy.REFUSE`). Every field
@@ -88,8 +88,8 @@ modules:
   - Refused with `modules.oil` (rule `oil_biofouling`, regardless of
     `oil.vertical`) and with any other writer of `velocity.vertical`
     (`buoyancy`, `dvm`, `regulated_sinking`; rule `vertical_biofouling`).
-    Allowed with `bgc_traits` and horizontal `velocity_add` modules
-    (`windage`, `stokes`).
+    Refused with `iceberg`, as every module. Allowed with `bgc_traits`,
+    `windage`, `stokes` and `sea_ice` with `mode: two_state`.
   - Declares `reads_ts_convention() = True`: setting `data.ts_convention:
     teos10` writes `biofouling_ts_convention = "teos10"` and records `teos10`
     in the resume run record and statistics compatibility record.

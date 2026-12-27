@@ -123,6 +123,7 @@ def expire_aged(
     max_age_steps: Optional[int],
     *,
     include_beached: bool,
+    include_settled: bool = False,
 ) -> ParticleState:
     """Mark particles that have reached ``max_age_steps`` as ``EXPIRED``.
 
@@ -135,12 +136,12 @@ def expire_aged(
     particle whose ``failure_reason`` is ``LANDFAST`` and a ``SETTLED`` one
     whose reason is ``GROUNDED`` (set only by a module, which alone can
     release them) expire whatever ``include_beached`` is; other ``SETTLED``
-    particles, and ``RETIRED`` ones, never do in this version of KELP.  The
-    reason of an expiring ``SURFACED``, ``LANDFAST`` or ``GROUNDED`` particle
-    is cleared to 0 (the reason describes the current status).  Returns the
-    same ``ParticleState`` object when nothing changes, and keeps the
-    ``failure_reason`` array when no expiring particle carries one of those
-    three.
+    particles do when ``include_settled`` is True (a module of the run lifts
+    them off the bed again), and ``RETIRED`` ones never do.  The reason of an
+    expiring ``SURFACED``, ``SETTLED`` or ``LANDFAST`` particle is cleared to 0
+    (the reason describes the current status).  Returns the same
+    ``ParticleState`` object when nothing changes, and keeps the
+    ``failure_reason`` array when no expiring particle is one of those three.
     """
     if max_age_steps is None:
         return state
@@ -154,10 +155,12 @@ def expire_aged(
     eligible = in_set(state.status, MOBILE_STATUSES)
     if include_beached:
         eligible = eligible | beached
-    at_rest = None      # landfast or grounded: held by a module until it moves again
+    # landfast, grounded, or settled where grains are lifted again: held until a module lets go
+    at_rest = None
     if fr is not None:
+        settled = state.status == ParticleStatus.SETTLED
         at_rest = ((beached & (fr == StatusReason.LANDFAST))
-                   | ((state.status == ParticleStatus.SETTLED) & (fr == StatusReason.GROUNDED)))
+                   | (settled & (include_settled | (fr == StatusReason.GROUNDED))))
         eligible = eligible | at_rest
     if rs is None:
         to_exp = eligible
@@ -170,7 +173,7 @@ def expire_aged(
     status[to_exp] = ParticleStatus.EXPIRED
     if fr is not None:
         # the reason describes the current status: an expiring SURFACED
-        # particle drops SURFACE_HIT, an expiring LANDFAST or GROUNDED one its
+        # particle drops SURFACE_HIT, an expiring LANDFAST or SETTLED one its
         # reason, as an expiring ALIVE or BEACHED one carries NONE (the array
         # is kept when no such particle expires)
         clear = to_exp & ((state.status == ParticleStatus.SURFACED) | at_rest)

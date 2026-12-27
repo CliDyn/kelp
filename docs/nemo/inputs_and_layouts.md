@@ -36,7 +36,7 @@ canonical point (stale halos, a wrong grid file). Copies that are missing altoge
 several published global CMIP6 files write every point once and leave the halo
 columns, the halo row and the mirrored half of the fold row empty; these are filled
 from the cells they repeat. T/S samples, bathymetry and
-the `e3t` of the z*/vvl check are canonicalised silently.
+the thicknesses `e3t`, `e3u`, `e3v` of the model output are canonicalised silently.
 The positions of the T points allow for a few stray copies, which some published ORCA1
 grids have: when at most one repeated T point in 200 lies elsewhere than the cell it repeats, KELP
 takes the position of that cell and says so at mesh load. The corners (F points) must
@@ -62,7 +62,7 @@ use the 3-D tables of a mesh file (levels, partial cells): a standard 3-D
 The model output is `data.ncinput` (the grid_T file(s)), with the grid_U /
 grid_V siblings derived by swapping the `grid_T` token in the file
 name. Files without that token take `ncinput_u`, `ncinput_v` explicitly
-(`ncinput_w` is refused: W velocity is always computed from continuity, [vertical_and_mixing.md](vertical_and_mixing.md) §4).
+(`ncinput_w` is refused: W is computed from continuity, or 0 with `mode.w_source: zero`, [vertical_and_mixing.md](vertical_and_mixing.md) §4).
 Variables that live outside `data.ncinput` (such as temperature, salinity,
 biogeochemical tracers, or a vertical diffusivity field `diffusion.var_az` in a
 `grid_W` file) can be supplied through `data.ncinput_scalars`. Each of these
@@ -73,6 +73,11 @@ joined along time (each file may have its own time epoch; the joined axis must
 be strictly increasing; grid_U, grid_V, and every scalar variable must share
 the same timestamps). A list joins files of the same variables; a list of files with
 different variables, such as `[uo.nc, vo.nc]`, is refused: give each variable its own key.
+
+**Thickness of the layers (3-D).** If the layers of the model move with the sea
+surface, keep `e3t` in the grid_T files and `e3u`, `e3v` in the grid_U and grid_V
+files: KELP reads them from there, under exactly these names, and moves the layers
+([moving_layers.md](moving_layers.md) §4a).
 
 For `data.ncinput_scalars`, a variable found in `data.ncinput` is taken from
 there (the main file wins); any remaining requested variable is read from the

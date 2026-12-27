@@ -16,6 +16,15 @@
 % --- page geometry ---
 \usepackage[a4paper,margin=2.6cm,headheight=14pt]{geometry}
 
+% long names in typewriter do not hyphenate: let such lines stretch instead of running into the margin
+\setlength{\emergencystretch}{4em}
+
+% room for numbers such as 18.12.11 in the table of contents
+\makeatletter
+\renewcommand*{\l@section}{\@dottedtocline{1}{1.5em}{2.9em}}
+\renewcommand*{\l@subsection}{\@dottedtocline{2}{3.8em}{3.9em}}
+\makeatother
+
 % --- mathematics ---
 \usepackage{amsmath}
 \usepackage{amssymb}

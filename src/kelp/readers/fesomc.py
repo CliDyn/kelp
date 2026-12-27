@@ -24,6 +24,7 @@ from . import (
     set_meshpath,
     _align_onto_time_axis,
 )
+from ._w_source import ZERO_HINT, no_water_w
 
 #: Mesh latitudes beyond this (degrees) trigger the near-pole warning (the
 #: lon/lat step metric degenerates near the pole; FESOM-C offers no rotation).
@@ -66,12 +67,15 @@ def _check_fesomc_w(ds, mode_cfg, *, where: str) -> None:
     select ``w`` when the dataset has it).
     Used by the ``prepare`` hook (``where`` = the dataset) and by
     ``read_velocities`` (the last guard, ``where`` names the record).
+    Nothing is refused under ``mode.w_source: zero``, which reads no W.
 
     Raises
     ------
     ValueError
         With the message of the refusal.
     """
+    if no_water_w(mode_cfg):
+        return
     w_name = _fesomc_w_name(mode_cfg)
     if w_name == "w_cart" or (w_name not in ds and "w" not in ds and "w_cart" in ds):
         raise ValueError(
@@ -99,7 +103,52 @@ def _check_fesomc_w(ds, mode_cfg, *, where: str) -> None:
         "sigma-coordinate vertical velocity in the data (the model's Wvel, "
         "on the sigma interfaces), or attach a file that holds it with "
         "data.ncinput_w; a run without vertical motion is a 2-D run "
-        "(mode.Fdrift3D: false).")
+        f"(mode.Fdrift3D: false), {ZERO_HINT}.")
+
+
+def _check_az_layout(ds, var_az, n_sigma, mesh) -> None:
+    """Refuse an ``A_z`` field that is not on the nodes and the ``n_sigma`` interfaces of the
+    uncut column, from its dimensions (nothing is read).
+
+    Raises
+    ------
+    ValueError
+        Naming where the variable lives instead, and the valid layout.
+    """
+    da = ds[var_az]
+    dims = [d for d in da.dims if d != "time"]
+    sizes = sorted(da.sizes[d] for d in dims)
+    on_layers = any(d in ("sigmam1", "sigma_lay", "nz1") for d in dims)
+    if sizes == sorted((n_sigma, mesh.n_nodes)) and not on_layers:
+        return
+    if on_layers or sizes == sorted((n_sigma - 1, mesh.n_nodes)):
+        where = "is on the layers"
+    elif sizes == sorted((n_sigma, mesh.n_elements)):
+        where = "is on the elements"
+    else:
+        where = "has the dimensions " + ", ".join(f"{d}: {da.sizes[d]}" for d in da.dims)
+    raise ValueError(
+        f"diffusion.var_az={var_az!r} {where}; valid: a variable on the nodes ({mesh.n_nodes}) and "
+        f"on the interfaces between the layers ({n_sigma}, dimension sigma), as the vertical "
+        "velocity w")
+
+
+def _read_az(ds, timestep, mesh, diffusion, n_sigma, n_keep):
+    """The vertical diffusivity ``(n_keep, N)`` (m2/s) of ``diffusion.var_az`` at the upper
+    ``n_keep`` of the ``n_sigma`` interfaces; None, and nothing read, unless the vertical kick
+    runs with a field.  A missing value is 0: no mixing there."""
+    if not (getattr(diffusion, "enabled", False) and getattr(diffusion, "az_enabled", False)):
+        return None
+    name = getattr(diffusion, "var_az", None)
+    if not name:
+        return None
+    if name not in ds:
+        raise ValueError(f"diffusion.var_az={name!r} not found in the dataset "
+                         f"(variables: {sorted(ds.data_vars)})")
+    _check_az_layout(ds, name, n_sigma, mesh)
+    da = ds[name].isel(time=timestep)
+    az = _normalize_interface_field(da.values, n_sigma, mesh.n_nodes, name, dims=da.dims)
+    return np.nan_to_num(az[:n_keep], nan=0.0, posinf=0.0, neginf=0.0)
 
 
 def _sanitize_connectivity(nv):
@@ -302,8 +351,8 @@ class FesomCReader:
         # path (FESOM-C is a coastal model — no near-pole use case).
         if getattr(mesh_cfg, "rotation", None) is not None:
             raise ValueError(
-                "mesh.rotation is not supported by the FESOM-C reader (FESOM2 and HEALPix support it) (FESOM-C is a coastal model; "
-                "its reader has no vector-rotation path)")
+                "mesh.rotation is not supported by the FESOM-C reader: FESOM-C is a coastal model, "
+                "and its reader does not turn velocities; valid: no mesh.rotation")
 
         path = Path(set_meshpath(mesh_cfg)).expanduser()
         if not path.exists():
@@ -579,6 +628,13 @@ class FesomCReader:
         _check_fesomc_w(ds, mode_cfg, where="the dataset")
 
     @staticmethod
+    def check_var_az(mesh: Mesh, ds: xr.Dataset, var_az: str, records) -> None:
+        """Refuse an ``A_z`` field that is not on the nodes and the interfaces, from its
+        dimensions (:func:`_check_az_layout`); ``records`` are not read."""
+        full = mesh.metadata.get("sigma_full")
+        _check_az_layout(ds, var_az, (mesh.sigma if full is None else full).size, mesh)
+
+    @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg, diffusion=None,
                         sample_vars=None, velocity_float32=False):
         # u/v/w dtype: float32 (native) halves snapshot memory (TODO 5.3);
@@ -629,7 +685,7 @@ class FesomCReader:
 
             u_da = ds[u_name].isel(time=timestep)
             v_da = ds[v_name].isel(time=timestep)
-            w_da = ds[w_name].isel(time=timestep)
+            w_da = None if no_water_w(mode_cfg) else ds[w_name].isel(time=timestep)
 
             # Classify u/v mesh location (element centres vs nodes) so the
             # layer-field normalization validates against the right item
@@ -654,7 +710,7 @@ class FesomCReader:
                 # Fallback: locate the W variable's vertical axis by name
                 # (don't use max(shape) — n_nodes >> n_sigma typically,
                 # so max would return the node count).
-                for d in w_da.dims:
+                for d in (w_da.dims if w_da is not None else ()):
                     if d == "sigma":
                         n_sigma_full = w_da.sizes[d]
                         break
@@ -681,25 +737,30 @@ class FesomCReader:
             v = _normalize_layer_field(
                 v_da.values, n_layers_full, uv_n_items, v_name, dims=v_da.dims
             )
-            w = _normalize_interface_field(
-                w_da.values, n_sigma_full, mesh.n_nodes, w_name, dims=w_da.dims
-            )
-            # FESOM-C's w = Wvel: the flux through the sigma interfaces,
-            # positive UP (fv_3D_vel.F90:vert_vel_sigma).  The tracker's W
-            # on a sigma mesh is that flux positive DOWN; the integrators
-            # advance the particle's sigma fraction s = z / H with
-            # ds/dt = W / H and place it at z = s H (docs/vertical.md §3),
-            # which carries the moving surface and the sloping bottom.
-            w = resolve_w_sign(w_da, mode_cfg, "up") * np.asarray(
-                w, dtype=np.float64)
+            if w_da is None:
+                w = np.zeros((n_sigma_full, mesh.n_nodes))
+            else:
+                w = _normalize_interface_field(
+                    w_da.values, n_sigma_full, mesh.n_nodes, w_name, dims=w_da.dims
+                )
+                # FESOM-C's w = Wvel: the flux through the sigma interfaces,
+                # positive UP (fv_3D_vel.F90:vert_vel_sigma).  The tracker's W
+                # on a sigma mesh is that flux positive DOWN; the integrators
+                # advance the particle's sigma fraction s = z / H with
+                # ds/dt = W / H and place it at z = s H (docs/vertical/w.md §3),
+                # which carries the moving surface and the sloping bottom.
+                w = resolve_w_sign(w_da, mode_cfg, "up") * np.asarray(
+                    w, dtype=np.float64)
 
             # Slice to max_levels after normalization
+            n_sigma_keep = n_sigma_full
             if cfg_max_levels is not None:
                 n_sigma_keep = min(int(cfg_max_levels), n_sigma_full)
                 n_layers_keep = max(n_sigma_keep - 1, 0)
                 u = u[:n_layers_keep]
                 v = v[:n_layers_keep]
                 w = w[:n_sigma_keep]
+            az = _read_az(ds, timestep, mesh, diffusion, n_sigma_full, n_sigma_keep)
 
             kh = _read_kh_fields(ds, timestep, mesh, diffusion)
             kh_z, kh_m, kh_layout = kh if kh is not None else (None, None, None)
@@ -714,6 +775,7 @@ class FesomCReader:
                 kh_zonal=kh_z, kh_meridional=kh_m, kh_layout=kh_layout,
                 uv_layout=uv_layout,
                 scalars=scalars,
+                az=az,
             )
 
         # -- 2D mode: resolve variable names --
@@ -766,6 +828,11 @@ class FesomCReader:
             uv_layout=uv_layout,
             scalars=scalars,
         )
+
+    @staticmethod
+    def velocity_variables(ds, mode_cfg) -> tuple:
+        """The names of u, v and w in ``ds`` (:mod:`kelp.readers._velocities`)."""
+        return (*_resolve_uv_names(ds, mode_cfg), _fesomc_w_name(mode_cfg))
 
     @staticmethod
     def probe_uv_layout(ds, mode_cfg, mesh) -> str:

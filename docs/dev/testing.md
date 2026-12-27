@@ -22,7 +22,7 @@ python -m pytest tests/test_beaching.py   # one module: the usual loop while you
 unless `NUMBA_NUM_THREADS` is set. `KELP_TEST_SHARD=i/n` runs one of `n` parts of the suite;
 `KELP_TEST_CASES=k` runs every test function with at most its first `k` parameter sets.
 
-**What the CI runs.** The CI uses both variables: every test function runs, not every combination of its parameters. The full
+**What the CI runs.** The CI uses both variables: every test function runs with its first parameter set, but those marked `chain` do not. The full
 suite is run by hand before a push, in fresh environments with Python 3.11 and 3.12 and the newest libraries. A new test
 whose cases differ in what they protect is therefore two tests, not one test with two parameter sets. When the CI gets
 slower, shorten its set; do not add jobs.
@@ -30,11 +30,17 @@ slower, shorten its set; do not add jobs.
 | Marker | Meaning |
 |---|---|
 | `slow` | deselected by default (`addopts` in `pyproject.toml`): comparisons with Parcels (they need its benchmark output, see the docstrings), with real model output, and long validations of single modules |
-| `heavy` | long checks in pure Python; they run by default and have a CI job of their own |
+| `heavy` | long checks in pure Python and single long runs; they run by default and have a CI job of their own |
+| `chain` | long chains of cut, killed, sharded and merged runs; they run by default, not in the CI |
 
 `test_golden_3d_runs.py::test_golden_bitwise_numba_off` (slow) repeats the golden runs with the Numba compiler switched off
 and demands the same bits. `test_parcels_diffusion_parity.py` repeats the two diffusion benchmarks of Parcels in KELP
 alone and is in the default suite.
+
+**Synthetic files of a model.** A reader is tested on files that a helper of `tests/` writes with the names, dimensions, attributes
+and packing of the real ones, and with its own arithmetic, never that of the reader: `tests/_mitgcm_files.py`,
+`tests/_oceananigans_files.py` (`Box`, `make`), `tests/_roms_files.py` (`Case`, `make`), `tests/_centre_files.py` (`fields`, `static`, `save`). To try a
+configuration of the examples, write such a file and point the paths at it.
 
 ## Tests on real model output
 

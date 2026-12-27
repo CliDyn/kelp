@@ -9,10 +9,12 @@ The `buoyancy` module (`kelp.modules.buoyancy`, built-in module id `32`, `versio
 
 The module supports two mutually exclusive modes:
 
-1. **Prescribed speed (`w_sink`):** each particle receives a fixed speed once at release (from a constant, a seed-file column, or a uniform, normal, or lognormal distribution), with optional surface-slick re-entrainment (`reentrain`). Runs without `law` work exactly as before: the same keys, capabilities (including FESOM-C sigma meshes), drivers, output attributes, and byte-identical trajectories and records. See `configuration/module_buoyancy.md` §8.1 for the full reference of `w_sink` and `reentrain`.
+1. **Prescribed speed (`w_sink`):** each particle receives a fixed speed once at release (from a constant, a seed-file column, or a uniform, normal, or lognormal distribution), with optional surface-slick re-entrainment (`reentrain`). See `configuration/module_buoyancy.md` §8.1 for the full reference of `w_sink` and `reentrain`.
 2. **Settling law (`law`):** `w_sink` is computed once at the start of every step for each `ALIVE` particle from the particle's size, shape, and density and from the in-situ seawater density and kinematic viscosity at the particle's step-start position and depth (or in a configured `fixed_water`), using one of nine published drag laws.
 
 Setting both `w_sink` and `law` is refused; `reentrain` is refused together with `law`.
+
+Sand, silt and mud that settle, rest on the bed and are lifted off it again (`resuspend`, with either mode): [sediment.md](sediment.md).
 
 ---
 
@@ -47,7 +49,7 @@ modules:
 
 In settling-law mode, `w_sink` is updated **once per step** at the start of the step (Stage 2, `update_state`), after delayed release and expiry and before horizontal and vertical integration:
 
-- It runs only for particles whose step-start status is `ALIVE`. Particles that are `SURFACED`, `SETTLED`, `RETIRED`, or `BEACHED` keep their last `w_sink` value (for a `SURFACED` or `SETTLED` particle, the value at capture).
+- It runs only for particles whose step-start status is `ALIVE`. Particles that are `SURFACED`, `SETTLED`, `RETIRED`, or `BEACHED` keep their last `w_sink` value (for a `SURFACED` or `SETTLED` particle, the value at capture). With `resuspend` the law also runs for `SETTLED` grains, with the water at the bed, because a lifted grain falls with this speed for the rest of the step; without a usable sample such a grain keeps its last value.
 - Temperature and salinity are sampled once at the particle's step-start position and time from the run's primary dataset (`temp_var`, `salt_var`) using the run's scalar interpolation and time bracket, or taken from `fixed_water`.
 - In-situ water density `rho_w` and kinematic viscosity `nu` are computed at that temperature, salinity, and step-start depth `z`.
 - The chosen law computes the signed velocity `w_sink` (m s⁻¹, **positive down**), which is stored in the `w_sink` property and held constant across all vertical column sub-steps of that outer step. `w_sink` is not re-evaluated inside the sub-steps.
@@ -128,8 +130,8 @@ Seawater density and viscosity are computed by `kelp.api.seawater.state`:
 
 File metadata cannot reliably distinguish potential temperature / practical salinity from Conservative Temperature / Absolute Salinity. Set the top-level key `data.ts_convention` (`configuration/data.md` §5) from the ocean model run's namelist or documentation:
 
-- **`eos80` (default):** `temp_var` holds potential temperature `theta` and `salt_var` holds practical salinity `SP` (FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`, DestinE IFS-FESOM and ICON). Reference Salinity `SA = SP * (35.16504 / 35)` stands in for Absolute Salinity and Conservative Temperature is computed with `gsw_ct_from_pt`.
-- **`teos10`:** `temp_var` holds Conservative Temperature `CT` and `salt_var` holds Absolute Salinity `SA` in g kg⁻¹ (NEMO with `ln_teos10`). Potential temperature `theta` for Sharqawy's viscosity is recovered from `(SA, CT)` by two fixed-point iterations from `theta = CT` (maximum error `4.4e-3 K` over `-2.5` to `40 °C` and `0` to `42 g kg-1`, keeping viscosity within `2e-4` relative even in brackish water).
+- **`eos80` (default):** `temp_var` holds potential temperature `theta` and `salt_var` holds practical salinity `SP` (FESOM2, FESOM 1.4, FESOM-C, ROMS, NEMO with `ln_eos80`, MITgcm with an EOS-80 equation of state, DestinE IFS-FESOM and ICON). Reference Salinity `SA = SP * (35.16504 / 35)` stands in for Absolute Salinity and Conservative Temperature is computed with `gsw_ct_from_pt`.
+- **`teos10`:** `temp_var` holds Conservative Temperature `CT` and `salt_var` holds Absolute Salinity `SA` in g kg⁻¹ (NEMO with `ln_teos10`, MITgcm or Oceananigans run with TEOS-10). Potential temperature `theta` for Sharqawy's viscosity is recovered from `(SA, CT)` by two fixed-point iterations from `theta = CT` (maximum error `4.4e-3 K` over `-2.5` to `40 °C` and `0` to `42 g kg-1`, keeping viscosity within `2e-4` relative even in brackish water).
 
 `data.ts_convention` applies to `fixed_water` as well (`fixed_water.temp` is in °C, interpreted as `theta` under `eos80` or `CT` under `teos10`, and `fixed_water.salt >= 0` as `SP` or `SA`).
 
@@ -140,7 +142,7 @@ File metadata cannot reliably distinguish potential temperature / practical sali
 With `temp_var` and `salt_var`, preflight reads the `units` attribute of `temp_var` from the dataset and never guesses:
 
 - **Kelvin spellings** (`K`, `kelvin`, `Kelvin`): `273.15` is subtracted from every sampled temperature before evaluating density and viscosity (`buoyancy_temp_offset = 273.15`).
-- **Celsius spellings** (`degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`): used as is (`buoyancy_temp_offset = 0.0`).
+- **Celsius spellings** (`degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`): used as is (`buoyancy_temp_offset = 0.0`).
 - **Missing or other `units` attribute:** refused before any output and in `kelp info` (`the temperature variable <temp_var> has no units attribute` or `has units '<u>'`).
 
 Salinity `units` attributes are not read. With `fixed_water`, `temp` is always in °C (`buoyancy_temp_offset = 0.0`).
@@ -159,7 +161,7 @@ When reading `temp_var` and `salt_var`, a particle's step-start water sample is 
 
 When temperature or salinity is stored at layer mid-depths, vertical linear interpolation combines both bracketing mid-depths (`(1 - alpha) * v_k + alpha * v_{k+1}`).
 
-**Near the bed the last wet layer holds.** Below the mid-depth of a node's last wet layer the law works with the temperature and salinity of that layer, on every mesh, whatever the store holds below the bed (no data, a fill value or zero). A sinking particle therefore keeps its settling speed through the lower half of the bottom layer and reaches `bed_outcome`, and `buoyancy_invalid_ts_steps` does not count these steps. The last wet layer comes from the mesh (`docs/field_sampling.md` §2, "The scalars a module reads"). On a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, `docs/cgrid_modules.md`), the sample is the containing cell and layer, and the lowest wet layer holds at and below the cell floor. Temperature and salinity listed in `mode.sample_vars` keep the rule of the output there and can be missing in the same place.
+**Near the bed the last wet layer holds.** Below the mid-depth of a node's last wet layer the law works with the temperature and salinity of that layer, on every mesh, whatever the store holds below the bed (no data, a fill value or zero). A sinking particle therefore keeps its settling speed through the lower half of the bottom layer and reaches `bed_outcome`, and `buoyancy_invalid_ts_steps` does not count these steps. The last wet layer comes from the mesh (`docs/field_sampling.md` §2, "The scalars a module reads"). On a C-grid mesh (velocities on the cell sides, `docs/cgrid_modules.md`), the sample is the containing cell and layer, and the lowest wet layer holds at and below the cell floor. Temperature and salinity listed in `mode.sample_vars` keep the rule of the output there and can be missing in the same place.
 
 **A wet layer without data stays missing.** If the mesh has water in a layer and the store holds no value there, every depth from the last valid layer midpoint downward (inclusive) to the next valid midpoint produces no valid sample — for example, in a 2000 m deep column of 10-m layers whose valid temperature ends at `300 m` (last valid midpoint at `295 m`, next midpoint at `305 m` missing), particles receive `w_sink = 0` and increment `buoyancy_invalid_ts_steps` from `295 m` downward.
 
@@ -190,7 +192,7 @@ Only near-neutral particles several millimetres across in a sharp pycnocline app
 
 ### 6.3 The layer-crossing counter
 
-Because `w_sink` varies with the water column, static preflight layer-crossing guards are not emitted in settling-law mode. Instead, whenever a particle starts a step `ALIVE` with a valid water sample, KELP checks whether `|w_sink| * |dt| > guard.layer_fraction * layer_dz` (strict inequality; `guard.layer_fraction` defaults to `0.5`, and `layer_dz` is the thickness of the model z-level layer holding the particle at step start). Each exceeding particle-step increments `buoyancy_layer_cross_steps`.
+Because `w_sink` varies with the water column, static preflight layer-crossing guards are not emitted in settling-law mode. Instead, whenever a particle starts a step `ALIVE` with a valid water sample, KELP checks whether `|w_sink| * |dt| > guard.layer_fraction * layer_dz` (strict inequality; `guard.layer_fraction` defaults to `0.5`, and `layer_dz` is the thickness of the model layer holding the particle at step start; on sigma layers that of the moment). Each exceeding particle-step increments `buoyancy_layer_cross_steps`.
 
 If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary, particles are crossing a large fraction of a model layer (or multiple layers) on a single step-start sample of temperature and salinity. **Shorten `numerics.dt`** so `|w_sink| * |dt| <= guard.layer_fraction * layer_dz` — increasing vertical sub-steps (`numerics.diffusion.az_dt_sub_max`) does not re-sample temperature and salinity within a step and therefore does not reduce this count. What a step over several layers does to the result, and how to test it: [running.md](running.md), "Time step".
 
@@ -198,7 +200,8 @@ If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary,
 
 ## 7. Boundary outcomes, backward runs, and supported setups
 
-- **Boundary outcomes:** `surface_outcome` (`clamp_alive` or `to_surfaced`; `to_surfaced` requires `z_levels[0] == 0`) and `bed_outcome` (`clamp_alive`, `to_settled`, or `to_retired`) behave as in prescribed-speed mode (`configuration/module_buoyancy.md` §8.1). For near-neutral particles, `clamp_alive` is recommended at both boundaries so a particle held at the surface can sink again if it enters lighter water. Absorbing outcomes (`to_surfaced`, `to_settled`, `to_retired`) have no re-entry in settling-law mode.
+- **Boundary outcomes:** `surface_outcome` (`clamp_alive` or `to_surfaced`; `to_surfaced` requires `z_levels[0] == 0`) and `bed_outcome` (`clamp_alive`, `to_settled`, or `to_retired`) behave as in prescribed-speed mode (`configuration/module_buoyancy.md` §8.1). Under an ice shelf a rising particle stays `ALIVE` on the base of the ice with either value (`vertical/ice_shelves.md` §6.5). For near-neutral particles, `clamp_alive` is recommended at both boundaries so a particle held at the surface can sink again if it enters lighter water. With a settling law a particle does not come back from `to_surfaced` or `to_retired`; from `to_settled` it does with `resuspend` ([sediment.md](sediment.md)).
+- **Jumps of the depth on C-grids:** a grain that passes the side of a cell where the sea floor steps down can go deeper by much more than its sinking speed gives, 90 m in one record at a step of 72 m (`nemo/vertical_and_mixing.md` §4).
 - **Where the particles settled:** a map with every landing counted once, and the split of each release into exported, settled and still in the water, are worked out in `statistics/per_particle.md` §6.21 ("Recipes: settled where, and the fate of each release").
 - **`to_surfaced` with vertical diffusion:** a particle that reaches the surface stays there for good, and the mixing no longer acts on it. In nature a rise of 1 mm/s against `A_z` = 0.01 m2 s-1 gives a layer of `A_z / |w|` = 10 m; `clamp_alive` gives it (mean depth 9-11 m), `to_surfaced` puts every particle at `z = 0`. The run and `kelp info` say so in one line. For an exchange with the water below take `surface_outcome: clamp_alive`, or, with `w_sink`, `reentrain`; `to_surfaced` alone is right for what stays afloat, such as litter (`surface_drift/physics.md` §1.1).
 - **Backward runs (`mode.time_dir < 0`):** allowed only when both `surface_outcome` and `bed_outcome` are `clamp_alive` (refused with any absorbing outcome). In a backward run, `update_state` still runs every step (it is not frozen), evaluating `w_sink` from the water at the step start (the later end of the step in physical time) and applying `time_dir * w_sink`. Near a neutral depth, because each step uses the water at its own start (and forward convergence removes information while backward tracking diverges from `z_n`), a forward-then-backward round trip does not return to the starting depth; in linear theory, `N` forward steps followed by `N` backward steps retain fraction `(1 - (lambda * dt)^2)^N` of the initial offset.
@@ -226,9 +229,10 @@ If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary,
 
   `open_statistics("trap_backward_stats.zarr").rows("left_surface")` reads the rows; with vertical diffusion a particle may cross more than once, and the row with the smallest `g` is the one nearest to the trap.
 - **Supported meshes and integrators:**
-  - Settling laws require a **3-D z-level run** (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix, NEMO C-grid with `mesh.nemo_grid: cgrid`, or MITgcm with `mesh.type: mitgcm`, `cgrid_modules.md`) with Euler, RK2, or RK4 (`rk45` is refused). On a C-grid mesh, prescribed-speed `w_sink` runs use capability row `side_3d_buoyancy` and settling-law runs use `side_3d_buoyancy_v3`.
+  - Settling laws require a **3-D run** (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, FESOM-C, HEALPix, NEMO C-grid with `mesh.nemo_grid: cgrid`, MITgcm, Oceananigans, ROMS or `lonlat_centre`, `cgrid_modules.md`) with Euler, RK2, or RK4 (`rk45` is refused). On a C-grid mesh, prescribed-speed `w_sink` runs use capability row `side_3d_buoyancy` and settling-law runs use `side_3d_buoyancy_v3`; with `resuspend` either uses `side_3d_buoyancy_resuspend`; on ROMS both use `side_terrain`, without `resuspend`.
   - With sampled `temp_var`/`salt_var`, `numerics.temporal_reconstruction: pchip` and `mesh.healpix_geometry: pixel` are also refused (primary passive-scalar rules); with `fixed_water`, no primary scalar is sampled, so PCHIP and HEALPix pixel geometry are accepted.
-  - Refusals in 2-D and on FESOM-C sigma meshes, with sampled water or `fixed_water` alike: capability row `buoyancy_v3_2d` refuses 2-D runs and row `fesomc_sigma` refuses FESOM-C sigma runs (matched via `capability_name = "buoyancy/v3"`, leaving prescribed-speed `w_sink` runs on FESOM-C sigma unchanged). The capability rows come before the check of the `layer_dz` that the sampled-water settling kernel reads.
+  - On FESOM-C sigma meshes (capability row `buoyancy_v3_sigma`) the water is taken at the depth of the particle below the moving surface. Between two records each record is read at this depth in the column of its own surface, and the two values are blended in time. FESOM-C writes the unit `grad C`, which is accepted.
+  - 2-D runs are refused, with sampled water or `fixed_water` alike (capability row `buoyancy_v3_2d`). The capability rows come before the check of the `layer_dz` that the sampled-water settling kernel reads.
 
 ---
 

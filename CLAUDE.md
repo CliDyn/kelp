@@ -18,7 +18,8 @@ Do not work a run out from the source code. The skills (`.claude/skills/<name>/S
 | Write, check or repair the YAML file | `kelp-config` |
 | Particles that sink, swim, melt, evaporate, float or freeze in: choose and set a physics module | `kelp-modules` |
 | Millions of particles, many jobs, a cut-out of a large mesh | `kelp-experiment` |
-| Input from NEMO or MITgcm | `kelp-nemo`, `kelp-mitgcm` |
+| Input from NEMO, MITgcm, Oceananigans, ROMS, CROCO | `kelp-nemo`, `kelp-mitgcm`, `kelp-oceananigans`, `kelp-roms` |
+| Currents at the cell centres of a lon-lat grid (Copernicus Marine products) | `kelp-lonlat` |
 | Read results: trajectories, statistics stores | `kelp-analysis` |
 | Figures, animations | `kelp-visualize` |
 | A run is slow, silent or scales badly | `kelp-diagnose` |
@@ -40,22 +41,25 @@ prints what a run would do, without tracking.
 | Integrators (Euler, RK2, RK4, RK45), stages in time, PCHIP | [docs/time_integration.md](docs/time_integration.md) |
 | Interpolation of u and v, least squares, barycentric, edge scheme | [docs/interpolation.md](docs/interpolation.md), [docs/velocity_interpolation.md](docs/velocity_interpolation.md) |
 | Finding the cell of a particle | [docs/localization.md](docs/localization.md) |
-| 3-D: z-levels, sigma, u and v linear in depth, w | [docs/vertical.md](docs/vertical.md) |
+| 3-D: z-levels, sigma, u and v linear in depth, w, runs without w (`mode.w_source`), particles under ice shelves | [docs/vertical.md](docs/vertical.md) |
+| Eddy-induced velocity of a coarse FESOM2 run added to the current (`data.eddy_velocity`) | [docs/eddy_velocity.md](docs/eddy_velocity.md) |
 | w computed offline from u, v and ssh | [docs/w_reconstruction.md](docs/w_reconstruction.md) |
 | Rotated frame for tracks near the pole | [docs/coordinate_frame.md](docs/coordinate_frame.md) |
 | Random walk, vertical mixing | [docs/diffusion.md](docs/diffusion.md) |
 | Stranding and resuspension | [docs/beaching.md](docs/beaching.md) |
 | Temperature, salinity and other scalars along the tracks | [docs/field_sampling.md](docs/field_sampling.md) |
 | Counts, crossings, sums, residence times, pairs, transports during the run | [docs/statistics.md](docs/statistics.md) |
-| Models: HEALPix stores, NEMO, MITgcm (FESOM2, FESOM 1.4 and FESOM-C: configuration §4, §5.1) | [docs/healpix.md](docs/healpix.md), [docs/nemo.md](docs/nemo.md), [docs/mitgcm.md](docs/mitgcm.md) |
-| Physics modules, bed and coast rules shared by all C-grid meshes (NEMO, MITgcm) | [docs/cgrid_modules.md](docs/cgrid_modules.md) |
+| Models: HEALPix stores, NEMO, MITgcm, Oceananigans, ROMS and CROCO (FESOM2, FESOM 1.4 and FESOM-C: configuration §4, §5.1) | [docs/healpix.md](docs/healpix.md), [docs/nemo.md](docs/nemo.md), [docs/mitgcm.md](docs/mitgcm.md), [docs/oceananigans.md](docs/oceananigans.md), [docs/roms.md](docs/roms.md) |
+| Currents at the cell centres of a lon-lat grid: Copernicus Marine products, download, time stamps | [docs/lonlat_centre.md](docs/lonlat_centre.md) |
+| Physics modules, bed and coast rules shared by all C-grid meshes (NEMO, MITgcm, Oceananigans, ROMS, `lonlat_centre`) | [docs/cgrid_modules.md](docs/cgrid_modules.md) |
 | A reader for another C-grid model | [docs/writing_a_cgrid_reader.md](docs/writing_a_cgrid_reader.md) |
 | Wind, waves, ice, light from other files (`data.aux_streams`) | [docs/aux_streams.md](docs/aux_streams.md) |
 | Speed, memory, threads, measured rows | [docs/performance.md](docs/performance.md) |
 | What was compared with what | [docs/validation_and_performance.md](docs/validation_and_performance.md) |
 
 Physics modules (`modules:` in the configuration, one guide each; §8 of the configuration says which run together):
-[buoyancy](docs/buoyancy.md) (settling and rising), `dvm` (diel vertical migration,
+[buoyancy](docs/buoyancy.md) (settling and rising; sand, silt and mud that are lifted off the bed again:
+[sediment](docs/sediment.md)), `dvm` (diel vertical migration,
 [configuration](docs/configuration/module_dvm.md)), [sea_ice](docs/sea_ice.md), [windage and stokes](docs/surface_drift.md),
 [oil](docs/oil.md), [bgc_traits](docs/bgc_traits.md) (mortality), [biofouling](docs/biofouling.md),
 [regulated_sinking](docs/regulated_sinking.md), [iceberg](docs/iceberg.md) (with fragments and meltwater).

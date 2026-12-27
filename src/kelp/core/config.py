@@ -13,7 +13,7 @@ import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, ClassVar, Dict, List, Optional, Tuple, Union
 
 import yaml
 
@@ -60,9 +60,16 @@ class ModeConfig:
     # edge_leastsq or barycentric (FESOM2 u/v; the mesh diagnostic must
     # hold nlevels or zbar_e_bottom, no ice-shelf cavities).  On a sigma
     # mesh (FESOM-C, node or element u/v, the same interpolators): linear
-    # in the sigma fraction s = z / H between the layer centres.  The output
-    # attribute ``uv_vertical = "linear"`` records that it was on.
+    # in the sigma fraction s = z / H between the layer centres.  Speeds on
+    # the cell sides (C-grids): per side, between the centres of its own
+    # layers; w stays as it is, so the volume of a layer is no longer kept
+    # exactly.  The output attribute ``uv_vertical = "linear"`` records that it was on.
     uv_vertical: str = "layer"
+    # Where the vertical velocity of the water comes from (3-D only): None =
+    # the reader's own way (the files, or the continuity of the flow), "file"
+    # = the files, "zero" = none: no w is looked for, and particles move
+    # relative to the layers only by their own speed and by mixing.
+    w_source: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.sample_vars is None:
@@ -103,9 +110,23 @@ class ModeConfig:
                 "velocity in depth and needs 3-D tracking (mode.Fdrift3D: "
                 "true); a 2-D run reads one level")
         self.uv_vertical = uvv
+        if self.w_source is not None:
+            self.w_source = str(self.w_source).strip().lower()
+            if self.w_source not in _VALID_W_SOURCE:
+                raise ValueError("mode.w_source must be 'file' or 'zero' (or null), got "
+                                 f"{self.w_source!r}")
+            if not self.Fdrift3D:
+                raise ValueError(f"mode.w_source: {self.w_source} needs 3-D tracking "
+                                 "(mode.Fdrift3D: true); a 2-D run uses no vertical velocity")
+            unread = [f"mode.{key}" for key, given in (
+                ("var_w", self.var_w), ("w_positive", self.w_positive != "auto")) if given]
+            if self.w_source == "zero" and unread:
+                raise ValueError("mode.w_source: zero reads no vertical velocity; remove "
+                                 + " and ".join(unread))
 
 
 _VALID_W_POSITIVE = ("auto", "up", "down")
+_VALID_W_SOURCE = ("file", "zero")
 #: mode.uv_vertical: the vertical rule for layer-centred u/v
 _VALID_UV_VERTICAL_OPTION = ("layer", "linear")
 #: == numerics.integrators.INTEGRATORS (pinned by test)
@@ -166,7 +187,7 @@ class DiffusionConfig:
     # deterministic step, 3-D runs only.  Default off = byte-identical.
     az_enabled: bool = False                # vertical Az kick on/off
     az_const: float = 0.0                   # m²/s, used when var_az unset
-    var_az: Optional[str] = None            # dataset Az variable (FESOM2 z-level, v1)
+    var_az: Optional[str] = None            # dataset Az variable (readers that declare it)
     # The longest sub-step (s) of the Az kick; None: 300 s with var_az
     # (numerics.az_substeps.AZ_FIELD_DT_SUB_MAX), one kick per step with
     # az_const.  Its range is checked in a run that reads it
@@ -206,9 +227,10 @@ class DiffusionConfig:
                 "vertical-only run set enabled: true and leave "
                 "kh_zonal/kh_meridional at 0"
             )
-        if self.enabled and self.az_const > 0 and not self.az_enabled:
-            warnings.warn(f"numerics.diffusion.az_const = {self.az_const} is not used: "
-                          "az_enabled is false, so the run has no vertical mixing", stacklevel=2)
+        if self.enabled and not self.az_enabled and (self.var_az or self.az_const > 0):
+            source = f"var_az = {self.var_az}" if self.var_az else f"az_const = {self.az_const}"
+            warnings.warn(f"numerics.diffusion.{source} is not used: az_enabled is false, so the run "
+                          "has no vertical mixing; set az_enabled: true, or remove the key", stacklevel=2)
         if self.az_enabled and self.scheme in ("em", "m1"):
             raise ValueError(
                 "DiffusionConfig.az_enabled is not supported with "
@@ -267,8 +289,8 @@ def var_az_refusal(mesh_type: str,
     if reads is not None:
         why_not = reads(options or {})
         return None if why_not is None else f"diffusion.var_az: {why_not}"
-    return ("diffusion.var_az is supported on the fesom2 reader only (v1); "
-            f"mesh.type={mesh_type!r} runs must use the constant az_const source")
+    return (f"diffusion.var_az: the reader of mesh.type {mesh_type!r} reads no field of the "
+            "vertical diffusivity; valid: the constant az_const")
 
 
 def diffusion_3d_refusal(diff_cfg, integrator_name: str, mode_cfg) -> Optional[str]:
@@ -434,7 +456,9 @@ class NumericsConfig:
     # cross edges; unfused paths only); None: AppConfig sets walk with velocities on the cell sides, else local
     elem_search: Optional[str] = None
     w_interp: str = "leastsq"     # W interpolation: nearest / leastsq / barycentric / idw
-    sample_interp: str = "leastsq"  # scalar sampling: nearest / leastsq / barycentric / idw
+    # scalar sampling: nearest / leastsq / barycentric / idw.  With velocities on the cell sides the
+    # value in the containing cell: nearest = that of the layer, every other = linear in depth
+    sample_interp: str = "leastsq"
     temporal_interp: bool = False  # interpolate velocity between file time steps
     temporal_reconstruction: str = "linear"  # time blend between snapshots: linear (default, byte-identical) / pchip (4-snapshot monotone cubic)
     velocity_float32: bool = False  # keep u/v/w in float32 (native FESOM2 dtype) to halve snapshot memory/IO; default float64 (byte-identical). TODO 5.3
@@ -888,8 +912,9 @@ AUX_STREAM_KEYS: Tuple[str, ...] = (
 _RESERVED_STREAM_NAME = "primary"
 _STREAM_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _ROLE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
-_GRIB_SUFFIXES = (".grib", ".grb", ".grib2")
+_GRIB_SUFFIXES = (".grib", ".grb", ".grib2", ".grb2")
 _GRIB_MAGIC = b"GRIB"
+_STAMP_KEYS = ("time_stamp", "time_window", "time_offset")
 _VARIABLE_FORMS = ("a variable name, a non-empty list of variable names (summed) or "
                    "{name: <variable name or list>, units: <units>}")
 _NO_CLOCK = (
@@ -940,6 +965,11 @@ class AuxStreamConfig:
     lat_name: Optional[str] = None
     time_name: Optional[str] = None
     healpix_zoom: Optional[int] = None
+
+    @property
+    def prefix(self) -> str:
+        """The head of every message about the stream."""
+        return f"data.aux_streams.{self.name}: "
 
     def canonical(self) -> dict:
         """The record and attribute form of the stream: every key, ``None``
@@ -1030,6 +1060,39 @@ def _parse_aux_variable(prefix: str, role: Any, value: Any) -> AuxVariable:
     return AuxVariable(role=role, names=names, units=units)
 
 
+def _parse_paths(prefix: str, raw: Any, config_dir: Optional[Path]) -> Tuple[str, ...]:
+    """A ``path`` key: one text or a list, made absolute against ``config_dir``; no GRIB file."""
+    entries = list(raw) if isinstance(raw, (list, tuple)) else [raw]
+    if not entries or not all(_is_name(p) for p in entries):
+        raise ValueError(f"{prefix}path must be a non-empty string or a non-empty list of "
+                         f"non-empty strings, got {raw!r}")
+    path = tuple(_stream_path(p, config_dir) for p in entries)
+    _refuse_grib(prefix, path)
+    return path
+
+
+def _parse_clock(prefix: str, opts: Mapping[str, Any]) -> Dict[str, Optional[str]]:
+    """The four time keys of ``opts`` (those that are set): exactly one form, ``time_averaging``
+    or ``time_stamp`` + ``time_window`` (with ``time_offset`` optionally)."""
+    averaging = opts.get("time_averaging")
+    stamp_keys = [k for k in _STAMP_KEYS if k in opts]
+    if averaging is not None and stamp_keys:
+        raise ValueError(f"{prefix}time_averaging and {' / '.join(stamp_keys)} are two ways to "
+                         "place the records in time; give one of them")
+    if averaging is not None and averaging not in _VALID_TIME_AVERAGING:
+        raise ValueError(f"{prefix}time_averaging must be 'mean' or 'instant', got "
+                         f"{averaging!r}")
+    stamps = {k: opts.get(k) for k in _STAMP_KEYS}
+    if stamp_keys:
+        try:  # the primary's own check of the record-time options
+            DataConfig(**stamps)
+        except ValueError as exc:
+            raise ValueError(f"{prefix}{exc}") from None
+    if averaging is None and "time_stamp" not in opts:
+        raise ValueError(f"{prefix}{_NO_CLOCK}")
+    return {"time_averaging": averaging, **stamps}
+
+
 def _parse_aux_stream(name: Any, raw: Any, config_dir: Optional[Path],
                       registry: Any) -> AuxStreamConfig:
     """One stream of :func:`parse_aux_streams`; ``registry`` is ``kelp.readers``
@@ -1071,12 +1134,7 @@ def _parse_aux_stream(name: Any, raw: Any, config_dir: Optional[Path],
     if raw_path is None:
         raise ValueError(f"{prefix}path is required: a file, a directory, a glob, a Zarr "
                          "store, a kerchunk reference, or a list of these")
-    entries = list(raw_path) if isinstance(raw_path, (list, tuple)) else [raw_path]
-    if not entries or not all(_is_name(p) for p in entries):
-        raise ValueError(f"{prefix}path must be a non-empty string or a non-empty list of "
-                         f"non-empty strings, got {raw_path!r}")
-    path = tuple(_stream_path(p, config_dir) for p in entries)
-    _refuse_grib(prefix, path)
+    path = _parse_paths(prefix, raw_path, config_dir)
     # variables
     raw_vars = opts.get("variables")
     if raw_vars is None:
@@ -1089,23 +1147,7 @@ def _parse_aux_stream(name: Any, raw: Any, config_dir: Optional[Path],
         raise ValueError(f"{prefix}variables is empty; name at least one role, e.g. "
                          "swr: <variable name>")
     variables = tuple(_parse_aux_variable(prefix, r, v) for r, v in raw_vars.items())
-    # the clock: exactly one form
-    averaging = opts.get("time_averaging")
-    stamp_keys = [k for k in ("time_stamp", "time_window", "time_offset") if k in opts]
-    if averaging is not None and stamp_keys:
-        raise ValueError(f"{prefix}time_averaging and {' / '.join(stamp_keys)} are two ways to "
-                         "place the records in time; give one of them")
-    if averaging is not None and averaging not in _VALID_TIME_AVERAGING:
-        raise ValueError(f"{prefix}time_averaging must be 'mean' or 'instant', got "
-                         f"{averaging!r}")
-    if stamp_keys:
-        try:  # the primary's own check of the record-time options
-            DataConfig(time_stamp=opts.get("time_stamp"), time_window=opts.get("time_window"),
-                       time_offset=opts.get("time_offset"))
-        except ValueError as exc:
-            raise ValueError(f"{prefix}{exc}") from None
-    if averaging is None and "time_stamp" not in opts:
-        raise ValueError(f"{prefix}{_NO_CLOCK}")
+    clock = _parse_clock(prefix, opts)
     # the vector frame
     frame = opts.get("vector_frame", "geographic")
     if frame == "grid":
@@ -1130,9 +1172,7 @@ def _parse_aux_stream(name: Any, raw: Any, config_dir: Optional[Path],
             raise ValueError(f"{prefix}healpix_zoom must be an integer >= 0, got {zoom!r}")
         zoom = int(zoom)
     return AuxStreamConfig(
-        name=name, reader=reader, path=path, variables=variables,
-        time_averaging=averaging, time_stamp=opts.get("time_stamp"),
-        time_window=opts.get("time_window"), time_offset=opts.get("time_offset"),
+        name=name, reader=reader, path=path, variables=variables, **clock,
         vector_frame=frame, lon_name=opts.get("lon_name"), lat_name=opts.get("lat_name"),
         time_name=opts.get("time_name"), healpix_zoom=zoom)
 
@@ -1310,6 +1350,143 @@ def _parsed_maps(value: Any) -> bool:
             and all(isinstance(v, MapConfig) and v.name == k for k, v in value.items()))
 
 
+# ---------------------------------------------------------------------------
+# data.eddy_velocity: the eddy-induced velocity of the ocean model
+# ---------------------------------------------------------------------------
+
+#: The keys of the block, in the order the refusals list them.
+EDDY_VELOCITY_KEYS: Tuple[str, ...] = (
+    "path", "var_u", "var_v", "var_w", "axes", "time_averaging", *_STAMP_KEYS)
+
+
+@dataclass(frozen=True)
+class EddyVelocityConfig:
+    """The settings of ``data.eddy_velocity``, built by :func:`parse_eddy_velocity`: the
+    velocity by which a model without eddies moves heat and salt besides the current (Gent and
+    McWilliams 1990), added to the current of the run.
+
+    Attributes
+    ----------
+    path : tuple of str
+        Where its files are; empty: with those of the currents (``data.ncinput``,
+        :func:`eddy_velocity_paths`).
+    var_u, var_v, var_w : str
+        The variables.
+    axes : tuple of float or None
+        The Euler angles (degrees) of the frame ``var_u`` and ``var_v`` are written in; None:
+        east and north.
+    time_averaging, time_stamp, time_window, time_offset : str or None
+        The clock, exactly one form, as for an auxiliary stream.
+    """
+    path: Tuple[str, ...]
+    var_u: str
+    var_v: str
+    var_w: str
+    axes: Optional[Tuple[float, float, float]]
+    time_averaging: Optional[str] = None
+    time_stamp: Optional[str] = None
+    time_window: Optional[str] = None
+    time_offset: Optional[str] = None
+    name: ClassVar[str] = "eddy_velocity"
+    prefix: ClassVar[str] = "data.eddy_velocity: "
+
+    def canonical(self) -> dict:
+        """The form of the run records: every key, ``None`` included, ``path`` as a list,
+        ``axes`` as a list or ``"geographic"``."""
+        return {**{key: getattr(self, key) for key in EDDY_VELOCITY_KEYS},
+                "path": list(self.path),
+                "axes": "geographic" if self.axes is None else list(self.axes)}
+
+
+def _parse_axes(prefix: str, value: Any, named: Mapping[str, Tuple[float, float, float]]
+                ) -> Optional[Tuple[float, float, float]]:
+    """``axes`` as three angles, None for geographic; ``named``: the frames of the reader."""
+    if value == "geographic":
+        return None
+    if isinstance(value, str) and value in named:
+        return named[value]
+    if (isinstance(value, (list, tuple)) and len(value) == 3
+            and all(isinstance(a, numbers.Real) and not _is_boolean(a) and math.isfinite(a)
+                    for a in value)):
+        return tuple(float(a) for a in value)
+    frames = "".join(f", {name} (= {', '.join(f'{a:g}' for a in angles)})"
+                     for name, angles in named.items())
+    said = "axes is required" if value is None else f"axes {value!r}"
+    raise ValueError(f"{prefix}{said}; valid: geographic{frames} or the three angles [alpha, "
+                     "beta, gamma] of the model's namelist, in degrees")
+
+
+def parse_eddy_velocity(raw: Any, config_dir: Optional[Path], mesh_type: str
+                        ) -> Optional[EddyVelocityConfig]:
+    """Parse ``data.eddy_velocity`` strictly.
+
+    Parameters
+    ----------
+    raw : mapping or None
+        The keys of :data:`EDDY_VELOCITY_KEYS`; only ``axes`` is required.  Without a clock
+        the records are means stamped at the end of their window (``time_averaging: mean``).
+    config_dir : Path or None
+        The configuration folder, as for :func:`parse_aux_streams`.
+    mesh_type : str
+        ``mesh.type``: its reader declares the names of the variables and of the axes.
+
+    Returns
+    -------
+    EddyVelocityConfig or None
+        None for None (no block).
+
+    Raises
+    ------
+    ValueError
+        ``data.eddy_velocity: ...`` for a reader that adds no such velocity and for a refused
+        key or value.
+    """
+    if raw is None:
+        return None
+    prefix = EddyVelocityConfig.prefix
+    declarations = _reader_declarations()
+    declared = declarations.declaration(mesh_type).eddy_velocity
+    if declared is None:
+        raise ValueError(f"{prefix}the reader of mesh.type {mesh_type!r} adds no eddy-induced "
+                         "velocity; valid: mesh.type "
+                         + " or ".join(declarations.eddy_velocity_types()))
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{prefix}the settings must be a mapping of the keys "
+                         f"{', '.join(EDDY_VELOCITY_KEYS)}, got {type(raw).__name__} {raw!r}")
+    unknown = [k for k in raw if k not in EDDY_VELOCITY_KEYS]
+    if unknown:
+        listed = ", ".join(repr(k) for k in unknown)
+        raise ValueError(f"{prefix}unknown key{'s' if len(unknown) > 1 else ''} {listed}; "
+                         f"valid: {', '.join(EDDY_VELOCITY_KEYS)}")
+    names = {key: raw.get(key, getattr(declared, key)) for key in ("var_u", "var_v", "var_w")}
+    if names["var_w"] is None:
+        raise ValueError(f"{prefix}var_w is null: without the vertical part the water is pushed "
+                         "through bed and surface; valid: the name of its variable, or no key "
+                         f"for {declared.var_w}")
+    for key, value in names.items():
+        if not _is_name(value):
+            raise ValueError(f"{prefix}{key} {value!r}; valid: the name of one variable")
+    opts = {k: v for k, v in raw.items() if v is not None}
+    if not any(k in opts for k in ("time_averaging", *_STAMP_KEYS)):
+        opts["time_averaging"] = "mean"
+    path = _parse_paths(prefix, opts["path"], config_dir) if "path" in opts else ()
+    axes = _parse_axes(prefix, opts.get("axes"), declared.axes)
+    try:
+        clock = _parse_clock(prefix, opts)
+    except ValueError as exc:   # the shared check names the keys of the currents
+        own = prefix.removesuffix(": ")
+        raise ValueError(re.sub(r"\bdata\.(?=time_)", f"{own}.", str(exc))) from None
+    return EddyVelocityConfig(path=path, **names, axes=axes, **clock)
+
+
+def eddy_velocity_paths(data: "DataConfig") -> Tuple[str, ...]:
+    """Where the files of ``data.eddy_velocity`` are: its ``path``, else ``data.ncinput``."""
+    if data.eddy_velocity.path:
+        return data.eddy_velocity.path
+    given = data.ncinput
+    return tuple(given) if isinstance(given, (list, tuple)) else (given,)
+
+
 def refuse_unread_streams(cfg) -> None:
     """Refuse auxiliary streams and maps in a run without physics modules.
 
@@ -1377,6 +1554,11 @@ class DataConfig:
     longitude-latitude grid that a physics module reads.  ``None`` (default)
     or map name -> :class:`MapConfig`, parsed like the streams
     (:func:`parse_maps`).
+
+    ``eddy_velocity`` holds the eddy-induced velocity of the ocean model that is
+    added to the current (``data.eddy_velocity``).  ``None`` (default) or an
+    :class:`EddyVelocityConfig`, parsed like the streams
+    (:func:`parse_eddy_velocity`).
     """
     ncinput: str | list[str] = ""              # velocity NetCDF file or directory
     ncinput_u: str | list[str] = ""            # separate u file(s), for a reader that takes them (structured C-grid output)
@@ -1418,6 +1600,9 @@ class DataConfig:
     # static maps: map name -> MapConfig (parse_maps); None = no map (dropped
     # from the run and compatibility records)
     maps: Optional[Dict[str, MapConfig]] = None
+    # the eddy-induced velocity added to the current (parse_eddy_velocity); None =
+    # not added (dropped from the run and compatibility records)
+    eddy_velocity: Optional[EddyVelocityConfig] = None
 
     def __post_init__(self) -> None:
         if (self.time_stamp is not None or self.time_window is not None
@@ -1597,6 +1782,9 @@ class AppConfig:
         maps = getattr(self.data, "maps", None)     # the same for data.maps
         if maps is not None and not _parsed_maps(maps):
             self.data.maps = parse_maps(maps, None)
+        eddy = getattr(self.data, "eddy_velocity", None)    # and for data.eddy_velocity
+        if eddy is not None and not isinstance(eddy, EddyVelocityConfig):
+            self.data.eddy_velocity = parse_eddy_velocity(eddy, None, self.mesh.type)
         # the one place that turns an absent or null ``modules:`` section into {}
         if self.modules is None:
             self.modules = {}
@@ -1630,8 +1818,8 @@ def unknown_keys(data: Any) -> List[Tuple[str, str]]:
 
     Covers the top level, ``mode``, ``numerics`` with ``diffusion`` and
     ``beaching``, ``mesh``, ``data`` and ``time``; ``statistics``, ``modules``,
-    ``data.aux_streams`` and ``data.maps`` refuse unknown keys themselves.  A key that starts
-    with ``x-`` is the user's own and never listed.
+    ``data.aux_streams``, ``data.maps`` and ``data.eddy_velocity`` refuse unknown keys
+    themselves.  A key that starts with ``x-`` is the user's own and never listed.
 
     Parameters
     ----------
@@ -1751,10 +1939,16 @@ def _resolve_paths(cfg: AppConfig, config_dir: Path) -> None:
         for name, spec in streams.items():
             path = tuple(_stream_path(p, config_dir) for p in spec.path)
             if path != spec.path:
-                _refuse_grib(f"data.aux_streams.{name}: ", path)
+                _refuse_grib(spec.prefix, path)
                 streams[name] = replace(spec, path=path)
     for name, spec in (cfg.data.maps or {}).items():
         cfg.data.maps[name] = replace(spec, path=_stream_path(spec.path, config_dir))
+    eddy = cfg.data.eddy_velocity
+    if eddy is not None:
+        path = tuple(_stream_path(p, config_dir) for p in eddy.path)
+        if path != eddy.path:
+            _refuse_grib(eddy.prefix, path)
+            cfg.data.eddy_velocity = replace(eddy, path=path)
 
 
 def load_config(path: str) -> AppConfig:
@@ -1786,7 +1980,8 @@ def load_config(path: str) -> AppConfig:
         the run's modules declare, or a ``counts`` / ``snapshots`` status list
         naming a status the run cannot hold); a ``data.aux_streams`` entry
         :func:`parse_aux_streams` refuses, a ``data.maps`` entry
-        :func:`parse_maps` refuses, or streams or maps in a run without
+        :func:`parse_maps` refuses, a ``data.eddy_velocity`` block
+        :func:`parse_eddy_velocity` refuses, or streams or maps in a run without
         modules (:func:`refuse_unread_streams`).
     """
     config_path = Path(path).resolve()
@@ -1821,14 +2016,16 @@ def load_config(path: str) -> AppConfig:
     if "statistics" in data:  # strict parser, imported only when the section is there
         from ..statistics.config import parse_statistics
         statistics = parse_statistics(data["statistics"], config_path.parent)
-    # the auxiliary streams and the maps: taken out of the data section and parsed with the
-    # config folder (relative paths resolved against it, not the working directory)
-    aux_streams = maps = None
+    # the auxiliary streams, the maps and the eddy-induced velocity: taken out of the data
+    # section and parsed with the config folder (relative paths resolved against it, not the
+    # working directory)
+    aux_streams = maps = raw_eddy = None
     raw_data = data.get("data")
     if isinstance(raw_data, dict):
         raw_data = dict(raw_data)
         aux_streams = parse_aux_streams(raw_data.pop("aux_streams", None), config_path.parent)
         maps = parse_maps(raw_data.pop("maps", None), config_path.parent)
+        raw_eddy = raw_data.pop("eddy_velocity", None)
         data = {**data, "data": raw_data}
     mode_cfg = _build_section(ModeConfig, data, "mode")
     numerics_cfg = _build_section(NumericsConfig, data, "numerics")
@@ -1841,6 +2038,7 @@ def load_config(path: str) -> AppConfig:
     data_cfg = _build_section(DataConfig, data, "data")
     data_cfg.aux_streams = aux_streams
     data_cfg.maps = maps
+    data_cfg.eddy_velocity = parse_eddy_velocity(raw_eddy, config_path.parent, mesh_cfg.type)
     cfg = AppConfig(
         mode=mode_cfg,
         numerics=numerics_cfg,

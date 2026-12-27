@@ -11,7 +11,7 @@ node can share one copy of each snapshot. The in-memory read-ahead that serves t
 \section{The reader layer}\label{sec:input-reader}
 
 A reader is selected by \conf{mesh.type}: \conf{fesom2}, \conf{fesom14}, \conf{fesomc}, \conf{nemo},
-\conf{mitgcm} or \conf{healpix}. Each
+\conf{mitgcm}, \conf{oceananigans}, \conf{roms}, \conf{lonlat\_centre} or \conf{healpix}. Each
 provides the mesh, opens the forcing, and reads one snapshot at a time; on its T-point path the NEMO reader
 builds its mesh with the engine's generic builder for structured grids, which turns the wet cell centres of a
 logically rectangular grid into nodes and every four adjacent wet centres into a quadrilateral element, and on
@@ -23,10 +23,13 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     \code{<var>.fesom.<year>.nc} --- the reader assembles exactly the variables the configuration names
     (velocities, surface height, sampled scalars, vertical diffusivity) and concatenates the years along time
     with \code{dask}, so a run may span decades without the files being merged on disk and naming
-    \conf{unod} does not pull in fields that merely share a prefix. A directory in any other layout is
+    \conf{unod} does not pull in fields that merely share a prefix. \conf{data.eddy\_velocity} adds the eddy-induced
+    velocity of the model from files of its own (\cref{sec:hvel-eddy}). A directory in any other layout is
     assembled from the first matching file per velocity component and the other readable files on the mesh's
     dimensions. Below the last wet layer FESOM2 writes zeros, and many stores made from its output hold a fill
-    value there; both are read as zero velocity and give the same run. The wet layers of the nodes and elements
+    value there; both are read as zero velocity and give the same run. In the ice above a cavity a three-dimensional
+    run (except one of icebergs alone) gives $u$, $v$ and layer variables on the nodes the value of the first layer of water, whatever the file holds
+    (\cref{sec:vert-ice-shelf}). The wet layers of the nodes and elements
     come from the mesh file (\code{nlevels\_nod2D}, \code{nlevels} or \code{zbar\_e\_bottom}; under ice
     shelves also \code{ulevels\_nod2D} and \code{ulevels}), or, for the nodes, from the elements around them or
     the bed depth when the file has no node levels. A value of $u$, $v$ or $\Wvel$ missing inside the water is never replaced: the run stops at
@@ -57,7 +60,8 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     diffusivity fields, and \conf{beaching.use\_eta} without a sea-surface height; the offline
     reconstruction of $\Wvel$ refuses FESOM~1.4 meshes, whose output holds \code{wo} itself.
   \item[FESOM-C] One NetCDF file carries the mesh and the forcing; separate files for $v$ and $w$ may be
-    merged in.
+    merged in. A vertical diffusivity named by \conf{diffusion.var\_az} is read on the nodes and the sigma interfaces,
+    from the main file or from that of $w$ (\cref{sec:diff-vertical}).
   \item[HEALPix] The mesh is derived from the data store itself: its nodes are the wet pixel centres
     (\conf{mesh.healpix\_geometry: dual}, the default) or, with \conf{pixel}, the pixels are the elements
     and their corners the nodes (two-dimensional only); wet means finite velocity at the first record on
@@ -94,16 +98,33 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     when sampled scalars lie in separate files (the main file wins; horizontal size must match the cell
     centres rather than $u$'s extra column, and timestamps must match $u$; listed under \code{Separate files:}
     in \code{kelp info}). Velocity names \code{UVEL}/\code{U}/\code{uVeltave} and
-    \code{VVEL}/\code{V}/\code{vVeltave} are detected automatically (\code{UVELMASS}/\code{VVELMASS}
-    are refused); cell-centre scalars are read by exact name. All variables of a run must share the
-    times and vertical levels of $u$, and $w$ is recomputed from side fluxes with thicknesses at rest
-    (\conf{data.ncinput\_w} is refused).
+    \code{VVEL}/\code{V}/\code{vVeltave} are detected automatically, else \code{UVELMASS}/\code{VVELMASS},
+    which need \conf{mesh.moving\_layers} (\cref{sec:vert-moving}); with \conf{rstar} the reader also takes \code{ETAN} from
+    \conf{data.ncinput} or \conf{data.ncinput\_scalars}; cell-centre scalars are read by exact name, and components of vectors at the cell
+    centres come out along the axes of the grid or tile, not east and north. All variables of a run must share the
+    times and vertical levels of $u$, and $w$ is recomputed from side fluxes (\conf{data.ncinput\_w} is refused). The way from the
+    published files of ECCO v4r4 to a run stands in \srcfile{docs/mitgcm/ecco\_v4r4.md}.
+  \item[Oceananigans] \conf{mesh.meshpath} is one output file with the grid. \conf{data.ncinput} takes a file, a glob or a list of the
+    parts and holds \code{u}, \code{v}, \code{eta} and the tracers; \conf{data.ncinput\_v} and \conf{data.ncinput\_scalars} are for
+    files of their own. The model counts seconds: the date of second 0 comes from the global attribute \code{start\_date} or from
+    \conf{mesh.time\_origin}, else the run works without dates. In files of averages (\code{AveragedTimeInterval}) the first record is a
+    snapshot of the start, not an average, and is left out. \conf{data.ncinput\_w} is refused.
+  \item[ROMS and CROCO] (\conf{roms}) \conf{mesh.meshpath} is a history file of the run, or its grid file, which then takes the layers from the first
+    data file. \conf{data.ncinput} takes a file, a glob or a list and holds \code{u}, \code{v} and \code{zeta}; \conf{data.ncinput\_v} and
+    \conf{data.ncinput\_scalars} are for files of their own. A first record that repeats the last one of the file before is left out. An average is stamped at
+    the centre of its window, so history files and averages both take \conf{time\_averaging: instant}. A clock in plain seconds gets its date from
+    \conf{mesh.time\_origin}. \conf{diffusion.var\_az} reads \code{AKs} or \code{AKt}. \conf{data.ncinput\_w} is refused.
+  \item[Currents at cell centres] (\conf{lonlat\_centre}) \conf{data.ncinput} takes a file, a store, a glob or a list; the velocities are
+    found by their CF \code{standard\_name}, then by the names \code{uo}, \code{vo}, \code{wo}. \conf{data.ncinput\_v},
+    \conf{data.ncinput\_w} and \conf{data.ncinput\_scalars} name other files on the same points and times. The static file with the
+    sea floor is \conf{mesh.meshpath}, required in three dimensions.
 \end{description}
 A reader may supply a light \fn{ReaderDeclaration} (\srcfile{readers/\_declare.py}) naming its own keys of
-the \conf{mesh} section, its velocity layout, any YAML spelling normalizations, transport-seeding checks,
+the \conf{mesh} section, its velocity layout, the form of its layers (\code{vertical}), any YAML spelling normalizations, transport-seeding checks,
 its default \conf{time\_averaging} and stamp hint, whether the model stamps its means at the centre of the
 averaging window (\code{stamps\_centred}), whether it reads \conf{diffusion.var\_az} (\code{var\_az}),
-and whether it accepts \conf{data.ncinput\_scalars} (\code{scalar\_files}), without importing \code{xarray} or
+whether it accepts \conf{data.ncinput\_scalars} (\code{scalar\_files}), whether it computes $\Wvel$ from continuity
+(\code{computes\_w}) and how an eddy-induced velocity is called in the files (\code{eddy\_velocity}), without importing \code{xarray} or
 the reader itself; a separate \conf{data.ncinput\_u} is accepted by any reader whose \fn{open\_dataset} takes
 \code{u\_path}. A reader may also provide optional static methods: \fn{check\_run} (run-level refusals before
 the dataset is opened, called through \fn{refuse\_run} in \srcfile{side\_checks.py}), \fn{check\_var\_az}
@@ -201,7 +222,9 @@ A step should carry a particle over less than one mesh cell, and it should be sh
 the currents and the tides that matter. The first limit is the cell width divided by the fastest speed, of which a
 fraction is taken: a cell of $1/6^\circ$ at \ang{40}N is about \SI{14}{\kilo\metre} wide, a current of
 \SI{1}{\metre\per\second} crosses it in \SI{4}{\hour}, and \SI{1}{\hour} is a good start. The test is a second run
-with half the step. Nothing warns of a step that is too long. On a box of $1/6^\circ$ with 3-hourly wind, particles
+with half the step. Where the velocities lie on the cell sides (C-grids), the run and \code{kelp info} warn
+when particles would cross more than one whole cell in a step in more than \SI{1}{\percent} of the cells, by the speeds of the
+first record, and name a better step; on other meshes nothing warns. On a box of $1/6^\circ$ with 3-hourly wind, particles
 lay after 10~days \SI{7}{\kilo\metre} (median) from those of a run at \SI{1}{\hour} when the step was one day, and
 \SI{21}{\kilo\metre} when it was five days; the largest distances were 210 to \SI{250}{\kilo\metre}.
 
@@ -231,11 +254,10 @@ fields are used unshifted. We recommend setting this key explicitly: when it is 
 \code{time\_averaging\_default} (MITgcm declares \conf{mean} with a hint, because MITgcm diagnostics
 averages are stamped at the end of the averaging interval, whereas state files and snapshots require
 \conf{instant}; without a declaration the engine guesses \conf{mean} for FESOM2 and HEALPix and
-\conf{instant} for the rest), and the guess, though usually correct, is not guaranteed. On MITgcm
+\conf{instant} for the rest, Oceananigans snapshots and all files of ROMS included), and the guess, though usually correct, is not guaranteed. On MITgcm
 axes with bare \code{s} or \code{seconds} units the clock runs without a calendar, and an \code{xmitgcm}
 export opened without \code{delta\_t} (time values equal to \code{iter}) draws a warning. A start date is matched against the \emph{unshifted} file times. In the interpolated mode
-the run then starts at the named instant (until 2026-10-04 a date equal to a stored stamp started half a
-window earlier, at the shifted midpoint, while a date one second later started on time); a date in the last
+the run then starts at the named instant; a date in the last
 half window, past the last midpoint, starts at the last record with a warning. In the discrete mode the run
 starts at the matched record.
 
@@ -244,7 +266,14 @@ NEMO: its output server XIOS stamps a mean at the \emph{centre} of the averaging
 same convention. Such means need \conf{data.time\_stamp: centre} and \conf{data.time\_window} (for example
 \conf{calendar\_month} or \code{"5 d"}) in place of \conf{time\_averaging}; under \conf{mean} every record lies half a
 window early. The run and \code{kelp info} warn of this (\fn{centred\_mean\_text}) where the time bounds of the
-first file show stamps at the centre or, for files without bounds, where the reader declares it, as the NEMO reader does.
+first file show stamps at the centre or, for files without bounds, where the reader declares it, as the NEMO and ROMS readers do.
+The published means of ECCO v4r4 are stamped at the centre too, although MITgcm itself stamps the end. An MITgcm run without
+\conf{data.time\_averaging} on such files is refused; it needs \conf{time\_stamp: centre} and \conf{time\_window: calendar\_month}.
+
+\paragraph{Stamps that must be stated (currents at cell centres).} The same daily mean of an ocean service is stamped 00:00 in a cut-out and
+may be stamped 12:00 in the original file, and the file does not say which. \conf{mesh.type: lonlat\_centre} therefore refuses a run
+without \conf{data.time\_stamp} and \conf{data.time\_window}: \conf{start} with \conf{1 d} for the first, \conf{centre} with \conf{1 d} for the
+second, \conf{instant} with \conf{1 h} for hourly instantaneous values.
 
 \paragraph{Thinned means.} The shift of \conf{mean} takes the averaging length from the distance of the records.
 Where an archive keeps only some of the means, this is too long. With every eighth 5-day mean of an MITgcm run the
@@ -355,7 +384,8 @@ blended velocities, and the beaching hook the surface height and a dry mask. At 
 view come the target snapshot and the time to it (\cref{sec:temp-linear}). Large blends run as a parallel
 loop that is bit-identical to the array expression; fields stored in single precision are blended serially.
 
-\codeanchor{The readers live in \srcfile{readers/} (one module per model, including \srcfile{readers/mitgcm/}; the registry and
+\codeanchor{The readers live in \srcfile{readers/} (one module per model, including \srcfile{readers/mitgcm/}, \srcfile{readers/oceananigans/}, \srcfile{readers/roms/}
+and \srcfile{readers/lonlat\_centre/}; the registry and
 \fn{extract\_time\_info} in \srcfile{readers/\_\_init\_\_.py}); the multi-year assembly and its cadence check
 are in \srcfile{readers/fesom2.py}, with the rule for missing velocities (\fn{\_wet\_layers},
 \fn{\_zero\_in\_the\_ground}); the structured-grid builder is \srcfile{readers/structured.py}; the FESOM~1.4 reader is the package
@@ -387,7 +417,7 @@ the engine version, and a \emph{generation}. The generation is the key
 share a namespace, while another job, or a rewritten data file, never reuses a snapshot; without a generation
 the run falls back to local reads. Each process registers itself on start and deregisters when it ends, and a
 new cache removes namespaces whose processes have all ended. Every error of the shared layer falls back to
-local reads with one warning, read-ahead is disabled, and the trajectories are identical with and without the
+local reads with one warning, \conf{prefetch\_size} is set to 1 (\conf{prefetch\_background} stays), and the trajectories are identical with and without the
 cache. Placed on the parallel file system and shared within one node, the cache costs almost nothing; shared
 across nodes it slows every step (\cref{sec:perf-io}). Node-local memory (\code{/dev/shm}) has not been
 measured.

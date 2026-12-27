@@ -3163,16 +3163,20 @@ def _wrap180(x: float) -> float:
     return r - 360.0 * (r > 180.0) + 360.0 * (r <= -180.0)
 
 
-def _line_counts(spec: Mapping[str, Any], max_piece_km: float) -> Tuple[int, int, int]:
+def _line_counts(spec: Mapping[str, Any], max_piece_km: float,
+                 polylines: Optional[List[Dict[str, Any]]] = None) -> Tuple[int, int, int]:
     """``(n_lines, n_segments, n_pieces)`` of a crossings item's lines, without
     building the line set (the densifying rule of ``lines.build_line_set``,
-    ``lines.edge_piece_count``)."""
-    from .lines import edge_piece_count, load_lines
+    ``lines.edge_piece_count``); a line of one edge round the whole Earth is refused as there.
+    ``polylines``: the lines of ``spec`` where they are loaded already."""
+    from .lines import edge_piece_count, load_lines, refuse_whole_turns
 
     n_pieces = n_segments = 0
-    polylines = load_lines(dict(spec))
+    if polylines is None:
+        polylines = load_lines(dict(spec))
     for line in polylines:
         coords = line["coords"]
+        refuse_whole_turns(line["name"], coords)
         nv = len(coords)
         ids = line.get("segment_ids")
         n_segments = max(n_segments, (int(max(ids)) if ids is not None else nv - 2) + 1)
@@ -3206,6 +3210,7 @@ class _InputsMeta:
     field_info: Dict[str, Tuple[Tuple[int, ...], str, int]] = field(default_factory=dict)
     reference_info: Dict[str, Tuple[Tuple[int, ...], int]] = field(default_factory=dict)
     parts: List[Tuple[str, int]] = field(default_factory=list)
+    short_way: Optional[str] = None     # what lines.short_way_text tells about the section lines
 
 
 def _check_grid(spec: GridSpec) -> Any:
@@ -3278,12 +3283,16 @@ def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
         meta.layers[name], meta.n_labels[name], meta.names[name] = layers, n_labels, names
         cells = meta.cells[s.grid][0]
         meta.parts.append((f"labels.{name}", 4 * layers * cells))
-    for it in stats.items:
-        if it.type != "crossings":
-            continue
-        counts = _line_counts(it.options["lines"], float(it.options["max_piece_km"]))
-        meta.lines[it.name] = counts
-        meta.parts.append((f"lines.{it.name}", _PIECE_BYTES * counts[2]))
+    crossings = [it for it in stats.items if it.type == "crossings"]
+    if crossings:
+        from .lines import load_lines, short_way_text
+
+        lines_of = {it.name: load_lines(dict(it.options["lines"])) for it in crossings}
+        for it in crossings:
+            counts = _line_counts(it.options["lines"], float(it.options["max_piece_km"]), lines_of[it.name])
+            meta.lines[it.name] = counts
+            meta.parts.append((f"lines.{it.name}", _PIECE_BYTES * counts[2]))
+        meta.short_way = short_way_text(lines_of)
     if stats.fields or stats.references:
         from .fields import field_shape, reference_shape
         from .grids import DepthBins
@@ -3351,14 +3360,15 @@ def _info_steps(config, ds) -> Tuple[Optional[int], Optional[float]]:
     dt = config.numerics.dt
     if dt is None:
         try:
-            from ..readers import (extract_time_info, resolved_time_averaging,
+            from ..readers import (declared_window, extract_time_info, resolved_time_averaging,
                                    run_auto_dt, run_record_axis)
             time_avg, _assumed = resolved_time_averaging(config)
             times, file_dt = extract_time_info(ds) if ds is not None else (None, None)
             n_time = int(ds.sizes["time"]) if ds is not None else 0
             times, file_dt = run_record_axis(times, file_dt, n_time,
                                              time_averaging=time_avg,
-                                             file_dt=config.numerics.file_dt)
+                                             file_dt=config.numerics.file_dt,
+                                             window=None if ds is None else declared_window(ds))
             dt = run_auto_dt(file_dt, times)
         except Exception:          # the run refuses it; info leaves the step unknown
             dt = None
@@ -4044,7 +4054,7 @@ def horizontal_velocity_uses(stats) -> Tuple[str, ...]:
     The statistics sampler interpolates the primary velocity, not the velocity
     that moved the particle, so in a run with velocity terms these are refused
     (:func:`check_velocity_terms`): a ``sums`` item's quantities ``u``, ``v``,
-    ``u_eddy``, ``v_eddy`` (and their ``delta_`` forms), ``log_properties``
+    ``u_eddy``, ``v_eddy``, ``log_properties``
     naming ``u`` or ``v`` (``crossings``, ``horizon_crossings``,
     ``field_events``, ``regions``), a ``field_events`` item's ``change_sums``
     of ``u`` or ``v``, ``along_path`` ``extrema`` naming ``u`` or ``v``,
@@ -4114,7 +4124,7 @@ def velocity_writers_of(config) -> Tuple[str, ...]:
     return tuple(resolved.velocity_writers) if resolved is not None else ()
 
 
-def info_lines(config, ds) -> List[str]:
+def info_lines(config, ds, mesh=None) -> List[str]:
     """The ``kelp info`` summary of the ``statistics:`` section.
 
     The item lines and the stage-1 estimate (the decoded inputs, from
@@ -4169,8 +4179,8 @@ def info_lines(config, ds) -> List[str]:
         ``velocity: true`` when the ``i_max`` of ``u``/``v`` (or
         ``u_eddy``/``v_eddy`` with a reference) is ``2**31 - 1`` or more; a
         crossings, horizon, field_events,
-        regions, age_moments, face_transports or field_excursions item with a
-        periodic window; ``change_sums`` without ``log_properties``, ``z`` in
+        regions, age_moments, along_path, pair_separation, face_transports or
+        field_excursions item with a periodic window; ``change_sums`` without ``log_properties``, ``z`` in
         ``change_sums.products`` or ``delta_z`` in a 2-D run; a
         ``field_excursions`` item with ``label`` in ``by`` on a label set of
         more than one layer without ``label_per_entry: true``;
@@ -4206,7 +4216,7 @@ def info_lines(config, ds) -> List[str]:
     run_declared = declared_of(config)
     run_properties = properties_of(config)
     run_expiry = getattr(config.time, "max_age_days", None) is not None
-    _config_refusals(stats, config.mode, config.numerics, ds,
+    _config_refusals(stats, config.mode, config.numerics, ds, mesh=mesh,
                      mesh_type=getattr(config.mesh, "type", None),
                      declared=run_declared, expiry=run_expiry,
                      primary_mask=primary_mask_of(config),
@@ -4252,6 +4262,8 @@ def info_lines(config, ds) -> List[str]:
     detail = ", ".join(f"{k} {format_bytes(v)}" for k, v in meta.parts)
     out.append(f"    inputs (from metadata): {format_bytes(inputs)} ({inputs} B)"
                + (f": {detail}" if detail else ""))
+    if meta.short_way is not None:
+        out.append(f"    warning: {meta.short_way}")
     for fname, (fshape, fdtype, fnbytes) in meta.field_info.items():
         dims_str = " x ".join(str(d) for d in fshape)
         exact_b = f" ({fnbytes} B)" if fnbytes >= 2 ** 10 else ""
@@ -4416,6 +4428,7 @@ def info_lines(config, ds) -> List[str]:
         item.expiry = run_expiry
         item.declared = declared_codes
         item.reasons = reason_codes
+        item.releases_settled = run_declared is not None and run_declared.releases_settled
         if getattr(item, "needs_pairs", False) and pairs_obj is not None:
             item.bind_pairs(pairs_obj)
         built.append((it.name, item))

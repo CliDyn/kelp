@@ -15,7 +15,7 @@ modules:
   sea_ice:                      # mode: pure (2-D) or two_state (2-D / 3-D z-level, fesom2, healpix dual, or C-grid)
     mode: pure                  # pure (default) | two_state
     conc_var: a_ice             # mode: pure: concentration variable (e.g. a_ice, avg_siconc)
-    conc_units: "1"             # mode: pure: "1" | "%", only where the files hold no ice at all (ice stream: conc: {name: a_ice, units: "1"})
+    # conc_units: "1"           # mode: pure: "1" | "%", only where the values do not tell (no ice in the first file) (ice stream: conc: {name: a_ice, units: "1"})
     conc_floor: 0.01            # stencil mask floor (fraction of 1)
     conc_min: 0.15              # mode: pure: ice-end threshold (fraction of 1)
     min_ice_free_steps: 1       # mode: pure: consecutive ice-free step ends to retire
@@ -31,7 +31,7 @@ modules:
     # z_release: 0.0            # mode: two_state (3-D): release depth in m (<= z_entrain)
     # initial_state: water      # mode: two_state: water | ice
     landfast: false             # optional: true enables u_fast, A_fast, n_fast, release_steps, landfast_gate, depth_max
-    year_class: false           # mode: pure (forward only): count 15 Sep / 15 Mar minima survived
+    year_class: false           # mode: pure: count 15 Sep / 15 Mar minima survived (stays 0 in a backward run)
     # counts: false             # mode: two_state: write switch count summaries + leg summary
     # diagnostics: false        # both modes: write ice_time_in, ice_conc_min (+ thickness summaries if configured)
     # thickness_source: null    # mode: two_state with diagnostics: thickness | volume (pure uses thickness_var | volume_var)
@@ -44,7 +44,7 @@ supports two modes (`mode: pure`, default, and
 `mode: two_state`) on `fesom2`, `healpix` (`mesh.healpix_geometry: dual`),
 NEMO C-grid (`mesh.nemo_grid: cgrid`), and `mitgcm`
 with `euler`/`rk2`/`rk4`, `temporal_reconstruction: linear`, `time.on_exhausted:
-stop`, and a calendar epoch on the time axis.
+stop` (`two_state` also `cycle`: the ice repeats with the ocean), and a calendar epoch on the time axis.
 - *`mode: pure`* is 2-D only (`mode.Fdrift3D: false`, horizontal diffusion off,
   `numerics.uv_interp: barycentric` on `fesom2`/`healpix` or automatic `side` on
   C-grids, `mode.sigma_layer`
@@ -74,8 +74,8 @@ stop`, and a calendar epoch on the time axis.
   or above `z_entrain`, defaulting to the first layer interface, can enter).
   Optional `counts: true` writes switch-count summaries and a leg summary;
   `diagnostics: true` (with optional `thickness_source: thickness | volume`,
-  converting volume via `m / max(A, 0.001)`) writes `ice_time_in`,
-  `ice_conc_min`, and `ice_thick_max` with `-1.0` sentinels.
+  converting volume via `m / max(A, 0.001)`) writes `ice_time_in` (s; 0 = never
+  in ice), `ice_conc_min` and `ice_thick_max` (-1.0 = no value).
 - *C-grid meshes (`docs/sea_ice/cgrid.md` §14):* ice speeds must be the normal
   speeds at the U and V points (files with speeds at cell centres are refused);
   concentration and thickness are cell values (`ice_conc_interp = "cell value"`),

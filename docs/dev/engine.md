@@ -15,6 +15,7 @@ module that is nearest to yours, preflight.
 |---|---|
 | Status codes, the step loop, imports, coast hold: import boundaries of `engine/`, declared status and reason codes, the resolver, the call in the step loop, icebergs at a coast or ice shelf | [engine/status_and_loop.md](engine/status_and_loop.md) |
 | The module protocol (`kelp.api`): the protocol of a module, the data types of `api/specs.py`, module ids, the seawater library | [engine/module_api.md](engine/module_api.md) |
+| Particles under an ice shelf: data, place in the step loop, mixing, drivers, streams, checks, traps | [engine/ice_shelves.md](engine/ice_shelves.md) |
 | Rules for kernel functions: hooks, their inputs and outputs, constants and seeds, what the source check refuses | [engine/kernel_rules.md](engine/kernel_rules.md) |
 | Preflight: boundary outcomes and types of the preflight, realizations, the checks before any output, record interval and depth of the scalars of the run's own output | [engine/preflight.md](engine/preflight.md) |
 | Registry, resources, capability matrix: the table of built-in modules, driven hooks, pair rules, run order, the rows of the capability matrix | [engine/registry.md](engine/registry.md) |

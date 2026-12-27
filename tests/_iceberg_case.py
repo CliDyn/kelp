@@ -165,11 +165,12 @@ def ocean(folder, layout: str = "node", *, days, three_d: bool = True, u=0.0, v=
         if depth_variable:
             ds["deptho"] = (("cell",), depth, {"units": "m"})
     else:
-        from tests._fesom2_synth import write_meshdiag
+        from tests._fesom2_synth import node_ulevels, write_meshdiag
         kw: Dict[str, Any] = {}
         if ulevels is not None:
             up = np.asarray(ulevels(lon[tri - 1]))
-            kw = {"ulevels": up, "nlevels": np.full(up.size, len(LEVELS))}
+            kw = {"ulevels": up, "ulevels_nod2D": node_ulevels(tri, up),
+                  "nlevels": np.full(up.size, len(LEVELS))}
         mesh = write_meshdiag(folder / "fesom.mesh.diag.nc", "ugrid", geometry=(lon, lat, tri),
                               zbar=-np.asarray(LEVELS), zbar_n_bottom=-depth, **kw)
     ds.to_netcdf(path)

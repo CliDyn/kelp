@@ -96,13 +96,13 @@ driver's fingerprint as roots of the walk.
 Inputs a kernel may read (``HOOK_INPUTS`` of :mod:`kelp.api`): the fixed names
 of its hook, a float64 per-particle array named in the layout (a property;
 ``z``, ``lon``, ``lat`` and ``seed_column_<k>`` of the init hook; ``lon``,
-``lat``, ``lon_geo`` and ``lat_geo`` of the column hook; ``z``, ``lon``,
+``lat``, ``lon_geo``, ``lat_geo`` and ``under_ice`` of the column hook; ``z``, ``lon``,
 ``lat``, ``lon_geo``, ``lat_geo``, the pure-ice arrays ``ice_*`` and
 ``coastal``, ``depth_nn``, ``u_start``, ``v_start``, ``eta_nn``, ``held``, ``slid`` and
 ``depth_map_ok`` of the post_step hook; ``lock_thick`` and ``lock_thick_ok`` of the velocity_lock hook; ``z``, ``lon``, ``lat``,
-``lon_geo``, ``lat_geo``, ``reason``, ``layer``, ``layer_dz`` and ``on_bed`` of the
-update_state hook; ``lon``, ``lat``, ``lon_geo``, ``lat_geo`` and the ice arrays ``ice_*``
-of the post_resolve hook; a field sample ``field.<v>`` / ``field_ok.<v>`` of the kernel's own
+``lon_geo``, ``lat_geo``, ``reason``, ``layer``, ``layer_dz``, ``on_bed`` and
+``under_ice`` of the update_state hook; ``lon``, ``lat``, ``lon_geo``, ``lat_geo`` and the ice
+arrays ``ice_*`` of the post_resolve hook; a field sample ``field.<v>`` / ``field_ok.<v>`` of the kernel's own
 module, under :func:`field_key` / :func:`field_ok_key`, in every hook but
 ``init_particles``) and
 a run constant ``const.<name>`` of its own
@@ -111,7 +111,11 @@ passed at call time, so a new value reuses the compiled driver), or the same
 constant as an ``int64`` under the name ``const_int.<name>`` (one layout key; a
 loop bound of ``ops.fori_loop``).  A column
 term that reads ``n_j2000`` reads ``n_j[k]`` in sub-step ``k``: the driver
-then takes the array ``n_j`` (one value per sub-step) after ``consts``.  A
+then takes the array ``n_j`` (one value per sub-step) after ``consts``.  The
+column driver of a run with an ``A_z`` field on moving layers or on a sigma mesh takes the array
+``stretch`` (one value per particle) after these.  The
+column and the post driver of a run with particles below the base of an ice shelf take the array
+``tops`` (the top of each particle's water) after these and read it in place of ``z_top``.  A
 post_step kernel that reads ``cal_md0``, ``cal_md`` or ``cal_dyear`` (scalars
 of the step) makes the post driver take the three scalars after ``consts``.  A
 driver whose kernels read none of these inputs and write no property has the
@@ -161,7 +165,8 @@ _UPDATE = "update_state"
 _RESOLVE = "post_resolve"
 _LOCK = "velocity_lock"
 #: fixed inputs that are per-particle arrays of the layout
-_ARRAY_INPUTS = {_INIT: ("z", "lon", "lat"), _COLUMN: ("lon", "lat", "lon_geo", "lat_geo"),
+_ARRAY_INPUTS = {_INIT: ("z", "lon", "lat"), _COLUMN: ("lon", "lat", "lon_geo", "lat_geo",
+                                                        "under_ice"),
                  _POST: ("z", "lon", "lat", "lon_geo", "lat_geo", "ice_conc", "ice_conc_ok",
                         "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked",
                         "ice_outside", "coastal", "depth_nn", "ice_end_all_masked",
@@ -170,7 +175,7 @@ _ARRAY_INPUTS = {_INIT: ("z", "lon", "lat"), _COLUMN: ("lon", "lat", "lon_geo", 
                  # every fixed input of velocity_add is an argument of the driver's signature
                  _ADD: (),
                  _UPDATE: ("z", "lon", "lat", "lon_geo", "lat_geo", "reason", "layer",
-                           "layer_dz", "on_bed"),
+                           "layer_dz", "on_bed", "under_ice"),
                  # the position after the step and the ice arrays of the step end
                  _RESOLVE: ("lon", "lat", "lon_geo", "lat_geo")
                  + tuple(name for name in HOOK_INPUTS[_RESOLVE] if name.startswith("ice_")),
@@ -746,15 +751,38 @@ _COLUMN_SIGNATURE = ("alive", "z_in", "z_bot", "nn", "release_g", "pid_offset", 
                      "top_reason", "top_stop", "bot_status", "bot_reason", "bot_stop", "consts")
 
 
+#: the kick in a field ``A_z``: with layers at rest, and with moving ones on the axis at rest (the
+#: expressions of :func:`kelp.numerics.diffusion._loop_az_kick_sub_steps`)
+_FIELD_KICK = (
+    "                        z_refl = az_field_kick(z, z_top, zb, az_field, z_levels, nn[i],",
+    "                                               dt_sub, seed, real_id, pid, g, k)")
+_FIELD_KICK_TOPS = tuple(line.replace("z_top", "zt") for line in _FIELD_KICK)
+_FIELD_KICK_MOVING = (
+    "                        js = stretch[i]",
+    "                        z_refl = js * az_field_kick(z / js, z_top, zb / js, az_field, z_levels,",
+    "                                                    nn[i], dt_sub / (js * js), seed, real_id,",
+    "                                                    pid, g, k)",
+    "                        z_refl = min(max(z_refl, z_top), zb)")
+
+
 def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
-                   constants: Tuple[str, ...], closure: Sequence[str]) -> str:
+                   constants: Tuple[str, ...], closure: Sequence[str],
+                   stretch: bool = False, tops: bool = False) -> str:
+    if stretch and tops:
+        raise ValueError("kelp: tops and stretch: one driver takes one of them")
     lines = _dg._render_header(terms, closure, generator=_GENERATOR, imports=(
         "import math",
         "from kelp.numerics.diffusion import _standard_normal, az_field_kick, reflect_depth",
     ))
     # the solar time argument only for terms that read it: every other text stays as it was
     solar = ["n_j"] if _reads(terms, "n_j2000") else []
-    signature = (list(_COLUMN_SIGNATURE) + solar + [f"p_{j}" for j in range(len(particle))]
+    moving = ["stretch"] if stretch else []
+    # under ice shelves: the top of the particle's water in place of the surface
+    ice = ["tops"] if tops else []
+    top = "zt" if tops else "z_top"
+    kick = _FIELD_KICK_MOVING if stretch else _FIELD_KICK_TOPS if tops else _FIELD_KICK
+    signature = (list(_COLUMN_SIGNATURE) + solar + moving + ice
+                 + [f"p_{j}" for j in range(len(particle))]
                  + ["z_out", "out_status", "out_reason"])
     lines += [
         "",
@@ -767,17 +795,17 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
         "        if alive[i]:",
         "            pid = np.uint64(pid_offset) + np.uint64(i)",
         "            zb = z_bot[i]",
+        *(["            zt = tops[i]"] if tops else []),
         "            for k in range(n_sub):",
         "                if kick:",
         "                    if zlevel and has_field:",
-        "                        z_refl = az_field_kick(z, z_top, zb, az_field, z_levels, nn[i],",
-        "                                               dt_sub, seed, real_id, pid, g, k)",
+        *kick,
         "                    else:",
         "                        xi = _standard_normal(seed, real_id, pid, g,",
         "                                              (np.uint64(k) << np.uint64(32))",
         "                                              | np.uint64(1))",
         "                        z_refl = reflect_depth(z + math.sqrt(2.0 * az_const * dt_sub) * xi,",
-        "                                               z_top, zb)",
+        f"                                               {top}, zb)",
         "                else:",
         "                    z_refl = z",
     ]
@@ -791,15 +819,16 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
                          " + k * dt_sub")
         scalars = {"t": "t_k", "age": "age_k", "dt": "dt", "time_dir": "time_dir",
                    "z_refl": "z_refl", "dt_sub": "dt_sub", "sub_step": "np.uint64(k)",
-                   "z_top": "z_top", "z_bot": "zb", "n_j2000": "n_j[k]"}
+                   "z_top": top, "z_bot": "zb", "n_j2000": "n_j[k]"}
         calls = [_dg.render_call(term, k, _vocabulary(term, k, particle, constants, scalars))
                  for k, term in enumerate(terms)]
         lines.append(f"                w_col = {' + '.join(calls)}")
         lines += [
             "                z_next = z_refl + w_col * dt_sub",
-            "                if z_next < z_top:",
-            "                    z = z_top",
-            "                    if top_stop:",
+            f"                if z_next < {top}:",
+            f"                    z = {top}",
+            # at the base of the ice there is no outcome: the particle goes on
+            f"                    if top_stop{' and zt <= z_top' if tops else ''}:",
             "                        out_status[i] = top_status",
             "                        out_reason[i] = top_reason",
             "                        break",
@@ -816,11 +845,16 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
     return "\n".join(lines)
 
 
-def render_column_driver(terms: Sequence[BoundKernel], layout: HookLayout) -> str:
+def render_column_driver(terms: Sequence[BoundKernel], layout: HookLayout, *,
+                         stretch: bool = False, tops: bool = False) -> str:
     """The Python source of the column driver of ``terms`` (none: the kick only).
 
-    ``drive(<the column arguments>, [n_j,] <particle arrays>, z_out,
-    out_status, out_reason)``; see the module docstring for one sub-step.
+    ``drive(<the column arguments>, [n_j,] [stretch,] [tops,] <particle arrays>,
+    z_out, out_status, out_reason)``; see the module docstring for one sub-step.
+    ``stretch`` True: a run with an ``A_z`` field on moving layers or on a sigma mesh, whose kick
+    is made on the axis at rest; only then the argument ``stretch`` exists.
+    ``tops`` True: a run with particles below the base of an ice shelf; the column of each begins
+    at ``tops[i]``, and the outcome of the surface holds where that is not below ``z_top``.
     Term inputs: ``t`` (``t_n + (k·dt_sub)·time_dir``), ``age`` (``(g -
     release_g[i])·dt + k·dt_sub``), ``dt``, ``time_dir``, ``z_refl``,
     ``dt_sub``, ``sub_step`` (``k``), ``z_top``, ``z_bot`` (the particle's
@@ -838,7 +872,7 @@ def render_column_driver(terms: Sequence[BoundKernel], layout: HookLayout) -> st
     terms = _check_terms(terms, _COLUMN)
     particle, constants = _check_layout(layout, _COLUMN, ())
     closure = _dg.kernel_closure([term.spec.function for term in terms])
-    return _render_column(terms, particle, constants, closure)
+    return _render_column(terms, particle, constants, closure, stretch, tops)
 
 
 # ---------------------------------------------------------------------------
@@ -851,14 +885,15 @@ _POST_SIGNATURE = ("mask", "status0", "reason0", "status", "reason", "z_top", "z
 
 def _render_post(kernels: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
                  constants: Tuple[str, ...], closure: Sequence[str],
-                 written: Tuple[Tuple[str, str], ...] = ()) -> str:
+                 written: Tuple[Tuple[str, str], ...] = (), tops: bool = False) -> str:
     lines = _dg._render_header(kernels, closure, generator=_GENERATOR)
     outputs = [f"{name}_{k}" for k in range(len(kernels))
                for name in ("out_status", "out_reason", "out_z")]
     # the calendar scalars and the written arrays only for kernels that read or write them:
     # every other text stays as it was
     calendar = list(_CALENDAR) if any(_reads(kernels, c) for c in _CALENDAR) else []
-    signature = (list(_POST_SIGNATURE) + calendar + [f"p_{j}" for j in range(len(particle))]
+    ice = ["tops"] if tops else []
+    signature = (list(_POST_SIGNATURE) + calendar + ice + [f"p_{j}" for j in range(len(particle))]
                  + outputs + [f"w_{j}" for j in range(len(written))] + _flag_arguments(written))
     lines += [
         "",
@@ -873,6 +908,7 @@ def _render_post(kernels: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
     lines += [
         "        if mask[i]:",
         "            pid = np.uint64(pid_offset) + np.uint64(i)",
+        *(["            zt = tops[i]"] if tops else []),
     ]
     if _reads(kernels, "age"):
         lines.append("            age = (np.float64(g) - np.float64(release_g[i])) * dt")
@@ -880,7 +916,7 @@ def _render_post(kernels: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
         scalars = {"t": "t", "age": "age", "dt": "dt", "time_dir": "time_dir", "pid": "pid",
                    "release_g": "release_g[i]", "g": "g", "seed": f"kernel_seed[{k}]",
                    "real_id": "real_id", "module_id": f"np.uint64({kernel.module_id})",
-                   "z_top": "z_top", "z_bot": "z_bot[i]", "status0": "status0[i]",
+                   "z_top": "zt" if tops else "z_top", "z_bot": "z_bot[i]", "status0": "status0[i]",
                    "reason0": "reason0[i]", "status": "status[i]", "reason": "reason[i]"}
         if calendar:
             scalars.update({c: c for c in _CALENDAR})
@@ -910,12 +946,13 @@ def _render_post(kernels: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
     return "\n".join(lines)
 
 
-def render_post_driver(kernels: Sequence[BoundKernel], layout: HookLayout) -> str:
+def render_post_driver(kernels: Sequence[BoundKernel], layout: HookLayout, *,
+                       tops: bool = False) -> str:
     """The Python source of the post_step driver of ``kernels``.
 
     ``drive(mask, status0, reason0, status, reason, z_top, z_bot, release_g,
     pid_offset, kernel_seed, g, real_id, t, dt, time_dir, consts, [cal_md0,
-    cal_md, cal_dyear,] <particle arrays>, out_status_0, out_reason_0, out_z_0,
+    cal_md, cal_dyear,] [tops,] <particle arrays>, out_status_0, out_reason_0, out_z_0,
     ..., [w_0, ...,] [bad_j, badx_j, ...])`` (three output arrays per kernel,
     in the given order; the calendar scalars only when a kernel reads one, one
     in/out array ``w_j`` per written property of ``layout.written`` and the
@@ -930,7 +967,8 @@ def render_post_driver(kernels: Sequence[BoundKernel], layout: HookLayout) -> st
     ``release_g[i]``, ``seed`` (``kernel_seed[k]``), ``module_id`` (the bound
     id), ``z_bot[i]``, ``status0[i]``, ``reason0[i]``, ``status[i]``,
     ``reason[i]``, the layout's arrays and the kernel's module constants
-    (``consts[j]``).  The text is deterministic.
+    (``consts[j]``).  With ``tops`` (as :func:`render_column_driver`)
+    ``z_top`` is ``tops[i]``.  The text is deterministic.
 
     Raises
     ------
@@ -946,7 +984,7 @@ def render_post_driver(kernels: Sequence[BoundKernel], layout: HookLayout) -> st
     particle, constants = _check_layout(layout, _POST, ())
     written = _check_written(kernels, layout)
     closure = _dg.kernel_closure([kernel.spec.function for kernel in kernels])
-    return _render_post(kernels, particle, constants, closure, written)
+    return _render_post(kernels, particle, constants, closure, written, tops)
 
 
 # ---------------------------------------------------------------------------
@@ -1408,6 +1446,15 @@ class _HookDriver:
             arrays.append(_dg._check_array(f"particle[{name!r}]", particle[name], np.float64, n))
         return arrays
 
+    def _tops(self, tops, n: int) -> Tuple[np.ndarray, ...]:
+        """The argument ``tops`` of a driver that takes it."""
+        if self.takes_tops:
+            return (_dg._check_array("tops", tops, np.float64, n),)
+        if tops is not None:
+            raise ValueError("kelp: tops: this driver was made for one top of every column; "
+                             "valid: None")
+        return ()
+
     def _consts(self, consts) -> np.ndarray:
         if consts is None:
             consts = np.zeros(0, dtype=np.float64)
@@ -1589,15 +1636,25 @@ class ColumnDriver(_HookDriver):
     the ``A_z`` kick only).  Construction renders the source, walks the
     terms and :data:`TEMPLATE_ROOTS` ``["column"]`` once and builds the file
     in ``folder`` (as :class:`InitDriver`).  The mesh kind, the kick and the
-    ``A_z`` field are call-time flags of one compiled function.
+    ``A_z`` field are call-time flags of one compiled function.  ``stretch``
+    True is the driver of a run with an ``A_z`` field on moving layers or on a sigma mesh,
+    ``tops`` True that of a run with particles below the base of an ice shelf.
 
     Attributes: ``source``, ``closure``, ``fingerprint``, ``path``,
-    ``created``, ``drive`` (as :class:`~kelp.backends.numba.driver_gen.SumDriver`).
+    ``created``, ``drive`` (as :class:`~kelp.backends.numba.driver_gen.SumDriver`),
+    ``takes_stretch``, ``takes_tops``.
     """
     _kind = "column"
 
-    def __init__(self, terms: Sequence[BoundKernel], layout: HookLayout, *, folder=None) -> None:
-        self._build(terms, layout, _render_column, _COLUMN, folder)
+    def __init__(self, terms: Sequence[BoundKernel], layout: HookLayout, *, folder=None,
+                 stretch: bool = False, tops: bool = False) -> None:
+        def render(*args):
+            return _render_column(*args, stretch=stretch, tops=tops)
+        self._build(terms, layout, render, _COLUMN, folder)
+        #: the call needs the stretch of the particles' columns
+        self.takes_stretch = bool(stretch)
+        #: the call needs the top of each particle's water
+        self.takes_tops = bool(tops)
         #: a term reads the solar time argument ``n_j2000`` (a fixed scalar of the hook, so it
         #: is not in the layout): the call needs ``n_j2000``
         self.reads_n_j2000 = _reads(self.kernels, "n_j2000")
@@ -1610,7 +1667,9 @@ class ColumnDriver(_HookDriver):
                  top: Tuple[int, int, bool], bottom: Tuple[int, int, bool],
                  consts: Optional[np.ndarray],
                  particle: Mapping[str, np.ndarray],
-                 n_j2000: Optional[np.ndarray] = None
+                 n_j2000: Optional[np.ndarray] = None,
+                 stretch: Optional[np.ndarray] = None,
+                 tops: Optional[np.ndarray] = None
                  ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """One column step of every ``alive`` particle.
 
@@ -1633,11 +1692,12 @@ class ColumnDriver(_HookDriver):
             The sub-step length (> 0, the step length over ``n_sub``).
         n_sub : int (>= 1)
         kick, zlevel, has_field : bool
-            The ``A_z`` kick runs; the mesh has z-levels (else sigma); the
-            ``A_z`` field is given (z-levels only).
+            The ``A_z`` kick runs; depths count from the surface to a floor (else sigma);
+            the ``A_z`` field is given (on a sigma mesh only with :attr:`takes_stretch`).
         az_field : float64 array ``(K, N)`` or None (needed with ``has_field``)
         az_const : float
         z_levels : float64 array or None (needed with ``has_field``)
+            The interfaces, ``(K,)`` of all columns or ``(K, N)`` of each its own.
         z_top : float
         top, bottom : (status, reason, stop)
             The outcome at the sea surface and at the bed: ``stop`` true
@@ -1648,6 +1708,14 @@ class ColumnDriver(_HookDriver):
             The solar time argument of each sub-step (days since 2000-01-01
             12:00 UT); required exactly when a term reads ``n_j2000``
             (:attr:`reads_n_j2000`), refused otherwise.
+        stretch : float64 array of length ``P``, or None
+            The stretch of each particle's column at the end of the step: of moving layers, or
+            the height of the water (m) on a sigma mesh, whose ``z_levels`` are ``1 - sigma``;
+            required exactly with :attr:`takes_stretch`, refused otherwise.
+        tops : float64 array of length ``P``, or None
+            The top of each particle's water, m: the base of the ice above it, ``z_top`` in the
+            open sea; required exactly with :attr:`takes_tops`, refused otherwise.  ``z_bot`` is
+            then raised to it.
 
         Returns
         -------
@@ -1677,14 +1745,22 @@ class ColumnDriver(_HookDriver):
         zlevel = _as_bool("zlevel", zlevel)
         has_field = _as_bool("has_field", has_field)
         if has_field:
-            if not zlevel:
-                raise ValueError("kelp: has_field: an A_z field needs a z-level mesh "
-                                 "(sigma meshes take az_const only)")
+            if not (zlevel or self.takes_stretch):
+                raise ValueError("kelp: has_field: an A_z field on a sigma mesh needs a driver "
+                                 "made with stretch=True")
+            zlevel = True       # the sigma layers are levels at rest on the axis z_levels
             if not (isinstance(az_field, np.ndarray) and az_field.dtype == np.float64
                     and az_field.ndim == 2 and az_field.flags.c_contiguous):
                 raise ValueError("kelp: az_field must be a C-contiguous 2-D float64 array "
                                  "(K, N) with has_field")
-            z_levels = _dg._check_array("z_levels", z_levels, np.float64, None)
+            if getattr(z_levels, "ndim", 1) == 2:             # of each column its own
+                if (z_levels.dtype != np.float64 or not z_levels.flags.c_contiguous
+                        or z_levels.shape != az_field.shape):
+                    raise ValueError("kelp: z_levels with a column for each of az_field must be a "
+                                     f"C-contiguous float64 array of its shape {az_field.shape}, got "
+                                     f"{z_levels.dtype} {z_levels.shape}")
+            else:
+                z_levels = _dg._check_array("z_levels", z_levels, np.float64, None)
             if z_levels.shape[0] != az_field.shape[0]:
                 raise ValueError(f"kelp: az_field has {az_field.shape[0]} interfaces, "
                                  f"z_levels {z_levels.shape[0]}")
@@ -1704,6 +1780,12 @@ class ColumnDriver(_HookDriver):
             solar = (n_j2000,)
         elif n_j2000 is not None:
             raise ValueError("kelp: n_j2000: no term of this driver reads n_j2000; valid: None")
+        moving: Tuple[np.ndarray, ...] = ()
+        if self.takes_stretch:
+            moving = (_dg._check_array("stretch", stretch, np.float64, n),)
+        elif stretch is not None:
+            raise ValueError("kelp: stretch: this driver was made for layers at rest; valid: None")
+        ice = self._tops(tops, n)
         z_out = np.empty(n, dtype=np.float64)
         out_status = np.empty(n, dtype=np.int8)
         out_reason = np.empty(n, dtype=np.int8)
@@ -1714,7 +1796,7 @@ class ColumnDriver(_HookDriver):
                 kick, zlevel, has_field, az_field, _dg._as_float64("az_const", az_const),
                 z_levels, _dg._as_float64("z_top", z_top),
                 top_status, top_reason, top_stop, bot_status, bot_reason, bot_stop,
-                self._consts(consts), *solar, *arrays, z_out, out_status, out_reason)
+                self._consts(consts), *solar, *moving, *ice, *arrays, z_out, out_status, out_reason)
         self._call(args)
         return z_out, out_status, out_reason
 
@@ -1734,20 +1816,24 @@ class PostDriver(_HookDriver):
 
     ``module_of`` (module id -> module name) names the module when a kernel
     returns a value its ``int64`` property cannot hold (None: its id).
+    ``tops`` True: as :class:`ColumnDriver`.
     """
     _kind = "post"
 
     def __init__(self, kernels: Sequence[BoundKernel], layout: HookLayout, *,
-                 folder=None, module_of: Optional[Mapping[int, str]] = None) -> None:
+                 folder=None, module_of: Optional[Mapping[int, str]] = None,
+                 tops: bool = False) -> None:
         kernels = tuple(kernels)
         if not kernels:
             raise ValueError("kelp: no post_step kernel: the post_step driver needs at least one")
         written = _check_written(_check_terms(kernels, _POST), layout)
 
         def render(kernels, particle, constants, closure):
-            return _render_post(kernels, particle, constants, closure, written)
+            return _render_post(kernels, particle, constants, closure, written, tops)
 
         self._build(kernels, layout, render, _POST, folder)
+        #: the call needs the top of each particle's water
+        self.takes_tops = bool(tops)
         self._guard_int64(written, module_of)
         self._reads_seed = _dg._reads_seed(self.kernels)
         #: ``(name, dtype)`` of each written property, in the order of the in/out arrays
@@ -1762,7 +1848,8 @@ class PostDriver(_HookDriver):
                  consts: Optional[np.ndarray] = None,
                  particle: Optional[Mapping[str, np.ndarray]] = None,
                  written: Optional[Mapping[str, np.ndarray]] = None,
-                 calendar: Optional[Tuple[float, float, float]] = None
+                 calendar: Optional[Tuple[float, float, float]] = None,
+                 tops: Optional[np.ndarray] = None
                  ) -> Tuple[Tuple[np.ndarray, np.ndarray, np.ndarray], ...]:
         """The status proposal of each kernel for the particles of ``mask``.
 
@@ -1798,6 +1885,8 @@ class PostDriver(_HookDriver):
             ``(cal_md0, cal_md, cal_dyear)`` of the step; required exactly
             when a kernel reads one of them (:attr:`reads_calendar`), refused
             otherwise.
+        tops : float64 array of length ``P``, or None
+            As for :class:`ColumnDriver`.
 
         Returns
         -------
@@ -1824,6 +1913,7 @@ class PostDriver(_HookDriver):
         z_bot = _dg._check_array("z_bot", z_bot, np.float64, n)
         release_g = _dg._check_array("release_g", release_g, np.uint64, n)
         arrays = self._particle_arrays(particle, n)
+        ice = self._tops(tops, n)
         kernel_seed = self._kernel_seed(seeds)
         stores = self._written_arrays(written, n)
         refused = self._flags(n)
@@ -1848,7 +1938,7 @@ class PostDriver(_HookDriver):
                 _dg._as_uint64("pid_offset", pid_offset), kernel_seed, _dg._as_uint64("g", g),
                 _dg._as_uint64("real_id", real_id), _dg._as_float64("t", t),
                 _dg._as_float64("dt", dt), _as_direction(time_dir), self._consts(consts),
-                *scalars, *arrays, *(a for out in outs for a in out), *stores, *refused)
+                *scalars, *ice, *arrays, *(a for out in outs for a in out), *stores, *refused)
         self._call(args)
         self._check_int64(refused, pid_offset=pid_offset, g=g)
         return tuple(outs)

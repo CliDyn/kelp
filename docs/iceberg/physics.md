@@ -57,7 +57,7 @@ The mean is taken again at every stage of the time integration. In a current tha
 does not change with depth, and without wind and ice, an iceberg follows exactly
 the path of a passive particle in the surface current.
 
-**On C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`).** The one column is the
+**On C-grid meshes** ([iceberg.md](../iceberg.md) §13 lists them). The one column is the
 containing cell `c` itself, whose layers end at the cell floor `B` (partial bottom cells
 included). At the iceberg's position `(x, y)` in cell `c`, the velocity `U_k` of each wet
 layer `k` is computed from the normal speeds on the four sides of the cell with the flux
@@ -75,7 +75,9 @@ smaller on the deep side than on the shallow side, so the draft-mean current jum
 that side just as the 3-D ocean step's own velocity does in that layer. Temperature and
 salinity averaged over the draft on C-grid meshes take the containing cell's own column
 without horizontal interpolation, holding the lowest wet layer below `B` and applying the
-side-melt quadratic in each layer before averaging; a dry cell has no valid value.
+side-melt quadratic in each layer before averaging; a dry cell has no valid value. Where the
+layers move with the sea surface ([nemo/moving_layers.md](../nemo/moving_layers.md)), the draft
+covers the layers in their thickness at that instant.
 
 With `current: surface` the iceberg moves with the current of the top layer.
 
@@ -181,8 +183,9 @@ the base:
 - An iceberg that is aground or held at a coast is at rest, so its slip is the speed of
   that current. One that slides along a coast has the velocity of the slide.
 - `T_b` is the temperature at the keel (`basal_level: keel`, the default), or that of the top
-  layer (`surface`). At the keel it is linear between the middles of the layers; on C-grids it
-  is the value of the layer the keel lies in, like every scalar sampled there.
+  layer (`surface`). At the keel it is linear between the middles of the layers, on C-grids
+  those of the containing cell (there `numerics.sample_interp: nearest` gives the value of the
+  layer the keel lies in).
 - The ice has a temperature of -4 °C.
 - **Why the reference matters.** An iceberg drifts with the mean current over its draft.
   Where the current decreases with depth, the water at the keel is slower than the
@@ -328,14 +331,18 @@ What the bed and elevation are depends on the mesh:
 
 - **FESOM2 and HEALPix.** The water depth is the bed at the nearest node plus the
   sea-surface elevation there.
-- **C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`).** In 3-D, and in 2-D
+- **C-grid meshes.** In 3-D, and in 2-D
   whenever the mesh file carries vertical levels (MITgcm grids always have levels; a 3-D
   NEMO `mesh_mask` or `domain_cfg` used in 2-D also has levels), the bed is the floor of
-  the containing cell, partial bottom cells included. With a surface-only NEMO mesh file
+  the containing cell, partial bottom cells included, with either value of
+  `mesh.nemo_partial_cells`. With a surface-only NEMO mesh file
   that holds a bathymetry variable, the bed is the depth of the nearest node (without a
-  bathymetry variable, `grounding: true` is refused). Both C-grid readers supply
-  sea-surface elevation 0 m (and MITgcm refuses `mode.var_eta`), so the sea surface counts
-  as 0 m and `berg_water_depth` equals the bed depth alone (`kelp info` prints this).
+  bathymetry variable, `grounding: true` is refused). The elevation is 0 m where the layers
+  are at rest (on MITgcm unless `mesh.moving_layers: rstar` is set), and `berg_water_depth` then
+  equals the bed depth alone (`kelp info` prints this). In a 3-D run whose layers move
+  with the sea surface (NEMO, Oceananigans, MITgcm; on ROMS a 3-D iceberg is refused: [nemo/moving_layers.md](../nemo/moving_layers.md)), the elevation is
+  that of the containing cell at the end of the step, `(J - 1) * H0` with the stretch `J` and
+  the depth at rest `H0`.
 
 **Coarse bed and bottom steps.** Because the bed is constant per cell on a C-grid (or per
 nearest node on FESOM2 and HEALPix) rather than a smooth slope, the depth jumps at cell

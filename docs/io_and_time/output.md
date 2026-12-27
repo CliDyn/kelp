@@ -16,11 +16,11 @@ buffer. The on-disk format is chosen by the
 output file's extension — `.nc` writes compressed NetCDF4 with an unlimited
 record dimension, `.zarr` writes a chunked Zarr store. A Zarr
 store chunks each `(trajectory, time)` variable `(traj_chunk, obs_chunk)`:
-runs up to 500 000 particles keep the whole trajectory axis in one block
-(the historical layout), larger runs split it into 500 000-particle blocks
+runs up to 500 000 particles keep the whole trajectory axis in one block,
+larger runs split it into 500 000-particle blocks
 so that a chunk stays near ~4 MB and reading a COMPACT subset of
 particles touches only its blocks instead of full columns (scattered
-subsets may still touch all blocks — TODO 5.4); the record width of a chunk
+subsets may still touch all blocks); the record width of a chunk
 adapts to the block size. Both back ends share
 one API: `open()`, `append(state, time_value, sampled)` once per output step,
 `write_checkpoint(...)` for restarts ([§6](restarts.md)), and `close()`; it also works as a
@@ -53,7 +53,7 @@ axis.
 | `time` | `(time)` | float64 | always | seconds; the time at the end of the recorded step; epoch, calendar and the no-epoch case in §5.2 |
 | `lon` | `(trajectory, time)` | float64 | always | `standard_name = "longitude"`, `units = "degrees_east"`, -180 .. 180 also for seeds given in 0 .. 360; fill NaN |
 | `lat` | `(trajectory, time)` | float64 | always | `standard_name = "latitude"`, `units = "degrees_north"`; fill NaN |
-| `z` | `(trajectory, time)` | float64 | always | `standard_name = "depth"`, `units = "m"`, `positive = "down"`; 0 in 2-D; fill NaN |
+| `z` | `(trajectory, time)` | float64 | always | `standard_name = "depth"`, `units = "m"`, `positive = "down"`; 0 in 2-D; fill NaN; `comment = "metres below the moving surface"` in a run whose layers move with the sea surface ([nemo/moving_layers.md](../nemo/moving_layers.md)). On FESOM-C `z` counts from the moving surface too, without the comment |
 | `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"` (`outside`: left the ocean mesh, or left the area of a forcing file its drift needs, [surface_drift/missing_data.md](../surface_drift/missing_data.md) §4.1), `coordinates = "lat lon z"`; with `time.max_age_days`, `5` (`expired`) is added; in a run whose modules declare `surfaced` (`6`), `settled` (`7`) or `retired` (`8`), `flag_values` and `flag_meanings` list exactly the run's declared codes in sorted order (`TrajectoryWriter.declare_statuses`) |
 | `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true`, or when the run's modules need failure reasons | `flag_values = 0 … 4` (`none interpolation_failed out_of_bounds surface_hit bottom_hit`), plus any codes in 5–12 declared by the run's modules in sorted order (`TrajectoryWriter.declare_reasons`, e.g. `5` `ice_absent`, `9` `landfast`, and `11` `frozen_in` for `modules.sea_ice`, or `6` `melted`, `10` `grounded`, and `12` `iceberg` for `modules.iceberg`), `coordinates = "lat lon z"`; `long_name` is `particle failure reason`, and `reason of the particle's status` in a run whose modules declare `surfaced`, `settled` or `retired` (there a reason need not be a failure: `settled` has `bottom_hit`); fill 0 (none) in Zarr, while NetCDF omits `_FillValue` and writes explicit zeros so xarray does not mask `NONE` (0) |
 | `vel_u`, `vel_v` | `(trajectory, time)` | float64 | when a record carries velocities (from the first record of a tracking run) | `units = "m s-1"`, a `long_name` that says what they hold in this run and a `comment` on the instant ([§5.4](output_details.md)), no `coordinates`; fill NaN |
@@ -66,7 +66,7 @@ axis.
 | `release_z` | `(trajectory)` | float64 | as above | `units = "m"`, depth positive down; fill NaN |
 | `release_time` | `(trajectory)` | float64 | as above | the `units` and `calendar` of `time`; never NaN |
 | `restart_*` | `(trajectory)` or one value | — | only after the first checkpoint (outside resume mode) | [§6](restarts.md) |
-| `kelp_run_record` (global attr) | — | str (JSON) | resume mode only | canonical run record checked on reopen ([§6](restarts.md); `outputs.statistics` carries `derived.<name>.ts_convention` only when `data.ts_convention: teos10` with `statistics.derived`); ignored and dropped by `utils/concat_trajectories.py` |
+| `kelp_run_record` (global attr) | — | str (JSON) | resume mode only | canonical run record checked on reopen ([§6](restarts.md); `outputs.statistics` carries `derived.<name>.ts_convention` only when `data.ts_convention: teos10` with `statistics.derived`, and `run.data.ts_convention` only when it is `teos10` and a physics module reads it); ignored and dropped by `utils/concat_trajectories.py` |
 
 The release variables have a `long_name` and `units` but no `standard_name`.
 The global attributes are
@@ -190,9 +190,6 @@ record is 2005-01-01 00:00; a forward run from `start_time_idx = 2` with
 The labels do not depend on how a run is cut into chain segments, because they
 are computed from the global step and the start of the whole run (up to the
 rounding of a `t_first` that a driver computes; the resume recipe is in [§6](restarts.md)).
-The internal clock of the interpolated mode, which picks the snapshots to
-blend, is unchanged, so positions are bit-identical to format 1; only the label
-uses the formula.
 
 In discrete mode the label is the particle clock: it advances by `dt` per step,
 not by the stamp of the record that was read. `_check_discrete_dt` admits a

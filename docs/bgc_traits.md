@@ -136,7 +136,7 @@ If the field (primary or auxiliary) has a `units` attribute that contradicts
 `rate_units`, a run and `kelp info` give a warning that names the variable or
 stream role, the attribute and the configured unit; neither refuses. The
 recognised spellings, with or without surrounding spaces, are `d-1`, `1/d`,
-`day-1`, `1/day`, `d^-1` (per day) and `s-1`, `1/s`, `s^-1` (per second). A
+`day-1`, `1/day`, `d^-1`, `d**-1`, `day**-1` (per day) and `s-1`, `1/s`, `s^-1`, `s**-1` (per second). A
 missing or any other attribute gives no warning.
 
 ### 2.4 Temperature dependence (`q10` and `t_ref`)
@@ -161,7 +161,7 @@ subtracted to obtain degrees Celsius:
 | Accepted `units` spellings | Offset subtracted |
 |---|---|
 | `K`, `kelvin`, `Kelvin` | `273.15` |
-| `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C` | `0.0` |
+| `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` | `0.0` |
 
 Any other `units` spelling, or a temperature variable with no `units` attribute,
 is refused before any output and in `kelp info`.
@@ -191,9 +191,10 @@ auxiliary stream. `bgc_traits` uses this path by default for `temp_var` (when
   Below the mid-depth of a node's last wet layer the value of that layer holds,
   whatever the store has below the bed (`field_sampling.md` §2, "The scalars a
   module reads"); a wet layer without data is an invalid sample. On a
-  side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, `cgrid_modules.md`), the
-  sample is the containing wet cell and layer without spatial interpolation
-  between cells, the lowest wet layer holds at and below the cell floor, and a
+  side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` or `lonlat_centre`, `cgrid_modules.md`), the
+  sample is that of the containing wet cell, linear in depth between the centres
+  of its layers (`numerics.sample_interp: nearest`: the value of the layer), without
+  interpolation between cells; the lowest wet layer holds at and below the cell floor, and a
   dry cell gives an invalid sample.
 - **Time:** sampled at the **step-start time** `t_start`, using the exact same
   record snapshots and time weight as the step-start velocity:
@@ -211,7 +212,8 @@ auxiliary stream. `bgc_traits` uses this path by default for `temp_var` (when
   cgrid`, 2-D and 3-D, including `data.ncinput_scalars` listed under `Separate
   files:` in `kelp info`, `nemo/inputs_and_layouts.md` §3 and `cgrid_modules.md`), MITgcm (`mesh.type:
   mitgcm`, 2-D and 3-D, including `data.ncinput_scalars` listed under `Separate
-  files:` in `kelp info`, `mitgcm/inputs.md` §2), NEMO T-point meshes, and FESOM-C in
+  files:` in `kelp info`, `mitgcm/inputs.md` §2), the other C-grid readers (`oceananigans`, `roms`,
+  `lonlat_centre`), NEMO T-point meshes, and FESOM-C in
   2-D (in 3-D the sigma run refuses the module). Sampling a
   scalar of the run's own output is refused before any output (at load and in
   `kelp info`) with `numerics.temporal_reconstruction: pchip` and on HEALPix
@@ -386,17 +388,17 @@ are refused). Unknown keys are refused; keys given as `null` count as unset.
 ### 7.2 Scope and module combinations
 
 - **Grids and integrators:** runs in 2-D and 3-D on `fesom2`, `fesom14`,
-  `healpix` dual, NEMO C-grid (`mesh.nemo_grid: cgrid`), and `mitgcm`
-  (capability row `side_3d_bgc_traits` in 3-D, `cgrid_modules.md`), and in 2-D on
+  `healpix` dual, and C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` or
+  `lonlat_centre`; capability row `side_3d_bgc_traits` in 3-D, with `roms` `side_terrain`, `cgrid_modules.md`), and in 2-D on
   `nemo` T-point
   and `fesomc`, with `euler`, `rk2`, or `rk4`. Refused on 3-D FESOM-C (sigma)
   and with `rk45`. On HEALPix pixel geometry, runs only when no primary scalar
   is sampled (`q10 == 1` and not a primary `rate_var`).
 - **Module combinations:** `bgc_traits` writes no velocity (only its own
   properties, plus `status.proposal` when `retire_below` is set), so it
-  combines with `buoyancy`, `dvm`, `sea_ice` (both modes), `windage`, and
+  combines with `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `sea_ice` (both modes), `windage`, and
   `stokes`. It does not combine with `oil`: `bgc_n` and `oil_mass` both start
-  from the seed file's one weight column, so the run is refused.
+  from the seed file's one weight column, so the run is refused. An `iceberg` run takes no other module.
 - **Properties:**
   - `bgc_n` (`float64`, `scope="record"`, `to_write=True`, `restart=True`,
     `initial_from="seed_weight"`, `units="1"`): written per record wherever the

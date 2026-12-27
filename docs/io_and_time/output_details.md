@@ -15,7 +15,11 @@ have no `coordinates` attribute. `vel_u` and
 `vel_v` are east and north components in m/s, un-rotated to geographic on a
 rotated mesh. `vel_w` is the depth rate in m/s, positive down; on a sigma mesh
 it is the dia-sigma flux, positive down, not the rate of `z`
-([vertical.md](../vertical.md) §3). All three have the same sign in
+([vertical/w.md](../vertical/w.md) §3). Where the layers of NEMO, Oceananigans or MITgcm move with the sea surface, and always with ROMS,
+it is likewise the flow through the moving layers: 0 for water that only rises
+and falls with the tide, although its `z` changes. The `long_name` names only the
+sigma case; the attribute `moving_layers = "yes"` tells the other one
+([nemo/moving_layers.md](../nemo/moving_layers.md)). With `mode.w_source: zero` it is 0. All three have the same sign in
 forward and backward runs: the integrators carry `time_dir` times the velocity
 (the direction the particle moves), and the record path removes that factor.
 Format 1 wrote the time-reversed value in backward runs.
@@ -27,15 +31,20 @@ that, and the `long_name` says so:
 |---|---|---|
 | no module, or only modules without a velocity | the current | the vertical velocity of the water |
 | `windage`, `stokes`, `oil` | the velocity that moved the particle: **current plus windage plus Stokes drift** | the water |
+| `iceberg` | the velocity of the iceberg ([iceberg/output.md](../iceberg/output.md)) | NaN: icebergs float |
 | `sea_ice` in `mode: two_state`, `oil` with `ice_ramp` | as above; in the ice the ice velocity (blended with it for oil) | the water |
 | `sea_ice` in `mode: pure` (2-D) | the ice velocity | — |
 | `buoyancy`, `biofouling`, `regulated_sinking`, `dvm`, `oil` in 3-D | the current (plus the terms above) | the water **without the particle's own sinking, rising or swimming speed** |
+
+With `data.eddy_velocity` "the current" and "the water" of this table mean the current plus the eddy-induced velocity,
+in `vel_u`, `vel_v` and `vel_w`; the `long_name` does not say so, the attribute `eddy_velocity` does (§5.8).
 
 So with 3 % windage in 10 m/s of wind, `vel_u` exceeds the current by 0.3 m/s; for the
 current alone run without the module, or sample the current. The particle's own vertical
 speed is a variable of its own where the module writes one (`w_sink`, `bf_w`, `rs_w`,
 `oil_w`; the `long_name` of `vel_w` names it): the depth changes by
-`vel_w` plus that speed, plus the vertical diffusion.
+`vel_w` plus that speed, plus the vertical diffusion, and with moving layers plus the
+motion of the layers.
 
 **The NaN rule.** Each velocity component is written only where the particle
 moved with it **through the whole step**: `vel_u` and `vel_v` where the particle
@@ -54,7 +63,7 @@ A 2-D run has **no `vel_w` variable** (format 1 wrote zeros). A tracking run
 creates `vel_u`/`vel_v` (and `vel_w` in 3-D) when it starts ([§5.1](output.md)). The combined
 em/m1 diffusion step (with Euler) records the flow velocity interpolated at the
 start of the step, like a plain Euler step (the diffusive displacement is not
-part of it); before 2026-11 it recorded none, so such a run held NaN throughout.
+part of it).
 
 ### 5.5 Sampled fields
 
@@ -147,11 +156,19 @@ resolved value: `mean` or `instant`, `"resolved_by_reader"` for `fesom14`,
 module's random streams count only when one of its kernels runs) and
 `kelp_version` (package version plus the commit, read from `.git` without a
 `git` binary); in 3-D also `w_interp`, `w_positive` and `w_contract`
-(`reader-converted-2026-09-23` — an output without it was written by an engine
-that used FESOM2/HEALPix W unconverted); option-dependent attributes (diffusion,
+(`reader-converted-2026-09-23`: the readers have turned w to positive down; a run with velocities on the cell sides has only
+`w_positive`, and that only when its w comes from the files); option-dependent attributes (diffusion,
 beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`,
+`uv_interp` and `elem_search` when they are not `leastsq` and `local`,
+`sample_interp` with `mode.sample_vars` (the value of `numerics.sample_interp`; in 3-D runs on C-grids `linear in depth` or `cell and layer value`; not written in 2-D runs on C-grids),
+`w_source` (`zero` or `file`) when `mode.w_source` is set,
+`eddy_velocity` (the settings as JSON, each path reduced to its last name) and `eddy_velocity_time` (the clock of its
+records, the first and the last of them, their interval) with `data.eddy_velocity` ([eddy_velocity.md](../eddy_velocity.md) §4),
 and `ice_*` data-decision attributes for pure sea-ice runs — `sea_ice/output.md` §8)
-only when the option is on. A pulsed release writes `n_pulses` (when above 1),
+only when the option is on. A 3-D NEMO, Oceananigans, MITgcm or ROMS run whose layers move with the sea surface
+writes `moving_layers = "yes"` and `side_thickness` (`files`, `layer` or `column`:
+where the thickness of the cell sides came from; Oceananigans always `column`, ROMS always `layer`, MITgcm `files` for `UVELMASS` and `column` for `UVEL`); a run with layers at rest writes
+neither. A pulsed release writes `n_pulses` (when above 1),
 a run with `time.max_age_days` writes `max_age_days` (float, days) and
 `max_age_steps` (int, the resolved number of steps), and a run with
 `time.release_dates` writes `release_dates` (the dates as configured, joined by
@@ -166,13 +183,12 @@ offset) and drops it from the merged store. Each of `time_stamp`, `time_window` 
 every reader, `fesom14` included); a key that is not set is not written, so a
 run without the stamp options carries exactly the attributes it carried before.
 `data.ts_convention` is never written as a trajectory attribute: sampled scalars
-in trajectory output are written raw, and the key is read only by
-`statistics.derived` (entering `outputs.statistics` of the resume run record
-only as `teos10` when derived scalars are configured).
+in trajectory output are written raw. The key is read by `statistics.derived` and by the
+physics modules that compute a density (`buoyancy` with a settling law, `oil`, `biofouling`);
+the resume run record holds it only as `teos10`, and only when one of them reads it.
 The sharding concatenator
 (`utils/concat_trajectories.py`) compares every attribute and refuses shards
-that differ (until 2026-09-23 two shards run with linear and PCHIP temporal
-reconstruction merged without complaint). Shards of runs with physics modules carry
+that differ. Shards of runs with physics modules carry
 `modules_record` and, when a module draws random numbers, `modules_seeds` and
 `modules_realization_id` ([configuration.md](../configuration.md), the `modules:` section), so
 shards of other module settings, module seeds or realizations are refused too;

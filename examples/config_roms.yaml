@@ -1,0 +1,47 @@
+# ==========================================================================
+# kelp example - ROMS history files, 3-D: Hood Canal, 1 June 2021
+# The way from the published files to this run: docs/roms/hood_canal.md
+# ==========================================================================
+# Files: hourly history files of Xiong and MacCready (2024),
+# https://doi.org/10.5281/zenodo.10810102 (CC BY 4.0).
+# The layers follow the bottom and move with the sea surface; w is computed from
+# the flow through the sides of the cells.
+# Seeds: "lon lat depth_m", depth in metres below the sea surface of the
+# moment, positive down.
+
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  sample_vars: [temp, salt]    # variables of the cells; [] for none
+
+numerics:
+  dt: 60.0                     # a tenth of a cell at strong speeds: 200 m cells, 0.4 m/s; 300 s for cells of 7 km
+  integrator: rk4
+  output_freq: 60              # one record an hour
+  temporal_interp: true
+  prefetch_background: 1       # the next record is read while the steps run; one record more in memory, same results
+  diffusion:                   # vertical mixing of the model; remove the section for tracks without it
+    enabled: true
+    scheme: uniform
+    kh_zonal: 0.0              # no mixing to the side
+    kh_meridional: 0.0
+    az_enabled: true
+    var_az: AKs                # on the interfaces of the layers; AKt works in the same way
+
+mesh:
+  type: roms                   # numerics.uv_interp: side is set automatically
+  meshpath: path/to/ocean_his_0002.nc   # any history file of the run
+  # vertical_transform: 2      # only where the files hold no Vtransform
+  # time_origin: "2024-01-01"  # date of second 0, only for a clock without a date
+
+data:
+  ncinput: path/to/ocean_his_*.nc       # all hourly files
+  inicloud: seeds_hood_canal.dat
+  output_path: ./.tmp/hood_canal_tracks.zarr
+  time_averaging: instant      # history files and averages alike: both are right at their stamps
+
+time:
+  start_date: "2021-06-01T01:00"
+  n_steps: 1380                # 23 h, to the last record
+  on_exhausted: stop

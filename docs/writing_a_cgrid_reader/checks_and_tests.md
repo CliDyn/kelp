@@ -17,7 +17,8 @@
 - two wet cells sharing a side id whose corner nodes for that side do not match (catches swapped W/E, S/N, x/y sides, or wrong corner winding);
 - two wet cells sharing a side id with the same outward sign (catches a missing `-1` across a fold or joint, or a single flipped sign);
 - two distinct side ids lying on the same two corner nodes when at least one is not marked in `sides.closed_sides`;
-- invalid `zw`, `cell_bottom_e3`, `side_kb`, or zero `side_e3` on a side open between two wet cells at that level.
+- invalid `zw`, `cell_bottom_e3`, `side_kb`, or zero `side_e3` on a side open between two wet cells at that level;
+- with `TerrainSides`: a wet cell without all layers, a thickness of a cell that is not above 0, an open side with a layer of no thickness.
 
 `check_side_grid` **cannot** see a mistake that leaves the topology consistent. The run then ends normally with wrong tracks. Examples:
 
@@ -37,7 +38,7 @@ Only integration tests against flows with known analytic solutions (such as soli
 - **Integrators & time:** only `euler`, `rk2`, `rk4`, and `temporal_reconstruction: linear` (`rk45` and `pchip` are refused).
 - **Diffusion:** `uniform` horizontal diffusion (isotropic in 3-D with `cell_metres != "porous"`, rejecting kicks onto or across land or below the bed via `stopped_on_the_way`) and 3-D `A_z` (`az_const` always; `var_az` per `ReaderDeclaration.var_az`). Refused: `em`, `m1`, unequal 3-D `Kh`, 3-D diffusion with `porous` ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) section 4b, [beaching.md](../beaching.md) section 7).
 - **Beaching:** requires `on_failure` in `criteria` (with optional `coastal_element`/`stochastic`); refuses `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` ([beaching.md](../beaching.md) §6; coastal flags come from `SideGrid.closed_sides`).
-- **Search, vertical, levels:** refuses `mode.uv_vertical: linear`, 3-D `mode.max_levels < sides.vertical.zw.size`, and 3-D runs without `ZLevelSides`. `uv_interp` is set to `"side"` automatically; any other value is refused. `elem_search: walk` runs in both 2-D and 3-D ([localization.md](../localization.md) section 7).
+- **Search, vertical, levels:** refuses 3-D `mode.max_levels` below the number of interfaces, and 3-D runs without `sides.vertical`; on layers that follow the bottom also `mode.sigma_layer` and `mode.sigma_mean`. `uv_interp` is set to `"side"` automatically; any other value is refused. `elem_search: walk` runs in both 2-D and 3-D ([localization.md](../localization.md) section 7). `mode.uv_vertical: linear` runs in 3-D for every reader, from `sides.vertical` alone ([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1, *Cell sides*).
 - **Physics modules:** inherited automatically via the capability table and `tracking._end_on_land` / `engine/coast.py` (with non-ice fields refused on `SideStreams`, [aux_streams.md](../aux_streams.md) §3). For the full 2-D and 3-D module table, bed/coast behaviour, and module-specific refusals, see [cgrid_modules.md](../cgrid_modules.md).
 
 ---
@@ -57,11 +58,12 @@ The core validates generic configuration syntax and passes several keys through 
 
 ## 15. Contract test and template
 
-For a concrete package reader that needs no model-specific `mesh:` options and lives entirely in one folder plus one row of `kelp.readers._KNOWN_READERS`, see `src/kelp/readers/mitgcm/` (`_declare.py`, `_grid.py`, `reader.py`) alongside `src/kelp/readers/nemo/`.
+For a concrete package reader that needs no model-specific `mesh:` options and lives entirely in one folder plus one row of `kelp.readers._KNOWN_READERS`, see `src/kelp/readers/lonlat_centre/`; with one such option, `src/kelp/readers/mitgcm/` (`_declare.py`, `_grid.py`, `reader.py`).
 
 Copy `tests/_side_reader.py` as a starting template (it numbers the sides again for every record; keep them in `mesh.reader_data` instead, [records.md](records.md) §9) and mirror `tests/test_side_reader_contract.py` for a C-grid reader.
 
 - `tests/_side_reader.py` implements a minimal reader (`SideReader` + `DECLARATION`) for a 4-tile mosaic with U on west sides and V on south sides, covering fold-like joints (sign `-1`), rotated joints where a tile's x-side meets another tile's y-side, closed shore, open edges, and 3-D partial bottom cells.
+- `src/kelp/readers/_raster.py` and `src/kelp/readers/_records.py` hold what the readers of the package share for one raster of cells and for files along time ([mesh.md](mesh.md) §1).
 - `tests/test_side_reader_contract.py` registers the reader under two names unknown to the core and verifies solid-body rotation in 2-D and 3-D, `elem_search: walk`, uniform flow in four directions, shore vs open-edge behaviour, analytic vertical sinking in a divergent flow, cell scalar sampling, `kelp run` with statistics, cut-and-resume, `velocity_float32`, `prefetch_size`, `kelp info`, `FlowSampler`, `utils/seed_by_transport.py`, pre-output refusals, and deliberate reader mutants (swapped sides, dropped signs, all signs reversed, rolled side or cell order).
 
 Run both the contract suite and the import boundary test (which checks that no model name leaks outside `src/kelp/readers/` and nothing outside `readers/` accesses `mesh.reader_data`):

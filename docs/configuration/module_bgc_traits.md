@@ -56,11 +56,11 @@ modules:
   - When `q10 != 1`, temperature `units` (from the primary dataset variable or
     auxiliary stream override) must be kelvin (`K`, `kelvin`, `Kelvin`,
     subtracting `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`,
-    `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, offset
+    `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, offset
     `0.0`); missing or unknown units are refused before any output.
   - A rate field's factor comes from `rate_units` only. If the field (primary
     or auxiliary) has a `units` attribute of the other time unit (`d-1`, `1/d`,
-    `day-1`, `1/day`, `d^-1` against `s-1`; `s-1`, `1/s`, `s^-1` against `d-1`;
+    `day-1`, `1/day`, `d^-1`, `d**-1`, `day**-1` against `s-1`; `s-1`, `1/s`, `s^-1`, `s**-1` against `d-1`;
     surrounding spaces ignored), a run and `kelp info` warn, naming the
     variable or stream role, the attribute and the configured unit, which is
     used. A missing or any other attribute gives no warning.
@@ -72,16 +72,16 @@ modules:
   - A primary `temp_var` or `rate_var` is sampled once per step at the
     step-start position, depth (3-D), and time (same records and linear blend
     as the step-start velocity; single snapshot in discrete mode; on C-grid
-    meshes, cell value without spatial interpolation, [cgrid_modules.md](../cgrid_modules.md) §2), and is
+    meshes the containing cell, linear in depth, [cgrid_modules.md](../cgrid_modules.md) §2), and is
     refused with `temporal_reconstruction: pchip` and on HEALPix pixel
     geometry (`docs/bgc_traits.md` §3).
   - Runs in 2-D and 3-D on `fesom2`, `fesom14`, `healpix` dual, and C-grid
-    meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`; capability row `side_3d_bgc_traits` in
+    meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`; capability row `side_3d_bgc_traits`, with `roms` `side_terrain`, in
     3-D, [cgrid_modules.md](../cgrid_modules.md)), and in 2-D on `nemo` T-point and `fesomc`; refused on
     FESOM-C sigma and with `rk45`. Backward runs freeze `bgc_n` at start values
     (`BackwardPolicy.FREEZE_STATE`, `backward_frozen_modules`) when
     `retire_below` is unset, and are refused when `retire_below` is set.
-    Combines freely with `buoyancy`, `dvm`, `sea_ice`, `windage`, and `stokes`.
+    Combines freely with `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `sea_ice`, `windage`, and `stokes`.
   - **Properties and global attributes:** declares `bgc_n` (`float64`, record
     scope, `initial_from="seed_weight"`, written per record wherever position
     is finite; under `numerics.output_float32: true` written as float32 while
@@ -99,5 +99,5 @@ modules:
   `tests/test_primary_passive.py`, and `tests/test_statistics_dynamic_weights.py`.
 
 - **Module combinations:** not allowed with `modules.oil` (`bgc_n` and
-  `oil_mass` both start from the seed file's one weight column; the run is
-  refused).
+  `oil_mass` both start from the seed file's one weight column) and with
+  `modules.iceberg`; the run is refused.

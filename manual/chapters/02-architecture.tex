@@ -62,16 +62,18 @@ Structure & Member & Meaning \\
   & \code{elem\_center\_lon/lat} & element centroids ($E$) \\
   & \code{depth}          & per-node sea-floor depth, positive down ($N$) \\
   & \code{sigma}         & vertical interfaces ($K$): depths on z-level meshes, $\sigma$ values on sigma meshes \\
-  & \code{vertical\_coord} & \code{zlevel} or \code{sigma} \\
+  & \code{vertical\_coord} & \code{zlevel}, \code{sigma} (FESOM-C) or \code{terrain} (ROMS in 3-D) \\
+  & \code{sides}          & the sides of the cells of a C-grid, or \code{None}; see \cref{sec:mesh-sides} \\
   & \code{node\_to\_elems} & node$\rightarrow$element adjacency; see \cref{ch:localization} \\
   & \code{rotation\_angles} & frame of the coordinates, or \code{None}; see \cref{ch:frame} \\
   & (cached)              & grid hash and node table, element neighbours, areas, coastal flags \\
 \midrule
 \fn{VelocityField}
-  & \code{u}, \code{v}    & horizontal velocity; node $(N)$/$(K{-}1,N)$ or element $(E)$/$(K{-}1,E)$ \\
-  & \code{w}              & vertical velocity at interfaces $(K,N)$, or \code{None} (2-D) \\
+  & \code{u}, \code{v}    & horizontal velocity; node $(N)$/$(K{-}1,N)$, element $(E)$/$(K{-}1,E)$, or one speed per side in \code{u} \\
+  & \code{w}              & vertical velocity at interfaces, $(K,N)$ at the nodes or $(K,E)$ in the cells of a C-grid, or \code{None} (2-D) \\
   & \code{eta}            & sea-surface height ($N$) \\
-  & \code{uv\_layout}     & \code{"node"} or \code{"element"}; selects the stencil \\
+  & \code{uv\_layout}     & \code{"node"}, \code{"element"} or \code{"side"}; selects the stencil \\
+  & \code{stretch}        & stretch of the layers that move with the sea surface, or \code{None}; see \cref{sec:vert-moving} \\
   & \code{scalars}        & sampled fields (e.g.\ temperature, salinity) \\
   & \code{kh\_*}, \code{az} & horizontal and vertical diffusivities, when used \\
 \midrule
@@ -302,7 +304,7 @@ configurations to which they apply: two-dimensional least-squares runs, time-dep
 barycentric runs on node velocities (RK2 and RK4, linear interpolation in time, no element tracking), three-dimensional Euler with least-squares velocities on z-level meshes (vertical combine \conf{nearest}
 or \conf{leastsq}), and
 three-dimensional RK2 with node-layout barycentric velocities when the vertical velocity is combined by
-\conf{nearest} or \conf{barycentric}. An \emph{unfused} path performs the same operations as separate parallel
+\conf{nearest} or \conf{barycentric}. Runs with velocities on the cell sides have no fused kernel. An \emph{unfused} path performs the same operations as separate parallel
 passes over all particles and covers every other configuration. Where both exist they produce bit-for-bit
 identical trajectories, statuses and failure reasons under the default exact anchor guard
 (\conf{mesh.exact\_nearest}); the details are in \cref{ch:fused}. When physics modules add horizontal velocity

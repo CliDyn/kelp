@@ -11,14 +11,14 @@ the step's order), sampled by the in-run statistics' endpoint sampler
 layer or depth rule and, with velocities on the cell sides, its side fluxes — in
 geographic east and north components (m/s, the sense of the flow, also in a
 backward run), NaN where the run has no velocity (outside the mesh; on the
-C-grid path outside every cell).
+C-grid path outside every cell; in a 3-D run inside an ice shelf, above the
+top of the element).
 
 **The time axis** is the run's own, opened with the helpers a run and
 ``kelp info`` share: the record times from the reader or the stamp options
 (``data.time_stamp`` / ``data.time_window``), or shifted to the window
-centres under ``data.time_averaging: mean`` (unset: the mesh type's default,
-``mean`` for FESOM2 and HEALPix, ``instant`` for the others, as a run
-assumes it); the start at
+centres under ``data.time_averaging: mean`` (unset: the default that the reader
+of the mesh type declares, as a run assumes it); the start at
 ``time.start_date``, forward or backward (``mode.time_dir``).  A release
 offset ``release_sec`` stands for the release step ``r = rint(release_sec /
 dt)`` (the rule of the seed files' fourth column).  With temporal
@@ -75,9 +75,9 @@ loaded.
 """
 from __future__ import annotations
 
-import inspect
 import math
 import os
+import warnings
 from typing import Any, Optional, Tuple
 
 import numpy as np
@@ -87,8 +87,10 @@ from ..core.mesh import (apply_grid_hash_cell_rule, find_containing_elements,
 from ..core.particles import make_state
 from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
                        _resolve_start_date, _shift_to_midpoints, _time_option_kwargs,
-                       check_az_source, default_time_averaging, exact_cycle, extract_time_info,
-                       get_reader, refuse_stream_only)
+                       averaging_warnings, check_az_source, declared_window,
+                       default_time_averaging, exact_cycle,
+                       extract_time_info,
+                       get_reader, load_run_mesh, refuse_stream_only)
 # The private names below are this module's contract with tracking.py (and the
 # integrators): the seed rotation and the periodic fold of a run's release; its
 # step clock (time bracket, snapshot band, the step that ends on a record); the
@@ -100,6 +102,7 @@ from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
 # check of the first step); the snapshot cache.
 from ..core.config import resolve_n_steps
 from ..core.release import resolve_max_age_steps
+from ..numerics.ceiling import ceiling_of, tops_at
 from ..numerics.integrators import _sigma_col_H, _sigma_stage_field
 from ..numerics.side_velocity import cell_floor
 from ..side_checks import refuse_run
@@ -230,10 +233,7 @@ class FlowSampler:
         # 2. the mesh and the dataset, as a run opens them
         reader = get_reader(cfg.mesh.type)
         refuse_stream_only(reader, cfg.mesh.type)
-        if "mode_cfg" in inspect.signature(reader.load_mesh).parameters:
-            mesh = reader.load_mesh(cfg.mesh, mode_cfg=mode)
-        else:
-            mesh = reader.load_mesh(cfg.mesh)
+        mesh = load_run_mesh(reader, cfg)
         refuse_run(cfg, reader, mesh)
         # mode.uv_vertical against the mesh and the reader, as a run checks it
         _check_uv_vertical_option(_uv_vertical_option(mode), fdrift3d=bool(mode.Fdrift3D),
@@ -249,6 +249,8 @@ class FlowSampler:
             _prepare_dataset(reader, mesh, ds, mode)
             check_az_source(cfg, reader, mesh, ds)
             # 3. the record times
+            for text, category in averaging_warnings(cfg, ds):
+                warnings.warn(text, category, stacklevel=2)
             n_time = int(ds.sizes["time"])
             file_times, file_dt = extract_time_info(ds)
             if file_times is None:
@@ -257,7 +259,7 @@ class FlowSampler:
                     "(extract_time_info); valid: a time axis of dates, which "
                     "time.start_date needs")
             if time_avg == "mean":
-                file_times = _shift_to_midpoints(file_times)
+                file_times = _shift_to_midpoints(file_times, declared_window(ds))
             if num.file_dt is not None:
                 file_dt = num.file_dt
             self._temporal = bool(num.temporal_interp)
@@ -277,6 +279,12 @@ class FlowSampler:
                                on_exhausted=self._on_exhausted,
                                temporal_interp=self._temporal, dt=dt, cyc=cycle,
                                n_steps=n_steps)
+            if data.eddy_velocity is not None:
+                from ..readers._eddy import refuse_outside_eddy_records
+                refuse_outside_eddy_records(
+                    cfg, ds, start_idx=start_idx, sim_time_start=t_start, file_times=file_times,
+                    n_time_total=n_time, temporal_interp=self._temporal, dt=dt, cyc=cycle,
+                    n_steps=n_steps)
             resolve_max_age_steps(t.max_age_days, dt)
             _release_date_offsets(cfg, ds, temporal_interp=self._temporal,
                                   sim_time_start=t_start, start_idx=start_idx,
@@ -322,6 +330,7 @@ class FlowSampler:
                        and getattr(num, "temporal_reconstruction", "linear") == "pchip")
         self._sigma = (self.three_d
                        and getattr(mesh, "vertical_coord", "zlevel") == "sigma")
+        self._ceiling = ceiling_of(mesh) if self.three_d else None
         self._layout_checked = False
         self._walk = getattr(num, "elem_search", "local") == "walk"
         self._periodic = periodic
@@ -497,7 +506,9 @@ class FlowSampler:
         -------
         (numpy.ndarray, numpy.ndarray)
             Eastward and northward velocity (m/s, float64, geographic, the
-            sense of the flow), NaN where the run has no velocity.  Empty
+            sense of the flow), NaN where the run has no velocity: outside
+            the mesh, and in 3-D above the base of an ice shelf (the top of
+            the element that contains the point).  Empty
             input gives two empty arrays without reading the data.
 
         Raises
@@ -549,6 +560,12 @@ class FlowSampler:
             u, v = sampler.sample_uv("start", np.ones(n, dtype=bool))
         finally:
             sampler.unbind()
+        if self._ceiling is not None:
+            nearest = find_nearest_nodes(self._mesh, state.lon, state.lat)
+            tops, _ = tops_at(self._mesh, self._ceiling, state.lon, state.lat, nearest,
+                              np.ones(n, dtype=bool))
+            ice = state.z < tops
+            u, v = np.where(ice, np.nan, u), np.where(ice, np.nan, v)
         return u, v
 
     def bed_depth(self, lon: Any, lat: Any, *, release_sec: float = 0.0) -> np.ndarray:
@@ -567,7 +584,8 @@ class FlowSampler:
         fractional level coordinate ``s = nlev`` (the top of its deepest wet
         level plus that level's thickness: the partial bottom cell's own
         thickness for ``shrunk`` partial cells), at and below which the run's
-        velocity is zero (0 in a dry cell, NaN outside every cell).  The point is taken as
+        velocity is zero (0 in a dry cell, NaN outside every cell); where the layers
+        move, the floor below the moving surface at the release instant.  The point is taken as
         :meth:`velocity` takes it (rotated into the mesh frame, folded into a
         periodic window).
 
@@ -576,8 +594,8 @@ class FlowSampler:
         lon, lat : array_like
             Geographic positions (degrees), broadcast to one 1-D shape.
         release_sec : float
-            The release offset (s), finite and >= 0 (only a sigma mesh reads
-            the surface at its instant).
+            The release offset (s), finite and >= 0 (only a sigma mesh and moving
+            layers read the surface at its instant).
 
         Returns
         -------
@@ -618,7 +636,9 @@ class FlowSampler:
         nn = find_nearest_nodes(mesh, state.lon, state.lat)
         if mesh.sides is not None:
             # the floor of the containing cell
-            return cell_floor(mesh, *find_containing_elements(mesh, state.lon, state.lat, nn))
+            stretch = (None if mesh.sides.moving is None else self._bracket(r, t).a.stretch)
+            return cell_floor(mesh, *find_containing_elements(mesh, state.lon, state.lat, nn),
+                              stretch=stretch)
         if self._sigma:
             # the column the run's sigma step clamps a particle to, at the instant
             snap = self._bracket(r, t).a

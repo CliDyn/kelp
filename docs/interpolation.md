@@ -21,7 +21,7 @@ relative to the `kelp` package (e.g. `numerics.interpolate._interp_leastsq_core`
 KELP interpolates several distinct quantities, each with its own method
 selection and code path:
 
-- **Horizontal velocity `u, v`** at the particle — one of four methods selected
+- **Horizontal velocity `u, v`** at the particle — one of four methods, set
   with `numerics.uv_interp`: a least-squares plane fit over the surrounding
   element centres (`leastsq`, default), a containing-element vertex blend
   (`barycentric`), a FESOM-style fit over the containing element and its
@@ -56,131 +56,11 @@ The longitude scale is `z0 = cos(lat) · METERS_PER_DEG_LAT` with
 
 ---
 
-## Coordinate frame (rotated-pole tracking)
+## Coordinate frame
 
-Every interpolation above runs in a **local metric plane** built from the
-particle longitude and latitude, with the longitude scale
-`z0 = cos(lat)·METERS_PER_DEG_LAT`. Near a geographic pole this metric
-degenerates: a step `Δlon = dt·U / (cos φ · M)` blows up as `cos φ → 0`, and the
-eastward/northward `u, v` decomposition winds around the pole, so a single mesh
-cell can span a huge longitude range. The default geographic tracker is therefore
-unusable in the immediate neighbourhood of either pole.
-
-### The opt-in rotated frame
-
-The mesh config key `mesh.rotation` moves the whole computation into a **rotated
-sphere** whose poles sit far from any ocean point:
-
-- `None` *(default)* — no rotation, the geographic frame. The default path is
-  **byte-identical** to before this feature (a geographic run produces the same
-  output bytes, including global attributes).
-- `"fesom2"` — the standard FESOM Euler angles **(50, 15, −90)**, which place the
-  computational pole over Greenland. This is FESOM2's *own* rotated frame: with
-  these angles the Euler matrix reconstructs the model's `elem_area` to machine
-  precision (validated against `fesom.mesh.diag.nc`).
-- `[α, β, γ]` — a custom 3-list of Euler angles in degrees.
-
-It is supported on FESOM2, HEALPix, FESOM 1.4, NEMO with `nemo_grid: cgrid`, and MITgcm (fesomc and the NEMO T-point path reject it). The FESOM-C reader **rejects** `mesh.rotation` with a
-`ValueError` (FESOM-C is a coastal model with no near-pole use case and no
-vector-rotation path). **Both** readers emit a one-time `RuntimeWarning` when the
-mesh reaches `max|lat| > 88°` while rotation is OFF; the FESOM2 message recommends
-`mesh.rotation: fesom2`, the FESOM-C message does not (there is no rotation to
-recommend). The angles are validated in `core.config.MeshConfig.__post_init__`,
-resolved to a concrete tuple by `readers.fesom2._resolve_rotation_angles`, and
-stored on the loaded mesh as `core.mesh.Mesh.rotation_angles` (`None` = geographic).
-
-### What rotates and what does not
-
-The rotation is applied **once at mesh load / velocity read**, never inside the
-particle loop, by `readers.fesom2._apply_mesh_rotation / readers.healpix._apply_rotation`. The per-carrier
-vector-rotation factors are computed **first** from the *geographic* carriers (they
-need the geographic tangent basis), then the stored coordinates are rotated.
-
-| Quantity | Treatment under rotation |
-|---|---|
-| Mesh node coords, element centres | rotated **as points**¹ (`rotate_lonlat`) |
-| Velocity `u, v` | rotated as **tangent vectors** via per-carrier 2×2 factors² |
-| User seed positions (in) | rotated into the mesh frame at the two entry points |
-| Output positions, `vel_u`, `vel_v` (out) | un-rotated back to **geographic** |
-| `W`, `eta`, `Kh`, sampled scalars, areas | **frame-invariant** — passed through untouched |
-
-¹ Element centres are rotated **as points**, *not recomputed* from the rotated
-nodes: the circular-mean centroid carrier is **not rotation-equivariant** (the
-rotated triangle's own centroid lies elsewhere), so re-deriving it would change the
-discrete object. This footnote is the dominant mechanism behind the accuracy note
-below.
-
-² The tangent-plane image of a proper rotation is a pure 2-D rotation. The factor
-pair `(c, s)` comes from rotating unit-east at the carrier (element centres for the
-`element` layout, nodes for the `node` layout, stored in
-`core.mesh.Mesh._vec_rot_factors`); unit-north maps to `(−s, c)`, so
-`read_velocities` applies `u' = c·u − s·v`, `v' = s·u + c·v` (broadcast across the
-layer axis in 3D). Scalars (`W`, `eta`, `Kh`) are frame-invariant and pass through.
-Anisotropic uniform diffusion (`kh_zonal != kh_meridional`) applies its ellipse
-along the **rotated** frame's axes (Kh is declared frame-invariant by design; the
-common isotropic case is exactly rotation-invariant).
-
-### Geographic output, rotated internal state
-
-**Output is always geographic.** The internal `ParticleState` and the checkpoints
-live in the rotated frame; at every record point `tracking._geo_view_for_record`
-un-rotates positions and the `vel_u`/`vel_v` diagnostics onto a **copy** (the
-internal state stays rotated, so integration is unaffected). Sampled scalars are
-*not* un-rotated — they are frame-invariant and sampled on the rotated mesh.
-`sample_vars` is for true scalars; a node-based **vector** component (e.g. `unod`)
-listed there would be sampled in the rotated frame and is **not** un-rotated.
-Visualization helpers un-rotate mesh coordinates for display, so plots are
-geographic too. Seeds
-flow the other way: `tracking._maybe_rotate_seeds` rotates user/geographic seed
-positions into the mesh frame at the two user entry points (`run_tracking` seed
-load and `track_particles`); `run_single_realization` treats its `init_state` as
-already in-frame (restart states arrive rotated).
-
-Checkpoints store the frame as the scalar attributes
-`restart_rotation_alpha/beta/gamma` (both NetCDF and Zarr backends);
-`writers.load_restart` returns them as `rotation_angles`. A resume **validates**
-the frame: the caller-driven recipe runs `tracking._validate_restart_frame`, which
-raises a `ValueError` if the checkpoint frame differs from the current
-`mesh.rotation`. The trajectory file also carries a `rotation_angles` global
-attribute (only when rotation is on — geographic runs stay byte-identical).
-
-### Accuracy note (measured)
-
-With rotation **ON**, a mid-latitude run differs from the geographic run by a tiny
-amount — **~1.2 × 10⁻⁶ degrees** at lat 5°N (3 steps, dt = 3600 s, RK2, element
-layout). This is a **legitimate discrete chart difference**, not a bug:
-
-- The dominant mechanism is the **non-rotation-equivariant circular-mean centroid
-  carrier** (the footnote above): the reader evaluates element velocities at the
-  geographic centroid and rotates that point, but the rotated triangle's centroid
-  lies elsewhere — an O(1), resolution-independent carrier shift. The analytic
-  chart-metric term (~3 × 10⁻¹⁰) and the leastsq fit error (~1.7 × 10⁻⁷) are
-  sub-dominant.
-- It **converges with `dt`**: the carrier-shifted velocity is interpolated and
-  integrated, so the position difference carries the RK time-truncation factor.
-  The **element** layout converges roughly **quadratically** (measured ratio ~3.5
-  halving `dt`); the **node** layout (`unod`/`vnod`, which requires
-  `uv_interp: barycentric`) converges only **first order** (ratio ~2.0), because
-  barycentric weights are themselves not rotation-equivariant.
-- A genuine **frame bug** — a missing, doubled, or wrong un-rotation — would be
-  **O(tens of degrees)** (measured 41.9° for a missing un-rotate) and
-  **`dt`-independent** (a constant rotation offset, convergence ratio exactly 1.0).
-  The order-of-magnitude gap is how the test suite separates the two.
-
-Near the pole the trade is decisive: the geographic tracker **fails entirely**,
-while the rotated tracker follows great circles to **sub-metre accuracy**. The
-transpolar test seeds a pure rotated-meridional flow through a mesh that genuinely
-covers the geographic North Pole (a node lands on `|lat| = 90`); the geographic
-longitude flips ~180° across the crossing, and the maximum 3-D chord error to the
-analytic great circle is **6.8 × 10⁻⁸ m** (68 nanometres — a spatially constant
-rotated field makes the rotated-frame motion exact under RK2).
-
-**Code:** primitives `core.rotation` (`FESOM2_ANGLES`, `euler_matrix`,
-`rotate_lonlat` / `unrotate_lonlat`, `rotate_vectors` / `unrotate_vectors` — the
-vector functions take **geographic** positions); mesh-load application
-`readers.fesom2._apply_mesh_rotation / readers.healpix._apply_rotation` / `_resolve_rotation_angles` /
-`_warn_near_pole_fesom2`; per-step seed/record/resume handling
-`tracking._maybe_rotate_seeds`, `._geo_view_for_record`, `._validate_restart_frame`.
+Every interpolation runs in a local metric plane built from the longitude and latitude of the particle,
+in the frame of the mesh. With `mesh.rotation` this is a rotated sphere whose poles lie away from the
+water. What is rotated, when, and how accurate it is: [coordinate_frame.md](coordinate_frame.md).
 
 ---
 
@@ -203,8 +83,7 @@ vectorised form via `_interp_uv_at`); an unknown name raises with the valid list
 
 The least-squares method fits a plane to the **element-centre** velocities of the
 elements that ring the particle's nearest mesh node. It is exact for any linear
-velocity field over the stencil and is the default reference implementation,
-left byte-for-byte untouched by the interpolation-registry work.
+velocity field over the stencil.
 
 For each element `e` in the 1-ring of the nearest node, with centred metric
 coordinates `Δx_e = lon_e·z0 − x_p`, `Δy_e = lat_e·SLM − y_p`, the fit minimises
@@ -220,7 +99,7 @@ The normal equations form a symmetric `3×3` system accumulated in a single pass
 over the ring; it is solved by **Sarrus' rule** for the determinant and
 **Cramer's rule** for `a_0` (the off-diagonal cofactors are computed but only the
 first row is needed for the value). A singular matrix gives no fit, by a
-**two-stage guard** (2026-08): `|det| < 1e-30` for the
+**two-stage guard**: `|det| < 1e-30` for the
 exact-zero case OR the scale-relative test
 `|det| < 1e-12 · |a11·a22·a33|` — the Gram entries are metric (metres²),
 so a rank-deficient stencil's pure-roundoff determinant is ~1e6…1e24 and
@@ -256,14 +135,10 @@ velocity inside the fit, so backward tracking reverses the velocity field.
 
 **Antimeridian.** Each stencil element's longitude delta carries a **gated
 wrap** (applied only when the raw centre-minus-particle difference exceeds
-180°): a stencil that straddles ±180° is corrected by one full turn, while
-every off-seam stencil keeps the historical arithmetic **bit-for-bit** — the
-Fortran-parity contract now holds everywhere except at the seam, where the
-raw arithmetic placed stencil elements ~360° away and corrupted the fit
-(fixed 2026-07; pinned by translation-invariance tests in
-`tests/test_leastsq_seam.py`). The same gate lives in the time-aware and
-PCHIP twins; the legacy `_interp_leastsq_core_fortran` comparison kernel is
-deliberately left untouched.
+180°): a stencil that straddles ±180° is corrected by one full turn
+(translation-invariance tests: `tests/test_leastsq_seam.py`). The same gate
+lives in the time-aware and PCHIP twins; the comparison kernel
+`_interp_leastsq_core_fortran` has none.
 
 **Code:** `numerics.interpolate._interp_leastsq_core` (steady: the fit
 `_leastsq_plane`, then the containing element), and the
@@ -303,10 +178,9 @@ where the file stores `u, v`:
   the fallback** for area-less sources (e.g. ASCII meshes): each area is then
   **spherical excess × `mesh.r_earth²`** (the area on the unit sphere as a sum of
   fan-triangle spherical excesses, scaled by the radius), which is **pole-safe and
-  frame-invariant** — unlike the old planar `cos(lat)` shoelace, which collapsed
-  polar-cap areas to near zero. The per-family
-  radius defaults are FESOM2 `6_367_500` m and FESOM-C `6_400_000` m (set by the
-  reader; overridable via `mesh.r_earth`). This is FESOM's own element→node
+  frame-invariant**. The radius is by default `6_367_500` m for FESOM2,
+  `6_400_000` m for FESOM-C and `6_371_000` m for the other readers (set another one
+  with `mesh.r_earth`). This is FESOM's own element→node
   projection convention, correct on graded meshes; **areas enter only as ratios**,
   so the radius choice cancels here. A vertex whose surrounding areas sum to zero
   makes the interpolation fail (`ok = False`) for that particle.
@@ -337,13 +211,11 @@ and the integrator reverts it to `OUTSIDE` with `INTERPOLATION_FAILED`.
 particle lying slightly **outside** the mesh; where no plane can be fitted it needs
 the containing element too.
 
-**Performance.** Barycentric is a non-default method and mostly runs on the
-**unfused** integrator paths (like the non-default `W` methods); the fused
-leastsq 2D and fused 3D Euler Numba kernels bake the leastsq plane fit and are
-bypassed whenever `uv_interp != "leastsq"`. **Exception (2026-08): 2-D
-node-layout barycentric with a next snapshot supplied** (discrete runs with a
-known file-time axis and `temporal_interp` runs alike) takes its own fused
-RK2/RK4 kernels — `_interp_barycentric_core_tinterp` is the untouched
+**Performance.** The fused leastsq 2-D kernels and the fused 3-D Euler kernel bake the
+leastsq plane fit and are bypassed whenever `uv_interp != "leastsq"`. Barycentric has
+fused kernels for velocities on the nodes only: in 3-D on z-levels for RK2
+(`velocity_interpolation.md` §6), and in 2-D for RK2 and RK4 when a next snapshot is
+supplied (discrete runs with a known file-time axis and `temporal_interp` runs alike): `_interp_barycentric_core_tinterp` is the untouched
 barycentric geometry with the leastsq-tinterp nested two-level time blend
 applied **per vertex** (bracket pair + `alpha0` from a `LazyLerpField`, stage
 target `vel_next`; `alpha0 == 0` and the stage-endpoint alphas 0/1 collapse to
@@ -373,18 +245,15 @@ cache).
 
 ### Node-based velocity input
 
-`barycentric` also unlocks a new **input regime**: velocities already projected
-onto **nodes** rather than element centres (FESOM2 `unod`/`vnod`).
-`core.io.VelocityField.uv_layout` (`"element"`, the default, or `"node"`) tags
+`barycentric` is the method for velocities on the **nodes** (FESOM2 `unod`/`vnod`, HEALPix pixels, NEMO at
+T points). `core.io.VelocityField.uv_layout` (`"element"`, the default, `"node"`, or `"side"` on a C-grid) tags
 which mesh location `u, v` live on; it is validated in `__post_init__` and a
 layout mismatch between two snapshots raises in `.lerp`. Readers **auto-detect**
 the layout per variable from the dim names (node hints `node`/`nod2d`/… vs
 element hints `nele`/`elem`/`elements`/…, with a shape fallback against
 `mesh.n_nodes`/`n_elements`); `u` and `v` must agree or the read raises. FESOM2
 honours `mode.var_u` / `mode.var_v` (e.g. `var_u: unod`, `var_v: vnod`) before
-the default `"u"`/`"v"` names; FESOM-C already had `var_u`/`var_v` and gains the
-same detection (its node-layout layered fields use a node-aware vertical
-reduction, since the element-hardcoded reducer cannot serve node fields).
+the default `"u"`/`"v"` names, and so does FESOM-C.
 
 The method×layout rule is **fail-fast, no silent fallback**: node-layout
 velocities with `uv_interp: leastsq` (or `edge_leastsq`) raise a `ValueError` at
@@ -422,9 +291,7 @@ lateral boundary condition selected by `numerics.edge_leastsq_bc`:
   parallel to the wall is reproduced exactly; a flow into the wall is damped
   towards zero normal velocity at the wall (a soft constraint of the
   over-determined plane fit, not an exact zero — e.g. |v_n| < 25 % of the
-  ambient normal speed at the wall midpoint in the pinned test). Until
-  2026-09-23 the ghost copied the whole vector `+u_own` — a zero-gradient
-  condition that let the reconstructed flow cross the coast.
+  ambient normal speed at the wall midpoint in the pinned test).
 - `noslip` — ghost value `−u_own`: the fitted plane passes through ~zero at the
   boundary edge, decaying the interpolated velocity toward the coast. By
   construction this is **not** constant-exact in boundary elements — it imposes
@@ -453,8 +320,7 @@ method×layout rule above).
 **Performance.** Non-default method → **unfused integrator paths only** (the
 fused kernels bake leastsq math), like `barycentric`. Per evaluation the fit
 itself is cheaper than `leastsq` (4–5 points vs the node ring), but the
-containing-element search dominates; the edge-walk element tracking
-(`numerics.elem_search: walk`, shipped 2026-07 — search once at release, then
+containing-element search dominates; `numerics.elem_search: walk` (search once at release, then
 cross edges incrementally; `localization.md` §7) is what turns this into the
 cheap path. Combined em/m1 diffusion fails fast when
 `uv_interp != "leastsq"`, which includes this method.
@@ -471,7 +337,8 @@ member of the stencil (a vertex, or an element) reads the row of the
 particle's layer. A depth-linear field (`VelocityField.uv_vertical`
 `"layer_linear"` — what `mode.uv_vertical: linear` makes of layer data — or
 `"level"`) is evaluated by `barycentric` on node layout (§1.1) and by
-`leastsq`, `edge_leastsq` (§1.2) and `barycentric` on element layout, each
+`leastsq`, `edge_leastsq` (§1.2) and `barycentric` on element layout (on the cell sides
+of a C-grid: `velocity_interpolation.md` §8), each
 member `c` (a vertex `i` or an element `e`) at the particle depth `z`
 (positive-down metres):
 
@@ -492,7 +359,7 @@ $$ \ell_i = \max\Big(0,\ \min\big(M-1,\ \max(\{k : \mathrm{lower}_k \le d_i\} \c
 `lower_k = p_k` for levels, `z_{k+1}` (the layer's lower level) for layers, `d_i`
 the node's bed depth and `D_i` an optional reader declaration; per element
 `ℓ_e = max(0, min(M-1, D_e))`, `D_e` the element's last wet layer that the
-FESOM2 reader declares from the mesh diagnostic (`vertical.md` §2.1).
+FESOM2 reader declares from the mesh diagnostic (`vertical/uv_in_depth.md` §2.1).
 Points below `ℓ_c` are never read. On a sigma mesh (FESOM-C) `z` is the
 sigma fraction `s = z/H_p ∈ [0, 1]` of the particle's column, the points are
 the sigma layer centres `p_k = 1 − (σ_k + σ_{k+1})/2`, and `ℓ_c = M − 1`,
@@ -508,8 +375,8 @@ vertex is wet (`Σ_i λ_i = 1`: the plain blend of §1.1); element layout the
 plane fit of §1 over the wet ring elements, the fit of §1.2 with a dry edge
 neighbour replaced by a boundary ghost, or the vertex blend of §1.1 over vertex
 means of the wet elements (a vertex without one left out, the same `λ⁺`). A
-dry member is left out as the coast is; the fallbacks when the wet members
-cannot support the fit, or none is wet, are in `vertical.md` §2.1. In
+dry member is left out as the coast is; the fallbacks for a failed fit, or
+no wet member, are in `vertical/uv_in_depth.md` §2.1. In
 time-interpolated runs each stored value `f_{k,c}` is first blended in time
 (linear or PCHIP, §6), then this rule applies.
 
@@ -582,16 +449,16 @@ matrix is singular, `barycentric` when no containing element is found in the
 `_interp_w_leastsq_single`, `_interp_w_barycentric_single`,
 `_interp_w_idw_single`. The sigma twins are
 `numerics.vertical_sigma.interp_w_sigma_spatial` and its `_interp_w_sigma_*_single`
-kernels. They sample **along the sigma surfaces** (2026-09-23): every
+kernels. They sample **along the sigma surfaces**: every
 neighbour column `j` is evaluated at the particle's σ, `z_j = (z/H_p)·H_j`
 with `H_j = max(depth + eta, D_min)` and `H_p` the column height interpolated
 at the particle by the same method (`_H_leastsq_single`, `_H_bary_single`,
 `_H_idw_single`; exact for a linear bottom with `leastsq` and `barycentric`),
 because a sigma model's fields are smooth along its sigma surfaces, not along
-levels of constant depth (docs/vertical.md §3). `nearest` and every fallback
-use the nearest column at `min(z, H)` as before; the same `H_p`
+levels of constant depth (docs/vertical/w.md §3). `nearest` and every fallback
+use the nearest column at `min(z, H)`; the same `H_p`
 (`sigma_column_height`) is the particle's column in the sigma integrators
-(`s = z/H_p`, docs/vertical.md §3).
+(`s = z/H_p`, docs/vertical/w.md §3).
 
 ## 4. Scalar sampling along trajectories (`numerics.sample_interp`)
 
@@ -600,6 +467,8 @@ interface) are sampled at particle positions with the **same four horizontal
 methods** as §3, selected by `numerics.sample_interp` (default `leastsq`). The
 horizontal combine reuses the identical maths (nearest / centred-LSQ plane /
 containing-element Wachspress-or-barycentric / inverse-distance-squared).
+
+**C-grids:** linear in depth in the cell of the particle, or `nearest`: `field_sampling.md` §2.
 
 The vertical handling differs by field shape:
 
@@ -615,15 +484,14 @@ Sampling is **direction-free**: it represents a physical scalar, not a flux, so
 every delegation hardcodes `time_dir = +1.0` — backward and forward runs sample
 identically (pinned by test).
 
-**NaN contract** (updated 2026-08-16): `NaN` is produced for dead or
+**NaN contract**: `NaN` is produced for dead or
 uninitialised particles (`alive = False` or `nearest < 0`), and — as an
 honest missing-data answer — when the particle's own nearest node carries a
 fill value (or the particle sits exactly ON a fill node under `idw`).
 Non-finite values at OTHER stencil nodes are filtered out of the blends:
 `leastsq` skips them and needs ≥ 3 finite points (else the nearest
 fallback), `idw` skips them, and a containing element with a non-finite
-vertex sends `barycentric` to the nearest fallback. All-finite stencils are
-bit-identical to the pre-filter arithmetic. Limitation: interface-shaped
+vertex sends `barycentric` to the nearest fallback. Limitation: interface-shaped
 `(K, N)` sampled fields delegate to the W kernels, which do not filter —
 there a poisoned neighbour still propagates (interface scalars are rare).
 
@@ -732,13 +600,10 @@ each vertex contribute?).
 **Containment.** A point-in-convex-polygon test by **fan triangulation**: the
 polygon is split into sub-triangles `(0, t+1, t+2)`, and the point is inside if it
 lies in any sub-triangle (barycentric weights all `≥ _BARY_EPS`, with
-`_BARY_EPS = −1e-6` a small negative tolerance admitting edge points). This test
-is unchanged by the Wachspress work — only the returned weights changed. The local
+`_BARY_EPS = −1e-6` a small negative tolerance admitting edge points). The local
 plane is centred on the vertex mean, `core.mesh._seam_safe_lon0`: the raw mean
 longitude, or — for an element whose raw longitude span exceeds 180°, i.e. across
-the dateline — the first vertex plus the mean wrapped offset (until 2026-09-24 the
-raw mean put a quad split two-and-two across ±180° half a world away, and the W,
-sigma-column and sampling kernels fell back to the nearest node there).
+the dateline — the first vertex plus the mean wrapped offset.
 
 **Weights — triangles** use the classical barycentric coordinates
 
@@ -764,34 +629,24 @@ it. Properties: **partition of unity** (`Σλ_i = 1`), **linear reproduction**
 (`Σλ_i v_i = p`, exact for affine fields), **vertex-order invariance**, and a
 **smooth** variation inside the cell and through its edges. There are **no
 guards and no fallback**: convexity and non-degeneracy of quads are a *mesh
-contract* — FESOM quads are always convex (reviewer guidance, 2026-07)
+contract* — FESOM quads are always convex
 (`core.mesh._wachspress_weights_quad`). Quantitatively, the contract requires
 corners bounded away from flat by far more than the ~1e-6 normalized
 containment tolerance: the denominator's zero set first approaches the cell
 at an outward distance of roughly (worst normalized corner cross-product) ×
 (cell size), so for real meshes (corner quality O(1)) the margin over the
 acceptance band is ~6 orders of magnitude. The contract is **checked at
-load** (`core.mesh.validate_quad_convexity`, called by the FESOM-C reader
-and `build_structured_mesh`): a malformed file fails loud with the offending
+load** (`core.mesh.validate_quad_convexity`, called by the FESOM-C, HEALPix
+and C-grid readers and by `build_structured_mesh`): a malformed file fails loud with the offending
 element ids instead of producing NaN weights mid-run (~0.4 s per million
 quads, one-time).
 
 **Dispatcher.** `core.mesh._polygon_weights(px, py, x_n, y_n, nv)` routes
-`nv == 3` to the untouched triangle primitive (pure-tri meshes stay
-bit-for-bit identical; its degenerate-triangle sentinel passes through) and
+`nv == 3` to the triangle primitive (its degenerate-triangle sentinel passes through) and
 `nv == 4` to product-form Wachspress. Callers guarantee `nv ∈ {3, 4}` —
 compacted FESOM element rings have no other arity, and no other geometry is
 provided for. `core.mesh._polygon_contains` returns these dispatcher weights
 when the containment test succeeds, `None` otherwise.
-
-**History.** Quad weights went from fan triangulation (pre 2026-06-05) to
-guarded division-form Wachspress with a fan fallback on edge/degenerate/
-non-convex trips (2026-06-05) to the guard-free product form above (2026-07,
-reviewer remark 3: the meshes have no really-bad triangles and quads are
-always convex — the generality was removed). On-edge values are unchanged in
-substance (both fan and Wachspress reduce to linear edge interpolation);
-interior quad values match the division form to rounding. **Triangle results
-are bit-identical throughout.**
 
 ## 8. What is *not* an interpolation
 

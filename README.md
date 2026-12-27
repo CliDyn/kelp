@@ -19,9 +19,10 @@ to a common grid such as the equal-area HEALPix grid.
 
 KELP is a particle tracker for such output, written in Python with compiled
 kernels. It reads triangular meshes, mixed meshes of triangles and
-quadrilaterals, among them those of the FESOM family, HEALPix stores, and NEMO
-and MITgcm C-grid output (ORCA family, global periodic grids, and regional
-configurations). One
+quadrilaterals, among them those of the FESOM family, HEALPix stores, the C-grid
+output of NEMO, MITgcm, Oceananigans and ROMS (ORCA family, global periodic grids, and
+regional configurations), and currents given at the cell centres of a
+longitude-latitude grid, such as Copernicus Marine products. One
 set of compiled time-stepping kernels serves all of them, with fixed depth levels or
 terrain-following sigma layers in the vertical. Trajectories are integrated
 forward or backward in time, in two or three dimensions, with an optional random
@@ -52,7 +53,7 @@ the data you pointed it at, and gives you the launch command or the batch job.
 Afterwards it reads the output, draws the figures and answers questions about
 them. You stay in the conversation instead of in the file format.
 
-What makes this work is not the model but ten **skills** under
+What makes this work is not the model but thirteen **skills** under
 [`.claude/skills/`](.claude/skills/). A skill is a plain Markdown instruction
 file that tells an agent how to do one part of the job properly, including the
 traps we have already walked into.
@@ -69,6 +70,9 @@ traps we have already walked into.
 | `kelp-bench` | one comparable benchmark row for the machine you are on |
 | `kelp-nemo` | adapt NEMO output (mesh_mask / domain_cfg, file names, halos, folds, crops, partial cells) to a config |
 | `kelp-mitgcm` | adapt MITgcm output (joined mnc or xmitgcm files, split grid merging, time stamps, partial cells) to a config |
+| `kelp-oceananigans` | say what an Oceananigans run must write, and adapt its output (moving layers, dates, averages, open boundaries) to a config |
+| `kelp-roms` | adapt ROMS or CROCO output (layers that follow the bottom and the tide, transform of the vertical, rivers, vertical mixing) to a config |
+| `kelp-lonlat` | download and use currents at the cell centres of a lon-lat grid, such as Copernicus Marine products (time stamps, sea floor, products without w) |
 
 The skills are written for [Claude Code](https://claude.com/claude-code), which
 picks them up from `.claude/skills/` by itself. They are ordinary Markdown, so
@@ -95,7 +99,7 @@ numerics:
   integrator: rk2                # euler / rk2 / rk4
   temporal_interp: true          # blend velocity between file snapshots
 mesh:
-  type: fesom2                   # fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm
+  type: fesom2                   # fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm / oceananigans / roms / lonlat_centre
   meshpath: path/to/fesom.mesh.diag.nc   # the mesh — usually a separate
 data:                                      # directory from the velocity data
   ncinput:  path/to/fesom2_output         # file or directory of <var>.fesom.<year>.nc
@@ -182,7 +186,7 @@ name that run one after another). The result is bit for bit that of one
 uninterrupted run. Size `<budget>` (for example `55m` or `1.5h`) and `N` from
 your own measured start-up, step and checkpoint times. Exit codes, the stop rule,
 what may change between jobs and a scheduler recipe are in
-[`docs/running.md`](docs/running.md) ("Resumable runs").
+[`docs/running/resume.md`](docs/running/resume.md).
 
 ## Getting it to run
 
@@ -257,7 +261,9 @@ annotated template: [`config.yaml`](config.yaml).
 | `sigma_layer` | `null` | 2D-in-3D-data: track this layer index (`0` = surface) |
 | `sigma_mean` | `false` | FESOM-C: thickness-weighted vertical mean instead |
 | `max_levels` | `null` (all) | 3D: keep only the first N vertical interfaces from the surface |
-| `w_positive` | `auto` | sign of the vertical velocity in the FILE: `up` / `down` / `auto` (CF attributes, else the reader default: FESOM2, FESOM-C and HEALPix `up`) |
+| `w_positive` | `auto` | sign of the vertical velocity in the FILE: `up` / `down` / `auto` (CF attributes, else the reader default: FESOM2, FESOM-C, HEALPix and `lonlat_centre` `up`) |
+| `uv_vertical` | `layer` | 3-D: how u and v vary in depth, `layer` (one value per layer) / `linear` (straight lines between the centres of the layers; `docs/vertical/uv_in_depth.md` §2.1) |
+| `w_source` | `null` | 3-D: `null` = the usual way of the reader (files, or computed from the flow) / `file` / `zero` = the water has no vertical motion, no w needed (`docs/vertical/w.md` §3.1) |
 | `sample_vars` | `[]` | node scalars sampled along trajectories (e.g. `[temp, salt]`) |
 | `track_failure_reason` | `false` | record WHY each particle died (`failure_reason` output variable) |
 
@@ -274,11 +280,11 @@ annotated template: [`config.yaml`](config.yaml).
 | `output_flush_every` | `0` | NetCDF only: buffer N records then flush so the file is readable mid-run (`0` = keep open). Zarr is always lock-free |
 | `temporal_interp` | `false` | linearly blend velocity between file snapshots (then `dt` may be < file step) |
 | `temporal_reconstruction` | `linear` | `linear` / `pchip` (4-snapshot monotone cubic; lets RK4 beat RK2 at coarse cadence) |
-| `uv_interp` | `leastsq` | u/v interpolation: `leastsq` (element-layout only) / `barycentric` (node-layout, e.g. FESOM2 `unod`/`vnod` or HEALPix) / `edge_leastsq` (FESOM-style: containing element + edge neighbors; element-layout only) / `side` (velocities on cell sides of an Arakawa C-grid mesh; set automatically by `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, no need to name it; legacy YAML value `nemo_cgrid` accepted for NEMO) |
+| `uv_interp` | `leastsq` | u/v interpolation: `leastsq` (element-layout only) / `barycentric` (node-layout, e.g. FESOM2 `unod`/`vnod` or HEALPix) / `edge_leastsq` (FESOM-style: containing element + edge neighbors; element-layout only) / `side` (velocities on cell sides of an Arakawa C-grid mesh; set automatically by `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, `oceananigans`, `roms`, `lonlat_centre`, no need to name it; legacy YAML value `nemo_cgrid` accepted for NEMO) |
 | `edge_leastsq_bc` | `freeslip` | `edge_leastsq` coastal ghosts: `freeslip` / `noslip` (inert for other methods) |
 | `elem_search` | `null` (auto) | containing-element search: `local` (per-step scan) or `walk` (search once at release, then cross edges); unset/`null` selects `walk` on C-grid side-velocity meshes (writing `elem_search = "walk"` and `restart_elem`) and `local` on every other mesh, with bit-identical results; choose `walk` on unfused paths and `local` on whole-step fused kernels ([docs/localization.md](docs/localization.md) section 7) |
-| `w_interp` | `leastsq` | 3D W: `nearest` / `leastsq` / `barycentric` / `idw` |
-| `sample_interp` | `leastsq` | `sample_vars`: `nearest` / `leastsq` / `barycentric` / `idw` |
+| `w_interp` | `leastsq` | 3D W: `nearest` / `leastsq` / `barycentric` / `idw`; on a FESOM2 mesh with ice-shelf cavities only `barycentric` or `nearest` |
+| `sample_interp` | `leastsq` | `sample_vars`: `nearest` / `leastsq` / `barycentric` / `idw`; on C-grids always the containing cell, in 3-D `nearest` = the value of the layer, else linear in depth; variables with a depth on a FESOM2 mesh with ice-shelf cavities only `barycentric` or `nearest` |
 | `velocity_float32` | `false` | keep u/v/w in float32 to halve snapshot memory / I/O |
 | `output_float32` | `false` | write the trajectory positions, velocities and sampled fields in float32 (half the bytes; rounding up to 0.85 m in longitude, 0.42 m in latitude); time, release and restart stay float64; cannot change between the jobs of a resumed run |
 | `prefetch_size` | `1` | bulk-read N velocity snapshots per disk read (≥ 4 recommended with `pchip`) |
@@ -311,7 +317,8 @@ annotated template: [`config.yaml`](config.yaml).
 | `kh_eval_position` | `end` | `split_rk` only: sample Kh at `start` or `end` of the step |
 | `az_enabled` | `false` | vertical Az diffusion (3D only): Itô-drift kick with reflective surface/bottom boundaries |
 | `az_const` | `0.0` | constant vertical diffusivity (m²/s), used when `var_az` unset |
-| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho` (FESOM2 z-level and NEMO `cgrid` 3-D runs) |
+| `az_dt_sub_max` | `null` | longest sub-step of the vertical kick (s); unset: 300 s with `var_az`, one kick per step with `az_const` |
+| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av`, FESOM-C `snu`, ROMS `AKs`/`AKt` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho` (FESOM2 z-level, FESOM-C sigma, NEMO `cgrid` 3-D and ROMS 3-D runs) |
 
 `numerics.beaching` (`enabled: false` → byte-identical to no beaching):
 
@@ -334,18 +341,23 @@ annotated template: [`config.yaml`](config.yaml).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `type` | `fesomc` | **required**: `fesomc` / `fesom2` / `fesom14` / `nemo` / `mitgcm` / `healpix` |
-| `meshpath` | `""` | **required**: mesh-diag `.nc` / `.zarr` / ASCII dir (FESOM2); single NetCDF (FESOM-C); ASCII mesh dir, or level-wise data with cell polygons (FESOM 1.4 — the triangles are recovered from the polygons); `mesh_mask.nc`/`domain_cfg.nc` (NEMO); single NetCDF/Zarr grid file with `XG`/`YG`/`hFac*`/`dxG`/`dyG`/`drF`/`rA` (MITgcm — may be the data file itself); the u/v data store itself (HEALPix — the mesh is derived from the data) |
+| `type` | `fesomc` | **required**: `fesomc` / `fesom2` / `fesom14` / `nemo` / `mitgcm` / `oceananigans` / `roms` / `lonlat_centre` / `healpix` |
+| `meshpath` | `""` | **required**: mesh-diag `.nc` / `.zarr` / ASCII dir (FESOM2); single NetCDF (FESOM-C); ASCII mesh dir, or level-wise data with cell polygons (FESOM 1.4 — the triangles are recovered from the polygons); `mesh_mask.nc`/`domain_cfg.nc` (NEMO); single NetCDF/Zarr grid file with `XG`/`YG`/`hFac*`/`dxG`/`dyG`/`drF`/`rA` (MITgcm — may be the data file itself); an output file with the grid (Oceananigans); a history file or the grid file (ROMS); the static file with `deptho` (`lonlat_centre`, required in 3-D only); the u/v data store itself (HEALPix — the mesh is derived from the data) |
 | `r_earth` | `null` (family default) | Earth radius (m); set only to match a non-default model build |
-| `rotation` | `null` | FESOM2 + HEALPix + FESOM 1.4 + NEMO (`nemo_grid: cgrid`) + MITgcm: pole-safe rotated frame — `null` / `fesom2` / `[α, β, γ]` (deg) |
+| `rotation` | `null` | FESOM2 + HEALPix + FESOM 1.4 + NEMO (`nemo_grid: cgrid`) + MITgcm + Oceananigans + ROMS + `lonlat_centre`: pole-safe rotated frame — `null` / `fesom2` / `[α, β, γ]` (deg) |
 | `nemo_grid` | `tpoint` | NEMO only: `tpoint` (2-D, E/N-aligned grids) / `cgrid` (exact C-grid, 2-D and 3-D, global ORCA; `docs/nemo.md`) |
 | `nemo_partial_cells` | `shrunk` | NEMO C-grid 3-D (`nemo_grid: cgrid`): metres of a partial bottom cell, `shrunk` (NEMO <= 4.2) / `porous` (NEMO 5) |
+| `nemo_side_thickness` | `layer` | NEMO C-grid 3-D with moving layers and no `e3u`, `e3v` in the files: how thick a cell side is, `layer` / `column` ([`docs/nemo/moving_layers.md`](docs/nemo/moving_layers.md)) |
+| `moving_layers` | `auto` (MITgcm: `null`) | 3-D; NEMO `cgrid` and Oceananigans: `auto` (the layers move with the sea surface when the files show it) / `off`; MITgcm: `rstar` (the model ran with r\*) / `off` |
+| `time_origin` | `null` | Oceananigans and ROMS: the date of second 0 of the model clock, for files without `start_date` (Oceananigans) or with a clock without a date (ROMS, CROCO) |
+| `vertical_transform` | `null` | ROMS only, 3-D: `1` or `2`, the `Vtransform` of the model run, for files that do not say it |
 | `input_rotation` | `null` | FESOM 1.4 only: `[α, β, γ]` (deg) of the rotated frame an ASCII mesh is stored in (rotated back to geographic on load) |
 | `grid_hash_cell_size` | `null` (rule) | nearest-node hash cell (deg); `null` = chosen by `grid_hash_cell_rule` |
 | `grid_hash_cell_rule` | `occupancy` | `occupancy` (measured choice) / `legacy` (the reader's mean-spacing cell) |
 | `exact_nearest` | `true` | exact nearest-node anchors for any cell |
 | `healpix_geometry` | `dual` | HEALPix only: `dual` (nodes at pixel centres) / `pixel` (pixels as elements; 2D) |
 | `healpix_zoom` | `null` | HEALPix only: zoom level (nside = 2^zoom), fallback when the store has no `crs` attributes |
+| `wet_mask_vars` | `null` | HEALPix only: the variables of the mesh store that say which pixels are water (pure sea-ice runs need it) |
 | `crop_bbox` | `null` | HEALPix only: `[W, E, S, N]` (deg) regional pixel crop; `W > E` = dateline window |
 | `levels` | `null` | HEALPix: vertical interfaces — an aux3d file path or an inline list of metres (required in 3D for raw GRIB stores; in 2D it sets the node depths when the store has no `deptho`) |
 
@@ -353,19 +365,21 @@ annotated template: [`config.yaml`](config.yaml).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `ncinput` | `""` | **required**: velocity file or directory (u-file if split); NEMO: a file, glob or list of grid_T files; MITgcm: a file, glob or list of joined `mnc` or `xmitgcm` files |
+| `ncinput` | `""` | **required**: velocity file or directory (u-file if split); NEMO: a file, glob or list of grid_T files; MITgcm: a file, glob or list of joined `mnc` or `xmitgcm` files; Oceananigans, ROMS, `lonlat_centre`: a file, glob or list |
 | `ncinput_u` | `""` | separate u file(s) for readers whose `open_dataset` accepts `u_path` (NEMO: grid_U file(s) when their names lack the `grid_T` token) |
-| `ncinput_v` | `""` | separate v file (NEMO and MITgcm: a file, glob or list; HEALPix: v's own store) |
-| `ncinput_w` | `""` | separate w file (3D); refused for `nemo` and `mitgcm` (W from continuity); HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
+| `ncinput_v` | `""` | separate v file (NEMO, MITgcm, Oceananigans, ROMS, `lonlat_centre`: a file, glob or list; HEALPix: v's own store) |
+| `ncinput_w` | `""` | separate w file (3D); refused for `nemo`, `mitgcm`, `oceananigans` and `roms` (W from continuity) and with `mode.w_source: zero`; HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
 | `ncinput_eta` | `""` | separate SSH store (HEALPix two-store recipes) |
-| `ncinput_scalars` | `""` | HEALPix, NEMO `cgrid`, and MITgcm: separate file(s), glob(s), or store(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, and NEMO `cgrid` `grid_W` files for `diffusion.var_az` |
-| `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec] [weight] [cluster]` per line (the weight only for `statistics.weights`, the cluster id only for `statistics.pairs`) |
+| `ncinput_scalars` | `""` | HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`: separate file(s), glob(s), or store(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, and files for `diffusion.var_az` (NEMO `cgrid` `grid_W`, ROMS) |
+| `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec] [weight] [cluster]` per line (the weight for `statistics.weights` and as the start value of `oil` and `bgc_traits`, the cluster id for `statistics.pairs`; modules read further columns, `seed_column`) |
 | `particle_offset` | `null` | global index of the file's first particle in a sharded release (default: the shard file's header, else 0) |
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |
-| `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set (NEMO means: `centre`), and for FESOM 1.4 (the reader resolves each record's time; refused) |
+| `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set (NEMO means: `centre`), and for FESOM 1.4 (the reader resolves each record's time; refused); `lonlat_centre` requires the other two |
 | `time_stamp`, `time_window`, `time_offset` | `null` | where each stamp sits in its averaging window, for every mesh type: `start`/`centre`/`end`/`instant` + `calendar_month`/`calendar_year`/`calendar_day`/`"<n> <s\|min\|h\|d>"`, and a fixed `"<±n> <unit>"` shift of the raw stamps; each record then sits at its window centre (e.g. means stamped at the window start: `start` + `calendar_day`). FESOM 1.4 needs them only for files that do not say what their stamps mean |
-| `ts_convention` | `eos80` | what the model's temperature and salinity are, for `statistics.derived` and the modules that need the density of seawater: `eos80` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, MITgcm with EOS-80, NEMO with `ln_eos80`) or `teos10` (Conservative Temperature and Absolute Salinity: NEMO with `ln_teos10`, MITgcm with TEOS-10); exact case-sensitive match, set from the model run's namelist |
+| `ts_convention` | `eos80` | what the model's temperature and salinity are, for `statistics.derived` and the modules that need the density of seawater: `eos80` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, ROMS, MITgcm with EOS-80, NEMO with `ln_eos80`) or `teos10` (Conservative Temperature and Absolute Salinity: NEMO with `ln_teos10`, MITgcm or Oceananigans with TEOS-10); exact case-sensitive match, set from the model run's namelist |
 | `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, `healpix`, or `nemo`/`mitgcm` for sea ice on the run's C-grid mesh) read on their own clocks for physics modules (e.g. light for `modules.dvm`, 10-m wind for `modules.windage` and `modules.oil`, waves for `modules.stokes`, sea ice for `modules.sea_ice` and `modules.oil`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
+| `maps` | `null` | static maps on a longitude-latitude grid, so far the relief of the sea bed for the grounding of icebergs ([`docs/iceberg/inputs.md`](docs/iceberg/inputs.md)) |
+| `eddy_velocity` | `null` | FESOM2, 3-D: the eddy-induced velocity of a coarse model run (`bolus_u`, `bolus_v`, `bolus_w`), added to the current; `axes` is required ([`docs/eddy_velocity.md`](docs/eddy_velocity.md)) |
 
 ### `time`
 
@@ -389,7 +403,7 @@ annotated template: [`config.yaml`](config.yaml).
 One section per physics module, for example `modules: {windage: {stream: wind,
 wind_factor: 0.03}}`. The keys, defaults and refused combinations are in
 [`docs/configuration/modules.md`](docs/configuration/modules.md) section 8; ready templates:
-`examples/config_sea_ice_*.yaml`, `config_surface_drift.yaml`,
+`examples/config_sea_ice_*.yaml`, `config_surface_drift.yaml`, `config_sediment.yaml`,
 `config_dvm_field_light.yaml`, `config_biofouling.yaml`, `config_bgc_traits.yaml`,
 `config_oil_3d.yaml`, `config_iceberg.yaml`, `config_iceberg_meltwater.yaml`.
 
@@ -412,7 +426,7 @@ Unknown keys, wrong types and an explicit `null` are refused at load.
 | `fields`, `references` | `{}` | static gridded scalar fields (for `field_events`, `field_excursions`, `age_moments`, derived band labels and `along_path`) and static mean-velocity references (for `u_eddy`/`v_eddy` in `sums` and `age_moments`) |
 | `derived` | — | scalars computed from `variables`, so far `sigma2_teos10` (TEOS-10 potential density anomaly at 2000 dbar, taking potential temperature and practical salinity under `data.ts_convention: eos80` or Conservative Temperature and Absolute Salinity under `teos10`); usable wherever a variable is |
 | `groups` | — | `{file, var}`: NetCDF file assigning a per-particle integer group for two-pass runs (`by: group` on every dense item) |
-| `weights` | — | `{quantum, units}`: particle weights from the fifth seed column, summed by the items with `weighted: true` |
+| `weights` | — | `{quantum, units}`: particle weights from the fifth seed column, or `{property, quantum, max, units}`: the property of a module, such as `oil_mass`, at every step; summed by the items with `weighted: true` |
 | `pairs` | — | `{max_cluster}`: particle pairs from the sixth seed column (cluster ids; 0 = unpaired) for `pair_separation` items: separations at listed ages, relative dispersion and the finite-size Lyapunov exponent |
 | `classes` | — | `{count, seed}`: hash classes of the particles for `by: class` and the sampling error of an item (`class_spread`) |
 | `end_record` | — | `true`: the end record of every particle (still drifting, stranded or out of the domain; when and where) in the `_set` table |
@@ -457,7 +471,10 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 
 - **2D and 3D tracking**, forward or backward, on FESOM2 meshes (fixed depth
   levels), FESOM-C meshes (terrain-following sigma layers), FESOM 1.4 output,
-  HEALPix stores, and NEMO and MITgcm C-grid output (next bullets).
+  HEALPix stores, NEMO, MITgcm, Oceananigans and ROMS C-grid output, and currents at
+  the cell centres of a longitude-latitude grid (next bullets). An archive
+  without a vertical velocity runs in 3-D with `mode.w_source: zero`
+  ([`docs/vertical/w.md`](docs/vertical/w.md) §3.1).
 - **FESOM 1.4 reader** — level-wise files (such as the published CMIP6 output,
   whose mesh is recovered exactly from the cell polygons in the files) or the
   raw writer's output next to an ASCII mesh; u, v and w lie on the levels and are
@@ -489,14 +506,31 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   C-grid models map onto an unstructured quadrilateral mesh with `Mesh.sides`
   ([`docs/writing_a_cgrid_reader.md`](docs/writing_a_cgrid_reader.md)). The
   default NEMO T-point path (`nemo_grid: tpoint`) is early 2D work.
-- **MITgcm reader** (`mesh.type: mitgcm`) — single-face longitude-latitude or
-  curvilinear MITgcm output (joined `pkg/mnc` NetCDF or `xmitgcm` NetCDF/Zarr)
-  on its Arakawa C-grid (`uv_interp: side` automatic): 2D (top level) and 3D
-  (fixed z-levels with partial bottom cells at rest, W from continuity),
+- **MITgcm reader** (`mesh.type: mitgcm`) — MITgcm output (joined
+  `pkg/mnc` NetCDF or `xmitgcm` NetCDF/Zarr) on longitude-latitude, curvilinear and
+  tiled grids (llc such as ECCO v4, cubed sphere), on its Arakawa C-grid (`uv_interp: side` automatic): 2D (top level) and 3D
+  (z-levels with partial bottom cells, at rest or stretched with the sea surface
+  as `r*` does, W from continuity),
   regional boxes (with optional `maskInC` open boundaries) and global periodic
   grids detected from the grid file, rotated-frame tracking for polar grids,
-  cell scalar sampling, and the shared C-grid physics modules
-  ([`docs/mitgcm.md`](docs/mitgcm.md), [`docs/cgrid_modules.md`](docs/cgrid_modules.md)).
+  cell scalar sampling, and the shared C-grid physics modules. Compared with
+  independent tracks on ECCO v4r4 ([`docs/mitgcm.md`](docs/mitgcm.md), [`docs/cgrid_modules.md`](docs/cgrid_modules.md)).
+- **Oceananigans reader** (`mesh.type: oceananigans`) — NetCDF output on a
+  `LatitudeLongitudeGrid` with a sea floor, 2D and 3D, W from continuity,
+  layers at rest or moving with the sea surface, open boundaries, averages and
+  snapshots. Compared with the model's own particles
+  ([`docs/oceananigans.md`](docs/oceananigans.md)).
+- **ROMS reader** (`mesh.type: roms`) — history and average files of ROMS, 2D and
+  3D, on layers that follow the bottom and move with the sea surface, W from
+  continuity, rivers and open edges, vertical mixing from `AKs` or `AKt`.
+  Compared with independent tracks on output of a tidal fjord and of an idealised
+  CROCO run; files of the UCLA version were tried as synthetic files only
+  ([`docs/roms.md`](docs/roms.md)).
+- **Currents at cell centres** (`mesh.type: lonlat_centre`) — eastward and
+  northward velocity on the same points of a longitude-latitude grid, such as
+  the products of Copernicus Marine: 2D and 3D, sea floor from the static file,
+  w from the files or set to zero. Compared with a separate program on four products
+  ([`docs/lonlat_centre.md`](docs/lonlat_centre.md)).
 - **Time integrators** Euler / RK2 / RK4, with time-aware stages and an optional
   4-snapshot PCHIP temporal reconstruction; plus an adaptive RK45
   (Dormand–Prince, per-particle substepping under a metre error tolerance —
@@ -518,24 +552,28 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   window after each step (the mesh carries a ghost band past the window; off =
   byte-identical).
 - **Stochastic diffusion** -- horizontal: constant or spatially-varying Kh via
-  Euler-Maruyama / Milstein, with the Ito drift correction (on C-grid meshes in
-  3-D: uniform isotropic Kh with kick rejection at dry cells and below the bed);
+  Euler-Maruyama / Milstein, with the Ito drift correction (in 3-D: uniform Kh at
+  constant depth, a kick that would end below the bed is not made; on C-grid
+  meshes isotropic, with kick rejection at dry cells too);
   vertical (3D): constant-`A_z` Brownian walk with reflective surface/bottom
   boundaries, or a Metropolis-adjusted Langevin step in transformed coordinate
   `s` (Roberts and Tweedie, 1996; Hastings, 1970; Bou-Rabee, Donev and
-  Vanden-Eijnden, 2014) for a model `A_z` field (FESOM2 `Av` or NEMO `cgrid`
-  W-point `votkeavt`/`avt`/`difvho`); counter-based RNG, so results are
-  reproducible regardless of thread count.
+  Vanden-Eijnden, 2014) for a model `A_z` field (FESOM2 `Av`, FESOM-C `snu`, ROMS
+  `AKs`/`AKt` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho`); counter-based RNG,
+  so results are reproducible regardless of thread count.
+- **Water under ice shelves** — on a FESOM2 mesh with cavities the base of the ice is
+  the upper limit of the water and the front of the shelf is a wall
+  ([`docs/vertical/ice_shelves.md`](docs/vertical/ice_shelves.md)).
 - **Beaching and resuspension** by several combinable criteria, in 2D and 3D on
   node, element, and C-grid side-velocity meshes ([`docs/beaching.md`](docs/beaching.md)).
 - **Pole-safe tracking** — an optional rotated frame moves the lon/lat
   singularity off the ocean for Arctic / transpolar runs; output is geographic.
 - **Scalar sampling along trajectories** — temperature, salinity, or any
-  node-based field, recorded at each particle.
+  other field on the nodes or the cells, recorded at each particle.
 - **Physics modules** (`modules:`) — processes that act on the particles beside the
   current. A run without this section is unchanged; several modules can run
   together, and `kelp info` names every combination that is refused (for the
-  modules running on NEMO and MITgcm C-grid meshes in 2-D and 3-D, see
+  modules running on NEMO, MITgcm, Oceananigans, ROMS and `lonlat_centre` meshes in 2-D and 3-D, see
   [`docs/cgrid_modules.md`](docs/cgrid_modules.md)).
   - `sea_ice` — drift with the sea ice until it melts, or two states with
     freezing in and release; landfast ice ([`docs/sea_ice.md`](docs/sea_ice.md)).
@@ -543,7 +581,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
     every Runge-Kutta stage ([`docs/surface_drift.md`](docs/surface_drift.md)).
   - `buoyancy` — sinking and rising at a prescribed speed or by one of nine
     settling laws in the surrounding seawater
-    ([`docs/buoyancy.md`](docs/buoyancy.md)).
+    ([`docs/buoyancy.md`](docs/buoyancy.md)); sand, silt and mud that settle and
+    are lifted off the bed again ([`docs/sediment.md`](docs/sediment.md)).
   - `dvm` — diel vertical migration by the sun, an isolume or fixed bands.
   - `biofouling`, `regulated_sinking` — plastic that collects a biofilm; cells
     whose sinking speed follows the nitrate they meet
@@ -560,7 +599,11 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
     ([`docs/dev/engine.md`](docs/dev/engine.md)).
 - **Forcing from other files** (`data.aux_streams`) — wind, waves, sea ice, light
   or biogeochemistry on their own grid and time axis, from regular lon-lat files
-  or stores on the run's mesh ([`docs/aux_streams.md`](docs/aux_streams.md)).
+  HEALPix stores of any resolution, or stores on the run's mesh; with periodic forcing
+  they repeat together with the ocean ([`docs/aux_streams.md`](docs/aux_streams.md)).
+- **Eddy-induced velocity of FESOM2** (`data.eddy_velocity`) — where a coarse
+  model writes the effect of its unresolved eddies apart from the current, the
+  particles can follow the sum of both ([`docs/eddy_velocity.md`](docs/eddy_velocity.md)).
 - **In-run statistics** — presence maps, strandings, section or depth-horizon
   crossings (with net counts and optional interpolated event properties),
   positions at given ages (endpoint maps, connectivity at a fixed age),
@@ -606,7 +649,7 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   step boundary with a complete checkpoint and continues the same trajectory and
   statistics stores in the next job, bit for bit identical to one continuous run;
   `--stop-every N` makes the shards of a run stop at the same step
-  ([`docs/running.md`](docs/running.md), "Resumable runs"). Standalone numbered
+  ([`docs/running/resume.md`](docs/running/resume.md)). Standalone numbered
   restart files (`write_restart_file`) remain for custom chain drivers.
 
 ## Licence and citation

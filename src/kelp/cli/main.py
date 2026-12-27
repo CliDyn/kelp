@@ -243,10 +243,11 @@ def _goes_on(config, resume: bool) -> bool:
         return False                    # the Resume: block says why
 
 
-def _print_seeds(config, mesh, seeds, goes_on: bool) -> None:
+def _print_seeds(config, mesh, seeds, goes_on: bool, stretch=None) -> None:
     """The ``Seeds:`` line of the run (or why the seeds are not compared with the mesh)
-    and, on stderr, the run's warnings about them."""
+    and, on stderr, the run's warnings about them.  ``stretch``: that of the first record."""
     from .. import seedcheck
+    from ..side_checks import particle_ceiling
 
     lon, lat, z = seeds[:3]
     n_pulses = int(config.time.n_pulses)
@@ -261,7 +262,8 @@ def _print_seeds(config, mesh, seeds, goes_on: bool) -> None:
     num = config.numerics
     check = seedcheck.check_seeds(
         mesh, lon, lat, z, three_d=bool(config.mode.Fdrift3D), dmin=num.Dmin,
-        periodic_lon=num.periodic_lon, periodic_lat=num.periodic_lat)
+        periodic_lon=num.periodic_lon, periodic_lat=num.periodic_lat,
+        ceiling=particle_ceiling(config.mode, config.modules, mesh), stretch=stretch)
     print(seedcheck.seeds_line(check, n_pulses))
     for text in seedcheck.seed_warnings(check, lon, lat, z):
         print(f"warning: {text}", file=sys.stderr)
@@ -293,7 +295,8 @@ def _az_lines(config, ds, resolved) -> list:
     n_sub = az_sub_steps(dt, diffusion.az_dt_sub_max, diffusion.var_az)
     if n_sub == 1 and not diffusion.var_az:
         return []
-    return [f"  {'A_z kick:':<19}{sub_steps_text(dt, n_sub)} in each step"]
+    of = f", A_z = {diffusion.var_az}" if diffusion.var_az else ""
+    return [f"  {'A_z kick:':<19}{sub_steps_text(dt, n_sub)} in each step{of}"]
 
 
 def _needs_preflight_lines(resolved, diffusion) -> bool:
@@ -627,8 +630,8 @@ def _run_clock_lines(config, ds) -> list:
     """The ``Run:`` line of the run (:func:`kelp.readers.run_lines`), after the run's own
     refusals of its clock, with the functions the run calls: a ``time.start_date`` off the
     axis, a step unlike the records of a discrete run, a realization that starts outside the
-    records, a time-interpolated RK step grid that misses them.  Empty when the step or the
-    step count is unknown.
+    records, a time-interpolated RK step grid that misses them, records of the current outside
+    those of the eddy-induced velocity.  Empty when the step or the step count is unknown.
 
     Raises
     ------
@@ -657,6 +660,9 @@ def _run_clock_lines(config, ds) -> list:
                  n_time_total=n_time, temporal_interp=temporal_interp, dt=dt, cyc=cyc)
     refuse_realization_starts(config, on_exhausted=on_exhausted, **clock)
     refuse_step_grid_starts(config, on_exhausted=on_exhausted, n_steps=n_clock, **clock)
+    if config.data.eddy_velocity is not None:
+        from ..readers._eddy import refuse_outside_eddy_records
+        refuse_outside_eddy_records(config, ds, n_steps=n_clock, **clock)
     return run_lines(config, ds, n_steps=n_clock, **clock)
 
 
@@ -825,6 +831,25 @@ def _info_resume(config, ds) -> list:
     return state("resumable")
 
 
+def _names_data(exc: Exception) -> bool:
+    """The message says itself which key of ``data:`` is meant: a missing file, or a refusal of
+    the eddy-induced velocity."""
+    return (isinstance(exc, FileNotFoundError) and "data.ncinput" in str(exc)
+            or str(exc).startswith("data.eddy_velocity"))
+
+
+def _refused_by_kelp(exc: Exception) -> bool:
+    """The error is a sentence of KELP, not of a library that could not read a file: it says itself
+    what is wrong with the configuration or the files."""
+    if (not isinstance(exc, (ValueError, NotImplementedError, KeyError)) or " " not in str(exc)
+            or isinstance(exc.__cause__, OSError)):
+        return False
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    return tb is not None and tb.tb_frame.f_globals.get("__name__", "").startswith("kelp.")
+
+
 def _cmd_info(args: argparse.Namespace) -> int:
     """Execute ``kelp info config.yaml``."""
     from ..core.config import load_config
@@ -832,7 +857,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # tracking loop and its integrators
     from ..readers import (averaging_warnings, get_reader, _describe_record_times,
                            _open_run_dataset, _prepare_dataset, check_az_source,
-                           _scalar_names, _time_option_kwargs, files_text,
+                           _scalar_names, _time_option_kwargs, files_text, load_run_mesh,
                            refuse_stream_only, scalar_sources)
 
     config_path = Path(args.config).expanduser()
@@ -923,14 +948,11 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # surface to stderr + return 1, so CI / scripts get a clean failure
     # signal regardless of which half of the config is broken.
     try:
-        import inspect as _inspect
-        if "mode_cfg" in _inspect.signature(reader.load_mesh).parameters:
-            mesh = reader.load_mesh(config.mesh, mode_cfg=config.mode)
-        else:
-            mesh = reader.load_mesh(config.mesh)
+        mesh = load_run_mesh(reader, config)
     except Exception as exc:
-        print(f"error: could not load mesh {config.mesh.meshpath!r}: {exc}",
-              file=sys.stderr)
+        # a reader may take the mesh from the files of the velocities too
+        head = "" if _names_data(exc) else f"could not load mesh {config.mesh.meshpath!r}: "
+        print(f"error: {head}{exc}", file=sys.stderr)
         return 1
     print(f"  Mesh stats:")
     print(f"    nodes:    {mesh.n_nodes}")
@@ -941,7 +963,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
     if layout is not None:
         print(f"    mesh layout: {layout}")
     from ..core.config import diffusion_3d_refusal, resolve_composition
-    from ..side_checks import check_layout, refuse_run
+    from ..numerics.ceiling import ceiling_of
+    from ..side_checks import (check_layout, ice_shelf_line, long_step_text, refuse_run,
+                               refuse_under_ice, unread_sampling_text)
     try:
         refuse_run(config, reader, mesh)
         # the diffusion: spatially varying Kh in 3-D, then the scheme, integrator
@@ -954,6 +978,17 @@ def _cmd_info(args: argparse.Namespace) -> int:
     except (NotImplementedError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    from ..readers._w_source import w_source_line
+    if (w_line := w_source_line(config.mode)) is not None:
+        print(f"  {w_line}")
+    if (ice_line := ice_shelf_line(config, mesh)) is not None:
+        print(ice_line)
+    if (text := unread_sampling_text(config)) is not None:
+        print(f"warning: {text}", file=sys.stderr)
+    if config.data.eddy_velocity is not None:
+        from ..readers._eddy import eddy_velocity_warnings
+        for text in eddy_velocity_warnings(config):
+            print(f"warning: {text}", file=sys.stderr)
     # the grid-hash cell the run would use (explicit pin, or the rule under
     # the exact-nearest flag), with its window statistics
     try:
@@ -977,8 +1012,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
         ds = _open_run_dataset(reader, mesh, config, extra_vars=extra_vars,
                                **({"passive_vars": passive_vars} if passive_vars else {}))
     except Exception as exc:
-        print(f"error: could not open dataset {config.data.ncinput!r}: {exc}",
-              file=sys.stderr)
+        head = ("" if _names_data(exc) or _refused_by_kelp(exc)
+                else f"could not open dataset {config.data.ncinput!r}: ")
+        print(f"error: {head}{exc}", file=sys.stderr)
         return 1
 
     try:
@@ -991,10 +1027,25 @@ def _cmd_info(args: argparse.Namespace) -> int:
             print(f"error: the dataset {config.data.ncinput!r} does not "
                   f"fit the mesh: {exc}", file=sys.stderr)
             return 1
-        if mesh.sides is not None or config.numerics.uv_interp == "side":
+        from ..readers._velocities import exchanged_uv_text, velocity_line
+        if (v_line := velocity_line(reader, ds, config)) is not None:
+            print(v_line)
+        if config.data.eddy_velocity is not None:
+            from ..readers._eddy import eddy_velocity_line
+            try:
+                print(eddy_velocity_line(ds, mesh, config.mode))
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+        if (text := exchanged_uv_text(reader, ds, config)) is not None:
+            print(f"warning: {text}", file=sys.stderr)
+        if (mesh.sides is not None or config.numerics.uv_interp == "side"
+                or ceiling_of(mesh) is not None):
             probe = getattr(reader, "probe_uv_layout", None)
             try:
-                check_layout(config, mesh, probe and probe(ds, config.mode, mesh))
+                probed = probe and probe(ds, config.mode, mesh)
+                check_layout(config, mesh, probed)
+                refuse_under_ice(config, mesh, ds, probed, resolved)
             except ValueError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return 1
@@ -1035,9 +1086,14 @@ def _cmd_info(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+        # the first record of the run: for the seeds where the layers move, and for the step
+        first = None
+        if mesh.sides is not None and not goes_on:
+            from ..seedcheck import first_record
+            first = first_record(config, reader, mesh, ds)
         # the seeds against the mesh, as the run counts them
         if seeds is not None:
-            _print_seeds(config, mesh, seeds, goes_on)
+            _print_seeds(config, mesh, seeds, goes_on, getattr(first, "stretch", None))
         # the maximum age and the release pulses as the run resolves them
         # (refused here as the run refuses them)
         try:
@@ -1056,6 +1112,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+        if first is not None:
+            from ..statistics.config import _info_steps
+            dt = _info_steps(config, ds)[1]
+            text = dt and long_step_text(mesh, first, abs(float(dt)),
+                                         bool(config.numerics.temporal_interp))
+            if text:
+                print(f"warning: {text}", file=sys.stderr)
         # the auxiliary streams of the run (only with data.aux_streams), before
         # the modules that read them
         try:
@@ -1102,7 +1165,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
             # label value read, nothing of the tracking loop imported)
             from ..statistics.config import info_lines
             try:
-                lines = info_lines(config, ds)
+                lines = info_lines(config, ds, mesh)
             except Exception as exc:
                 print(f"error: statistics: {exc}", file=sys.stderr)
                 return 1

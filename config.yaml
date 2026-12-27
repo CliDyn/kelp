@@ -24,7 +24,7 @@ mode:
   # Auto-detection: FESOM2 u/v (+aliases ua/u_vel/va/v_vel in single-file
   # mode); FESOM-C 2D u2d/v2d else u/v, 3D u/v.  W: FESOM2 w/wo/wvel,
   # FESOM-C w (Wvel; w_cart is refused); both readers refuse a 3D run without
-  # W before any output and in kelp info.  Eta: FESOM2 ssh/eta/zos, FESOM-C
+  # W before any output and in kelp info (or set w_source: zero).  Eta: FESOM2 ssh/eta/zos, FESOM-C
   # eta (missing → zeros).  W sign: mode.w_positive (auto = file attrs, else up).
   # var_u: unod               # node-layout u/v need uv_interp: barycentric
   # var_v: vnod
@@ -36,6 +36,9 @@ mode:
   # sigma_mean: false         # FESOM-C: thickness-weighted vertical mean
 
   # max_levels: 25            # 3D: keep only the upper N interfaces (>= 2)
+  # w_source: null            # 3D: null = the usual way of the reader, file, or
+                              #   zero = the water has no vertical motion, no w needed
+  # track_failure_reason: true  # record why each particle ended (failure_reason)
 
   # 3D runs: how u/v vary in depth — layer = piecewise constant per layer
   # [default], linear = linear between the layer centres (constant above the
@@ -46,7 +49,9 @@ mode:
   # FESOM-C node u/v), numerics.uv_interp: barycentric; for element u/v
   # (FESOM2 and FESOM-C u/v), leastsq, edge_leastsq or barycentric — FESOM2
   # with a mesh diagnostic that has nlevels or zbar_e_bottom (no ice-shelf
-  # cavities).  The output then has the attribute
+  # cavities).  On C-grids with levels (nemo_grid: cgrid, mitgcm, oceananigans,
+  # roms, lonlat_centre) the speed of every cell side is linear between the
+  # centres of its layers.  The output then has the attribute
   # uv_vertical = "linear" (a misspelled key has no effect; the run and
   # `kelp info` list it in one warning).
   # uv_vertical: layer
@@ -83,7 +88,7 @@ numerics:
   # Dmin: 0.5                 # min water-column height, m (sigma meshes only)
   # z0b_min: 0.1              # bottom clamp distance, m (sigma meshes only)
   # Dch: 1.0                  # nearest-node search radius, deg (reserved, currently unused)
-  # --- big-mesh I/O (TODO 5.2/5.3; default off = byte-identical) ---
+  # --- big-mesh I/O (default off = byte-identical) ---
   # velocity_float32: true    # keep u/v/w float32 -> halve each processed snapshot's memory
   # output_float32: false     # true: trajectory lon/lat/z, velocities, sampled fields in float32
   #                           #   (half the trajectory bytes; time, release, restart stay float64;
@@ -120,7 +125,7 @@ numerics:
   #   # kh_eval_position: end # split_rk only: sample Kh at 'start' or 'end' of step
   #   # az_enabled: true      # vertical Az kick (3D only; reflective boundaries)
   #   # az_const: 1.0e-4      # m^2/s, used when var_az unset (all readers)
-  #   # var_az: Av            # 3D Az field from the dataset (FESOM2 z-level, NEMO C-grid)
+  #   # var_az: Av            # 3D Az field from the dataset (FESOM2 z-level, FESOM-C, NEMO C-grid, ROMS)
 
   # Beaching model (docs/configuration/diffusion_and_beaching.md §3.2):
   # beaching:
@@ -139,17 +144,23 @@ numerics:
 
 # --- Mesh source ----------------------------------------------------------
 mesh:
-  type: fesomc                # [REQUIRED] fesomc / fesom2 / fesom14 / healpix / nemo / mitgcm
+  type: fesomc                # [REQUIRED] fesomc / fesom2 / fesom14 / healpix / nemo / mitgcm /
+                              #   oceananigans / roms / lonlat_centre; the keys that belong to one
+                              #   model only stand in its example (examples/README.md) and in
+                              #   docs/configuration/mesh.md
   meshpath: path/to/mesh.nc   # [REQUIRED] fesom2: mesh-diag .nc, .zarr store,
                               #   or ASCII dir (nod2d.out/elem2d.out);
                               # fesomc: single NetCDF with lon/lat/nv/sigma_lev;
                               # fesom14: FESOM 1.4 ASCII mesh dir (nod3d.out, ...)
                               #   or level-wise data with lon_bnds/lat_bnds;
                               # mitgcm: single NetCDF or Zarr grid file with XG, YG,
-                              #   hFacC/W/S, dxG, dyG, drF, rA/rAc (may be data file)
+                              #   hFacC/W/S, dxG, dyG, drF, rA/rAc (may be data file);
+                              # nemo: mesh_mask.nc or domain_cfg.nc; healpix: the data store;
+                              # oceananigans, roms: an output file with the grid;
+                              # lonlat_centre: the static file with deptho (3D)
   # input_rotation: [50.0, 15.0, -90.0]  # fesom14 only: Euler angles of the rotated frame
                               #   an ASCII mesh is STORED in (rotated back on load)
-  # rotation: fesom2          # FESOM2 + HEALPix + FESOM 1.4 + NEMO cgrid + MITgcm (fesomc/nemo tpoint reject): pole-safe rotated frame for
+  # rotation: fesom2          # every type but fesomc and nemo tpoint: pole-safe rotated frame for
                               #   Arctic/transpolar runs (null / fesom2 / [a,b,g])
   # r_earth: 6367500.0        # only to match a non-default model build
   # grid_hash_cell_size: 0.005  # nearest-node hash cell (deg), (0, 45); null = the
@@ -160,9 +171,7 @@ mesh:
                               #   choice is printed and stamped in the output.
   # grid_hash_cell_rule: occupancy  # occupancy (default: measured choice) / legacy
                               #   (the reader's mean-spacing cell)
-  # exact_nearest: true       # exact nearest-node anchors for any cell (default);
-                              #   false + grid_hash_cell_rule: legacy reproduces
-                              #   pre-2026-09-14 anchors bit for bit
+  # exact_nearest: true       # exact nearest-node anchors for any cell (default)
 
 # --- Input / output -------------------------------------------------------
 data:
@@ -170,7 +179,10 @@ data:
   # discovery rules and their traps — prefix globs, first-match-only, ...).
   ncinput: path/to/u.nc       # [REQUIRED] velocity file (or u-file if split)
   # ncinput_v: path/to/v.nc   # separate v file
-  # ncinput_w: path/to/w.nc   # separate w file (3D; refused for nemo and mitgcm)
+  # ncinput_w: path/to/w.nc   # separate w file (3D; refused where w is computed from
+                              #   the flow: nemo, mitgcm, oceananigans, roms)
+  # ncinput_scalars: path/to/ts.nc  # temperature, salinity and other sampled variables in
+                              #   files of their own (HEALPix and all C-grids)
   inicloud: particles.dat     # [REQUIRED] seeds: "lon lat [depth] [release_sec] [weight] [cluster]"
                               #   ('# comments'; release_sec = delayed-release
                               #   offset in seconds, optional — see time.n_pulses;
@@ -192,8 +204,9 @@ data:
   # time_offset: "+45 min"    # shift of the raw stamps first (e.g. means stamped
                               #   23:15 with end + calendar_day); fesom14 also alone
   # ts_convention: eos80      # eos80 (default: potential T + practical S: FESOM2,
-                              #   FESOM 1.4, FESOM-C, MITgcm EOS-80, NEMO ln_eos80) or teos10
-                              #   (Conservative T + Absolute S: NEMO ln_teos10, MITgcm TEOS-10);
+                              #   FESOM 1.4, FESOM-C, ROMS, MITgcm EOS-80, NEMO ln_eos80) or teos10
+                              #   (Conservative T + Absolute S: NEMO ln_teos10, MITgcm or
+                              #   Oceananigans with TEOS-10);
                               #   read by statistics.derived and seawater modules; set from the namelist
 
 # --- Time control ----------------------------------------------------------
@@ -210,7 +223,7 @@ time:
   num_runs: 1                 # realizations; output files get _r0, _r1, ...
   # run_interval: 0           # file-index shift between realizations
   # end_time_idx: 10          # legacy alternative to n_steps
-  # --- delayed / staggered release (TODO 2.5) ---
+  # --- delayed / staggered release ---
   # n_pulses: 5               # re-release the seed set 5 times (same coords);
   # pulse_interval: 86400     #   one pulse every 86400 s. Total particles =
   #                           #   n_pulses * (seeds). Frozen until release ->

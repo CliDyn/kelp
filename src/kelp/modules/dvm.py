@@ -89,6 +89,10 @@ particle's depth; a 2-D field is used at every depth), ``k_w`` where Chl is
 missing (``k_w > 0``, default 0.04 1/m; ``a_chl >= 0``, default 0.03 m2 per
 mg Chl).  The light records may be at most 3 h apart (a warning above 1 h).
 
+Below the base of an ice shelf it is night: the kernels of such a run that read
+the solar time have the input ``under_ice`` (:meth:`DielMigration.kernels_under_ice`),
+a field gives no light there.
+
 The diagnostic ``write_phase: true`` (``solar_switch`` only) writes the
 ``uint8`` record property ``dvm_phase`` (0 night, 1 day: the switch's day
 test at the step start and the step-start position; the record after step
@@ -110,6 +114,7 @@ This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 import numbers
 import sys
@@ -127,7 +132,8 @@ __all__ = ["CALENDAR_MAPPINGS", "D2R", "DielMigration", "GAMMA", "KERNEL_FUNCTIO
            "MODULE_ID", "TWO_PI", "band_velocity", "chl_attenuation", "dvm_phase_of",
            "isolume_band", "richards_tau", "sin_solar_elevation", "solar_tau", "twilight_tau",
            "w_fixed_band", "w_isolume",
-           "w_isolume_field", "w_isolume_field_chl", "w_isolume_solar_chl", "w_solar_switch"]
+           "w_isolume_field", "w_isolume_field_chl", "w_isolume_solar_chl", "w_solar_switch",
+           "dvm_phase_of_ice", "w_isolume_ice", "w_isolume_solar_chl_ice", "w_solar_switch_ice"]
 
 #: the module id (kelp.api.ids.BUILTIN_MODULE_IDS["dvm"]); the module draws nothing
 MODULE_ID = 33
@@ -275,9 +281,47 @@ def dvm_phase_of(lon_geo, lat_geo, n_j2000, sin_h_c):
     return ops.select(sin_solar_elevation(n_j2000, lon_geo, lat_geo) > sin_h_c, 1.0, 0.0)
 
 
+# The same in a run with ice shelves, night where ``under_ice`` is not 0: no sun is as high as
+# ``sin h = 2``, and the light in the zenith is 0.
+
+def w_solar_switch_ice(z_refl, dt_sub, z_top, z_bot, lon_geo, lat_geo, n_j2000, under_ice,
+                       w_down, w_up, day_t, day_b, night_t, night_b, sin_h_c):
+    """:func:`w_solar_switch`, under the ice towards the night band."""
+    return w_solar_switch(z_refl, dt_sub, z_top, z_bot, lon_geo, lat_geo, n_j2000, w_down, w_up,
+                          day_t, day_b, night_t, night_b,
+                          ops.select(under_ice != 0.0, 2.0, sin_h_c))
+
+
+def w_isolume_ice(z_refl, dt_sub, z_top, z_bot, lon_geo, lat_geo, n_j2000, under_ice,
+                  w_down, w_up, i_pref, i_zen, i_s, eps, k_c, deadband, z_min, z_max):
+    """:func:`w_isolume` without light under the ice."""
+    return w_isolume(z_refl, dt_sub, z_top, z_bot, lon_geo, lat_geo, n_j2000, w_down, w_up, i_pref,
+                     ops.select(under_ice != 0.0, 0.0, i_zen), i_s, eps, k_c, deadband, z_min,
+                     z_max)
+
+
+def w_isolume_solar_chl_ice(z_refl, dt_sub, z_top, z_bot, lon_geo, lat_geo, n_j2000, under_ice,
+                            chl, chl_ok, w_down, w_up, i_pref, i_zen, i_s, eps, k_w, a_chl,
+                            deadband, z_min, z_max):
+    """:func:`w_isolume_solar_chl` without light under the ice."""
+    return w_isolume_solar_chl(z_refl, dt_sub, z_top, z_bot, lon_geo, lat_geo, n_j2000, chl,
+                               chl_ok, w_down, w_up, i_pref,
+                               ops.select(under_ice != 0.0, 0.0, i_zen), i_s, eps, k_w, a_chl,
+                               deadband, z_min, z_max)
+
+
+def dvm_phase_of_ice(lon_geo, lat_geo, n_j2000, under_ice, sin_h_c):
+    """:func:`dvm_phase_of`, 0 (night) under the ice."""
+    return dvm_phase_of(lon_geo, lat_geo, n_j2000, ops.select(under_ice != 0.0, 2.0, sin_h_c))
+
+
 #: every function a KernelSpec of this module may hold (and the helper chl_attenuation)
 KERNEL_FUNCTIONS = (w_solar_switch, w_isolume, w_fixed_band, chl_attenuation, w_isolume_field,
-                    w_isolume_field_chl, w_isolume_solar_chl, dvm_phase_of)
+                    w_isolume_field_chl, w_isolume_solar_chl, dvm_phase_of, w_solar_switch_ice,
+                    w_isolume_ice, w_isolume_solar_chl_ice, dvm_phase_of_ice)
+#: the kernel of a run with ice shelves for each that reads the solar time
+_UNDER_ICE = {w_solar_switch: w_solar_switch_ice, w_isolume: w_isolume_ice,
+              w_isolume_solar_chl: w_isolume_solar_chl_ice, dvm_phase_of: dvm_phase_of_ice}
 
 
 # ---------------------------------------------------------------------------
@@ -720,6 +764,18 @@ class DielMigration:
             out.append(KernelSpec("update_state", dvm_phase_of,
                                   ("lon_geo", "lat_geo", "n_j2000", "const.sin_h_c"),
                                   ("dvm_phase",), needs_geo_pos=True, statuses=("ALIVE",)))
+        return tuple(out)
+
+    def kernels_under_ice(self):
+        """:meth:`kernels` of a run with particles below ice shelves: those that read the solar
+        time read ``under_ice`` after it."""
+        out = []
+        for k in self.kernels():
+            if k.function in _UNDER_ICE:
+                at = k.inputs.index("n_j2000") + 1
+                k = dataclasses.replace(k, function=_UNDER_ICE[k.function], inputs=(
+                    *k.inputs[:at], "under_ice", *k.inputs[at:]))
+            out.append(k)
         return tuple(out)
 
     # --- before the run --------------------------------------------------------------------------

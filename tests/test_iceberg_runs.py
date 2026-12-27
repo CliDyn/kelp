@@ -91,6 +91,7 @@ def calm(folder, days, **kw):
     return ic.wind(folder, days, 0.0, 0.0, **kw)
 
 
+@pytest.mark.heavy
 @pytest.mark.parametrize("coeffs,want", [("martin_adcroft2010", (996.74785, 207.846671)),
                                          ("england2020", (996.751792, 207.928087))])
 def test_blocks_over_a_year(tmp_path, coeffs, want):
@@ -311,20 +312,24 @@ def test_path_in_dense_ice(tmp_path, layout):
     assert t["berg_n_locked"][0] == 40 and "in the grip of the ice in 40 steps" in t["log"]
 
 
-@pytest.mark.parametrize("missing", ["velocity", "volume"])
+@pytest.mark.parametrize("missing", ["velocity", "thickness"])
 def test_dense_ice_without_a_velocity(tmp_path, missing):
-    """Where the closed cover has no velocity, or no volume, the berg follows the path of
-    ``lock: false`` bit for bit, melt included, and each of the ten steps is counted.
+    """Where the closed cover has no velocity, or no thickness, the berg follows the path of
+    ``lock: false`` bit for bit, melt included, and each of the ten steps is counted.  (A volume
+    missing on the native mesh is 0: tests/test_fesom2_missing_ice.py.)
 
-    Mutant: a missing volume not counted -> red."""
+    Mutant: a missing thickness not counted -> red."""
     sea, streams = _drifting(tmp_path, "node", days=10)
     recs = np.arange(12.0)
     nan = {"velocity": dict(u=np.nan, v=np.nan, volume=2.0),
-           "volume": dict(u=-0.08, v=0.03, volume=np.nan)}[missing]
+           "thickness": dict(u=-0.08, v=0.03, volume=np.nan)}[missing]
     streams["ice"] = ic.ice(tmp_path, sea, recs, 1.0, **nan)
+    roles = streams["ice"]["variables"]
+    roles["thickness"] = roles.pop("volume")
     seeds = [row(LON0, LAT0, 1500, 1000, 250)]
     out = [ic.run(ic.berg_config(tmp_path, sea, seeds, streams, dt=DAY, n_steps=10,
-                                 output=f"out_{lock}.nc", berg={"lock": lock}))
+                                 output=f"out_{lock}.nc",
+                                 berg={"lock": lock, "thickness_source": "thickness"}))
            for lock in (True, False)]
     assert out[0]["berg_n_locked"][0] == 0
     assert out[0]["berg_n_no_ice"][0] == 10 and out[1]["berg_n_no_ice"][0] == 0
@@ -651,13 +656,20 @@ def test_along_a_coast_of_a_turned_mesh(tmp_path):
 
 
 @pytest.mark.parametrize("along", [0.0, 0.05])
-def test_released_on_land_or_under_a_shelf(tmp_path, along):
+def test_released_on_land_or_under_a_shelf(tmp_path, along, monkeypatch):
     """A seed outside the mesh and one under an ice shelf leave the run in their first step with
     ``on_failure`` on, and never melt; a berg that drifts to the shelf front stays before it, and
-    with a current of 0.05 m/s along the front it goes that far along it.
+    with a current of 0.05 m/s along the front it goes that far along it.  The rule that keeps
+    particles below the ice (``kelp.engine.ceiling``) is not asked in a run of icebergs alone.
 
     Mutants: ``on_failure`` strands an iceberg -> red; no test of the shelf at the release ->
-    red."""
+    red; the modules of the run not looked at for the rule -> red."""
+    from kelp.engine import ceiling
+
+    def asked(*_args, **_kw):
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(ceiling, "place_released", asked)
     recs = np.arange(0.0, 5.1, 0.5)
     front = LON0 + 2.0
     sea = ic.ocean(tmp_path, days=recs, u=0.3, v=along,

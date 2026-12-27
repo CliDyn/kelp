@@ -974,6 +974,51 @@ def test_repeated_vertex_on_another_branch():
                                                      for s in steps], name
 
 
+@pytest.mark.parametrize("coords, circle", [
+    ([(-180.0, -60.0), (180.0, -60.0)], "[[-180, -60], [-60, -60], [60, -60], [180, -60]]"),
+    ([(17.3, 5.0), (377.3, 5.0)], "[[17.3, 5], [137.3, 5], [257.3, 5], [377.3, 5]]"),       # 377.3 - 17.3 is not 360
+])
+def test_an_edge_round_the_earth_is_refused(coords, circle):
+    """Its two vertices are one point, so it would count nothing; ``kelp info`` counts the
+    pieces without a line set and refuses the same."""
+    from kelp.statistics.config import _line_counts
+
+    with pytest.raises(ValueError) as built:
+        _set(_line("round", coords))
+    with pytest.raises(ValueError) as counted:
+        _line_counts({"inline": [{"name": "round", "coords": coords}]}, 5.0)
+    text = str(built.value)
+    assert text == str(counted.value)
+    assert text.startswith("line 'round': the edge [") and circle in text
+
+
+def test_a_piece_of_a_meridian_may_name_it_twice():
+    """The meridian of 180 as -180 at one end: an edge along it, told as any long edge."""
+    line = _line("dateline", [(-180.0, -0.25), (180.0, 0.25)])
+    ev = _cross(_set(line), [(179.99, 0.0, -179.98, 0.0), (-179.98, 0.0, 179.99, 0.0), (10.0, 0.0, 10.03, 0.0)])
+    assert _net(ev, 3).tolist() == _net(_cross(_set(_line("a", [(180.0, -0.25), (180.0, 0.25)])), [
+        (179.99, 0.0, -179.98, 0.0), (-179.98, 0.0, 179.99, 0.0), (10.0, 0.0, 10.03, 0.0)]), 3).tolist()
+    assert np.abs(_net(ev, 3)).tolist() == [1, 1, 0]
+    assert "is taken over 0 degrees of longitude, through longitude 180" in L.short_way_text({"s": [line]})
+
+
+def test_edges_taken_the_short_way_are_told_once():
+    told = L.short_way_text
+    plain = [_line("a", [(100.0, 0.0), (170.0, 0.0), (190.0, 0.0)]), _line("b", [(5.0, 4.0), (5.0, 4.0), (185.0, 4.0)])]
+    assert told({"s": plain}) is None
+    dense = _line("contour", [(179.0, 1.0), (-179.0, 2.0), (179.0, 3.0)])
+    text = told({"s": [*plain, _line("w200", [(-100.0, -60.0), (100.0, -60.0)])], "t": [dense]})
+    assert text.startswith("2 of 4 section lines have edges"), text
+    assert ("line 'w200' of item 's', [-100, -60] -> [100, -60], is taken over 160 degrees of longitude, "
+            "through longitude 180") in text
+    assert "vertices between" in text and "[-100, -60] -> [-260, -60]" in text
+    assert "item" not in told({"": [dense]})
+    # one more turn inside a line: the vertex at 180 written twice, or a mistake
+    assert "taken over 0 degrees" in told({"s": [_line("d", [(170.0, 5.0), (180.0, 5.0), (-180.0, 5.0), (-170.0, 5.0)])]})
+    # 180 degrees written westward go east all the same
+    assert "through longitude 180" in told({"s": [_line("h", [(90.0, 0.0), (-90.0, 0.0)])]})
+
+
 def test_longitude_pairs_are_compared_exactly():
     """``lon + 360 * turn`` is never rounded: 0.01 + 360 is 9.1e-15 above ``float(360.01)``,
     17.3 + 360 is 1.07e-14 below ``float(377.3)``, 12.7 + 360 as much above ``float(372.7)``."""

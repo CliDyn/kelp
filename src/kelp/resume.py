@@ -66,9 +66,10 @@ RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
 #: run without them keeps the record it had before they existed (the same
 #: keys the statistics compatibility record drops).
 RUN_RECORD_DROP_IF_NONE: Dict[str, Tuple[str, ...]] = {
+    "mode": ("w_source",),
     "time": ("max_age_days", "release_dates"),
     "mesh": ("wet_mask_vars",),
-    "data": ("aux_streams", "maps"),
+    "data": ("aux_streams", "maps", "eddy_velocity"),
 }
 #: The configuration sections of the ``run`` section, in this order.
 _RUN_SECTIONS = ("mode", "numerics", "mesh", "data", "time")
@@ -215,18 +216,25 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
           ``data.ts_convention`` only as ``teos10`` with a module that reads it;
         - ``resolved``: ``dt``, ``integrator``, ``temporal_interp``, the
           diffusion composition, the time averaging, ``uv_interp``,
-          ``w_interp``, ``sample_interp``, ``temporal_reconstruction``, the
+          ``w_interp``, ``sample_interp`` (3-D runs with velocities on the cell
+          sides: the rule in depth, :func:`kelp.side_checks.sample_rule`, so that
+          a run of a version with another rule is not continued),
+          ``temporal_reconstruction``, the
           rotation angles, the grid-hash cell, ``exact_nearest``,
           ``track_failure_reason`` (the effective value,
-          :func:`effective_track_failure_reason`) and the kelp version;
+          :func:`effective_track_failure_reason`), the kelp version and, only
+          when the layers move, ``moving_layers``: where the thickness of the
+          cell sides comes from (``MovingLayers.side_thickness``);
         - ``data_stat``: :func:`path_fingerprint` of the mesh path and of
           every set ``data.ncinput*`` path, and ``aux_streams.<name>``, the
-          fingerprint of every path of each configured auxiliary stream, and
-          ``maps.<name>``, that of the file of each map.
+          fingerprint of every path of each configured auxiliary stream,
+          ``maps.<name>``, that of the file of each map, and ``eddy_velocity``, that
+          of the files of the eddy-induced velocity.
 
         ``run.data.aux_streams`` (present when set) holds
         ``AuxStreamConfig.canonical()`` of each stream, ``run.data.maps``
-        ``MapConfig.canonical()`` of each map.
+        ``MapConfig.canonical()`` of each map, ``run.data.eddy_velocity``
+        ``EddyVelocityConfig.canonical()``.
     """
     from . import __version__
     from .readers._declare import record_mesh_section
@@ -250,6 +258,9 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
     maps = getattr(config.data, "maps", None)
     if maps is not None and "maps" in run["data"]:
         run["data"]["maps"] = {name: spec.canonical() for name, spec in maps.items()}
+    eddy = getattr(config.data, "eddy_velocity", None)
+    if eddy is not None:
+        run["data"]["eddy_velocity"] = eddy.canonical()
     # The longest sub-step of the vertical kick, as in effect, where it runs.
     diffusion = run.get("numerics", {}).get("diffusion")
     if isinstance(diffusion, dict):
@@ -268,6 +279,8 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         if reads_ts_convention_config(config):
             run["data"]["ts_convention"] = "teos10"
     num, mesh_cfg = config.numerics, config.mesh
+    from .side_checks import sample_rule
+    rule = sample_rule(config)
     out: Dict[str, dict] = {"run": run}
     if mesh is not None:
         angles = getattr(mesh, "rotation_angles", None)
@@ -280,7 +293,7 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             "time_averaging": None if time_averaging is None else str(time_averaging),
             "uv_interp": num.uv_interp,
             "w_interp": getattr(num, "w_interp", None),
-            "sample_interp": getattr(num, "sample_interp", None),
+            "sample_interp": num.sample_interp if rule == "cell value" else rule,
             "temporal_reconstruction": getattr(num, "temporal_reconstruction", None),
             "rotation_angles": None if angles is None else [float(a) for a in angles],
             "grid_hash_cell": None if cell is None else float(cell),
@@ -288,6 +301,9 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             "track_failure_reason": effective_track_failure_reason(config),
             "kelp_version": __version__,
         }
+        moving = getattr(getattr(mesh, "sides", None), "moving", None)
+        if moving is not None:
+            out["resolved"]["moving_layers"] = moving.side_thickness
     data_stat = {"mesh.meshpath": path_fingerprint(getattr(mesh_cfg, "meshpath", "") or "")}
     for key in _DATA_PATHS:
         value = getattr(config.data, key, "")
@@ -297,6 +313,9 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         data_stat[f"aux_streams.{name}"] = path_fingerprint(list(spec.path))
     for name, spec in (maps or {}).items():
         data_stat[f"maps.{name}"] = path_fingerprint(spec.path, nested=True)
+    if eddy is not None:
+        from .core.config import eddy_velocity_paths
+        data_stat["eddy_velocity"] = path_fingerprint(list(eddy_velocity_paths(config.data)))
     out["data_stat"] = data_stat
     return out
 

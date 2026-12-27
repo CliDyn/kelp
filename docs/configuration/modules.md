@@ -26,6 +26,8 @@ modules:
   be the name of a known (built-in or runtime-registered) module; unknown names
   are refused immediately with a list of known modules. Each module parses its
   own settings dictionary and refuses unknown keys or invalid values.
+- **With `data.eddy_velocity`** (FESOM2) `iceberg` and `buoyancy` with `resuspend` are refused; `windage`, `stokes` and
+  `oil` run with a warning ([eddy_velocity.md](../eddy_velocity.md) §6).
 - **Checks at load and at run start.** When `modules` is non-empty, `load_config`
   resolves any file-path keys listed in a module class's `PATH_KEYS` (such as
   `modules.oil.record`, expanding a leading tilde and resolving relative paths
@@ -151,8 +153,8 @@ modules:
       end of the step for `vertical_velocity`, `post_step` and `post_resolve`
       (un-rotated from the mesh frame via
       `kelp.core.rotation.unrotate_lonlat` when `mesh.rotation` is set, or the
-      mesh-frame coordinates themselves on a geographic mesh; formed once per
-      only when a term reads them). A kernel of any of these five hooks that
+      mesh-frame coordinates themselves on a geographic mesh; formed only when a
+      term reads them). A kernel of any of these five hooks that
       reads `lon_geo` or `lat_geo` must declare
       `KernelSpec(..., needs_geo_pos=True)`. Module resolution refuses
       (naming module and kernel):
@@ -186,6 +188,16 @@ modules:
       property names. Generated column drivers omit the `n_j` parameter and
       geographic arrays whenever no term reads them, leaving drivers that do
       not use them unchanged.
+- **Kernels under an ice shelf.** In a 3-D run on a FESOM2 mesh with ice-shelf cavities
+  ([vertical/ice_shelves.md](../vertical/ice_shelves.md) §6) a module needs nothing of its own:
+  - `z_top` of `vertical_velocity` and `post_step` kernels is the base of the ice where the particle is below one after the
+    step, so use `z_top` and not 0 for the upper end of the water. A particle that reaches it stays `ALIVE`,
+    whatever the module's surface outcome.
+  - Stream fields without a depth are 0 there with `field_ok` = 1, and `velocity_add` kernels do not move the particle.
+  - A module that computes light from the time and the position gives the optional method `kernels_under_ice()`: the kernels
+    of such a run, taken in place of `kernels()`, with the same hooks and outputs. They may read the input `under_ice`
+    of `vertical_velocity` and `update_state` (1 when the particle was below the ice at the start of the step, else 0).
+    `PreflightContext.under_ice` tells `preflight(context)` that the run is one of these. Example: `modules/dvm.py`.
 - **Preflight, vertical column step, and `kelp info`.** Once the mesh, dataset,
   time axis, step, and seeds are known — and before any output is created —
   KELP runs `kelp.engine.preflight.preflight_modules`: it validates
@@ -299,8 +311,8 @@ modules:
   (or with `$KELP_GENERATED_DIR` set; raises `ValueError` if neither is given).
 - **Built-in and runtime-registered modules.** `buoyancy` ([§8.1](module_buoyancy.md)), `dvm`
   ([§8.2](module_dvm.md)), `sea_ice` ([§8.3](module_sea_ice.md)), `windage` ([§8.4](module_surface_drift.md)), `stokes` ([§8.5](module_surface_drift.md)), `bgc_traits`
-  ([§8.6](module_bgc_traits.md)), `oil` ([§8.7](module_oil.md)), `biofouling` ([§8.8](module_biofouling.md)), and `regulated_sinking` ([§8.9](module_regulated_sinking.md))
-  are documented below; they are the built-in physics modules shipping in this
+  ([§8.6](module_bgc_traits.md)), `oil` ([§8.7](module_oil.md)), `biofouling` ([§8.8](module_biofouling.md)), `regulated_sinking` ([§8.9](module_regulated_sinking.md)) and
+  `iceberg` ([§8.10](module_iceberg.md)) have a page each; they are the built-in physics modules shipping in this
   version (each imported lazily when named under `modules:`). Additional custom
   modules may
   still be registered at run time with `kelp.engine.registry.register_module`

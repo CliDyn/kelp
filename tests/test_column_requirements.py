@@ -144,6 +144,7 @@ MEAN_UV = dict(var="u_ref", north="v_ref", role="passive_step", evaluator="colum
                depth_from="probe_depth")
 TOP = dict(var="u_top", north="v_top", role="passive_step", evaluator="column_top")
 AT_UV = {**MEAN_UV, "evaluator": "column_at"}
+BOTTOM = {**TOP, "evaluator": "column_bottom"}
 MEAN_T = dict(var="t_mean", role="passive_step", evaluator="column_mean", source_var="temp",
               depth_from="probe_depth")
 KEEL_T = dict(var="t_keel", role="passive_step", source_var="temp", depth_from="probe_depth")
@@ -193,6 +194,8 @@ _ACCEPTED = {
     "mean_velocity": (MEAN_UV, _column("passive_step", "column_mean", "u_ref", "v_ref")),
     "velocity_at": (AT_UV, _column("passive_step", "column_at", "u_ref", "v_ref")),
     "top": (TOP, _column("passive_step", "column_top", "u_top", "v_top", depth_from=None)),
+    "bottom": (BOTTOM, _column("passive_step", "column_bottom", "u_top", "v_top",
+                               depth_from=None)),
     "mean_scalar": ({**MEAN_T, "units": "m"},
                     _column("passive_step", "column_mean", "t_mean", source_var="temp",
                             units="m")),
@@ -225,6 +228,18 @@ def test_accepted_scalar_at_depth():
     assert got.column_fields == () and got.primary_scalars == ("temp", "salt")
 
 
+def test_the_lowest_layer_on_sigma():
+    """``column_bottom`` is the one evaluator a sigma mesh has; a depth in metres is refused there.
+    Mutant: the mesh not looked at -> red (the depth taken for a share of the column)."""
+    fields = (registry._check_column("m", 120, FieldRequirement("primary", **f))
+              for f in (BOTTOM, AT_UV, MEAN_UV))
+    facts = _facts(mesh="fesomc", vertical="sigma", uv_interp="leastsq")
+    registry._check_column_facts((), (next(fields),), facts)
+    for field in fields:
+        with pytest.raises(ValueError, match="averages over a depth and samples at a property's"):
+            registry._check_column_facts((), (field,), facts)
+
+
 def test_accepted_top_in_2d():
     """The top layer is the one evaluator a 2-D run has."""
     assert len(_resolve(TOP, facts=_facts(vertical="2d")).column_fields) == 1
@@ -247,6 +262,9 @@ _LATER = {
     "at_no_depth": {**AT_UV, "depth_from": None},
     "at_scalar": {**MEAN_T, "evaluator": "column_at"},
     "at_params": {**AT_UV, "params": C12},
+    "bottom_active": {**BOTTOM, "role": "active_stage"},
+    "bottom_depth": {**BOTTOM, "depth_from": "probe_depth"},
+    "bottom_scalar": {**BOTTOM, "north": None, "source_var": "temp"},
     "top_depth": {**TOP, "depth_from": "probe_depth"},
     "top_scalar": {**TOP, "north": None, "source_var": "temp"},
     "plain_offset": {**KEEL_T, "offset_const": "t_offset"},
@@ -282,6 +300,11 @@ _REFUSED = {
     "mean_2d": (MEAN_T, dict(vertical="2d"), _3D.format("column_mean")),
     "at_2d": (AT_UV, dict(vertical="2d"), "modules.mean_probe: column_at reads the layer at a "
               "depth and needs a 3-D run; valid: mode.Fdrift3D: true"),
+    "bottom_2d": (BOTTOM, dict(vertical="2d"), "modules.mean_probe: column_bottom reads the "
+                  "lowest layer and needs a 3-D run; valid: mode.Fdrift3D: true"),
+    "uv_interp_bottom": (BOTTOM, dict(uv_interp="edge_leastsq"),
+                         "modules.mean_probe: the current of the lowest layer is taken with "
+                         "numerics.uv_interp barycentric or leastsq (got edge_leastsq)"),
     "uv_interp_at": (AT_UV, dict(uv_interp="edge_leastsq"),
                      "modules.mean_probe: the current at a depth is taken with numerics.uv_interp "
                      "barycentric or leastsq (got edge_leastsq)"),

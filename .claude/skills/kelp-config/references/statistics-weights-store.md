@@ -7,7 +7,8 @@ A particle released at step `r` moves in steps `r … r+N−1` and is EXPIRED fr
 on, so every item sees it ALIVE at age `N` (a `snapshots` or `age_moments` age equal to the
 maximum age counts it at its position) and treats `expired` as an end state of its own:
 
-- `failures` gains `alive_to_expired` and `beached_to_expired`; `snapshots` and
+- `failures` gains `alive_to_expired` and `beached_to_expired` (and `settled_to_expired`
+  with `buoyancy.resuspend` or `iceberg`); `snapshots` and
   `age_moments` count it in `ended` under `expired` at every listed age above `N`; `budget`
   gains the status `expired`; `regions` closes an open stay with cause `expired`;
   `field_events` closes its pending passes as unresolved `expired`; `field_excursions`
@@ -41,7 +42,9 @@ maximum age counts it at its position) and treats `expired` as an end state of i
 - In `mode: pure`, `modules.sea_ice` declares `RETIRED` (status 8) with reason
   `ICE_ABSENT` (5) and, when `landfast: true`, `LANDFAST` (9). In
   `mode: two_state`, it declares `SURFACED` (status 6) with reason `FROZEN_IN`
-  (11) and, when `landfast: true`, `LANDFAST` (9). In both modes, the six item
+  (11) and, when `landfast: true`, `LANDFAST` (9). In both modes, as with every module
+  that declares a status of its own (`buoyancy`, `biofouling`, `regulated_sinking` with `to_surfaced`,
+  `to_settled`, `to_retired`; `oil`; `iceberg`), the six item
   types not yet extended for module statuses (`field_events`, `field_excursions`,
   `regions`, `age_moments`, `along_path`, `pair_separation`) are refused;
   `budget`, `counts`, `snapshots`, `failures`, `crossings`, `horizon_crossings`,
@@ -52,9 +55,8 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   `beached_to_retired` in pure mode, and appends `beached_to_surfaced` last in
   two-state `landfast: true` runs (a landfast particle released back into mobile
   sea ice). Stores with different `reason` coordinates cannot be merged.
-- Horizontal-velocity quantities (`u`, `v`, `u_eddy`, `v_eddy` and their
-  `delta_`/`change_` forms in `sums.quantities`, `log_properties`, and
-  `along_path.extrema`; `age_moments` with `velocity` or `davis`;
+- Horizontal-velocity quantities (`u`, `v`, `u_eddy`, `v_eddy` in `sums.quantities`, `u` and `v` in
+  `log_properties`, `along_path.extrema` and the `change_sums` of `field_events`; `age_moments` with `velocity` or `davis`;
   `statistics.references`; and `kelp.statistics.FlowSampler` /
   `sample_velocity`) are refused at load in both sea-ice modes (pure mode:
   masked primary velocity; two-state mode: velocity lock) as well as whenever a
@@ -88,7 +90,8 @@ maximum age counts it at its position) and treats `expired` as an end state of i
     record-scope `restart=True` property of an active module (such as `bgc_n` of
     `modules.bgc_traits`, `docs/bgc_traits.md`, or `oil_mass` of `modules.oil`,
     `docs/oil.md` — for `oil_mass`, `quantum` and `max` must match `oil`'s
-    `mass_quantum_kg` and `mass_max_kg`, and `units: kg` is required). `max` is required with
+    `mass_quantum_kg` and `mass_max_kg`, and `units: kg` is required; `berg_mass` and `berg_dmelt` of
+    `modules.iceberg`: `docs/configuration/module_iceberg.md`). `max` is required with
     `property` and refused without it (`max >= quantum`,
     `rint(max / quantum) < 2^53`). No fifth seed column is required by the
     statistics (though `bgc_n` reads it optionally if present on all rows).

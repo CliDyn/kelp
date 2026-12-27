@@ -27,7 +27,7 @@
   changed) — change both together (the list is in [numerics.md](../numerics.md)).
   Notes: [numerics.md](../numerics.md); the time-blending kernel twins the fused
   integrators call: [integrators.md](../integrators.md).
-- **`numerics/vertical_uv.py`** — depth-linear u/v (2026-10): the data-point table
+- **`numerics/vertical_uv.py`** — depth-linear u/v: the data-point table
   per mesh, placement and layout (`depth_points`: the points and, per node or per
   element, the last usable point and the physical bed; the element table from the
   FESOM2 reader's declaration `mesh.metadata["uv_data_last_elem"]` / `["elem_bed"]`;
@@ -42,11 +42,14 @@
   bullet); the entry gate and the fused twins in [integrators.md](../integrators.md);
   the option and the cache marking in [tracking.md](../tracking.md); the HEALPix
   declaration and the FESOM2 element bottoms in [readers.md](../readers.md); `VelocityField.uv_vertical`
-  in [core.md](../core.md); topic doc [../vertical.md](../../vertical.md) §2.1.
+  in [core.md](../core.md); topic doc [../vertical/uv_in_depth.md](../../vertical/uv_in_depth.md) §2.1.
 - **`numerics/vertical.py`** — z-level layers, depth clamping and W interpolation
   (vertical first, then `nearest`, `leastsq`, `barycentric` or `idw` across the
   neighbours, bottom-aware). Notes: [numerics.md](../numerics.md); the `w_interp`
   validation against its method map: [config.md](../config.md).
+- **`numerics/ceiling.py`** — base of the ice per element (`Ceiling`, `ceiling_of`, `tops_at`)
+  and `fill_above`, by which a node reads water above its base. Trap: ask
+  `ceiling_of`, never the metadata keys. Notes: [engine/ice_shelves.md](../engine/ice_shelves.md).
 - **`numerics/vertical_sigma.py`** — sigma-coordinate (FESOM-C) column geometry,
   layers, and W sampled along the particle's sigma level. Notes:
   [numerics.md](../numerics.md); the sigma step itself in [readers.md](../readers.md)
@@ -72,7 +75,7 @@
   [core.md](../core.md) (`VelocityField`); the `--seed` override in
   [tracking.md](../tracking.md) (`cli/main.py`).
 - **`numerics/az_substeps.py`** — the step of the vertical Az kick: `az_columns`
-  (interface depths and floors on node and C-grid meshes), `az_dt_sub_max`
+  (interface depths and floors on node and C-grid meshes; `1 - sigma` and 1 on sigma meshes), `az_dt_sub_max`
   (effective cap: configured value, else `300.0` s with `var_az`, else `None`),
   `az_sub_steps`, and `sub_steps_text`, shared by the column step of the physics
   modules and the core kick. Imports nothing of Numba at import. Notes:
@@ -100,6 +103,9 @@
   step-start velocity payload.
   Trap: a mesh-stream record must be rotated exactly once, with the factors of
   the nodes' geographic coordinates. Notes: [numerics.md](../numerics.md), [engine.md](../engine.md).
+- **`numerics/healpix_sampling.py`** — value and vector of an auxiliary-stream field on a HEALPix grid of any `nside`,
+  from the four pixel centres around the point; vectors are turned to the point's meridian in the polar caps.
+  Notes: [numerics/sampling.md](../numerics/sampling.md).
 - **`numerics/bilinear.py`** -- bilinear value of a rectilinear lon-lat field
   between cell centres (`bilinear`, `_bilinear_at`, `_bilinear_cell`,
   `_bilinear_value`, `_last_le`; Numba `prange` kernel with plain-Python

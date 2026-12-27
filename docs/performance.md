@@ -23,12 +23,11 @@ Two facts (in the source) explain the whole cost structure:
 
 Per step: `t_step ≈ t_IO(fixed) + per_particle · N`. Example (global, daily snapshots, rk2+linear):
 **~1.8 s/step** at 127k tracers / 16 threads — of which I/O ≈ 1.0 s (amortized daily read) and kernel
-≈ 0.8 s; i.e. **~11 min per simulated year** (a 2026-06 campaign measurement, before the exact-nearest
-guard and the node coordinate table; the log is not kept in this repository). Per-particle kernel (per step): euler ≈ **1.1 µs**,
+≈ 0.8 s; i.e. **~11 min per simulated year** (the log of this measurement is not kept in this repository). Per-particle kernel (per step): euler ≈ **1.1 µs**,
 rk2 ≈ **6.6 µs**, rk4 ≈ **22 µs**; `pchip` temporal reconstruction is **≈ free at scale** (a fixed
 ≈ 40 ms/step, swamped by N).
 
-**Depth-linear u/v** (`mode.uv_vertical: linear`, `vertical.md` §2.1): each stencil member (a
+**Depth-linear u/v** (`mode.uv_vertical: linear`, `vertical/uv_in_depth.md` §2.1): each stencil member (a
 vertex, or an element) reads two data points instead of one, plus a bracket search over its
 column and a wet test against its bed, and every record is checked once for finite values down
 to each column's last usable point (one parallel pass over the u/v arrays per record read). The
@@ -45,60 +44,44 @@ script (`--vertical sigma`: the unfused 3-D RK2 step on a FESOM-C-like sigma mes
 Below ~130k tracers the run is **I/O-bound** (tracer count barely matters); above, it grows linearly
 in N.
 
-**Nearest-node anchor, cell size and the exact guard (2026-09-12).** The 3×3 hash-window
-scan is a linear pass over the nodes in the window, twice per RK2 step; the reader's automatic cell
-(mesh-wide mean spacing — the `legacy` rule since 2026-09-22, see below) leaves 100–135 nodes per window at the refined Arctic of CORE2 and
-the scan took 25–45 % of the tracking phase there (`mesh.grid_hash_cell_size: 0.5` → 17 nodes,
-daily step 1.13 → 0.75 s on one node) — but a cell below the local spacing makes the anchor
-approximate (0.1 % of the Beaufort particles, 0.16 % of the statuses changed in 91 days), see
-`localization.md`. `mesh.exact_nearest` (on by default since 2026-09-12) keeps exact anchors inside every fused
-kernel (the in-kernel exact search in every fused kernel, the 3-D RK2 barycentric kernels included;
-their flag + KD-heal handshake now serves only the guard-off empty-window case; since 2026-09-12 no path
-is bypassed). Measured with
-`benchmarks/exact_nearest_cost.py` (400 k particles, 8 threads, one fused step; the current
-rows, re-measured 2026-09-22 with the node coordinate table, are in
-`benchmarks/nearest_scan_table.md` §2 and supersede the 2026-09-12 set): about 0 % for a global
-HEALPix nside-512 release and for the fused 3-D RK2 barycentric kernel; +15 % for HEALPix
-80–88° N; +37 % with every anchor provable on a structured mid-latitude mesh; ×2 where half the
-anchors need a widened window (structured 80–88° N, automatic cell); +61 % in the polar band
-89–90° N, where every cap reaches the pole (0.02 % of a global release); ×4.6 with a cell three
-times below the node spacing; +7–20 % for seeds that die this step (far outside the mesh, or inside
-a 20° land cap: the search budget and its clearance exit; that one-time cost grows as
-(budget/cell)² cells per such seed — on CORE2 at the automatic cell the guarded seed load is
-faster than the old KD heal, on a mesh whose longest edge spans hundreds of cells it is about a
-millisecond per far seed). In every case the fused path stays 1.04–3.6× faster than the unfused
-path under the guard. On the real CORE2
-Beaufort run (2026-09-13, one model year from the middle, 2.4 M alive, 32 × 4 on one node) the guard
-cost +1 % at the automatic cell (0.005 % of the anchors widened; 405 of 2.4 M trajectories differ
-from the guard-off run after a year, one status of 7.9 M) and made the 0.5° cell exact — bit for
-bit the automatic-cell result — at 28 % less per step (mean daily step over the shards 0.71 → 0.51 s; the slowest shard, which
-sets the wall time, 0.93 → 0.62 s: 3.8 instead of 5.7 min per model year). History (three review rounds, 2026-09-12): a first version
-healed the 2-D kernels through runner rounds like the 3-D RK2 kernels and was MEASURED slower
-than the unfused path at high latitude (one round per unprovable site); the in-kernel search
-replaced it; its first cut scanned whole grids for far-outside seeds (a minute per step at
-400 k seeds) and cell by cell across polar rows (×15 in the polar band); a fixed 16-row budget
-then broke exactness on multi-resolution meshes (coarse elements spanning 50 cells of the fine
-patch's cell) and still scanned the whole latitude band for seeds inside a land hole (×27–64);
-the row slices, the mesh-derived budget and the clearance exit fixed those.
-**Since 2026-09-22 the run chooses the cell itself** (`mesh.grid_hash_cell_rule: occupancy`,
-the default): candidate cells are scored on sampled element centres — window occupancy, empty
-windows, the widening share, an estimate of the nodes and cells the exact search scans — and
-the cheapest safe cell is taken (guard on: the scan-cost minimum among the candidates with
-≤ 20 % widening and ≤ 128 MB of hash offsets, and only when it predicts ≥ 2.75× — quasi-uniform
-meshes predict 2.0–2.2× and keep the reader's cell; guard off: the smallest cell with no empty
-window and no added approximate anchor); the choice is printed
-(`grid hash: cell … by occupancy/exact (legacy …)`) and stamped in the output metadata
-(`grid_hash_cell`), `legacy` restores the mean-spacing cell bit for bit. Measured with the
-exact search (anchors identical at every cell; `benchmarks/grid_hash_cell_rule_table.md`):
-CORE2 keeps 1.38° (a global daily-step run gains nothing measurable at 0.69°; an Arctic release
-still wants the explicit 0.5° of the paragraph above); the FESOM-C North Sea mesh `sns_multi_m8`
-0.058° → 0.014° (window 207 → 13 nodes, search 1.7×); the 11.5 M-node global FESOM2 mesh 0.145° →
-0.051° (window 483 → 62, search 1.7–2.6×, 92 MB of hash offsets per process instead of 12); a
-synthetic estuary (0.0005° coastal strip, 0.05° offshore) 0.05° → 0.0016° with the strip's scan
-cost ÷ 30 (`docs/localization.md` §3). The chooser itself costs one exact batch search of
-≤ 200 k centres plus 13 grid passes: ~1.5 s on CORE2, ~3 s on the 11.5 M-node mesh (8 threads),
-once per run. `utils/check_grid_hash_cell.py` remains the tool for an explicit
-candidate and for the seed positions (the rule samples the mesh, not the seeds).
+**Nearest node: cell size of the hash and the exact search.** The nearest node of a particle is searched in a window of
+3×3 hash cells, twice per RK2 step, and every node in the window is looked at. The cost of the search therefore grows with
+the number of nodes per window. How the cell is chosen, and what exactness means: `localization.md` §3.
+
+*The cell.* The run chooses it (`mesh.grid_hash_cell_rule: occupancy`, the default): candidate cells are scored on sampled
+element centres, and another cell than that of the mean node spacing is taken only when it promises a search at least 2.75
+times cheaper. The choice is printed (`grid hash: cell … by occupancy/exact (legacy …)`) and stored in the output
+(`grid_hash_cell`); `legacy` keeps the cell of the mean spacing. The choice itself takes about 1.5 s on CORE2 and 3 s on a mesh
+of 11.5 M nodes (8 threads), once per run. Measured, with the same nodes found at every cell
+(`benchmarks/grid_hash_cell_rule_table.md`):
+
+| Mesh | cell of the mean spacing → chosen cell | nodes per window | search faster by |
+|---|---|---|---|
+| CORE2, global | 1.38° kept | | |
+| FESOM-C North Sea | 0.058° → 0.014° | 207 → 13 | 1.7 |
+| global FESOM2, 11.5 M nodes | 0.145° → 0.051° | 483 → 62 | 1.7–2.6 (92 MB of hash offsets per process instead of 12) |
+| synthetic estuary, 0.0005° at the coast, 0.05° offshore | 0.05° → 0.0016° | | about 30 in the strip |
+
+The rule samples the mesh, not the seeds. For a release in the refined part of a mesh an explicit cell can be better: in the
+Arctic of CORE2 the chosen cell leaves 100–135 nodes per window and the search takes 25–45 % of the tracking; with
+`mesh.grid_hash_cell_size: 0.5` a window has 17 nodes. In a year of the CORE2 Beaufort run (2.4 M particles alive, 32 processes
+of 4 threads on one node) this cell gave the same result bit for bit in 28 % less time per step. `utils/check_grid_hash_cell.py`
+tests a cell and the positions of the seeds.
+
+*The exact search* (`mesh.exact_nearest`, on by default) widens the window where the nearest node is not proven. Its cost in one
+fused step, 400 k particles, 8 threads (`benchmarks/exact_nearest_cost.py`, rows in `benchmarks/nearest_scan_table.md` §2):
+
+| Release | extra time of the step |
+|---|---|
+| global, HEALPix nside 512; the fused 3-D RK2 barycentric kernel | about 0 % |
+| HEALPix, 80–88° N | 15 % |
+| structured mesh, middle latitudes | 37 % |
+| structured mesh, 80–88° N, where half the searches need a wider window | ×2 |
+| 89–90° N | 61 % |
+| a cell three times below the node spacing | ×4.6 |
+| seeds that die in this step (far outside the mesh, or on a large land area) | 7–20 %, once |
+
+In every case the fused step stays 1.04–3.6 times faster than the unfused one. In the Beaufort run it cost 1 %.
 
 ### In-run statistics (the `statistics:` section)
 
@@ -128,15 +111,9 @@ statistics: there the integrator phase of single runs alternated between two
 levels (about 165–180 and 213–236 ms) with or without statistics, so the
 slowdown of a single run scatters by 10–20 %.
 
-The `crossings` row comes from a second job on the same kind of node, with the
-crossing rule exact at the vertices of a line and at the closure of a ring; in
-that job the rule before it, measured beside it, cost 6–10 % less (1–2 ns per
-particle-step). The rows of the sets of items were measured before the change.
-
 In a rotated frame the conversion of the positions to geographic coordinates
 before and after each step, done once per step for all items together, adds about
-5 ns per particle-step at 128 threads and 12 ns at 16 threads; before it became a
-parallel kernel it cost about 300 ns on one thread. In these measurements the
+5 ns per particle-step at 128 threads and 12 ns at 16 threads. In these measurements the
 binning and the accumulation ran on one thread, so the phase shrank little with
 threads (by about a fifth from 16 to 128) and its share of the step grew with the
 thread count. A `snapshots` item costs 59–82 ns per particle-step at a step where every
@@ -144,18 +121,11 @@ particle reaches an age and 8–29 ns at the other steps, where it only tests ea
 particle's age; weights (`statistics.weights`, `weighted: true`) on all five items
 add 11–24 % to their statistics phase.
 
-**[The rows of `along_path` with the end record, positions at ages, a `counts` map
-split by hash classes and `budget` (runs (p), (q), (r) and (v) of
-`benchmarks/single_node/statistics_cost.py`) are not yet measured; they will be
-added here from the cost benchmark.]** The rows above were measured with the
-binning and the accumulation on one thread. In this version the integer
-accumulation of the dense arrays and the scalar endpoint sampling also run as
-parallel loops (the stored bytes are unchanged); the rows have not been measured
-again since.
-
-**[The cost of a `face_transports` item and of `first_of_set` on a `crossings` item
-is not yet measured; it will be added here from the cost benchmark.]** What their
-memory is follows from the item shapes and is printed by `kelp info` and the run
+The binning and the accumulation ran on one thread in these measurements; now the integer accumulation of the dense arrays
+and the scalar endpoint sampling are parallel loops too (the stored bytes are the same), so the table is an upper limit. Not
+measured: `along_path` with the end record, positions at ages, a `counts` map split by hash classes, `budget`,
+`face_transports`, and `first_of_set` of a `crossings` item. The
+memory follows from the item shapes and is printed by `kelp info` and the run
 (`statistics/transports.md` §6.15, §6.17, `statistics/memory_and_cost.md` §11).
 
 ### Generic RK driver (`velocity_add` terms)
@@ -232,7 +202,7 @@ Not covered by `benchmarks/generic_driver.py`: Euler, `edge_leastsq`,
 other meshes, and real forcing archives.
 
 ## 2. Scaling (measured)
-- **Re-measurement on the current engine (2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,
+- **Processes, nodes, mesh size, particles (measured 2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,
   256 GB; nextGEMS ng5 HEALPix ocean stores — zooms 7 and 9 from the archive, the other zooms
   resampled from them — fused 3-D RK2 barycentric, 6-hour steps; "step" = the
   median over read-free steps of the tracking phase of the SLOWEST process):**
@@ -265,25 +235,17 @@ other meshes, and real forcing archives.
 - **Sub-stepping** (`dt < file_dt`, temporal interpolation): t_step is dt-independent; the per-day
   cost `t_day = t_step × (file_dt/dt)` grows linearly with the number of sub-steps. The pchip
   premium does not grow with finer dt.
-- **Threads — scaling depends on mode, scheme and dtype** (re-measured 2026-06-30 with
-  `velocity_float32`, global core2 + N50 crop, via the standalone `scalability` tool):
+- **Threads — scaling depends on mode, scheme and dtype** (with `velocity_float32`, global core2 and a crop north of 50° N):
   - **2-D** scales steeply: rk2+linear **~×38** (global) / ×45 (crop), rk4+pchip **~×24** / ×28 over
-    1→128 threads. (float32 halves memory traffic on the bandwidth-bound kernel; the older **float64**
-    numbers of one campaign were ~×3.6 / ×1.9 — the "more than 8 cores are wasted" rule was a float64-2D
-    statement and does **not** hold for float32.)
-  - **3-D rk2+linear**: **~×5.6** (global) / ×12.6 (crop) — the parallelized RK stage interpolation
-    working (it was serial before 2026-06).
-  - **3-D rk2/rk4 + pchip**: the old fixed **~5–6.6 s/step** reconstruction floor (independent of
-    tracer count, only ~×1.5 thread scaling) was removed 2026-08-15 (TODO 6.7): the whole-field
-    PCHIP blend now runs through a parallel Numba kernel (bit-identical to the numpy path), and
-    RK4's duplicate midpoint stage is reconstructed once instead of twice (4 → 3 reconstructions).
-    Measured on a core2-size field (47 × 244k): one blend 953 ms → 46 ms at 8 threads (×20) /
-    20 ms at 32 threads (×47); a full RK4 stage set (u+v+w+eta) ≈ 275 ms at 8 threads / 136 ms
-    at 32 — reconstruction is no longer the 3-D pchip bottleneck. (2-D pchip stays fused:
-    ~40 ms, scales ×24+.)
+    1→128 threads. float32 halves the memory traffic of a kernel that is bound by it; with **float64**
+    velocities the same runs gained only ×3.6 and ×1.9, and more than 8 cores were of little use.
+  - **3-D rk2+linear**: **~×5.6** (global) / ×12.6 (crop).
+  - **3-D rk2/rk4 + pchip**: the blend of the four records takes, for one field of core2 size (47 × 244k), 46 ms at
+    8 threads and 20 ms at 32; for all fields of a full RK4 step (u, v, w, eta) about 275 ms at 8 threads and 136 ms
+    at 32. (2-D pchip stays fused: ~40 ms, scales ×24+.)
   - **Guidance**: with float32 velocities 2-D keeps gaining out to 128 threads (×38 above); the
     UNFUSED 3-D paths (linear AND pchip) saturate around ~16–32 threads; the fused 3-D RK2
-    barycentric kernel scales on (see the E2 update in §3). A regional crop scales better (its
+    barycentric kernel scales on (§3). A regional crop scales better (its
     field fits in cache).
 - **The I/O floor is set by mesh size, not tracer count or location.** Releasing tracers in a small
   box on the GLOBAL mesh does NOT cut I/O (the whole field is still read). **Extracting the region
@@ -313,43 +275,22 @@ other meshes, and real forcing archives.
   per snapshot; the sampling kernel itself is negligible). Omit unless you need T/S along tracks.
 - **Threads**: always set `NUMBA_NUM_THREADS` (else numba grabs every logical CPU and small kernels
   run far slower). The sweet spot is mode-dependent (see §2): with float32 velocities, 2-D and
-  3-D-linear runs keep gaining out to ~16–32 threads (2-D all the way to 128). 3-D pchip runs used
-  to be reconstruction-bound; since the parallel reconstruction (§2) they follow the same ~16–32
-  guidance (the blend itself measured ×20 at 8 threads / ×47 at 32).
-- **Scaling update (2026-08-22, E2 scans).** The FUSED 3-D RK2
-  barycentric kernel is NOT bandwidth-capped: measured ×6.2 going 16 → 128
-  threads (zoom-9 HEALPix, 6M particles, one process), and after the
-  flag-heal fix (the hybrid-exactness fallback used to charge
-  whole-mesh stage blends for even ONE flagged particle) the steady step is
-  **mesh-size-independent**: 6M 3-D particles cost 0.99/1.45/1.22 s/step at
-  128 threads on 2.2M-, 8.9M- and 35.5M-node meshes (20–36 thread-µs per
-  particle; superseded by the 2026-09-24 re-measurement in §2: 0.64/0.64/0.91 s). The 16–32-thread saturation guidance below remains TRUE for the
-  UNFUSED paths (sigma meshes, RK4-3D, non-barycentric interpolators).
-  Related measured facts: `velocity_float32` halves RAM but costs ~15–20 %
-  step time (gather-convert); multi-node sharding: see §2 (the old "×4.7 at
-  512 cores, ~83 %" mixed a 4-node speed-up on a read-contaminated worst-step
-  metric with an 8-node efficiency); `numerics.shared_fields_dir` (node-shared
-  snapshots) removes the per-process field replication that otherwise caps
-  process co-residency (a zoom-10 8×16 leg that was impossible unshared
-  completed with it). SLURM traps that cost us real OOM rounds: with
-  `--hint=nomultithread` SLURM allocates memory PER PHYSICAL CPU (940M×128 ≈
-  117.5 GB — HALF the node, even with `--exclusive`; always add `--mem=0`),
-  and when benchmarking co-resident shards, quote steady last-5-step times
-  with ALL siblings running (a shard stepping while its staggered siblings
-  still load shows a flattering "solo window"); MaxRSS double-counts mmap'd
-  shared pages — judge node fit by the sum of unique bytes, not per-process
-  RSS. **Where to put `shared_fields_dir` (measured 2026-08-22):** within
-  ONE node it is nearly free and saves the replication (zoom-9 8×16: RSS
-  16→10 GB/proc, step unchanged); ACROSS nodes a cache on the shared (Lustre) filesystem makes
-  remote nodes fault mmap pages into their page cache DURING stepping —
-  zoom-9 2/4-node legs ran ~0.2–0.3 s/step slower than plain per-process
-  reads, and a zoom-11 2×64 leg stepped 5.5 s vs 1.2 s single. Recipe:
-  multi-node runs whose fields FIT per-process RAM → shard without the
-  cache; big-mesh multi-process runs that DON'T fit → shared cache per
-  node (node-local tmpfs — expected to avoid the fault cost, NOT measured:
-  every measurement so far put the cache on the shared filesystem), or accept the
-  Lustre-fault cost as the price of fitting at all.
-- **Sharding = the linear-scaling lever (2026-08).** The UNFUSED tracking
+  3-D-linear runs keep gaining out to ~16–32 threads (2-D all the way to 128). 3-D pchip runs follow the same ~16–32 guidance.
+- **One process or several on a node.** The FUSED 3-D RK2 barycentric kernel is not capped by memory bandwidth: ×6.2 from 16
+  to 128 threads (zoom-9 HEALPix, 6 M particles, one process), and its step does not grow with the mesh (§2). The UNFUSED
+  paths (sigma meshes, 3-D RK4, other interpolators than barycentric) saturate at 16–32 threads. `velocity_float32` halves
+  the memory of the velocities but makes the step 15–20 % slower.
+- **Node-shared snapshots** (`numerics.shared_fields_dir`) keep one copy of the fields for all processes of a node. Within ONE
+  node they are nearly free (zoom 9, 8 processes of 16 threads: 16 → 10 GB per process, the same step). ACROSS nodes a cache
+  on a shared (Lustre) file system slows the step, because the remote nodes load its pages while they step: 0.2–0.3 s per
+  step on 2 and 4 nodes at zoom 9, and 5.5 s in place of 1.2 s with 2 nodes at zoom 11. Recipe: when the fields fit into the
+  memory of each process, shard without the cache; when they do not, use one cache per node, best on its local tmpfs (that
+  this avoids the cost is expected, not measured).
+- **SLURM and memory.** With `--hint=nomultithread` SLURM grants memory per PHYSICAL CPU, which is half the node even with
+  `--exclusive`: always add `--mem=0`. When several processes share a node, take the times of the last steps with ALL of them
+  running; a process that steps while the others still load looks too fast. MaxRSS counts shared pages once per process: judge
+  whether a node is large enough by the sum of the unique bytes.
+- **Sharding is the way to scale linearly.** The UNFUSED tracking
   paths are memory-bandwidth-bound (~16-32 threads saturate one node's bus;
   more cores only queue); on the fused path sharding still pays across
   NODES and against the per-process memory floor (~15–19 GB of catalogue +
@@ -365,7 +306,7 @@ other meshes, and real forcing archives.
   set and a shard's particles are not a block of the full release. For DETERMINISTIC `n_pulses=1` runs the
   merged store is **data-identical** to the unsharded run (every variable's
   values bit for bit; container chunk layout may differ; pinned by
-  tests/test_sharding.py) — stochastic runs included since 2026-10-04: each
+  tests/test_sharding.py) — stochastic runs included: each
   shard file starts with a `# kelp particle_offset N` header and the engine
   keys every random draw (diffusion, Az, stochastic beaching/resuspension) by
   the global particle index `N + i`, so all shards use the SAME seeds. In-node
@@ -381,19 +322,19 @@ other meshes, and real forcing archives.
   particles per process the snapshot read sets the peak instead (122–146 GiB), so a small
   probe's peak is the read, not the particles. Another mesh, integrator or dtype needs
   its own two-point fit (the recipe: `kelp-experiment` step 5).
-- **Spatial seed sorting (2026-08):** `utils/sort_seeds.py` reorders a seed
+- **Spatial seed sorting:** `utils/sort_seeds.py` reorders a seed
   file by (HEALPix NEST cell, depth) so consecutive particles share velocity
   cache lines — measured +17 % on the fused 3-D step from the horizontal key
   alone at 1M particles. One-time preprocessing; sort FIRST, then shard
   (every shard becomes spatially compact too). Initial sortedness decays as
-  particles disperse over months; an in-run periodic re-sort is staged.
+  particles disperse over months.
 - **Whole-field time blends need C-contiguous float64 fields** (`core.io._blend`, `_pchip_blend4`):
-  anything else falls back to serial numpy. Readers now emit C-order (2026-08 fix — Fortran-ordered
-  compaction cost ~10x/step on healpix 3-D; a one-time `RuntimeWarning` fires if a large float64
-  field ever misses the fast path on memory order again). Caveat: `numerics.velocity_float32: true`
-  re-disables the parallel **linear** lerp by dtype (measured 0.05 s → 0.25 s per core2-size blend;
+  anything else falls back to serial numpy. The readers give C-order; a one-time `RuntimeWarning` tells
+  when a large float64 field misses the fast path by its memory order. `numerics.velocity_float32: true`
+  switches off the parallel **linear** lerp by dtype (measured 0.05 s → 0.25 s per core2-size blend;
   the 4-snapshot PCHIP blend upcasts first and keeps its fast path) — on a big temporal-interp run
   weigh the halved snapshot RAM against serial per-step lerps.
+- **`data.eddy_velocity`** keeps two more velocity records per process (`eddy_velocity.md` §7).
 - **Background read-ahead (`numerics.prefetch_background`):** `false`/`0` (off), `true`/`1` (one
   record or prefetch window ahead), or `2` (two ahead). Queued helper reads are serialized (each
   queued read waits for the previous one) and read velocities plus every sampled scalar (including
@@ -413,6 +354,9 @@ other meshes, and real forcing archives.
     `rk2 + pchip`, 48 steps): day-boundary read dropped from `1,339 ms` (default) to `17 ms` with
     `prefetch_background: true` (`9.8` → `7.9 s/model day`, peak RSS `10.6` → `10.7 GB`, outputs
     bit-identical).
+  - *Real 3-D NEMO run with waves* (hourly NetCDF currents, 40 levels of 150 × 150 cells, half-hourly
+    waves as an auxiliary stream, 20,000 settling particles, `rk4`, 1080 steps of 120 s, 16 threads,
+    compiled kernels cached): off 33–34 s, depth `1` 27 s, depth `2` 27 s, outputs bit-identical.
 - **Node-shared snapshots and statistics inputs (`numerics.shared_fields_dir`):** when the cache
   opens with a valid generation (`shared_fields_generation`), one co-resident process publishes
   each velocity+scalar snapshot, the startup variable-size probe (`probe<index>`), and the decoded
@@ -471,10 +415,10 @@ other meshes, and real forcing archives.
   `numerics.output_flush_every: N`). For a long run you want to watch live → use `.zarr`.
 - The Zarr writer block-buffers records and flushes one adaptive-width obs-chunk at a time, so a
   chunk-boundary flush compresses/writes each chunk once (a mid-buffer checkpoint or the final
-  partial buffer may rewrite the trailing chunk — pre-existing behavior) — streaming append is fast
+  partial buffer may rewrite the trailing chunk) — streaming append is fast
   even for millions of particles. Above 500k particles the trajectory axis is additionally split
-  into 500k blocks (TODO 5.4, 2026-08): chunks stay ~4 MB and reading a compact particle subset
-  touches only its blocks; runs at or below 500k keep the historical single-block layout.
+  into 500k blocks: chunks stay ~4 MB and reading a compact particle subset
+  touches only its blocks; runs at or below 500k have one block.
 - **Output size ∝ tracers × records.** e.g. 1.5 M particles × 730 records (`output_freq 5`, 10 yr)
   ≈ 17 GB. Choose `output_freq` for the cadence you need; `checkpoint_freq` ≈ yearly is plenty for
   restart safety on multi-hour runs.
@@ -506,7 +450,7 @@ other meshes, and real forcing archives.
     background read or when `prefetch_background` is off). The clock starts when `kelp run` starts
     (mesh loading and JIT are inside the budget). Size the gap between the scheduler's wall-time
     limit and `--max-wall` from your own measured pre-command startup and checkpoint times so the
-    gap covers everything outside the budget clock (`running.md`).
+    gap covers everything outside the budget clock (`running/resume.md`).
   - **Checkpoint cost.** Each resume-mode checkpoint flushes buffered trajectory records, commits a
     statistics generation (when configured), and writes + fsyncs + renames the standalone NetCDF
     restart file (all `P` particles plus any statistics state). Setting a periodic `checkpoint_freq`

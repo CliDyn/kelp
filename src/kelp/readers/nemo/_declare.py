@@ -39,9 +39,16 @@ DECLARATION = ReaderDeclaration(
         # 3-D C-grid: metres of the fractional level in a partial bottom cell: "shrunk"
         # (NEMO <= 4.2: the cell spans e3t_0) or "porous" (NEMO 5: the full reference
         # layer e3t_1d).  Only the depth in metres differs.
-        MeshOption("nemo_partial_cells", "shrunk", ("shrunk", "porous"), in_every_record=True)),
+        MeshOption("nemo_partial_cells", "shrunk", ("shrunk", "porous"), in_every_record=True),
+        # 3-D C-grid: "auto": the layers move when the e3t of the grid_T files does;
+        # "off": the layers of the mesh file at rest
+        MeshOption("moving_layers", "auto", ("auto", "off"), record_default=False),
+        # moving layers without e3u / e3v in the files: how thick a side is
+        # (readers._sides.side_stretch)
+        MeshOption("nemo_side_thickness", "layer", ("layer", "column"), record_default=False)),
     velocity_layout=lambda options: "side" if is_cgrid(options) else None,
     normalise_yaml=_normalise_yaml, needs=_needs, scalar_files=is_cgrid,
+    computes_w=is_cgrid,
     var_az=lambda options: None if is_cgrid(options) else (
         "mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the constant az_const"),
     time_averaging_default="instant",

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import xarray as xr
 
 from kelp.readers import get_reader
 from kelp.core.config import (
@@ -71,6 +72,19 @@ def test_load_mesh_builds_quad_mesh(tmp_path):
     assert mesh.elem_nodes.shape[1] == 4             # quads
     assert mesh.elem_nodes.shape[0] == (5 * 6) - 4   # 4 quads touch the land cell
     assert mesh._structured_shape == (6, 7)
+
+
+@pytest.mark.parametrize("options", [None, {"nemo_grid": "cgrid"}])
+def test_axes_of_longitude_and_latitude_name_the_other_type(tmp_path, options):
+    """Currents of an ocean service on a longitude-latitude grid, as mesh and as data."""
+    path = tmp_path / "cur.nc"
+    xr.Dataset({"uo": (("time", "latitude", "longitude"), np.zeros((1, 3, 4)))},
+               coords={"latitude": [0.0, 1.0, 2.0], "longitude": [5.0, 6.0, 7.0, 8.0]}).to_netcdf(path)
+    text = "longitude, latitude, 1-D.*mesh.type: lonlat_centre"
+    with pytest.raises(ValueError, match=text):
+        get_reader("nemo").load_mesh(SimpleNamespace(meshpath=str(path), options=options or {}))
+    with pytest.raises(ValueError, match=text):
+        get_reader("nemo").open_dataset(str(path), mode_cfg=ModeConfig(Fdrift2D=True, Fdrift3D=False))
 
 
 def test_open_dataset_merges_uvssh(tmp_path):
@@ -438,7 +452,7 @@ def test_means_without_bounds_are_stamped_at_the_centre(tmp_path, averaging, war
         "data.time_averaging is 'mean', which takes each stamp as the END of its averaging "
         "window, but NEMO (XIOS) stamps a mean at the CENTRE of its averaging window, which needs "
         "no midpoint shift. Unless these files are stamped otherwise, the records are placed half "
-        "a window early. Set data.time_stamp: centre and data.time_window (calendar_month, "
+        "a window early. Set data.time_stamp: centre and data.time_window (calendar_year, calendar_month, "
         "calendar_day or a length such as '5 d') in place of data.time_averaging"] if warns else [])
 
 
