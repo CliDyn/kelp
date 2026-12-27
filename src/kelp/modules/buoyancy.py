@@ -1370,9 +1370,8 @@ class Buoyancy:
         terrain = shape.vertical == "terrain"
         if lift is not None and shape.vertical == "z_level" and lift.roughness is not None:
             raise ValueError("resuspend.roughness: the stress from the roughness of the bed runs "
-                             "on sigma meshes only in this version, and in cells whose layers "
-                             "follow the bottom; valid: "
-                             "resuspend.drag_coefficient")
+                             "only on sigma meshes and on layers that follow the bottom in this "
+                             "version; valid: resuspend.drag_coefficient")
         if (lift is not None and (sigma or terrain) and lift.roughness is None
                 and lift.drag_coefficient is None):
             where = "a sigma mesh" if sigma else "layers that follow the bottom"
@@ -1836,10 +1835,12 @@ class Buoyancy:
 
         cd = drag(z_b)
         if self._terrain:
+            spread = "" if f"{low:.3g}" == f"{high:.3g}" else (
+                f"; {drag(high):.3g} to {drag(low):.3g} over the cells of the mesh, "
+                f"{high:.3g} to {low:.3g} m above it")
             return RHO_WATER * cd, (
                 f"roughness {rough:g} m: drag coefficient {cd:.3g} in the median cell, where the "
-                f"middle of that layer is {z_b:.3g} m above the bed; {drag(high):.3g} to "
-                f"{drag(low):.3g} over the cells of the mesh, {high:.3g} to {low:.3g} m above it")
+                f"middle of that layer is {z_b:.3g} m above the bed{spread}")
         return RHO_WATER * cd, (f"roughness {rough:g} m: drag coefficient {cd:.3g} at the median "
                                 f"depth {depth:.3g} m, where the middle of that layer is {z_b:.3g} "
                                 "m above the bed")
