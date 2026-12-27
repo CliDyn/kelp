@@ -823,7 +823,9 @@ def _word_violations(src: Path, utils: Path) -> List[str]:
 
     def look(file: Path, where: str, words) -> None:
         out.extend(f"{where}: {w}" for w in words if w in where.lower())
-        for n, line in enumerate(file.read_text(encoding="utf-8").lower().splitlines(), 1):
+        # siconc, the concentration of sea ice, is a variable and holds no model's name
+        text = file.read_text(encoding="utf-8").lower().replace("siconc", "")
+        for n, line in enumerate(text.splitlines(), 1):
             out.extend(f"{where}:{n}: {w}" for w in words if w in line)
 
     for file in sorted(p for p in src.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
