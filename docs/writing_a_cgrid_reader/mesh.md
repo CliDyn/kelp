@@ -23,7 +23,7 @@ Build the `Mesh` and its `SideGrid` in this order inside `load_mesh(mesh_cfg)`. 
    - `cell_metres`: `"shrunk"` (the partial bottom cell spans its own thickness `cell_bottom_e3` in metres) or `"porous"` (it spans the full reference layer in metres).
 6. **Element centres.** Compute `elem_center_lon` and `elem_center_lat` `(E,)` `float64` in degrees. Unwrap longitudes around the first corner before averaging so cells crossing the antimeridian do not average to the opposite side of the globe.
 7. **Node-to-element adjacency.** Call `kelp.core.mesh.build_node_to_elems(n_nodes, elem_nodes)` (note that `n_nodes` is the first argument).
-8. **Create `Mesh` and attach `SideGrid`.** Construct `Mesh(...)` and assign `mesh.sides = SideGrid(..., closed_sides=...)`, where `closed_sides` is a required `(S,)` `bool` array marking every side that carries no flow at any level (land behind the side, with or without a dry cell in the mesh). In 3-D, set `mesh.sigma = sides.vertical.zw` so `mesh.sigma` and `sides.vertical.zw` hold the exact same interface table; `kelp.side_checks.check_layout` refuses a 3-D mesh where they differ.
+8. **Create `Mesh` and attach `SideGrid`.** Construct `Mesh(...)` and assign `mesh.sides = SideGrid(..., closed_sides=...)`, where `closed_sides` is a required `(S,)` `bool` array marking every side that carries no flow at any level (land behind the side, with or without a dry cell in the mesh). In 3-D, set `mesh.sigma = sides.vertical.nominal`: the interfaces `zw` of a `ZLevelSides`, those of the deepest cell for layers that follow the bottom (`kelp.readers._sides.follow_the_bottom` sets both); `kelp.side_checks.check_layout` refuses a 3-D mesh where they differ.
 9. **Validate the side grid.** Call `kelp.core.side_grid.check_side_grid(mesh.sides, elem_nodes)`.
 10. **Save reader state and build spatial search.** Store the reader's private index maps (such as `used` and cell indices) in `mesh.reader_data`, and call `kelp.core.mesh.build_search(mesh)` before returning `mesh`.
 
@@ -52,7 +52,7 @@ Both dataclasses live in `kelp.core.side_grid` and are frozen. Their arrays are 
 `SideGrid.az_columns` is a cached property (3-D only; raises `ValueError` when `vertical is None`) returning `(z, floor)` as C-contiguous `float64` arrays for vertical diffusivity (`VelocityField.az`):
 
 - `floor` `(E,)`: each wet cell's actual sea-floor depth `zw[cell_levels[e] - 1] + cell_bottom_e3[e]`, and `0.0` in dry cells;
-- `z` `(M,)`: `vertical.zw`, with `deepest = floor.max()` appended when `deepest - zw[-1] >= 1e-3 m` so a bottom cell thicker than the last reference layer still has an interface at or below its floor.
+- `z` `(M,)`: `vertical.zw`, with `deepest = floor.max()` appended when `deepest - zw[-1] >= 1e-3 m` so a bottom cell thicker than the last reference layer still has an interface at or below its floor. With layers that follow the bottom (`TerrainSides`) `z` is `(K + 1, E)`, the interfaces of each cell, and the floor is the last of them.
 
 ### `ZLevelSides`
 

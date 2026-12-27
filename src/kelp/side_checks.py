@@ -265,7 +265,7 @@ def check_layout(config, mesh, probed: Optional[str]) -> None:
                          f"{form!r}, the reader's declaration says {said!r}")
     if not np.array_equal(mesh.sigma, mesh.sides.vertical.nominal):
         raise ValueError(f"mesh.type {config.mesh.type!r}: mesh.sigma differs from "
-                         "sides.vertical.zw; both hold the depths of the layer interfaces")
+                         "sides.vertical.nominal; both hold the depths of the layer interfaces")
 
 
 def long_step_text(mesh, vel, dt: float, temporal_interp: bool) -> Optional[str]:

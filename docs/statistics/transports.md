@@ -38,8 +38,8 @@ lines of longitude, crossed by eastward or westward motion), `north` (the faces 
 lines of latitude) and `down` (the depth edges of a depth-bin definition); the
 default is `[east, north]`. `vertical` adds a vertical axis to the `east` and
 `north` faces: `{depth_bins: <name>}` (the depth bins of `statistics.depth_bins`)
-or `{variable: <name>, edges: [e0, e1, ...]}` (a scalar of `statistics.variables`
-with at least two finite, strictly increasing edges, for an axis of temperature,
+or `{variable: <name>, edges: [e0, e1, ...]}` (a scalar of `statistics.variables` or
+`statistics.derived` with at least two finite, strictly increasing edges, for an axis of temperature,
 salinity or density). `down` needs `vertical: {depth_bins: ...}`, whose edges are
 then the depth faces. `by` takes `window`, `cohort`, `class` and `group`; the
 window of a crossing is the window of its crossing instant. `weighted` (default

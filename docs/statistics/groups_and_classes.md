@@ -63,7 +63,8 @@ five global attributes to the NetCDF file:
 - `trajectory_key`: SHA-256 of the trajectory-determining compatibility fields
   common to every job of an experiment — the `run` section without the per-job
   time window keys (`start_time_idx`, `start_date`, `n_steps`, `end_time_idx`,
-  `duration_days`, `n_pulses`, `pulse_interval`), without `mode.sample_vars`,
+  `duration_days`, `n_pulses`, `pulse_interval`, `release_dates`), with
+  `time.max_age_days` recorded only as set or not set, without `mode.sample_vars`,
   without `numerics.sample_interp` **unless** a module samples a scalar of the
   run's own output (`resolved.primary_scalars` present), and without
   `data.ncinput_scalars` **unless** `numerics.beaching.enabled` is true with

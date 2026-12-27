@@ -56,9 +56,9 @@ too when `resuspension` is not `never`, or when its reason is `LANDFAST`
 (code 9, set by `modules.sea_ice` with `landfast: true` — clearing its reason
 to `0` so the reason reflects the current status); under `never` any other
 stranded particle stays BEACHED, so the beached count keeps every coastal
-stranding. A `SETTLED` particle with reason `GROUNDED` (code 10,
-`modules.iceberg`) likewise expires at its maximum age (clearing its reason to
-`0`). A particle that strands in its last step of motion is
+stranding. A `SETTLED` particle likewise expires at its maximum age (clearing its
+reason to `0`) when its reason is `GROUNDED` (code 10, `modules.iceberg`) or when a module
+of the run can lift it off the bed again (`modules.buoyancy` with `resuspend`). A particle that strands in its last step of motion is
 recorded as stranded in that step and expires at the start of the following
 one. The beaching hook leaves EXPIRED particles alone, so expiry cannot be
 undone (`configuration/time.md` §6).

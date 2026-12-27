@@ -160,7 +160,7 @@ module's random streams count only when one of its kernels runs) and
 `w_positive`, and that only when its w comes from the files); option-dependent attributes (diffusion,
 beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`,
 `uv_interp` and `elem_search` when they are not `leastsq` and `local`,
-`sample_interp` (`linear in depth` or `cell and layer value`) in 3-D runs on C-grids with `mode.sample_vars`,
+`sample_interp` with `mode.sample_vars` (the value of `numerics.sample_interp`; in 3-D runs on C-grids `linear in depth` or `cell and layer value`; not written in 2-D runs on C-grids),
 `w_source` (`zero` or `file`) when `mode.w_source` is set,
 `eddy_velocity` (the settings as JSON, each path reduced to its last name) and `eddy_velocity_time` (the clock of its
 records, the first and the last of them, their interval) with `data.eddy_velocity` ([eddy_velocity.md](../eddy_velocity.md) §4),
@@ -183,9 +183,9 @@ offset) and drops it from the merged store. Each of `time_stamp`, `time_window` 
 every reader, `fesom14` included); a key that is not set is not written, so a
 run without the stamp options carries exactly the attributes it carried before.
 `data.ts_convention` is never written as a trajectory attribute: sampled scalars
-in trajectory output are written raw, and the key is read only by
-`statistics.derived` (entering `outputs.statistics` of the resume run record
-only as `teos10` when derived scalars are configured).
+in trajectory output are written raw. The key is read by `statistics.derived` and by the
+physics modules that compute a density (`buoyancy` with a settling law, `oil`, `biofouling`);
+the resume run record holds it only as `teos10`, and only when one of them reads it.
 The sharding concatenator
 (`utils/concat_trajectories.py`) compares every attribute and refuses shards
 that differ. Shards of runs with physics modules carry

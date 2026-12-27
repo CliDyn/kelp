@@ -134,8 +134,8 @@ of its window, as NEMO (XIOS), CMIP6 and ECCO v4r4 means are (`nemo/inputs_and_l
 `time_averaging`, for every mesh type: each record then sits at the centre of its window, and no
 midpoint shift follows (`configuration/data.md` §5, `io_and_time/time_axis.md` §3).
 `kelp run` and `kelp info` warn when `mean` meets stamps at the centre: where the time bounds of the
-files show it, or, in files without bounds, where the model is known to stamp so (NEMO). The run goes
-on with the records half a window early. They warn too when a record is missing (an interval more than
+files show it, or, in files without bounds, where the model is known to stamp so (NEMO, ROMS). The run
+goes on with the records half a window early. They warn too when a record is missing (an interval more than
 1.5 times the usual one): `mean` takes the window of the record after the gap from the record before
 it and places it too early. Complete the files, or run the parts before and after the gap separately.
 FESOM 1.4 (`mesh.type: fesom14`) is the exception: its reader resolves what time each record
@@ -345,10 +345,11 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
   C-grid and unfused runs with many particles and `local` on fused runs) --
   [`localization.md`](localization.md) section 7.
 - **Horizontal velocity linear in depth** (`mode.uv_vertical: linear`, 3-D
-  runs on z-level meshes, on C-grids with levels (no `uv_interp` to set) and on
+  runs on z-level meshes, on C-grids, ROMS layers included (no `uv_interp` to set), and on
   FESOM-C sigma meshes, where it is linear in the sigma fraction: node-layout u/v with `uv_interp: barycentric`,
   element-layout u/v with `leastsq`, `edge_leastsq` or `barycentric` — FESOM2
-  on a mesh diagnostic with `nlevels` or `zbar_e_bottom`, FESOM-C as it is;
+  on a mesh diagnostic with `nlevels` or `zbar_e_bottom`, refused on a mesh with ice-shelf
+  cavities; FESOM-C as it is;
   the output then has the global attribute `uv_vertical = "linear"`) —
   [`vertical/uv_in_depth.md`](vertical/uv_in_depth.md) §2.1.
 

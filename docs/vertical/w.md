@@ -155,7 +155,7 @@ What a particle without own motion then does depends on the mesh:
   or thicker, its depth changes with it: metres on a shelf, 100 m and more in thick deep layers. With layers that move, it rises and falls with the sea surface.
 - On sigma levels (FESOM-C) it keeps its share of the water column, so it follows the bottom.
 
-Everything else still acts: the speeds of the physics modules (settling, swimming), vertical mixing (`diffusion.az_const`) and the rules at
+Everything else still acts: the speeds of the physics modules (settling, swimming), vertical mixing (`diffusion.az_const` or `var_az`) and the rules at
 the surface and the floor. The statistic `w` is then 0.
 
 **When it fits:** particles that sink, rise or swim much faster than the water moves up and down; short runs near the surface; a
