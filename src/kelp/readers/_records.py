@@ -83,6 +83,17 @@ def decode(raw: xr.Dataset, name: str, head: str, time_dims: Sequence[str]) -> x
     return ds if dims[0] == "time" else ds.rename({dims[0]: "time"})
 
 
+def decode_with_bounds(raw: xr.Dataset, name: str, head: str, time_dims: Sequence[str]) -> xr.Dataset:
+    """:func:`decode` and the bounds of the time, which say where the stamps lie in their windows;
+    closes ``raw`` when it is closed."""
+    ds = decode(raw, name, head, time_dims)
+    bounds = ds["time"].attrs.get("bounds") or ds["time"].encoding.get("bounds")
+    if bounds in raw.variables:
+        ds[bounds] = decode(raw, bounds, head, time_dims)[bounds]
+    ds.set_close(raw.close)
+    return ds
+
+
 def join(raws: Sequence[xr.Dataset], name: str, head: str, time_dims: Sequence[str],
          three_d: bool = True) -> xr.DataArray:
     """The variable of all files that hold it, in the order of their times; read by

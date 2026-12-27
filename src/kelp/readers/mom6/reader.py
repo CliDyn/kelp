@@ -20,7 +20,7 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, set_meshpath
-from .._records import (cell_scalars, decode, files, held, join, open_raw_file, open_scalars, side_speeds,
+from .._records import (cell_scalars, decode, decode_with_bounds, files, held, join, open_raw_file, open_scalars, side_speeds,
                         uneven_records, with_dims)
 from .._sides import (gather, layers_that_move, refuse_other_times, stretch_of_height, velocity_names,
                       vertical_velocity)
@@ -337,7 +337,7 @@ class Mom6Reader:
             out.attrs["scalar_sources"] = json.dumps(sources)
         out.set_close(lambda: [r.close() for r in {id(r): r for r in (*raws, *v_raws, *s_raws)}.values()])
         if mesh is not None:
-            Mom6Reader._refuse_other_grid(u, v, mesh, three_d)
+            Mom6Reader._refuse_other_grid(u, v, mesh)
             moving, n = None, out.sizes["time"]
             if three_d and eta is None:
                 warnings.warn(f"{HEAD}: the layers of the model move with the sea surface, but the files hold no "
@@ -351,7 +351,7 @@ class Mom6Reader:
         return out
 
     @staticmethod
-    def _refuse_other_grid(u, v, mesh, three_d: bool) -> None:
+    def _refuse_other_grid(u, v, mesh) -> None:
         """The records must be those of the grid of ``mesh.meshpath``."""
         rd = mesh.reader_data
         got = (u.shape[-2], v.shape[-1]), (v.shape[-2], u.shape[-1])
@@ -365,19 +365,14 @@ class Mom6Reader:
                     raise ValueError(f"{HEAD}: the axis {dim} of {da.name} runs from {da[dim].values[0]:g} to "
                                      f"{da[dim].values[-1]:g}, that of mesh.meshpath from {want[0]:g} to "
                                      f"{want[-1]:g}: files of another region")
-        if three_d and u.shape[1] != mesh.sides.vertical.n_layers:
-            raise ValueError(f"{HEAD}: {u.name} holds {u.shape[1]} of {mesh.sides.vertical.n_layers} levels; a 3-D "
-                             "run needs all of them")
 
     @staticmethod
     def variable_files(config, var) -> list:
         """The files of ``data.ncinput`` that hold ``var``, else those of ``data.ncinput_scalars``,
-        in the order of their times, with openers."""
+        in the order of their times, with openers that keep the bounds of the time.  ``"u"`` is the velocity
+        of the run, under the name it is read by."""
         def opener(path, name):
-            opened = open_raw_file(path)
-            ds = decode(opened, name, HEAD, TIME_DIMS)
-            ds.set_close(opened.close)
-            return ds
+            return decode_with_bounds(open_raw_file(path), name, HEAD, TIME_DIMS)
 
         for key in ("ncinput", "ncinput_scalars"):
             spec = getattr(config.data, key, "")
@@ -386,8 +381,11 @@ class Mom6Reader:
             paths = files(spec, key, HEAD)
             raws, name = [open_raw_file(p) for p in paths], var
             if var == "u" and key == "ncinput":
-                pairs = PAIRS_3D if config.mode.Fdrift3D else PAIRS_2D
-                name = config.mode.var_u or next((u for u, _ in pairs if any(u in r.variables for r in raws)), var)
+                v_spec = getattr(config.data, "ncinput_v", None)
+                v_raws = [open_raw_file(p) for p in files(v_spec, "ncinput_v", HEAD)] if v_spec else raws
+                name, _ = _names(raws, v_raws, config.mode, bool(config.mode.Fdrift3D))
+                for r in v_raws if v_spec else ():
+                    r.close()
             found = sorted(((decode(r, name, HEAD, TIME_DIMS)["time"].values[0], p)
                             for p, r in zip(paths, raws) if name in r.variables), key=lambda f: f[0])
             for r in raws:
@@ -421,8 +419,9 @@ class Mom6Reader:
         column, total = flow.sum(axis=0), np.abs(flow).sum()
         if "u_speed" in ds:
             own = _transports(ds, 0, mesh, sides, stretch, "speed", "u_speed", "v_speed").sum(axis=0)
-            strong = np.abs(own) >= np.quantile(np.abs(own), 0.5)
-            ratio = float(np.median(column[strong] / np.where(own[strong] == 0, np.nan, own[strong])))
+            flows = np.abs(own) > 0
+            strong = flows & (np.abs(own) >= np.median(np.abs(own[flows]))) if flows.any() else flows
+            ratio = float(np.median(column[strong] / own[strong])) if flows.any() else 1.0
             if abs(ratio - 1.0) > 0.02:
                 said = f"mesh.rho0 {rd.rho0:g}" if kind == "mass" else "the transports"
                 warnings.warn(f"{HEAD}: the transports are {ratio:.3f} times the speeds uo, vo of the files times "

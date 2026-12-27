@@ -7,12 +7,13 @@ import warnings
 
 import numpy as np
 import pytest
+import xarray as xr
 import yaml
 
 from kelp.cli.main import main as kelp
 from kelp.core.config import AppConfig, DataConfig, MeshConfig, ModeConfig
 from kelp.core.side_grid import E, N, S, W
-from kelp.readers import _open_run_dataset, load_run_mesh
+from kelp.readers import _open_run_dataset, averaging_warnings, load_run_mesh
 from kelp.readers.mom6.reader import Mom6Reader as Reader
 from kelp.writers import load_trajectories
 from tests._mom6_files import LAYOUTS, R, RHO, Case, write
@@ -151,6 +152,17 @@ def test_a_wrong_density_is_seen_by_the_speeds(tmp_path):
         _open(*paths, rho0=1000.0, warn=True)
 
 
+def test_a_wrong_density_is_seen_where_most_sides_are_closed(tmp_path):
+    """A narrow channel along the coast, v = 0.  Mutant: closed sides and sides at rest counted in the median."""
+    depth = np.zeros((4, 9))
+    depth[1, 1:-1] = 60.0
+    c = Case(depth, ZW)
+    u, v = _speeds(c)
+    paths = write(tmp_path, c, u, 0.0 * v, speeds=True)
+    with pytest.warns(RuntimeWarning, match=r"1\.089 times the speeds uo, vo .* check mesh.rho0 950"):
+        _open(*paths, rho0=950.0, warn=True)
+
+
 def test_layers_at_rest_without_ssh(tmp_path):
     c = Case(FLOOR, ZW)
     paths = write(tmp_path, c, *_speeds(c), change=lambda ds: ds.drop_vars("ssh"))
@@ -180,6 +192,89 @@ def test_open_boundaries_and_walls(tmp_path):
     dry = np.c_[mesh.elem_center_lon[n:], mesh.elem_center_lat[n:]]
     for behind in ([5.1, 50.15], [5.7, 50.05]):
         assert not (np.abs(dry - behind) < 1e-6).all(axis=1).any()
+
+
+def test_the_open_boundary_in_the_south(tmp_path):
+    """No land cell stands behind it.  Mutant: the ring of land closed there."""
+    c = Case(np.full((3, 4), 60.0), ZW, open_edges=(("v", 1, 1),))
+    c.depth[0] = 0.0
+    mesh, _, _ = _open(*write(tmp_path, c, *_speeds(c)))
+    n = mesh.sides.n_wet
+    dry = np.c_[mesh.elem_center_lon[n:], mesh.elem_center_lat[n:]]
+    there = [(np.abs(dry - [5.1 + 0.2 * i, 50.05]) < 1e-6).all(axis=1).any() for i in range(4)]
+    assert there == [True, False, True, True]
+
+
+def test_water_below_the_floor_at_an_open_boundary(tmp_path):
+    """The one cell there has no water in level 3, the file has a transport: it passes above the floor.  Mutant: the
+    thickness of the lowest level not used where none is missing."""
+    c = Case(np.pad(np.full((1, 3), 28.0), 1), ZW, open_edges=(("u", 1, 1),))
+    u, v = _speeds(c)
+    c.depth[0, 0] = 60.0
+    static, out = write(tmp_path, c, u, v)
+    with xr.open_dataset(out, decode_cf=False) as ds:
+        ds = ds.load()
+    q = RHO * np.array([1.0e4, 2.0e4, 3.0e4])
+    ds["umo"][0, :, 1, 1] = q
+    ds.to_netcdf(tmp_path / "deep.nc")
+    mesh, ds, mode = _open(static, tmp_path / "deep.nc")
+    j, i = _cells(mesh, c)
+    e = np.flatnonzero((j == 1) & (i == 1))[0]
+    got = [_through(mesh, Reader.read_velocities(ds, 0, mesh, mode).u, k, W)[e] for k in range(3)]
+    np.testing.assert_allclose(got, [1.0e4, 5.0e4, 0.0], rtol=1e-9)
+
+
+def test_the_mask_of_the_static_file(tmp_path):
+    """A cell with a depth and wet = 0 is land.  Mutant: the mask not read."""
+    c = Case(FLOOR.copy(), ZW)
+    c.depth[2, 3] = 0.0
+
+    def deep(ds):
+        ds["deptho"][2, 3] = 45.0
+        return ds
+    mesh, _, _ = _open(*write(tmp_path, c, *_speeds(c), change_static=deep))
+    assert mesh.sides.n_wet == (c.depth > 0).sum()
+
+
+def _bounds(ds):
+    t = ds["time"].values
+    ds["time_bnds"] = (("time", "nv"), np.c_[t - 10.0, t])
+    ds["time"].attrs["bounds"] = "time_bnds"
+    return ds
+
+
+def test_means_stamped_at_the_end_need_no_warning(tmp_path):
+    """The bounds of the files say it.  Mutants: the bounds not handed on; no files named."""
+    c = Case(FLOOR, ZW)
+    static, out = write(tmp_path, c, *_speeds(c, 3), times=[10.0, 20.0, 30.0], change=_bounds)
+    _, _, _ = _open(static, out)
+    config = AppConfig(mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+                       mesh=MeshConfig(type="mom6", meshpath=str(static)),
+                       data=DataConfig(ncinput=str(out), time_averaging="mean"))
+    (_, opener), = Reader.variable_files(config, "u")
+    with opener() as ds:
+        assert "time_bnds" in ds and "umo" in ds
+    mesh = load_run_mesh(Reader, config)
+    texts = [text for text, _ in averaging_warnings(config, _open_run_dataset(Reader, mesh, config))]
+    assert not any("CENTRE" in text for text in texts)
+
+
+def test_the_files_of_the_velocity_that_is_read(tmp_path):
+    """``umo`` without ``vmo`` beside ``uo`` and ``vo``: the run reads ``uo``, and its files are those of ``uo``.
+    Mutant: the first name that is there."""
+    c = Case(FLOOR, ZW)
+    static, out = write(tmp_path, c, *_speeds(c), speeds=True)
+    with xr.open_dataset(out, decode_cf=False) as ds:
+        ds.load()
+    ds[["umo", "ssh"]].to_netcdf(tmp_path / "a.nc")
+    ds[["uo", "z_i"]].to_netcdf(tmp_path / "b.nc")
+    ds[["vo"]].to_netcdf(tmp_path / "v.nc")
+    config = AppConfig(mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+                       mesh=MeshConfig(type="mom6", meshpath=str(static)),
+                       data=DataConfig(ncinput=[str(tmp_path / "a.nc"), str(tmp_path / "b.nc")],
+                                       ncinput_v=str(tmp_path / "v.nc")))
+    (path, _), = Reader.variable_files(config, "u")
+    assert str(path) == str(tmp_path / "b.nc")
 
 
 @pytest.mark.parametrize("own", [True, False])
@@ -271,6 +366,11 @@ def _attrs(name, **attrs):
     (_rename(z_l="rho2_l", z_i="rho2_i"), {}, "needs the output on levels in metres"),
     (lambda ds: ds.drop_vars("z_i"), {}, "without its interfaces z_i"),
     (lambda ds: ds.isel(z_l=slice(0, 2)), {}, "a 3-D run needs all levels"),
+    (lambda ds: ds.isel(z_l=slice(0, 2), z_i=slice(0, 3)), {}, "the levels end at 30 m and the sea floor lies at 60 m"),
+    (lambda ds: ds.assign(umo=ds["umo"].where(ds["umo"] > 1e19, 1.0).where(ds["umo"] < 1e19, 1.0)), {}, "cross [0-9]+ sides of land"),
+    (lambda ds: ds.assign(umo=ds["umo"] * 0 + 1e20), {}, "have no number at any level at [0-9]+ open sides"),
+    (lambda ds: ds.assign(vmo=ds["vmo"].rename(time="Time").assign_coords(Time=("Time", ds["time"].values + 1.0, ds["time"].attrs))),
+     {}, "vmo"),
     (_rename(umo="uhml", vmo="vhml"), {"mode": {"var_u": "uhml", "var_v": "vhml"}}, "is a part of the transport"),
     (_attrs("umo", units="kg"), {}, "umo has the units 'kg'"),
     (_rename(xq="xh2"), {}, "does not lie on the cell sides"),
