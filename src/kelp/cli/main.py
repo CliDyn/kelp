@@ -421,9 +421,7 @@ def _map_lines(config, mesh, resolved, seeds=None):
 def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     """The ``Modules:`` block of ``kelp info`` and the preflight lines of the
     run's modules, one by one (the resolution's lines come before a refusal
-    of the preflight); without a known step the preflight lines are the one
-    line ``preflight: needs numerics.dt``.  No folder is created, no driver
-    written.  ``seeds``: the columns of the seed file the caller has read
+    of the preflight).  No folder is created, no driver written.  ``seeds``: the columns of the seed file the caller has read
     (None: read here).  ``primary_units``: the units of the scalars of the run's own
     output the modules read (``engine.preflight.primary_units``); a limit on
     their record interval is checked as the run checks it, or, without a step
@@ -467,10 +465,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     if limited and (not dt or n_steps is None):
         from ..engine.primary_cadence import not_checked_lines
         yield from not_checked_lines(resolved, config, ds)
-    if not dt:
-        yield "  preflight: needs numerics.dt"
-        return
-    dt = abs(float(dt))
+    dt = abs(float(dt))             # known: _run_clock_lines refuses a run without it
     direction = 1 if config.mode.time_dir >= 0 else -1
     # the seeds (none without a seed file: n_particles = 0)
     n_particles, release_step, release_z, offset = 0, None, None, 0
@@ -642,10 +637,10 @@ def _masked_primary(config) -> bool:
 
 def _run_clock_lines(config, ds) -> list:
     """The ``Run:`` line of the run (:func:`kelp.readers.run_lines`), after the run's own
-    refusals of its clock, with the functions the run calls: a ``time.start_date`` off the
-    axis, a step unlike the records of a discrete run, a realization that starts outside the
-    records, a time-interpolated RK step grid that misses them, records of the current outside
-    those of the eddy-induced velocity.  Empty when the step or the step count is unknown.
+    refusals of its clock, with the functions the run calls: times or a step that the files
+    do not give, a ``time.start_date`` off the axis, a step unlike the records of a discrete run,
+    a realization that starts outside the records, a time-interpolated RK step grid that misses
+    them, records of the current outside those of the eddy-induced velocity.  Empty when the step or the step count is unknown.
 
     Raises
     ------
@@ -653,10 +648,12 @@ def _run_clock_lines(config, ds) -> list:
         The run's message.
     """
     from ..readers import (_check_discrete_dt, _refuse_discrete_exact_cycle, exact_cycle,
-                           refuse_realization_starts, refuse_step_grid_starts, run_clock_start,
-                           run_lines)
+                           refuse_realization_starts, refuse_step_grid_starts, refuse_unknown_clock,
+                           run_axis, run_clock_start, run_lines)
     from ..statistics.config import _info_steps
 
+    refuse_unknown_clock(config.numerics.dt, bool(config.numerics.temporal_interp),
+                         *run_axis(config, ds))
     n_steps, dt = _info_steps(config, ds)
     if n_steps is None or not dt:
         return []
@@ -877,8 +874,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # the helpers a run uses too, from the registry: info never imports the
     # tracking loop and its integrators
     from ..readers import (averaging_warnings, get_reader, _describe_record_times,
-                           _open_run_dataset, _prepare_dataset, check_az_source,
-                           _scalar_names, _time_option_kwargs, files_text, load_run_mesh,
+                           _open_run_dataset, _prepare_dataset, _refuse_beaching_inputs,
+                           check_az_source, check_scalars, _scalar_names,
+                           _time_option_kwargs, files_text, load_run_mesh,
                            refuse_stream_only, scalar_sources)
 
     config_path = Path(args.config).expanduser()
@@ -1062,9 +1060,16 @@ def _cmd_info(args: argparse.Namespace) -> int:
                 return 1
         if (text := exchanged_uv_text(reader, ds, config)) is not None:
             print(f"warning: {text}", file=sys.stderr)
-        # the options against the mesh and the layout of the currents, as the run refuses them
+        # the sampled variables, the options against the mesh and the layout of the currents, the
+        # inputs of beaching, as the run refuses them
+        beach = config.numerics.beaching
         try:
+            check_scalars(reader, ds, mesh, config.mode, config.mode.sample_vars or ())
             refuse_run_options(config, reader, mesh, ds, resolved)
+            if beach is not None and beach.enabled:
+                _refuse_beaching_inputs(config, ds)
+                check_scalars(reader, ds, mesh, config.mode,
+                              [beach.dry_mask_var] if beach.dry_mask_var else ())
         except (KeyError, NotImplementedError, ValueError) as exc:
             print(f"error: {_message(exc)}", file=sys.stderr)
             return 1

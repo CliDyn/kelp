@@ -76,6 +76,47 @@ def test_v_file_without_the_variable(tmp_path):
              tmp_path / "run" / "tracks.nc")
 
 
+@pytest.fixture(params=["vnod", None], ids=["named", "v"])
+def both(request, tmp_path):
+    """A file with u and v and another file with v, 0.05 m/s more, under the name of ``mode.var_v``
+    or as ``v``: ``(files, u and v, v, name, mode)``."""
+    files, u, v = _files(tmp_path)
+    name = request.param or "v"
+    with xr.open_dataset(u) as a, xr.open_dataset(v) as b:
+        one = xr.Dataset({"unod": a["unod"], name: 0.0 * b["vnod"]}).load()
+        other = b.rename(vnod=name).load()
+    one.to_netcdf(tmp_path / "uv.nc")
+    other.to_netcdf(tmp_path / "v.nc")
+    return files, tmp_path / "uv.nc", tmp_path / "v.nc", name, {"mode": {"var_v": request.param}}
+
+
+def test_v_in_both_files(both, tmp_path):
+    files, uv, v, name, mode = both
+    _refused(_separate(files, uv, v, tmp_path / "run", **mode),
+             f"the variable {name} stands in data.ncinput ({uv}) and in data.ncinput_v ({v}); valid: remove "
+             f"data.ncinput_v, or give a data.ncinput without {name}", tmp_path / "run" / "tracks.nc")
+
+
+def test_v_in_the_same_file(both, tmp_path):
+    """``data.ncinput_v`` names the file of ``data.ncinput``: the run without the key."""
+    files, uv, _, _, mode = both
+    want = _track(shelf.config(files, tmp_path / "one", [[0.5, 60.2, 5.0]], three_d=False, n_steps=3,
+                               data={"ncinput": str(uv)}, **mode))
+    got = _track(_separate(files, uv, uv, tmp_path / "twice", **mode))
+    np.testing.assert_array_equal(got, want)
+
+
+def test_v_file_that_is_not_there(both, tmp_path):
+    files, uv, v, _, mode = both
+    cfg = _separate(files, uv, tmp_path / "none.nc", tmp_path / "run", **mode)
+    said = f"data.ncinput_v: there is no file or store {tmp_path / 'none.nc'}"
+    done = kelp("info", cfg)
+    assert (done.code, done.err.splitlines()[-1:]) == (1, [f"error: {said}"]), done
+    with pytest.raises(FileNotFoundError) as exc:
+        kelp("run", cfg)
+    assert str(exc.value) == said
+
+
 # ---------------------------------------------------------------------------
 # lists
 # ---------------------------------------------------------------------------
@@ -88,6 +129,25 @@ def test_list_for_fesom2(tmp_path, key):
     _refused(cfg, f"data.{key} takes one file or Zarr store, or as data.ncinput a directory with u*.nc "
                   "and v*.nc or with <variable>.fesom.<year>.nc (mesh.type 'fesom2'), got a list "
                   f"({[str(u), str(u)]!r})", tmp_path / "run" / "tracks.nc")
+
+
+@pytest.mark.parametrize("n", [0, 1])
+def test_short_list_for_fesom2(tmp_path, n):
+    """An empty list and a list of one path are lists too."""
+    files, u, _ = _files(tmp_path)
+    cfg = shelf.config(files, tmp_path / "run", [[0.5, 60.2, 5.0]], data={"ncinput": [str(u)] * n})
+    _refused(cfg, "data.ncinput takes one file or Zarr store, or as data.ncinput a directory with u*.nc "
+                  "and v*.nc or with <variable>.fesom.<year>.nc (mesh.type 'fesom2'), got a list "
+                  f"({[str(u)] * n!r})", tmp_path / "run" / "tracks.nc")
+
+
+@pytest.mark.parametrize("given", [["/a.nc", "/b.nc"], []], ids=["list", "empty"])
+def test_list_in_a_key_the_reader_does_not_have(tmp_path, given):
+    """The key is the mistake, not the list in it."""
+    cfg = shelf.config(shelf.build(tmp_path), tmp_path / "run", [[0.5, 60.2, 5.0]],
+                       data={"ncinput_eta": given})
+    _refused(cfg, "data.ncinput_eta: the reader of mesh.type 'fesom2' takes no separate file for the sea "
+                  "surface height; remove the key", tmp_path / "run" / "tracks.nc")
 
 
 def test_list_for_fesomc(tmp_path):

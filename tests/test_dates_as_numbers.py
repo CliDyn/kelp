@@ -8,6 +8,7 @@ import pytest
 import xarray as xr
 
 from kelp.readers import extract_time_info
+from tests import _kh_cases as cases
 from tests import _shelf_case as shelf
 from tests import _surface_drift_synth as sd
 from tests._shelf_case import kelp
@@ -59,6 +60,22 @@ def test_auxiliary_stream(tmp_path):
     done = kelp("info", cfg)
     assert done.code == 1
     assert SAID in done.err and "data.aux_streams.atmos" in done.err, done.err
+
+
+@pytest.mark.parametrize("start_date", [True, False], ids=["start_date", "time_origin"])
+def test_a_reader_that_dates_seconds_itself(tmp_path, start_date):
+    """Files of seconds that say in ``start_date``, or whose configuration says in
+    ``mesh.time_origin``, which date second 0 is."""
+    cfg, _, _ = cases.write(tmp_path, "oceananigans", diffusion={"enabled": False, "var_kh": None},
+                            mesh={} if start_date else {"time_origin": "2024-01-01T00:00:00"})
+    with xr.open_dataset(tmp_path / "a.nc", decode_times=False) as ds:
+        ds = ds.load()
+    ds["time"] = "time", [20240101.0, 20240102.0], {"units": UNITS}
+    ds.attrs.pop("start_date")
+    if start_date:
+        ds.attrs["start_date"] = "2024-01-01T00:00:00"
+    ds.to_netcdf(tmp_path / "a.nc")
+    _refused(cfg, f"the time axis of the data {SAID}", tmp_path / "run.nc")
 
 
 def test_times_since_a_date_go_on(tmp_path):

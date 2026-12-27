@@ -223,9 +223,7 @@ modules:
   the first record is the wrapped start index and `t_first` the unwrapped run
   time (whole forcing periods added), as the tracking loop reads them. `kelp
   info` runs the same preflights on the run's clock, prints the sub-step, guard,
-  attribute, and driver-folder lines (creating no folder, or printing
-  `preflight: needs numerics.dt` when `dt` is unknown and preflight lines would
-  print); a module-resolution
+  attribute, and driver-folder lines (creating no folder); a module-resolution
   refusal (like every configuration refusal of `load_config`) prints
   `error: <message>` on stderr, and a preflight refusal prints
   `error: <message>`, with `modules: ` in front of a message that does not

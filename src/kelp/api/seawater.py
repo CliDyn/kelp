@@ -224,8 +224,8 @@ def check_salinity(units, variable: str) -> None:
     None: models write practical salinity as ``psu``, ``1``, ``1e-3``, ``0.001``, ``g/kg`` or with
     no units.
     """
-    text = " ".join(str(units or "").replace("**", "").replace("^", "").replace(".", " ").split())
-    if text.lower() in ("kg/kg", "kg kg-1"):
+    text = str(units or "").replace("**", "").replace("^", "").replace(".", " ").replace("*", " ")
+    if " ".join(text.replace("/", " / ").split()).lower() in ("kg / kg", "kg kg-1"):
         raise ValueError(f"the salinity variable {variable} has units {units!r}, so its values are "
                          "near 0.035; valid: practical salinity or g/kg (near 35): multiply the "
                          "variable by 1000 and set its units to g/kg")

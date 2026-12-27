@@ -20,7 +20,9 @@ kelp run config.yaml
 
 A configuration or data that cannot give a right result is refused: one line `error: …` that says
 what is valid, and exit status 1, as a rule before any output. `kelp info config.yaml` finds most of
-these without tracking.
+these without tracking. An error that shows only at a later record of the data ends the run with one
+line too: the output written so far stays, and a run with `--resume` goes on from its last checkpoint
+([running/resume.md](running/resume.md)).
 
 Everything below is a key in that config. The complete option list with defaults
 is in the README's *Config file reference* and, with full prose, in

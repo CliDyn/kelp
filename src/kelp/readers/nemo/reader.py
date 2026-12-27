@@ -876,9 +876,8 @@ class NemoReader(SideStreams):
         if ssh_n is not None:
             data["ssh"] = _rename_tz_da(dsT[ssh_n])
         # carry sampled T-point scalars (temp/salt/any) through under their names.
-        # A missing/typoed sample_var is dropped silently HERE but caught at the
-        # run_tracking startup probe (read_scalar_fields raises ValueError on an
-        # absent var before any I/O), so it is never a silent wrong answer.
+        # A missing/typoed sample_var is dropped silently HERE but refused by
+        # check_scalar_fields before any output, in a run and in kelp info.
         var_az = (diffusion.var_az if getattr(cfg, "Fdrift3D", False) and az_kick_runs(diffusion)
                   else None)
         sampled = list(getattr(cfg, "sample_vars", None) or [])
@@ -1164,16 +1163,13 @@ class NemoReader(SideStreams):
     @staticmethod
     def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict:
         _refuse_unsupported_mode(mode_cfg, "read_scalar_fields")
+        NemoReader.check_scalar_fields(ds, mesh, varnames, mode_cfg)
         if mesh.sides is not None:
             # the values of the wet cells, NaN on land (the files carry 0.0 there) and where a
             # wet cell has no number (the thickness of the ice where there is none)
             three, n = getattr(mode_cfg, "Fdrift3D", False), mesh.sides.n_wet
             rd, out = mesh.reader_data, {}
             for nm in varnames:
-                if nm not in ds.variables:
-                    raise ValueError(f"NEMO reader: sampled variable {nm!r} not "
-                                     "in the dataset (grid_T, mode.sample_vars or "
-                                     f"statistics.variables){SCALARS_HINT}")
                 a = _read_raster(ds[nm].isel(time=timestep), rd.layout, "T", nm,
                                  surface=not three, keep_gaps=True)
                 a = a.reshape(a.shape[:-2] + (-1,))
@@ -1187,12 +1183,23 @@ class NemoReader(SideStreams):
         node_id = mesh._structured_node_id
         out = {}
         for nm in varnames:
-            if nm not in ds.variables:
-                raise ValueError(
-                    f"NEMO reader: sampled variable {nm!r} not in the dataset "
-                    "(it must be a T-point field in grid_T and listed in "
-                    "mode.sample_vars or statistics.variables at open_dataset "
-                    "time).")
             f2d = _surface_2d(ds[nm].isel(time=timestep))
             out[nm] = field_to_nodes(f2d, node_id)
         return out
+
+    @staticmethod
+    def check_scalar_fields(ds, mesh, varnames, mode_cfg=None) -> None:
+        """Refuse a name that :meth:`open_dataset` did not find: the reads call it first,
+        ``kelp info`` alone."""
+        for nm in varnames:
+            if nm in ds.variables:
+                continue
+            if mesh.sides is not None:
+                raise ValueError(f"NEMO reader: sampled variable {nm!r} not "
+                                 "in the dataset (grid_T, mode.sample_vars or "
+                                 f"statistics.variables){SCALARS_HINT}")
+            raise ValueError(
+                f"NEMO reader: sampled variable {nm!r} not in the dataset "
+                "(it must be a T-point field in grid_T and listed in "
+                "mode.sample_vars or statistics.variables at open_dataset "
+                "time).")

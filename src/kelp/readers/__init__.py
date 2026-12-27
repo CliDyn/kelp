@@ -308,6 +308,13 @@ def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
                   f"(max depth {mesh.sigma[-1]:.1f}m)")
 
 
+def _refuse_eta_file(reader, config) -> None:
+    """Refuse ``data.ncinput_eta`` for a reader whose ``open_dataset`` has no ``eta_path``."""
+    if "eta_path" not in inspect.signature(reader.open_dataset).parameters:
+        raise ValueError(f"data.ncinput_eta: the reader of mesh.type {config.mesh.type!r} takes "
+                         "no separate file for the sea surface height; remove the key")
+
+
 def _refuse_lists(reader, config) -> None:
     """Refuse a list in ``data.ncinput*`` for a reader that takes one path in each
     (``one_path`` of the reader class: what that path may be)."""
@@ -317,6 +324,8 @@ def _refuse_lists(reader, config) -> None:
     for key in ("ncinput", "ncinput_v", "ncinput_w", "ncinput_eta"):
         given = getattr(config.data, key, "")
         if isinstance(given, (list, tuple)):
+            if key == "ncinput_eta":
+                _refuse_eta_file(reader, config)
             raise ValueError(f"data.{key} takes {valid} (mesh.type {config.mesh.type!r}), got a list "
                              f"({list(given)!r})")
 
@@ -426,9 +435,7 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
                     and diff.var_az not in extra["scalar_names"]):
                 extra["scalar_names"].append(diff.var_az)
     if getattr(config.data, "ncinput_eta", ""):
-        if "eta_path" not in inspect.signature(reader.open_dataset).parameters:
-            raise ValueError(f"data.ncinput_eta: the reader of mesh.type {config.mesh.type!r} takes "
-                             "no separate file for the sea surface height; remove the key")
+        _refuse_eta_file(reader, config)
         extra["eta_path"] = config.data.ncinput_eta
     if reads_az and "diffusion" in inspect.signature(reader.open_dataset).parameters:
         # the reader finds the files of the field from it (FESOM2: the
@@ -1690,6 +1697,37 @@ def run_auto_dt(file_dt: Optional[float],
     return file_dt
 
 
+def refuse_unknown_clock(dt: Optional[float], temporal_interp: bool,
+                         file_times: Optional[np.ndarray], file_dt: Optional[float]) -> None:
+    """Refuse a run whose clock the files do not give, before any output: one between the
+    records (``temporal_interp``) of unknown times, one without a step (``dt`` None) where
+    :func:`run_auto_dt` finds none.  ``file_times``, ``file_dt``: :func:`run_axis`.
+    ``run_tracking`` and ``kelp info`` call it."""
+    if temporal_interp and file_times is None:
+        raise ValueError(
+            "temporal_interp: true needs a physical time axis, but the "
+            "dataset's 'time' coordinate could not be decoded (missing, an "
+            "index 0..N-1 without units, or unparseable); set "
+            "numerics.file_dt to declare the snapshot interval, or set "
+            "temporal_interp: false")
+    if dt is None and run_auto_dt(file_dt, file_times) is None:
+        raise ValueError(
+            "Cannot auto-detect dt from file time coordinate. "
+            "Please set numerics.dt (and optionally numerics.file_dt) in the config."
+        )
+
+
+def run_axis(config, ds) -> Tuple[Optional[np.ndarray], Optional[float]]:
+    """``(file_times, file_dt)`` of :func:`run_record_axis` for a configured run on the
+    opened dataset ``ds`` (None: what the configuration alone says)."""
+    time_avg, _assumed = resolved_time_averaging(config)
+    times, file_dt = extract_time_info(ds) if ds is not None else (None, None)
+    n_time = int(ds.sizes.get("time", 0)) if ds is not None else 0
+    return run_record_axis(times, file_dt, n_time, time_averaging=time_avg,
+                           file_dt=config.numerics.file_dt,
+                           window=None if ds is None else declared_window(ds))
+
+
 def _iso_components(text: str):
     """``(Y, M, D, h, m, s, us)`` of an ISO date string, not validated
     against any calendar (the caller builds the date in the axis calendar)."""
@@ -1956,6 +1994,44 @@ def _levels_end(mesh) -> Optional[str]:
     elif full is not None and mesh.sigma[-1] < min(float(np.max(mesh.depth)), full[-1]):
         return f"{mesh.sigma[-1]:g} m"
     return None
+
+
+def check_scalars(reader, ds, mesh, mode, names: Sequence[str]) -> None:
+    """Refuse the scalars ``names`` that ``reader`` cannot read, by the names and dimensions
+    of ``ds``: its ``check_scalar_fields``, which its ``read_scalar_fields`` calls too.  No value
+    is read (a record in 3-D may be gigabytes), so ``kelp info`` asks here where a run
+    reads the start record.  A reader without that function refuses in ``open_dataset``."""
+    check = getattr(reader, "check_scalar_fields", None)
+    if check is not None and names:
+        check(ds, mesh, [str(n) for n in names], mode)
+
+
+def _refuse_beaching_inputs(config, ds) -> None:
+    """The refusals of a beaching configuration on the opened dataset:
+    ``beaching.use_eta`` without a sea-surface height.  ``run_tracking``,
+    ``kelp info`` and ``kelp.statistics.FlowSampler`` call it (beaching enabled)."""
+    beach_cfg = config.numerics.beaching
+    eta_names = ["ssh", "eta", "zos"]
+    cfg_eta = getattr(config.mode, "var_eta", None)
+    if cfg_eta:
+        eta_names.append(cfg_eta)
+    if (beach_cfg.use_eta and "fesom14_has_eta" in ds.attrs
+            and not int(ds.attrs["fesom14_has_eta"])):
+        # the FESOM 1.4 reader opened no sea-surface height: eta = 0
+        name = cfg_eta or "zos"
+        raise ValueError(
+            "beaching.use_eta: true needs the sea-surface height, but no "
+            f"file under data.ncinput holds {name!r} (FESOM 1.4 data "
+            "without it has eta = 0 everywhere, so eta never dries a "
+            f"node). Add the {name!r} files to data.ncinput (or set "
+            "mode.var_eta to the name the files use), or set "
+            "beaching.use_eta: false")
+    if beach_cfg.use_eta and not any(k in ds for k in eta_names):
+        raise ValueError(
+            "beaching.use_eta=true requires an ssh/eta/zos (or the "
+            "configured mode.var_eta) variable in the dataset (the "
+            "FESOM2 reader otherwise substitutes zeros, hiding all "
+            "eta-driven drying).")
 
 
 def check_az_source(config, reader, mesh, ds) -> None:

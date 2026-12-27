@@ -58,6 +58,8 @@ from .readers import (EDDY_POSITION, get_reader, extract_time_info, time_axis_ep
 from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
                       _resolve_start_date, averaging_warnings, default_time_averaging,
                       declared_window, resolved_time_averaging, run_auto_dt, run_record_axis)
+# what a run needs of the files, refused before any output: shared with `kelp info`
+from .readers import _refuse_beaching_inputs, refuse_unknown_clock
 # the start of each realization on the forcing clock: shared with the
 # preflight of the physics modules and `kelp info`
 from .readers import _index_to_sim_time, _realization_starts, refuse_realization_starts
@@ -1860,34 +1862,6 @@ def _probe_scalars(reader, ds, mesh, mode, start_idx, n_time_total, names,
     (``readers.open_water_kwargs``; empty for every other run)."""
     probe_idx = max(0, min(int(start_idx), n_time_total - 1))
     reader.read_scalar_fields(ds, probe_idx, mesh, names, mode, **open_water)
-
-
-def _refuse_beaching_inputs(config, ds) -> None:
-    """The refusals of a beaching configuration on the opened dataset:
-    ``beaching.use_eta`` without a sea-surface height.  ``run_tracking`` and
-    ``kelp.statistics.FlowSampler`` call it (beaching enabled)."""
-    beach_cfg = config.numerics.beaching
-    eta_names = ["ssh", "eta", "zos"]
-    cfg_eta = getattr(config.mode, "var_eta", None)
-    if cfg_eta:
-        eta_names.append(cfg_eta)
-    if (beach_cfg.use_eta and "fesom14_has_eta" in ds.attrs
-            and not int(ds.attrs["fesom14_has_eta"])):
-        # the FESOM 1.4 reader opened no sea-surface height: eta = 0
-        name = cfg_eta or "zos"
-        raise ValueError(
-            "beaching.use_eta: true needs the sea-surface height, but no "
-            f"file under data.ncinput holds {name!r} (FESOM 1.4 data "
-            "without it has eta = 0 everywhere, so eta never dries a "
-            f"node). Add the {name!r} files to data.ncinput (or set "
-            "mode.var_eta to the name the files use), or set "
-            "beaching.use_eta: false")
-    if beach_cfg.use_eta and not any(k in ds for k in eta_names):
-        raise ValueError(
-            "beaching.use_eta=true requires an ssh/eta/zos (or the "
-            "configured mode.var_eta) variable in the dataset (the "
-            "FESOM2 reader otherwise substitutes zeros, hiding all "
-            "eta-driven drying).")
 
 
 # --- rotated-frame boundary (spec 2026-06-06: Seeds / Output / Checkpoints) ---
@@ -6723,27 +6697,14 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         print(f"  Time averaging:    instant (no shift)")
     if config.numerics.file_dt is not None and verbose:
         print(f"Using configured file_dt = {file_dt:.1f} s")
-    if temporal_interp and file_times is None:
-        # fail before any output exists (run_single_realization backstops)
-        raise ValueError(
-            "temporal_interp: true needs a physical time axis, but the "
-            "dataset's 'time' coordinate could not be decoded (missing, an "
-            "index 0..N-1 without units, or unparseable); set "
-            "numerics.file_dt to declare the snapshot interval, or set "
-            "temporal_interp: false")
+    # fail before any output exists (run_single_realization backstops)
+    refuse_unknown_clock(config.numerics.dt, temporal_interp, file_times, file_dt)
 
     # dt: auto-detect from file_dt if not set
     if config.numerics.dt is None:
-        auto_dt = run_auto_dt(file_dt, file_times)
-        if auto_dt is not None:
-            config.numerics.dt = auto_dt
-            if verbose:
-                print(f"Auto-detected dt = {auto_dt:.1f} s from file time coordinate")
-        else:
-            raise ValueError(
-                "Cannot auto-detect dt from file time coordinate. "
-                "Please set numerics.dt (and optionally numerics.file_dt) in the config."
-            )
+        config.numerics.dt = run_auto_dt(file_dt, file_times)
+        if verbose:
+            print(f"Auto-detected dt = {config.numerics.dt:.1f} s from file time coordinate")
 
     # -- Summary --
     dt = config.numerics.dt

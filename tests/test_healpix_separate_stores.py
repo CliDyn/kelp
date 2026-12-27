@@ -536,11 +536,12 @@ def test_unused_scalar_stores_warning_names_the_statistics_variables(tmp_path):
 # the depths a separate store carries
 # ---------------------------------------------------------------------------
 
-def _table(shift=0.0, name="level_interfaces_m", dtype=np.float64, n=K):
-    """An edit that gives a store its own interface depths, the third one ``shift`` m deeper;
-    ``level_w_depth`` as ``utils/reconstruct_w_healpix.py`` writes it."""
-    depths = np.asarray(LEV, dtype=dtype)[:n]
+def _table(shift=0.0, name="level_interfaces_m", dtype=np.float64, n=K, sign=1.0):
+    """An edit that gives a store its own ``n`` interface depths, the third one ``shift`` m deeper;
+    ``level_w_depth`` as ``utils/reconstruct_w_healpix.py`` writes it.  ``sign`` -1: heights."""
+    depths = np.asarray([*LEV, 500.0], dtype=dtype)[:n]
     depths[2] += shift
+    depths *= sign
 
     def edit(ds):
         if name == "level_w_depth":
@@ -587,6 +588,38 @@ def test_scalars_on_other_depths_refused(tmp_path):
 def test_v_on_other_depths_refused_in_2d(tmp_path):
     s = _split(tmp_path, _vstore(tmp_path / "C.nc"), edits=dict(main=_table(), vst=_table(7.0)))
     _run_info_refused(tmp_path, s, [s["vst"], "'avg_von'"], **TWO_D)
+
+
+def test_v_on_other_depths_refused_in_2d_with_one_level(tmp_path):
+    """``mode.max_levels: 1`` leaves one interface of the table; the store is compared with all."""
+    s = _split(tmp_path, _vstore(tmp_path / "C.nc"), edits=dict(main=_table(), vst=_table(7.0)))
+    _run_info_refused(tmp_path, s, [s["vst"], "'avg_von'", "interface 3 is at 37 m there and at 30 m"],
+                      **{**TWO_D, "sigma_layer": None}, max_levels=1)
+
+
+@pytest.mark.parametrize("n", [K - 1, K + 1])
+def test_table_of_another_length_refused(tmp_path, n):
+    s = _split(tmp_path, _vstore(tmp_path / "C.nc"), edits=dict(main=_table(), wst=_table(n=n)))
+    _run_info_refused(tmp_path, s, [s["wst"], f"it has {n} interfaces, the run {K}"])
+
+
+def test_heights_are_depths(tmp_path):
+    """A table that counts upwards (0, -10, ...) names the same interfaces."""
+    combined = _vstore(tmp_path / "C.nc")
+    s = _split(tmp_path, combined, edits=dict(main=_table(), sst=_table(sign=-1.0),
+                                              wst=_table(name="level_w_depth", sign=-1.0)))
+    out = _run(tmp_path, s["main"], "S", levels=None, **_split_kw(s))
+    assert np.isfinite(out["vel_w"]).any()
+
+
+def test_table_beside_a_scalar_without_levels(tmp_path):
+    """The depths of a store say nothing about its variable at the surface."""
+    def ice(ds):
+        ds["a_ice"] = ("time", "value"), np.full((3, NPIX), 0.5)
+    combined = _vstore(tmp_path / "C.nc", edit=ice)
+    s = _split(tmp_path, combined, parts={"sst": ("a_ice",)}, edits=dict(main=_table(), sst=_table(7.0)))
+    out = _run(tmp_path, s["main"], "S", levels=None, sample=("a_ice",), **_split_kw(s))
+    np.testing.assert_allclose(out["a_ice"], 0.5, rtol=1e-12)
 
 
 def test_the_same_depths_in_float32_run(tmp_path):

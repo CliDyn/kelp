@@ -35,7 +35,10 @@ Finish a chain of jobs with the version that began it.
   traceback (`docs/running.md`). A failure keeps its traceback, and `run_tracking` called from Python raises as before.
 - **`kelp info` refuses options that do not go with the mesh or the layout of u and v** as a run does, with the same text,
   for example currents on the nodes with the default `numerics.uv_interp`. `rk45` on HEALPix pixels with
-  `mesh.exact_nearest: false` is refused before the output file is made.
+  `mesh.exact_nearest: false` is refused before the output file is made. It also refuses a variable of `mode.sample_vars` or
+  `beaching.dry_mask_var` that is missing or cannot be sampled (a mistyped name was found by the run only, on FESOM2, FESOM-C,
+  HEALPix and NEMO), `beaching.use_eta` without a sea surface height, `temporal_interp` without a time axis, and a run whose
+  `dt` cannot be found.
 - **Temperature in `degrees_C`**, the spelling of FVCOM, is accepted as Celsius wherever a unit is read (settling laws,
   biofouling, oil, icebergs, mortality, `sigma2`).
 
@@ -52,13 +55,16 @@ Finish a chain of jobs with the version that began it.
   the weights are the same. Write the seed file again when you count on the release section itself.
 - **Times written as dates** (`units: day as %Y%m%d.%f`, from `cdo -a`) were passed over without a word in a run record by
   record. They are refused now, with the command that converts them (`cdo -r copy`), in the files of the currents and of an auxiliary
-  stream, also where `numerics.file_dt` gives the interval. ICON-O files are read as before (`docs/io_and_time/time_axis.md`).
+  stream, also where `numerics.file_dt` gives the interval or, for Oceananigans, `start_date` or `mesh.time_origin` gives the
+  date of second 0. ICON-O files are read as before (`docs/io_and_time/time_axis.md`).
 - **Salinity in kg/kg** (0.035 in place of 35, told by its `units`) gave wrong densities, viscosities and freezing points without a
   word in settling laws, `biofouling`, `oil`, `iceberg` and `sigma2` of `statistics.derived`. It is refused there; storing it along
   the tracks is still allowed.
 - **HEALPix: a separate store of v, w or scalars on other levels** than the run was read at wrong depths. Where the store carries its
-  interface depths, other depths than those of the run are refused (`docs/healpix.md` §2).
+  interface depths, other depths than those of the run are refused (`docs/healpix.md` §2), also in 2-D with `mode.max_levels: 1`.
 - **FESOM2: `mode.var_v: vnod` with a file of its own in `data.ncinput_v`** stopped at the first record with a `KeyError`; it runs now.
+- **FESOM2: v in `data.ncinput` and in another file `data.ncinput_v`**: the second file was passed over without a word. The run is
+  refused now, with the variable and both files, and so is a `data.ncinput_v` that does not exist.
 - **A list in `data.ncinput`, `ncinput_v`, `ncinput_w` or `ncinput_eta`** for FESOM2, FESOM-C, FESOM 1.4 and HEALPix, which take one
   path, is refused with the key and what is valid.
 - **FESOM-C: `mode.sigma_mean: true` with a `mode.max_levels` that cuts the column** stopped a 2-D run after the output file was

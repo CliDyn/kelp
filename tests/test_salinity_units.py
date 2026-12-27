@@ -103,12 +103,13 @@ def test_sampled_salinity_is_stored(tmp_path):
     assert kelp("run", cfg).code == 0
 
 
-@pytest.mark.parametrize("units", ["kg/kg", "kg kg-1", "kg kg**-1", "kg kg^-1", "kg.kg-1"])
+@pytest.mark.parametrize("units", ["kg/kg", "kg kg-1", "kg kg**-1", "kg kg^-1", "kg.kg-1", "kg*kg-1",
+                                   "kg * kg-1", "kg*kg^-1", "kg*kg**-1", "kg / kg", "KG/KG", "KG KG-1"])
 def test_spellings_refused(units):
     with pytest.raises(ValueError, match="near 0.035"):
         check_salinity(units, "salt")
 
 
-@pytest.mark.parametrize("units", [None, "", "1", "1e-3", "0.001", "psu", "PSU", "g/kg", "g kg-1"])
+@pytest.mark.parametrize("units", [None, "", "1", "1e-3", "0.001", "psu", "PSU", "g/kg", "g kg-1", "g*kg-1", "g / kg"])
 def test_spellings_that_pass(units):
     check_salinity(units, "salt")

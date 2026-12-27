@@ -132,7 +132,7 @@ This skill is the way to a correct configuration. What a key means, its default 
    are free (the mesh loads, the data open as in a run -- `ncinput_v`/`ncinput_w`
    and `ncinput_scalars` for HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre` included, listing
    `Separate stores:` or `Separate files:`, and `check_az_source` validating
-   `var_az` -- and the time range prints). `kelp run` — a smoke run included — and
+   `var_az`, a mistyped name in `sample_vars` refused -- and the time range prints). `kelp run` — a smoke run included — and
    `sbatch` spend compute and need the user's explicit yes: PROPOSE the smoke
    run (`n_steps: 5`, `-v`; read the startup lines for the resolved dt, file
    step, time-averaging shift, diffusion composition, files used) in your

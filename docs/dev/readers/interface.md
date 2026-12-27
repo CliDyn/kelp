@@ -25,6 +25,8 @@ open_dataset(path, v_path=None, w_path=None, mode_cfg=None, **extra) -> xr.Datas
                                                  # dry_mask_var= (fesom14, fvcom: `_READER_OPENS_CONSUMED`; beaching enabled and beaching.dry_mask_var set)
 read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None, velocity_float32=False) -> VelocityField
 read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict[str, ndarray]  # optional; node-based, trimmed to mesh.sigma
+check_scalar_fields(ds, mesh, varnames, mode_cfg=None) -> None  # optional; names and dimensions only, no value read; read_scalar_fields calls it, kelp info through readers.check_scalars
+                                                 # (fesom2, fesomc, healpix, nemo; the other readers refuse a name no file has in open_dataset)
 probe_uv_layout(ds, mode_cfg, mesh) -> "node" | "element" | "side"  # optional; metadata-only, the pre-writer fail-fast
 prepare(mesh, ds[, *, mode_cfg=None, keep_gaps=False]) -> None  # optional; run at every entry (run_tracking after open_dataset, then each realization; kelp info once), readers._prepare_dataset;
                                                  # mode_cfg= and keep_gaps= passed by keyword only when the signature names them (mode_cfg: healpix, fesom2, fesomc, mitgcm, oceananigans, lonlat_centre, roms)

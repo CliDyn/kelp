@@ -219,6 +219,13 @@ def _reduce_to_2d(arr, mesh, sigma_layer=None, sigma_mean=False):
         return np.asarray(arr[:, layer_idx], dtype=np.float64)
 
 
+# Vertical dims of a scalar.  Layer dims first (sigma_lay / sigmam1 are FESOM-C
+# layer-centred), then interface (sigma) and generic vertical names.
+_LAYER_DIMS = ("sigma_lay", "sigmam1", "nz1")
+_IFACE_DIMS = ("sigma", "nz")
+_SCALAR_VDIMS = _LAYER_DIMS + _IFACE_DIMS + ("depth", "level")
+
+
 def _reduce_scalar_to_2d(arr_kn, mesh, sigma_layer=None, sigma_mean=False):
     """Node-based (K-1, N) -> (N,) vertical reduction.
 
@@ -547,7 +554,7 @@ class FesomCReader:
         Raises ``ValueError`` for missing or non-node-based variables.
         """
         is_3d = mode_cfg is not None and getattr(mode_cfg, "Fdrift3D", False)
-        N = mesh.n_nodes
+        FesomCReader.check_scalar_fields(ds, mesh, varnames, mode_cfg)
         K_t = mesh.sigma.size            # trimmed interface count
         # Direct/public callers may pass an untrimmed mesh.sigma with
         # max_levels set; read_velocities slices u/v/w by max_levels directly,
@@ -556,24 +563,8 @@ class FesomCReader:
         if is_3d and ml is not None and K_t > 0:
             K_t = min(K_t, int(ml))
         out = {}
-        # Layer dims first (sigma_lay / sigmam1 are FESOM-C layer-centred),
-        # then interface (sigma) and generic vertical names.
-        layer_dims = ("sigma_lay", "sigmam1", "nz1")
-        iface_dims = ("sigma", "nz")
-        vdims = layer_dims + iface_dims + ("depth", "level")
+        layer_dims, iface_dims, vdims = _LAYER_DIMS, _IFACE_DIMS, _SCALAR_VDIMS
         for name in varnames:
-            if name == "w_cart":
-                # mids stored on the interface dimension (last level unset):
-                # the scalar path would misplace it by half a layer, and it
-                # is not the vertical velocity anyway (review 2026-09-23)
-                raise ValueError(
-                    "sample variable 'w_cart' is refused: FESOM-C stores it "
-                    "at the layer mids on the interface dimension and it "
-                    "lacks the dia-sigma velocity; the trajectory output "
-                    "records the tracker's vertical rate as vel_w.")
-            if name not in ds:
-                raise ValueError(
-                    f"sample variable '{name}' not found in dataset")
             da = ds[name]
             if "time" in da.dims:
                 da = da.isel(time=timestep)
@@ -606,13 +597,36 @@ class FesomCReader:
                 sigma_layer = getattr(mode_cfg, "sigma_layer", None)
                 sigma_mean = getattr(mode_cfg, "sigma_mean", False)
                 arr = _reduce_scalar_to_2d(arr, mesh, sigma_layer, sigma_mean)
-            if arr.shape[-1] != N:
-                raise ValueError(
-                    f"sample variable '{name}' is not node-based: shape "
-                    f"{arr.shape}, expected last axis {N} "
-                    "(element-based fields are not supported)")
             out[name] = np.ascontiguousarray(arr)
         return out
+
+    @staticmethod
+    def check_scalar_fields(ds, mesh, varnames, mode_cfg=None) -> None:
+        """The refusals of :meth:`read_scalar_fields`, from the names and
+        dimensions of ``ds`` (no value is read): the reads call it first,
+        ``kelp info`` alone."""
+        for name in varnames:
+            if name == "w_cart":
+                # mids stored on the interface dimension (last level unset):
+                # the scalar path would misplace it by half a layer, and it
+                # is not the vertical velocity anyway (review 2026-09-23)
+                raise ValueError(
+                    "sample variable 'w_cart' is refused: FESOM-C stores it "
+                    "at the layer mids on the interface dimension and it "
+                    "lacks the dia-sigma velocity; the trajectory output "
+                    "records the tracker's vertical rate as vel_w.")
+            if name not in ds:
+                raise ValueError(
+                    f"sample variable '{name}' not found in dataset")
+            at = {d: n for d, n in ds[name].sizes.items() if d != "time"}
+            vdim = next((d for d in _SCALAR_VDIMS if d in at), None)
+            if vdim is not None and len(at) == 2:
+                at.pop(vdim)
+            if [*at.values()][-1:] != [mesh.n_nodes]:
+                raise ValueError(
+                    f"sample variable '{name}' is not node-based: it has "
+                    f"{', '.join(f'{d} {n}' for d, n in ds[name].sizes.items())}, expected "
+                    f"{mesh.n_nodes} nodes (element-based fields are not supported)")
 
     @staticmethod
     def prepare(mesh: Mesh, ds: xr.Dataset, *, mode_cfg=None) -> None:

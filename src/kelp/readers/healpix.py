@@ -1738,9 +1738,9 @@ def _read_zarr_v2_direct_3d(info, mesh, ncells: int, n_keep: int,
     return n_last
 
 
-def _compact_to_nodes(da, mesh, name: str, mode_cfg=None) -> np.ndarray:
-    """One (…, cell) DataArray at one timestep -> (N,) node values."""
-    da = _pick_level(da, mode_cfg)
+def _check_cells(da, mesh, name: str) -> int:
+    """The cells of the data store of ``mesh``; refuses a field ``da`` (one
+    level) with another number of them.  Metadata only."""
     ncells = getattr(mesh, "_healpix_data_ncells",
                      mesh.metadata["healpix_npix"])
     if int(da.size) != ncells:
@@ -1750,6 +1750,13 @@ def _compact_to_nodes(da, mesh, name: str, mode_cfg=None) -> np.ndarray:
             f"{mesh.metadata['healpix_nside']}) — the data store and "
             "mesh.meshpath disagree on the zoom level or on being the "
             "same extract.")
+    return ncells
+
+
+def _compact_to_nodes(da, mesh, name: str, mode_cfg=None) -> np.ndarray:
+    """One (…, cell) DataArray at one timestep -> (N,) node values."""
+    da = _pick_level(da, mode_cfg)
+    ncells = _check_cells(da, mesh, name)
     idx = mesh._healpix_data_idx
     if idx.size == 0:
         return np.empty(0, dtype=np.float64)
@@ -2848,9 +2855,10 @@ class HealpixReader:
         if mode_cfg is None:
             return
         _uv_names(ds, mode_cfg)
-        if int(mesh.sigma.size) >= 2:
-            _check_store_tables(ds, mesh, _full_table(
-                mesh, ds if getattr(mode_cfg, "Fdrift3D", False) else None))
+        # the whole table, also where mode.max_levels keeps one interface of it
+        full = _full_table(mesh, ds if getattr(mode_cfg, "Fdrift3D", False) else None)
+        if int(full.size) >= 2:
+            _check_store_tables(ds, mesh, full)
         if not getattr(mode_cfg, "Fdrift3D", False):
             return
         if (getattr(mesh, "metadata", None)
@@ -3260,17 +3268,12 @@ class HealpixReader:
                                            open_water_ok=open_water_ok)
 
     @staticmethod
-    def _read_scalars(ds, timestep, mesh, varnames, mode_cfg=None, *,
-                      per_step, open_water_ok: Sequence[str] = (),
-                      w_name_ok: bool = False):
-        """The scalar read of both paths: ``per_step=False`` for the probe
-        (``read_scalar_fields``), ``per_step=True`` for the reads of
-        ``read_velocities`` (an old extract's K-th plane is not read).
-        A name in ``open_water_ok`` gets :func:`_open_water_joined` in place
-        of :func:`_refuse_empty_joined`.  ``w_name_ok`` (auxiliary streams
-        only): a name that is a vertical-velocity alias or ``mode.var_w`` is
-        read as any other field, since a stream's variable is not the run's
-        W; every other caller keeps the refusal."""
+    def check_scalar_fields(ds, mesh, varnames, mode_cfg=None, *,
+                            w_name_ok: bool = False) -> None:
+        """Refuse the names of ``varnames`` that cannot be read as scalars,
+        from the names and dimensions of ``ds`` (no value is read): the
+        reads call it first, ``kelp info`` alone.  ``w_name_ok``:
+        :meth:`_read_scalars`."""
         if (getattr(mesh, "metadata", None)
                 and mesh.metadata.get("healpix_geometry") == "pixel"):
             # scalars compact at pixel CENTRES = elements here, which
@@ -3283,8 +3286,6 @@ class HealpixReader:
                 "the dual geometry.")
         is_3d = mode_cfg is not None and getattr(mode_cfg, "Fdrift3D",
                                                  False)
-        out = {}
-        old_with_data = []      # old extract: scalars with data in the K-th
         for nm in varnames:
             if not w_name_ok and (nm in _W_ALIASES
                                   or getattr(mode_cfg, "var_w", None) == nm):
@@ -3300,6 +3301,32 @@ class HealpixReader:
                 raise ValueError(
                     f"healpix reader: sampled variable {nm!r} not in the "
                     f"store (present: {sorted(ds.data_vars)[:12]}…){SCALARS_HINT}")
+            da = ds[nm].isel(time=0)
+            if is_3d and _vertical_dim(da, nm) is not None:
+                _level_rule(da, _level_structure(da, mesh, nm, ds=ds)[0], mesh,
+                            nm, "layers", table=_table_label(ds), ds=ds)
+            else:
+                _check_cells(_pick_level(da, mode_cfg), mesh, nm)
+
+    @staticmethod
+    def _read_scalars(ds, timestep, mesh, varnames, mode_cfg=None, *,
+                      per_step, open_water_ok: Sequence[str] = (),
+                      w_name_ok: bool = False):
+        """The scalar read of both paths: ``per_step=False`` for the probe
+        (``read_scalar_fields``), ``per_step=True`` for the reads of
+        ``read_velocities`` (an old extract's K-th plane is not read).
+        A name in ``open_water_ok`` gets :func:`_open_water_joined` in place
+        of :func:`_refuse_empty_joined`.  ``w_name_ok`` (auxiliary streams
+        only): a name that is a vertical-velocity alias or ``mode.var_w`` is
+        read as any other field, since a stream's variable is not the run's
+        W; every other caller keeps the refusal."""
+        HealpixReader.check_scalar_fields(ds, mesh, varnames, mode_cfg,
+                                          w_name_ok=w_name_ok)
+        is_3d = mode_cfg is not None and getattr(mode_cfg, "Fdrift3D",
+                                                 False)
+        out = {}
+        old_with_data = []      # old extract: scalars with data in the K-th
+        for nm in varnames:
             da = ds[nm].isel(time=timestep)
             has_lev = _vertical_dim(da, nm) is not None
             if is_3d and has_lev:

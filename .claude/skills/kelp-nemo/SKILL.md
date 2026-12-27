@@ -150,7 +150,7 @@ NEMO-specific points to check before running:
 - **Stale halos** (older NEMO, copies in `e3t_0`, u, v): a halo or fold copy that
   differs from its canonical point refuses the mesh or the record; it means a
   wrong grid file for the output, not a kelp problem.
-- **A `sample_vars` typo** is caught at the startup probe, not silently dropped.
+- **A `sample_vars` typo** is refused by `kelp info` and at the start of a run, not silently dropped.
 - **Refused combinations**: `mode.w_source: file`, `data.eddy_velocity`, `rk45`, `temporal_reconstruction: pchip`, `em`/`m1`,
   unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
   `nemo_partial_cells: porous`, beaching without `on_failure` or with `depth` /

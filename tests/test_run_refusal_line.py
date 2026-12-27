@@ -54,9 +54,11 @@ def test_an_error_of_numpy_is_raised(tmp_path, monkeypatch):
 
 
 def test_numpy_error_inside_kelp_is_no_refusal():
-    from kelp.core.rotation import euler_matrix
-    with pytest.raises(Exception) as exc:
-        euler_matrix("not a number", 0.0, 0.0)
+    """A ValueError with blanks whose innermost frame is a function of KELP that has no ``raise``."""
+    from kelp.core.rotation import rotate_vectors
+    with pytest.raises(ValueError, match="could not be broadcast") as exc:
+        rotate_vectors(np.zeros(2), np.zeros(3), np.zeros(2), np.zeros(2), np.eye(3))
+    assert exc.traceback[-1].frame.f_globals["__name__"] == "kelp.core.rotation"
     assert not cli._refused_by_kelp(exc.value)
 
 

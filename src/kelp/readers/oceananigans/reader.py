@@ -20,7 +20,7 @@ import xarray as xr
 
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
-from .. import _render_datetime64, register, set_meshpath
+from .. import _render_datetime64, refuse_dates_as_numbers, register, set_meshpath
 from .._records import (cell_scalars, decode, files, iso_date, join, open_raw_file, open_scalars,
                         side_speeds, uneven_records, with_dims)
 from .._sides import (layers_that_move, refuse_other_times, side_stretch, stretch_of_height,
@@ -36,8 +36,10 @@ _ADD_ETA = "eta = model.free_surface.displacement"
 
 def _dated(raw: xr.Dataset, origin: Optional[str]) -> xr.Dataset:
     """One file with the date of its second 0 in the units of its time: ``mesh.time_origin`` or the
-    attribute ``start_date``; numbers of seconds without either."""
+    attribute ``start_date``; numbers of seconds without either.  Dates written as numbers are
+    refused here, while the units still say so."""
     time = raw["time"].variable
+    refuse_dates_as_numbers(time.attrs.get("units"))
     if " since " in str(time.attrs.get("units", "")):
         if origin:
             raise ValueError(f"{HEAD}: the files hold dates ({time.attrs['units']}); remove "

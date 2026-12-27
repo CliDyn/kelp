@@ -138,6 +138,25 @@ def _resolve_uv_names(ds, mode_cfg):
     return (cfg_var_u or "u"), (cfg_var_v or "v")
 
 
+def _check_v_file(ds_u, src: Path, v_path: Path, var_v: str) -> None:
+    """Refuse a separate v file ``v_path`` that does not exist, or that is
+    another file than ``src`` (``ds_u``) while both hold the variable ``var_v``:
+    the run would take one of them without a word."""
+    if not v_path.exists():
+        raise FileNotFoundError(
+            f"data.ncinput_v: there is no file or store {v_path}")
+    if var_v not in ds_u or v_path.samefile(src):
+        return
+    with xr.open_dataset(v_path, engine=_detect_engine(v_path)) as ds_v:
+        both = any(n in ds_v for n in (("v", "va", "v_vel") if var_v == "v" else (var_v,)))
+    if both:
+        name = ds_u[var_v].attrs.get("name_in_files", var_v)
+        raise ValueError(
+            f"the variable {name} stands in data.ncinput ({src}) and in "
+            f"data.ncinput_v ({v_path}); valid: remove data.ncinput_v, or give "
+            f"a data.ncinput without {name}")
+
+
 def _joined_as(da, name: str):
     """``da``, to be joined under ``name``, with the name it has in its file
     in the attribute ``name_in_files`` when that is another one."""
@@ -1868,7 +1887,9 @@ class Fesom2Reader:
         path : str
             Path to file, Zarr store, or directory.
         v_path : str or None
-            Separate v-velocity file.
+            Separate v-velocity file.  Refused when it is another file than
+            ``path`` and both hold the variable of ``mode.var_v``, and when it
+            does not exist.
         w_path : str or None
             Separate w-velocity file.
         mode_cfg : ModeConfig or None
@@ -1974,6 +1995,12 @@ class Fesom2Reader:
             # hold another v
             var_v = _resolve_uv_names(ds_u, mode_cfg)[1]
             named = pure_ice or var_v != "v"
+            if v_path is not None:
+                try:
+                    _check_v_file(ds_u, src, Path(v_path).expanduser(), var_v)
+                except (FileNotFoundError, ValueError):
+                    ds_u.close()
+                    raise
             if named and v_path is not None and var_v not in ds_u:
                 vp = Path(v_path).expanduser()
                 ds_v = xr.open_dataset(vp, engine=_detect_engine(vp))
@@ -2167,6 +2194,28 @@ class Fesom2Reader:
         the model wrote the field so (:func:`_zero_is_missing`); a name in
         ``as_read`` keeps its missing values.
         """
+        ice_above = layers_to_fill(mesh)
+        out = {}
+        for name in varnames:
+            da, vdim_axis, layer, surface = Fesom2Reader._scalar_record(
+                ds, timestep, mesh, name, mode_cfg, layer_names)
+            arr = np.asarray(da.values, dtype=np.float64)
+            if vdim_axis == 1:
+                arr = np.ascontiguousarray(arr.T)        # (N, K) -> (K, N)
+            if layer and ice_above is not None:
+                arr = fill_above(arr, ice_above)
+            if surface and (name in ice_names or (
+                    name not in as_read and _zero_is_missing(ds[name]))):
+                arr = _zero_on_the_sea(arr, mesh, everywhere=name in ice_names)
+            out[name] = arr
+        return out
+
+    @staticmethod
+    def _scalar_record(ds, timestep, mesh, name, mode_cfg=None, layer_names=None):
+        """One record of the scalar ``name``, still unread: ``(DataArray, the axis
+        of its levels or None, whether it is a layer field, whether the variable
+        has no vertical dimension)``.  The refusals of :meth:`read_scalar_fields`,
+        by name and dimensions."""
         is_3d = mode_cfg is not None and getattr(mode_cfg, "Fdrift3D", False)
         N = mesh.n_nodes
         K_t = mesh.sigma.size            # trimmed interface count (0 in 2D runs)
@@ -2177,57 +2226,51 @@ class Fesom2Reader:
         ml = getattr(mode_cfg, "max_levels", None) if mode_cfg is not None else None
         if is_3d and ml is not None and K_t > 0:
             K_t = min(K_t, int(ml))
-        ice_above = layers_to_fill(mesh)
-        out = {}
-        vdims = ("nz1", "nz", "depth", "level")
+        if name not in ds:
+            raise ValueError(
+                f"sample variable '{name}' not found in dataset")
+        da = ds[name]
+        if "time" in da.dims:
+            da = da.isel(time=timestep)
+        vdim = next((d for d in ("nz1", "nz", "depth", "level") if d in da.dims), None)
+        surface = vdim is None
+        if vdim is not None and not is_3d:
+            depth_idx = 0
+            if mode_cfg is not None and getattr(
+                    mode_cfg, "sigma_layer", None) is not None:
+                depth_idx = mode_cfg.sigma_layer
+            da = da.isel({vdim: depth_idx})
+            vdim = None
+        layer = vdim == "nz1"
+        if vdim is not None and K_t > 0:
+            n_src = da.sizes[vdim]
+            if vdim not in ("nz", "nz1"):
+                # depth/level: a layer field by its PRE-trim size against
+                # nz (a max_levels cut would let K-1 layers pass the
+                # trimmed count as interfaces), else by the trimmed size
+                if layer_names is None:
+                    layer = n_src < K_t or _az_var_is_mid_layer(ds, name)
+                else:
+                    layer = name in layer_names
+            keep = min(K_t - 1 if layer else K_t, n_src)
+            da = da.isel({vdim: slice(0, keep)})
+        # Orient by dim NAME (known before .values), not by shape: a square
+        # field (N == n_layers) stored (nod2, nz1) would defeat a
+        # shape-heuristic transpose and silently return axis-swapped data.
+        vdim_axis = da.dims.index(vdim) if vdim is not None else None
+        shape = da.shape[::-1] if vdim_axis == 1 else da.shape
+        if shape[-1] != N:
+            raise ValueError(
+                f"sample variable '{name}' is not node-based: shape "
+                f"{shape}, expected last axis {N} "
+                "(element-based fields are not supported)")
+        return da, vdim_axis, layer, surface
+
+    @staticmethod
+    def check_scalar_fields(ds, mesh, varnames, mode_cfg=None) -> None:
+        """The refusals of :meth:`read_scalar_fields` that need no value, for ``kelp info``."""
         for name in varnames:
-            if name not in ds:
-                raise ValueError(
-                    f"sample variable '{name}' not found in dataset")
-            da = ds[name]
-            if "time" in da.dims:
-                da = da.isel(time=timestep)
-            vdim = next((d for d in vdims if d in da.dims), None)
-            surface = vdim is None
-            if vdim is not None and not is_3d:
-                depth_idx = 0
-                if mode_cfg is not None and getattr(
-                        mode_cfg, "sigma_layer", None) is not None:
-                    depth_idx = mode_cfg.sigma_layer
-                da = da.isel({vdim: depth_idx})
-                vdim = None
-            layer = vdim == "nz1"
-            if vdim is not None and K_t > 0:
-                n_src = da.sizes[vdim]
-                if vdim not in ("nz", "nz1"):
-                    # depth/level: a layer field by its PRE-trim size against
-                    # nz (a max_levels cut would let K-1 layers pass the
-                    # trimmed count as interfaces), else by the trimmed size
-                    if layer_names is None:
-                        layer = n_src < K_t or _az_var_is_mid_layer(ds, name)
-                    else:
-                        layer = name in layer_names
-                keep = min(K_t - 1 if layer else K_t, n_src)
-                da = da.isel({vdim: slice(0, keep)})
-            # Orient by dim NAME (known before .values), not by shape: a square
-            # field (N == n_layers) stored (nod2, nz1) would defeat a
-            # shape-heuristic transpose and silently return axis-swapped data.
-            vdim_axis = da.dims.index(vdim) if vdim is not None else None
-            arr = np.asarray(da.values, dtype=np.float64)
-            if vdim_axis == 1:
-                arr = np.ascontiguousarray(arr.T)        # (N, K) -> (K, N)
-            if arr.shape[-1] != N:
-                raise ValueError(
-                    f"sample variable '{name}' is not node-based: shape "
-                    f"{arr.shape}, expected last axis {N} "
-                    "(element-based fields are not supported)")
-            if layer and ice_above is not None:
-                arr = fill_above(arr, ice_above)
-            if surface and (name in ice_names or (
-                    name not in as_read and _zero_is_missing(ds[name]))):
-                arr = _zero_on_the_sea(arr, mesh, everywhere=name in ice_names)
-            out[name] = arr
-        return out
+            Fesom2Reader._scalar_record(ds, 0, mesh, name, mode_cfg)
 
     @staticmethod
     def module_read_kwargs(names: Sequence[str]) -> dict:

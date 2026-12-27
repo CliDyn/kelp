@@ -175,14 +175,15 @@ def test_info_max_age_alone(tmp_path, capsys):
 
 def test_info_dt_unknown(tmp_path, capsys):
     """Neither ``numerics.dt`` nor a step from the time axis (one record): the
-    age in days only, the rows without steps."""
+    age in days only, the rows without steps; then the refusal of the run."""
     path = _yaml_config(tmp_path, dt=None, n_time=1,
                         numerics={"temporal_interp": False},
                         time={"start_time_idx": 0, "n_steps": 4,
                               "max_age_days": 2, "n_pulses": 2,
                               "pulse_interval": 7200})
     rc, out, err = _info(path, capsys)
-    assert rc == 0, err
+    assert rc == 1
+    assert err.startswith("error: Cannot auto-detect dt"), err
     assert _block(out) == [
         "  Max age:           2 d (steps known at run start: numerics.dt not set)",
         "  Release pulses:    2 every 7200 s (steps known at run start: "

@@ -3360,15 +3360,8 @@ def _info_steps(config, ds) -> Tuple[Optional[int], Optional[float]]:
     dt = config.numerics.dt
     if dt is None:
         try:
-            from ..readers import (declared_window, extract_time_info, resolved_time_averaging,
-                                   run_auto_dt, run_record_axis)
-            time_avg, _assumed = resolved_time_averaging(config)
-            times, file_dt = extract_time_info(ds) if ds is not None else (None, None)
-            n_time = int(ds.sizes["time"]) if ds is not None else 0
-            times, file_dt = run_record_axis(times, file_dt, n_time,
-                                             time_averaging=time_avg,
-                                             file_dt=config.numerics.file_dt,
-                                             window=None if ds is None else declared_window(ds))
+            from ..readers import run_auto_dt, run_axis
+            times, file_dt = run_axis(config, ds)
             dt = run_auto_dt(file_dt, times)
         except Exception:          # the run refuses it; info leaves the step unknown
             dt = None
