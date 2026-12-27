@@ -30,17 +30,18 @@ INIT_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g
 VERTICAL_FIXED = ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub", "sub_step",
                   "z_top", "z_bot", "lon_geo", "lat_geo", "n_j2000", "under_ice")
 POST_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
-              "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason",
+              "real_id", "module_id", "z_top", "z_bot", "bed_layer_dz", "status0", "reason0",
+              "status", "reason",
               "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
               "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
               "cal_md0", "cal_md", "cal_dyear", "ice_end_all_masked", "ice_thick",
               "ice_thick_ok", "ice_thick0", "ice_thick0_ok", "u_start", "v_start", "eta_nn",
               "held", "slid", "depth_map_ok")
-#: the post_step inputs a run without a masked primary field, without needs_geo_pos and without a
-#: map of the bed may read
+#: the post_step inputs a run without a masked primary field, without needs_geo_pos, without a
+#: map of the bed and without velocities on the cell sides may read
 POST_PLAIN = tuple(x for x in POST_FIXED
                    if not x.startswith("ice_") and x not in ("coastal", "lon_geo", "lat_geo",
-                                                             "depth_map_ok"))
+                                                             "depth_map_ok", "bed_layer_dz"))
 FIXED = {"init_particles": INIT_FIXED, "vertical_velocity": VERTICAL_FIXED,
          "post_step": POST_FIXED}
 

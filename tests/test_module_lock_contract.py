@@ -151,7 +151,8 @@ def test_driven_hooks():
         "u_start", "v_start", "eta_nn", "held", "slid")
     assert api.HOOK_INPUTS["post_step"][:-11] == (
         "t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
-        "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason",
+        "real_id", "module_id", "z_top", "z_bot", "bed_layer_dz", "status0", "reason0", "status",
+        "reason",
         "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked",
         "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo", "cal_md0", "cal_md",
         "cal_dyear")
