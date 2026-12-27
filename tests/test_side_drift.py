@@ -348,6 +348,19 @@ def test_a_step_of_the_current_alone_onto_land(tmp_path, capsys, three_d):
     assert "alive:" not in log
 
 
+def test_a_later_pulse_on_land_without_modules(tmp_path, capsys):
+    """Every seed is asked in the step of its release, also in a later pulse.  Mutant: in the first
+    step of the run only (the seed then ends a step later, as pushed)."""
+    _write(tmp_path, Flow.uniform(0.0, 0.0), dt_file=SPAN)
+    more = {"time": {"start_date": "2020-01-01T00:00", "n_steps": 6, "n_pulses": 2,
+                     "pulse_interval": 2 * DT}}
+    *_, out, log = _run(_config(tmp_path, "pulses", np.array([[-23.5, 5.5], [-22.9, 5.5]]), more),
+                        capsys)
+    np.testing.assert_array_equal(np.argmax(out["status"] == OUTSIDE, axis=1), [0, 0, 2, 0])
+    np.testing.assert_array_equal(out["status"][:, -1], [OUTSIDE, ALIVE] * 2)
+    assert "outside: 2 started in a land cell of the mesh\n" in log and "left the water" not in log
+
+
 def test_a_kick_onto_land_without_modules(tmp_path, capsys):
     """A random walk alone in 2-D: whoever is kicked onto land ends where that step began."""
     _write(tmp_path, Flow.uniform(0.0, 0.0), dt_file=SPAN)

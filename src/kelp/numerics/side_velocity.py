@@ -29,10 +29,9 @@ scheme ``dxi/dt = Uflux/Vol``, ``dzeta/dt = Wflux/Vol``, and a side
 crossing keeps ``s`` (the same flux per unit ``zeta`` on both sides), so a
 crossing into a thinner partial bottom cell at the same level lands inside it,
 above its floor.  A side that is closed at the particle's level (a neighbour
-with fewer levels) carries no flux, but a large step can overshoot it like a
-coast in 2-D and end below that column's floor: in the flow alone the particle
-stays there, ALIVE, with zero velocity (land is not handled in the code; such
-particles are filtered post hoc).  ``state.z`` stays metres everywhere else:
+with fewer levels) carries no flux, but a large step can overshoot it: below that
+column's floor the particle stays, in the flow alone, ALIVE with zero velocity; on
+land the run ends it (``tracking._end_on_land``).  ``state.z`` stays metres everywhere else:
 ``z`` -> ``s`` with the start cell, ``s`` -> ``z`` with the end cell (an unchanged
 ``s`` in an unchanged cell keeps ``z``).  The metres are measured on the layers of
 the cell (:class:`kelp.core.side_grid.SideLayers`), a diagnostic of ``s``: the dynamics use
