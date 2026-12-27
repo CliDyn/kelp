@@ -253,7 +253,7 @@ def test_pure_ice_facts_accepted_values(sandbox):
     (_facts(mesh="fesom2", diffusion="uniform"), "sea_ice_other", False),
     (_facts(mesh="healpix", diffusion="em"), "sea_ice_other", False),
     (_facts(mesh="fesom2", integrator="rk45"), "rk45", False),
-    (_facts(mesh="fesomc", vertical="sigma"), "fesomc_sigma", False),
+    (_facts(mesh="fesomc", vertical="sigma"), "sigma_other", False),
     (_facts(mesh="side", vertical="z_level"), "side_3d", False),
 ])
 def test_sea_ice_capability_rows(facts, row, allowed):

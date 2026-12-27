@@ -812,12 +812,12 @@ def _facts(mesh="fesom2", vertical="z_level", integrator="rk2"):
 def test_capability_rows(tmp_path, monkeypatch):
     """Buoyancy is refused in 2-D (its row, from the configured entry), accepted on FESOM-C
     sigma in 3-D (its own row), on FESOM2, FESOM 1.4 and HEALPix z-levels (the default row);
-    a test module on sigma is still refused (``fesomc_sigma``); 3-D with velocities on the cell
+    a test module on sigma is still refused (``sigma_other``); 3-D with velocities on the cell
     sides has its own row; RK45 refuses buoyancy; the table of ``docs/capabilities.md`` is the
     rendered one.
 
     Mutants: the ``buoyancy_2d`` row dropped -> red; ``buoyancy_sigma`` placed after
-    ``fesomc_sigma`` -> red."""
+    ``sigma_other`` -> red."""
     with pytest.raises(ValueError) as exc:
         _load(tmp_path, {"buoyancy": _section()}, three_d=False)
     assert str(exc.value).endswith("row 'buoyancy_2d': buoyancy needs a 3-D run "
@@ -832,14 +832,14 @@ def test_capability_rows(tmp_path, monkeypatch):
     from tests._module_column import Sinker
     monkeypatch.setattr(registry, "_RUNTIME_MODULES", {})
     registry.register_module(Sinker)
-    with pytest.raises(ValueError, match="row 'fesomc_sigma'"):
+    with pytest.raises(ValueError, match="row 'sigma_other'"):
         registry.resolve_modules({"sinker": {}}, _facts(mesh="fesomc", vertical="sigma"))
     for facts, row in ((_facts(integrator="rk45"), "rk45"),
                        (_facts(vertical="2d"), "buoyancy_2d")):
         with pytest.raises(ValueError, match=f"row '{row}'"):
             registry.resolve_modules({"buoyancy": _section()}, facts)
     ids = [r.row_id for r in capabilities.ROWS]
-    assert ids.index("buoyancy_2d") < ids.index("buoyancy_sigma") < ids.index("fesomc_sigma")
+    assert ids.index("buoyancy_2d") < ids.index("buoyancy_sigma") < ids.index("sigma_other")
     text = (Path(__file__).parents[1] / "docs" / "capabilities.md").read_text()
     block = text.split("do not edit by hand -->", 1)[1].split("<!-- end of capability-matrix",
                                                               1)[0]

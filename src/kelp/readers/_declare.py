@@ -70,8 +70,9 @@ class ReaderDeclaration:
         the cell sides (``mesh.sides``), else None.
     vertical : callable
         The mesh options -> the form of the layers of a 3-D run, as in the capability table:
-        ``"z_level"``, or ``"terrain"`` where they follow the bottom
-        (:func:`kelp.readers._sides.follow_the_bottom`).
+        ``"z_level"``; ``"terrain"`` where they follow the bottom
+        (:func:`kelp.readers._sides.follow_the_bottom`); ``"sigma"`` where they are the same
+        shares of the water column everywhere (``mesh.vertical_coord == "sigma"``).
     normalise_yaml : callable, optional
         The mapping of a configuration file -> the same mapping with older
         spellings replaced.

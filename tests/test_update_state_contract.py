@@ -317,7 +317,7 @@ def test_layer_inputs_in_3d(sandbox, monkeypatch):
     raw = {"update_probe": {"phase_dtype": "float64", "layers": True, "post": False}}
     got = _resolve(raw, _facts(streams=(OCEAN,), vertical="z_level"))
     assert "layer_dz" in got.modules[0].kernels[0].inputs
-    with pytest.raises(ValueError, match="row 'fesomc_sigma'"):
+    with pytest.raises(ValueError, match="row 'sigma_other'"):
         _resolve(raw, _facts(streams=(OCEAN,), vertical="sigma", mesh="fesomc"))
     with pytest.raises(ValueError, match="layer and layer_dz need a 3-D run"):
         _resolve(raw, _facts(streams=(OCEAN,), vertical="2d"))

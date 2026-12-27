@@ -146,7 +146,7 @@ def _sigma_plan(sandbox, tmp_path, dt, modules=None, diffusion=_KICK_1E3):
 
 @pytest.mark.parametrize("integrator", ["euler", "rk2"])
 def test_hand_over_identity_sigma(integrator, sandbox, tmp_path):
-    """On a sigma mesh (the FESOM-C case; the ``fesomc_sigma`` row refuses
+    """On a sigma mesh (the FESOM-C case; the ``sigma_other`` row refuses
     test modules in runs, so the column step is called directly): the
     post-step state of ``euler_step`` / ``rk2_step`` without the kick, moved
     by ``ColumnStep.step`` with the constant ``A_z``, equals the step
@@ -932,7 +932,7 @@ def test_preflight_refusals_from_the_configured_entry(name, change, message, san
     trajectory store, no ``kelp_generated/``) and, through ``kelp info``,
     one line ``error: <message>`` with one ``modules`` prefix, exit code 1 and no
     traceback.  (An ``A_z`` field on a sigma mesh cannot reach a configured
-    run with a test module: the ``fesomc_sigma`` capability row refuses the
+    run with a test module: the ``sigma_other`` capability row refuses the
     module first.)
 
     Mutant: the ``try`` around the module block of ``kelp info`` dropped ->

@@ -121,13 +121,13 @@ module that runs on `fesom2` in 3-D runs there.
 | iceberg_side_diffusion | numba | side | any | any | any | iceberg | no | numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false |
 | side_3d | numba | side | z_level | any | any | any | no | with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, iceberg and sea_ice with mode: two_state |
 | buoyancy_2d | any | any | 2d | any | any | buoyancy | no | buoyancy needs a 3-D run (mode.Fdrift3D: true) |
-| buoyancy_sigma | numba | fesomc | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
+| buoyancy_sigma | numba | any | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
-| dvm_sigma | numba | fesomc | sigma | any | any | dvm | yes | the vertical column step on the end-of-step sigma column |
+| dvm_sigma | numba | any | sigma | any | any | dvm | yes | the vertical column step on the end-of-step sigma column |
 | buoyancy_v3_2d | any | any | 2d | any | any | buoyancy/v3 | no | buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true) |
 | buoyancy_resuspend_2d | any | any | 2d | any | any | buoyancy/resuspend | no | buoyancy with resuspend needs a 3-D run (mode.Fdrift3D: true) |
-| buoyancy_v3_sigma | numba | fesomc | sigma | any | any | buoyancy/v3 | yes | the settling law with the water and the layer of the step-start sigma column |
-| buoyancy_resuspend_sigma | numba | fesomc | sigma | any | any | buoyancy/resuspend | yes | the lowest layer and the bed of the end-of-step sigma column |
+| buoyancy_v3_sigma | numba | any | sigma | any | any | buoyancy/v3 | yes | the settling law with the water and the layer of the step-start sigma column |
+| buoyancy_resuspend_sigma | numba | any | sigma | any | any | buoyancy/resuspend | yes | the lowest layer and the bed of the end-of-step sigma column |
 | oil_fesom2_2d | numba | fesom2 | 2d | any | any | oil | yes | oil on the FESOM2 mesh |
 | oil_fesom2_z | numba | fesom2 | z_level | any | any | oil | yes | oil on the FESOM2 mesh |
 | oil_healpix_2d | numba | healpix | 2d | any | any | oil | yes | oil on the HEALPix dual mesh |
@@ -140,7 +140,7 @@ module that runs on `fesom2` in 3-D runs there.
 | iceberg_diffusion | any | any | any | any | any | iceberg | no | numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false |
 | biofouling_2d | any | any | 2d | any | any | biofouling | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
 | regulated_sinking_2d | any | any | 2d | any | any | regulated_sinking | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
-| fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
+| sigma_other | numba | any | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
 | sea_ice_two_state_fesom2 | numba | fesom2 | any | any | any | sea_ice/two_state | yes | two-state ice on the FESOM2 node mesh |
 | sea_ice_two_state_healpix | numba | healpix | any | any | any | sea_ice/two_state | yes | two-state ice on the HEALPix dual mesh |
 | sea_ice_two_state_side | numba | side | 2d | any | any | sea_ice/two_state | yes | two-state ice of the containing cell |

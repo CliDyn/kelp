@@ -543,13 +543,13 @@ iceberg\_side & side & * & * & off & iceberg & yes & Icebergs with current, bed,
 iceberg\_side\_\allowbreak diffusion & side & * & * & * & iceberg & no & A random walk stands for eddies that act on water parcels, not on a berg. \\
 side\_3d & side & z\_level & * & * & * & no & 3-D side meshes take the ten modules above only. \\
 buoyancy\_2d & * & 2d & * & * & buoyancy & no & Needs \conf{mode.Fdrift3D: true}. \\
-buoyancy\_sigma & fesomc & sigma & * & * & buoyancy & yes & Column step on end-of-step sigma column. \\
+buoyancy\_sigma & * & sigma & * & * & buoyancy & yes & Column step on end-of-step sigma column. \\
 dvm\_2d & * & 2d & * & * & dvm & no & Needs \conf{mode.Fdrift3D: true}. \\
-dvm\_sigma & fesomc & sigma & * & * & dvm & yes & Column step on end-of-step sigma column. \\
+dvm\_sigma & * & sigma & * & * & dvm & yes & Column step on end-of-step sigma column. \\
 buoyancy\_v3\_2d & * & 2d & * & * & buoyancy/v3 & no & Settling laws need a 3-D run. \\
 buoyancy\_\allowbreak resuspend\_2d & * & 2d & * & * & buoyancy/\allowbreak resuspend & no & Needs \conf{mode.Fdrift3D: true}. \\
-buoyancy\_v3\_\allowbreak sigma & fesomc & sigma & * & * & buoyancy/v3 & yes & Water and layer of step-start sigma column. \\
-buoyancy\_\allowbreak resuspend\_sigma & fesomc & sigma & * & * & buoyancy/\allowbreak resuspend & yes & Lowest layer and bed of end-of-step sigma column. \\
+buoyancy\_v3\_\allowbreak sigma & * & sigma & * & * & buoyancy/v3 & yes & Water and layer of step-start sigma column. \\
+buoyancy\_\allowbreak resuspend\_sigma & * & sigma & * & * & buoyancy/\allowbreak resuspend & yes & Lowest layer and bed of end-of-step sigma column. \\
 oil\_fesom2\_2d & fesom2 & 2d & * & * & oil & yes & Oil on the FESOM2 mesh. \\
 oil\_fesom2\_z & fesom2 & z\_level & * & * & oil & yes & Oil on the FESOM2 mesh. \\
 oil\_healpix\_2d & healpix & 2d & * & * & oil & yes & Oil on the HEALPix dual mesh. \\
@@ -562,7 +562,7 @@ iceberg\_other & * & * & * & off & iceberg & no & Icebergs run on \code{fesom2},
 iceberg\_diffusion & * & * & * & * & iceberg & no & A random walk stands for eddies that act on water parcels, not on a berg. \\
 biofouling\_2d & * & 2d & * & * & biofouling & no & Needs \conf{mode.Fdrift3D: true}. \\
 regulated\_sinking\_2d & * & 2d & * & * & regulated\_\allowbreak sinking & no & Needs \conf{mode.Fdrift3D: true}. \\
-fesomc\_sigma & fesomc & sigma & * & * & * & no & No other module supports sigma yet. \\
+sigma\_other & * & sigma & * & * & * & no & No other module supports sigma yet. \\
 sea\_ice\_two\_state\_\allowbreak fesom2 & fesom2 & * & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on FESOM2 node mesh. \\
 sea\_ice\_two\_state\_\allowbreak healpix & healpix & * & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on HEALPix dual mesh. \\
 sea\_ice\_two\_state\_\allowbreak side & side & 2d & * & * & sea\_ice/\allowbreak two\_state & yes & Two-state ice on C-grid cell sides. \\

@@ -4172,8 +4172,8 @@ def info_lines(config, ds, mesh=None) -> List[str]:
         ``kelp run`` refuses it (``collection._config_refusals``): ``depth``
         in ``by``, a horizon item, ``release_depth``, ``w`` or ``z`` as a
         sampled quantity or ``w`` as a row property, or a reference with
-        ``depth_bins`` in a 2-D run; ``w`` sampled on a sigma mesh (the
-        FESOM-C reader ``mesh.type: fesomc``); a reference without
+        ``depth_bins`` in a 2-D run; ``w`` sampled on a sigma mesh (such as
+        FESOM-C); a reference without
         ``depth_bins`` in a 3-D run; a reference when the ``i_max`` of ``u``
         or ``v`` is ``2**31 - 1`` or more; an ``age_moments`` item with
         ``velocity: true`` when the ``i_max`` of ``u``/``v`` (or

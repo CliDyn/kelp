@@ -75,7 +75,7 @@ def test_run_facts_describe():
     (_facts(mesh="healpix", integrator="rk45"), "rk45"),
     (_facts(mesh="side", vertical="z_level", integrator="rk2"), "side_3d"),
     (_facts(mesh="side", vertical="2d", integrator="rk2"), "default"),
-    (_facts(mesh="fesomc", vertical="sigma"), "fesomc_sigma"),
+    (_facts(mesh="fesomc", vertical="sigma"), "sigma_other"),
     (_facts(mesh="fesomc", vertical="2d"), "default"),
     (_facts(mesh="fesom2", vertical="z_level", integrator="rk4", diffusion="em",
             composition="split_rk"), "default"),
@@ -181,10 +181,28 @@ def test_side_3d_modules(name):
 def test_sigma_refused_in_this_version(name):
     """FESOM-C in 3-D refuses every module but buoyancy in this version; buoyancy
     has its own row for sigma coordinates, placed before this one."""
-    with pytest.raises(ValueError, match="row 'fesomc_sigma'"):
+    with pytest.raises(ValueError, match="row 'sigma_other'"):
         check_capabilities(_facts(mesh="fesomc", vertical="sigma"), [name])
     got = check_capabilities(_facts(mesh="fesomc", vertical="sigma"), ["buoyancy"])
     assert (got["buoyancy"].row_id, got["buoyancy"].allowed) == ("buoyancy_sigma", True)
+
+
+def test_a_reader_says_that_its_layers_are_sigma(monkeypatch):
+    """The core asks the declaration, not the name of the model.  Mutant: ``run_facts`` compares
+    the mesh type with a name -> red."""
+    from kelp import readers
+    from kelp.readers._declare import ReaderDeclaration
+    monkeypatch.setitem(readers._DECLARATIONS, "probe_sigma",
+                        ReaderDeclaration(vertical=lambda options: "sigma"))
+    monkeypatch.setitem(readers._READERS, "probe_sigma", object)
+    facts = run_facts(_config(mesh="probe_sigma", d3=True, integrator="rk2"))
+    assert (facts.mesh, facts.vertical) == ("probe_sigma", "sigma")
+    assert run_facts(_config(mesh="probe_sigma")).vertical == "2d"
+    rows = {name: capabilities.verdict(facts, name).row_id for name in
+            ("buoyancy", "buoyancy/v3", "buoyancy/resuspend", "dvm", "windage")}
+    assert rows == {"buoyancy": "buoyancy_sigma", "buoyancy/v3": "buoyancy_v3_sigma",
+                    "buoyancy/resuspend": "buoyancy_resuspend_sigma", "dvm": "dvm_sigma",
+                    "windage": "sigma_other"}
 
 
 def test_check_capabilities_message():

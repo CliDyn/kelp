@@ -32,7 +32,7 @@ class RunFacts:
         ``"side"`` for velocities on the cell sides, whatever the model (the
         reader's declaration), else ``mesh.type``.
     vertical : str
-        ``"2d"``, ``"z_level"``, ``"sigma"`` (FESOM-C in 3-D) or ``"terrain"`` (layers that
+        ``"2d"``, ``"z_level"``, ``"sigma"`` (layers that are fixed shares of the water column) or ``"terrain"`` (layers that
         follow the bottom, on cell sides).
     integrator : str
         ``numerics.integrator``.
@@ -133,8 +133,6 @@ def run_facts(config) -> RunFacts:
     from ..readers._declare import velocity_layout, vertical_form
     if not config.mode.Fdrift3D:
         vertical = "2d"
-    elif config.mesh.type == "fesomc":
-        vertical = "sigma"
     else:
         vertical = vertical_form(config.mesh)
     integrator = config.numerics.integrator
@@ -255,19 +253,19 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "two_state"),
     CapabilityRow("buoyancy_2d", "*", "*", "2d", "*", "*", "buoyancy", False,
                   "buoyancy needs a 3-D run (mode.Fdrift3D: true)"),
-    CapabilityRow("buoyancy_sigma", "numba", "fesomc", "sigma", "*", "*", "buoyancy", True,
+    CapabilityRow("buoyancy_sigma", "numba", "*", "sigma", "*", "*", "buoyancy", True,
                   "the vertical column step on the end-of-step sigma column"),
     CapabilityRow("dvm_2d", "*", "*", "2d", "*", "*", "dvm", False,
                   "diel migration needs a 3-D run (mode.Fdrift3D: true)"),
-    CapabilityRow("dvm_sigma", "numba", "fesomc", "sigma", "*", "*", "dvm", True,
+    CapabilityRow("dvm_sigma", "numba", "*", "sigma", "*", "*", "dvm", True,
                   "the vertical column step on the end-of-step sigma column"),
     CapabilityRow("buoyancy_v3_2d", "*", "*", "2d", "*", "*", "buoyancy/v3", False,
                   "buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true)"),
     CapabilityRow("buoyancy_resuspend_2d", "*", "*", "2d", "*", "*", "buoyancy/resuspend", False,
                   "buoyancy with resuspend needs a 3-D run (mode.Fdrift3D: true)"),
-    CapabilityRow("buoyancy_v3_sigma", "numba", "fesomc", "sigma", "*", "*", "buoyancy/v3", True,
+    CapabilityRow("buoyancy_v3_sigma", "numba", "*", "sigma", "*", "*", "buoyancy/v3", True,
                   "the settling law with the water and the layer of the step-start sigma column"),
-    CapabilityRow("buoyancy_resuspend_sigma", "numba", "fesomc", "sigma", "*", "*",
+    CapabilityRow("buoyancy_resuspend_sigma", "numba", "*", "sigma", "*", "*",
                   "buoyancy/resuspend", True, "the lowest layer and the bed of the end-of-step "
                   "sigma column"),
     CapabilityRow("oil_fesom2_2d", "numba", "fesom2", "2d", "*", "*", "oil", True,
@@ -298,7 +296,7 @@ ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("regulated_sinking_2d", "*", "*", "2d", "*", "*", "regulated_sinking", False,
                   "the module moves particles in the vertical and needs a 3-D run; valid: "
                   "mode.Fdrift3D true"),
-    CapabilityRow("fesomc_sigma", "numba", "fesomc", "sigma", "*", "*", "*", False,
+    CapabilityRow("sigma_other", "numba", "*", "sigma", "*", "*", "*", False,
                   "no other module supports sigma coordinates in this version"),
     CapabilityRow("sea_ice_two_state_fesom2", "numba", "fesom2", "*", "*", "*",
                   "sea_ice/two_state", True, "two-state ice on the FESOM2 node mesh"),

@@ -602,7 +602,7 @@ def test_mesh_and_integrator_scope(module, tmp_path):
             "run; valid: mode.Fdrift3D true")
     assert refusal(head="modules: ", three_d=False).endswith(flat)
     assert refusal(head="modules: ", mesh={"type": "fesomc"}).endswith(
-        "row 'fesomc_sigma': no other module supports sigma coordinates in this version")
+        "row 'sigma_other': no other module supports sigma coordinates in this version")
     pixel = {"type": "healpix", "healpix_geometry": "pixel"}
     assert refusal(head="modules: ", three_d=False, mesh=pixel).endswith(flat)
     pchip = refusal(numerics={"temporal_reconstruction": "pchip"})

@@ -434,7 +434,7 @@ def test_refusals_of_preflight(sandbox, tmp_path):
     height of the water as the stretch; that of a constant does not."""
     # the capability row of sigma runs is lifted for the test
     sandbox.setattr(capabilities, "ROWS", tuple(r for r in capabilities.ROWS
-                                                if r.row_id != "fesomc_sigma"))
+                                                if r.row_id != "sigma_other"))
     sigma_mesh = _mesh(20.0, sigma=np.array([0.0, 0.5, 1.0]))
     for more, stretch in (({"var_az": "Kv"}, True), ({}, False)):
         got, _ = _preflight(tmp_path, {"sinker": {}}, mesh_type="fesomc", mesh=sigma_mesh,

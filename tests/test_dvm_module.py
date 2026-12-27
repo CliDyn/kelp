@@ -656,7 +656,7 @@ def test_declaration_and_capability(rule, tmp_path):
     ``dvm_sigma``) and on FESOM2, FESOM 1.4 and HEALPix z-levels; the table of
     ``docs/capabilities.md`` is the rendered one.
 
-    Mutants: the ``dvm_sigma`` row after ``fesomc_sigma`` -> red; ``BackwardPolicy.ALLOW`` ->
+    Mutants: the ``dvm_sigma`` row after ``sigma_other`` -> red; ``BackwardPolicy.ALLOW`` ->
     red."""
     from kelp.api.ids import BUILTIN_MODULE_IDS
     assert BUILTIN_MODULE_IDS["dvm"] == 33 == dvm.MODULE_ID
@@ -698,8 +698,8 @@ def test_declaration_and_capability(rule, tmp_path):
                                   time_dir=1.0), "dvm")
         assert row.row_id == "default" and row.allowed
     ids = [r.row_id for r in capabilities.ROWS]
-    assert ids.index("dvm_2d") < ids.index("fesomc_sigma")
-    assert ids.index("dvm_sigma") < ids.index("fesomc_sigma")
+    assert ids.index("dvm_2d") < ids.index("sigma_other")
+    assert ids.index("dvm_sigma") < ids.index("sigma_other")
     text = (Path(__file__).parents[1] / "docs" / "capabilities.md").read_text()
     block = text.split("do not edit by hand -->", 1)[1].split("<!-- end of capability-matrix",
                                                               1)[0]

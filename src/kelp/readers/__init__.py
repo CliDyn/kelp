@@ -1535,9 +1535,6 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
         elif "healpix" in mesh_type:
             hint = ("healpix products are typically daily means stamped at "
                     "the END of the averaging window (ng5 convention)")
-        elif "fesomc" in mesh_type:
-            hint = "FESOM-C typically writes instantaneous snapshots"
-            stamp_hint = ""
         else:
             hint = "The reader does not say how the model stamps its records"
         out.append((

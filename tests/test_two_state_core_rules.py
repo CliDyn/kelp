@@ -238,7 +238,7 @@ def test_rows():
         assert (row.row_id, row.allowed, row.reason) == ("sea_ice_two_state_other", False,
                                                         _OTHER), (mesh, vertical)
     for facts, row_id in ((_facts(integrator="rk45"), "rk45"),
-                          (_facts("sigma", "fesomc"), "fesomc_sigma")):
+                          (_facts("sigma", "fesomc"), "sigma_other")):
         assert verdict(facts, "sea_ice/two_state").row_id == row_id
     for vertical, row_id in (("2d", "sea_ice_two_state_side"), ("z_level", "side_3d_sea_ice")):
         row = verdict(_facts(vertical, "side"), "sea_ice/two_state")
