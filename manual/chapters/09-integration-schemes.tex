@@ -143,7 +143,8 @@ $\max(10^4,\ 2\,\dt/h_{\min}+16)$, ends the particle.
 The adaptive scheme has a single fused kernel and no unfused twin, and its first version is limited to
 two-dimensional runs with element-layout least-squares interpolation, without the monotone-cubic time
 reconstruction, element tracking, spatially varying diffusivity, or physics modules; each excluded combination is refused
-before the output file is created. The tolerance, and the floor when it is set, are written to the output
+before the output file is created. One refusal comes at the first step only: HEALPix pixels whose nearest-node search is not proven exact, with
+\conf{mesh.exact\_nearest: false}. The tolerance, and the floor when it is set, are written to the output
 metadata.
 
 \section{Failure within a step}\label{sec:int-failure}
