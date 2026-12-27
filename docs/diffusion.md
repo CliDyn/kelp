@@ -160,6 +160,10 @@ What to do:
 
 On every mesh (except a 2-D side-velocity run with diffusion alone, without physics modules and without beaching), KELP also checks the straight line of the step against the coast so a horizontal kick cannot jump over a strip of land into water behind it ([beaching.md](beaching.md) section 7).
 
+**The bed in 3-D.** On every mesh the kick is made at constant depth, and one that
+would end below the bed is not made (§6, step 5), from both sides of a slope alike:
+evenly filled water stays even. Without `A_z` a random walk is purely horizontal.
+
 On side-velocity meshes with a dry ring (such as NEMO with `mesh.nemo_grid: cgrid`, `nemo.md`, and MITgcm, `mitgcm.md`), the coast behaviour differs between 2-D and 3-D. In 2-D without beaching and without a physics module, the first land cell is open to the kick, and in 2-D with physics modules (beaching off) any step ending in a dry cell or crossing land marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`cgrid_modules.md` section 3). With `numerics.beaching` enabled (`criteria: [on_failure]`, `beaching.md` section 6), 2-D kicks onto or across land strand as `BEACHED` (`resuspension: never`) or hold particles at the coast (`resuspension: auto`, `min_wet_steps: 1`), while closed sides distinguish coasts from open crop edges. In 3-D on side-velocity meshes, a horizontal kick that ends in a dry cell, leads across a closed coast (including a closed border of the raster), or ends below the end cell's bed is rejected instead: the particle keeps its projected end-of-flow position and column (`nemo/vertical_and_mixing.md` section 4b, `beaching.md` section 7), so 3-D mixing alone strands no particle under `on_failure`, while a kick over an open edge reverts to the step-start position and marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`).
 
 ### `uniform` — constant diffusivity, plain Brownian kick
@@ -363,8 +367,7 @@ With diffusion enabled, each tracking step does the following, in order:
    [beaching.md](beaching.md) section 7, except in 2-D side-velocity runs
    without beaching and without physics modules) is reverted to its position at
    the start of the step (before the deterministic step, not only before the
-   kick) and marked `OUTSIDE` -- the same revert-on-failure policy the
-   deterministic step uses (`time_integration.md`). On side-velocity meshes in
+   kick) and marked `OUTSIDE`. On side-velocity meshes in
    3-D (`apply_side_kicks`), wet alive particles are first projected into their
    cell's wet column `[z_top, bed]` (`into_column`, with
    `bed = floor - 1e-3 m`): a horizontal kick that ends in a dry cell, leads
@@ -376,21 +379,18 @@ With diffusion enabled, each tracking step does the following, in order:
    particle `OUTSIDE` (`OUT_OF_BOUNDS`). A kick into the ice of an ice shelf is
    not made on any mesh (`vertical/ice_shelves.md` §6.4).
 
-5. In 3D (only `uniform`/`split`), after the horizontal kick on node and
-   element meshes the depth `z` is **re-clamped** against the new local water
-   column, because the horizontal move may have carried the particle over a
-   different bottom depth. On side-velocity meshes in 3-D, no post-kick bottom
-   clamping is needed because any horizontal kick that would place a particle
-   below the end cell's bed was already rejected in step 4.
+5. In 3-D (only `uniform`/`split`) the kick keeps the depth `z`, in metres. On
+   node and element meshes a kick that ends below the bed there (z-levels: that
+   of the nearest node; sigma: `H_p - z0b_min` at the end of the step) is refused:
+   the particle stays `ALIVE` where the deterministic step has left it, also when
+   the kick led over a strip of land. Step 6 is made all the same.
+   Particles that lie on the surface are kicked there, whatever `w` of the step.
 
 6. When the vertical Az kick is enabled (§7), `_apply_split_az_kick` runs last
    inside the integrator: it moves only `z`, inside the local column, so it
-   needs no re-validation — **except** when a 3-D run configures physics
-   modules with an active vertical column step (`column_active` /
-   `module_plan.active`), in which case `engine/column.py:hand_over_kick` clears
-   `az_enabled` on the integrator's diffusion arguments so
-   `_apply_split_az_kick` is skipped and the vertical kick runs inside
-   `ColumnStep.step` after the integrator instead (§7).
+   needs no re-validation. In a 3-D run whose physics modules have an active vertical
+   column step, `engine/column.py:hand_over_kick` turns it off in the integrator, and
+   the vertical kick runs inside `ColumnStep.step` after it (§7).
 
 When diffusion is disabled, step 1 is the only thing that runs and the rest of
 this document is dormant — the output is identical to a pure-advection run.

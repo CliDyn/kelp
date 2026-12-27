@@ -13,8 +13,8 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   side-velocity meshes such as NEMO `cgrid` and MITgcm, `kh_zonal` and
   `kh_meridional` must be equal in 3-D, `nemo_partial_cells` must be
   `shrunk`, and kicks into dry cells, across land or closed raster borders
-  (`docs/beaching.md` section 7), or below the bed are rejected; vertical `A_z`
-  mixing, next bullet, is separate and supported).
+  (`docs/beaching.md` section 7) are rejected). On every mesh a kick that would end below the bed is
+  not made: the particle keeps its place and depth. Vertical `A_z` mixing, next bullet, is separate.
 - `mode.w_source: zero` (3-D only): not together with `mode.var_w`, `mode.w_positive` or
   `data.ncinput_w`; `file` is refused where the reader computes w (NEMO `cgrid`, MITgcm,
   Oceananigans, ROMS).

@@ -552,8 +552,9 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   window after each step (the mesh carries a ghost band past the window; off =
   byte-identical).
 - **Stochastic diffusion** -- horizontal: constant or spatially-varying Kh via
-  Euler-Maruyama / Milstein, with the Ito drift correction (on C-grid meshes in
-  3-D: uniform isotropic Kh with kick rejection at dry cells and below the bed);
+  Euler-Maruyama / Milstein, with the Ito drift correction (in 3-D: uniform Kh at
+  constant depth, a kick that would end below the bed is not made; on C-grid
+  meshes isotropic, with kick rejection at dry cells too);
   vertical (3D): constant-`A_z` Brownian walk with reflective surface/bottom
   boundaries, or a Metropolis-adjusted Langevin step in transformed coordinate
   `s` (Roberts and Tweedie, 1996; Hastings, 1970; Bou-Rabee, Donev and

@@ -257,12 +257,13 @@ scheme. The spatially varying schemes do not combine with RK45.
 The kicked position is checked like any other: on node and element meshes (and in two dimensions on
 side-velocity meshes), a kick that leaves the mesh returns the particle to its position at the \emph{start}
 of the step with status \code{OUTSIDE}. In three dimensions only the \conf{uniform}/split combination is
-available for the horizontal kick; on node and element meshes the depth is clamped again at the kicked
-position, and on a sigma mesh the particle keeps its fraction of the column. On three-dimensional
+available for the horizontal kick, and the kick is made at constant depth. On node and element meshes a kick
+that would end below the bed there is refused, and the particle stays where the deterministic step has left it:
+kicks are then refused from both sides of a slope alike, and evenly filled water stays even. On three-dimensional
 side-velocity meshes (\conf{uv\_interp: side}), horizontal diffusion requires equal \conf{kh\_zonal} and
 \conf{kh\_meridional} and shrunk partial cells (\code{cell\_metres = "shrunk"}; porous partial cells and
 unequal $K_h$ are refused), and a horizontal kick ending in a dry cell or below the end cell's bed is
-rejected rather than lost or clamped, while a kick outside the mesh reverts to step start as \code{OUTSIDE}.
+rejected rather than lost, while a kick outside the mesh reverts to step start as \code{OUTSIDE}.
 The combined and split-with-Runge--Kutta modes are refused in three dimensions, before any output and by
 \code{kelp info}, rather than apply an unvalidated scheme. In time, the diffusivities are interpolated linearly with the velocity payload and are not included
 in the monotone-cubic reconstruction. In runs with a state-kind \code{velocity\_lock} module declaring

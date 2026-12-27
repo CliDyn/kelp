@@ -59,8 +59,8 @@ continuous across steps even where consecutive steps interpolate `η`
 differently (a steady-fallback step, `dt` not fitting the file step, between
 PCHIP steps blends the surface linearly between its start and end), and a
 resumed run reproduces the continuous one. The layer of the horizontal velocity, the depth clamp and the
-diffusion kicks use the same `H_p` (the horizontal kick keeps `s`, the Az kick
-reflects in the end-of-step column); with `mode.uv_vertical: linear` the
+diffusion kicks use the same `H_p` (the horizontal kick keeps the depth `z` and is refused where it would end below
+`H_p - z0b_min`, the Az kick reflects in the end-of-step column); with `mode.uv_vertical: linear` the
 horizontal velocity is read at each stage's `s = clip(z / H_p, 0, 1)` instead
 of a layer ([uv_in_depth.md](uv_in_depth.md) §2.1). With a linear time interpolant, a linear
 bottom and a uniform `σ̇` the discrete solution is exact

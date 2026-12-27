@@ -541,6 +541,9 @@ never `BEACHED`, even if the step ended over land.
   performed, so the particle keeps its projected end-of-flow position and
   column; a kick over an open edge reverts to the step start as `OUTSIDE`
   (`OUT_OF_BOUNDS`) ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) section 4b).
+- **3-D horizontal diffusion kicks on node and element meshes:** a kick over a strip of
+  land that would end above a bed shallower than the particle is refused as a kick below
+  the bed; the particle stays `ALIVE` at its place ([diffusion.md](diffusion.md) section 3).
 - **All other particles:** the particle reverts to its step-start position and
   depth (and step-start element) and ends as at the coast -- `BEACHED` (reason
   `NONE`) when beaching is enabled (directly on C-grid meshes, or via the

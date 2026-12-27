@@ -190,6 +190,20 @@ the tracker was developed privately from 2026-06.
 
 ### Fixed
 
+- **Horizontal random walk beside a slope in 3-D runs** on FESOM2, FESOM 1.4, HEALPix and FESOM-C
+  (`numerics.diffusion`, `scheme: uniform`, `kh_zonal` or `kh_meridional` above 0). A random kick that ended over a
+  shallower bed put the particle up onto that bed, and on sigma layers a kick kept the particle's fraction of the water
+  column instead of its depth. The kick back did not undo this, so particles were moved upwards, out of the deep water
+  beside slopes. In a test basin without currents, with a slope of 2 % and 100 m2/s, the water between 2500 and 3000 m
+  lost 38 % of its particles in 20 days; with a slope of 0.5 % it lost 4 %. Now the kick is made at constant depth, and
+  one that would end below the bed is not made: evenly filled water stays even. Affected are the depths, and with them
+  the later paths, of particles that came near the bed, and on sigma layers of all particles; with currents and vertical
+  mixing the size of the error is other than in the test. Repeat such a run where the depth of the particles or the
+  exchange over slopes matters. Unchanged: 2-D runs, runs with vertical mixing only, runs on C-grids, and on z-levels
+  every run in which no kick came to the bed.
+- **2-D runs with `scheme: em` or `m1` whose diffusivities have the default names in the files** (neither `var_kh_zonal`
+  nor `var_kh_meridional` set) could step over a strip of land. They now follow the line of a step at the coast as every
+  other run does (`docs/beaching.md` section 7).
 - FESOM2 output of versions from 2026: the model writes a fill value in place of every number below 1e-30, also for a
   vertical velocity that is exactly zero at the sea surface. A 3-D run stopped at the first such node with
   "velocity 'w' has no value inside the water"; it now reads zero there. A value missing deeper in the water still
