@@ -18,8 +18,7 @@ interface depths are stored directly in `mesh.sigma` as metres
 (positive-down), for example `[0, 10, 20, 50, ...]`. The local bottom is a
 separate per-node depth in `mesh.depth`, so two columns can use different numbers
 of the shared levels but the level depths themselves never move. This is the
-arrangement of FESOM2, FESOM 1.4, HEALPix, `lonlat_centre` and the C-grids with z-levels. One exception: in 3-D NEMO,
-Oceananigans and MITgcm runs whose layers move with the sea surface, every column stretches its levels by a
+arrangement of FESOM2, FESOM 1.4, HEALPix, `lonlat_centre` and the C-grids with z-levels. One exception: in 3-D NEMO, Oceananigans, MOM6 and MITgcm runs whose layers move with the sea surface, every column stretches its levels by a
 factor of its own, and the depth counts from the moving surface
 ([nemo/moving_layers.md](../nemo/moving_layers.md)).
 

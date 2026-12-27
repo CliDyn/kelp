@@ -111,7 +111,7 @@ follow from the sigma levels. See
 `vertical/layers.md` for the sigma column geometry (§1: which model uses which
 coordinate).
 
-**C-grids** (`mesh.sides`: NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`). The arrays are cell values, `(E,)` or
+**C-grids** (`mesh.sides`: NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ROMS, `lonlat_centre`). The arrays are cell values, `(E,)` or
 `(K, E)`, and a sample belongs to the cell that contains the particle; there is no interpolation between cells. In 3-D a
 variable on the layers is **linear in depth** between the centres of the layers of this cell, with the thickness of its own lowest
 layer. Above the first and below the last centre the value of that layer holds. When the next layer has no number, the
@@ -247,7 +247,7 @@ The raw fields come from each reader's `read_scalar_fields` method
 `src/kelp/readers/fesom14/reader.py`, `src/kelp/readers/healpix.py`,
 `src/kelp/readers/nemo/reader.py` (C-grid: the T-cell, linear in depth, `nemo/vertical_and_mixing.md` §5),
 `src/kelp/readers/mitgcm/reader.py` (cell centre, linear in depth, `mitgcm/vertical_and_sampling.md` §5), and the readers
-of Oceananigans, ROMS and `lonlat_centre` in the same way; the HEALPix pixel geometry refuses sampling in v1;
+of Oceananigans, MOM6, ROMS and `lonlat_centre` in the same way; the HEALPix pixel geometry refuses sampling in v1;
 the FESOM 1.4 reader returns 3-D scalars `(K, N)` on the levels, filled below
 each bed with the column's last value). It reads
 the named node-based variables for one timestep and trims the vertical

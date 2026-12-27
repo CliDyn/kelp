@@ -76,7 +76,7 @@ modules:
 ```
 
 - **Where it runs:** `fesom2` (node or element velocities), `healpix` (`dual`),
-  and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `lonlat_centre`),
+  and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `lonlat_centre`),
   2-D or 3-D z-levels, forward in
   time; `mesh.type: roms` in 2-D only. Sea ice (`ice_stream`) is read with `fesom2`, `healpix`, `nemo` and `mitgcm`; on
   the other meshes set `lock: false`. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`

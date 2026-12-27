@@ -190,6 +190,7 @@ configuration_mesh:
   - src/kelp/readers/nemo/reader.py:NemoReader
   - src/kelp/readers/mitgcm/reader.py:MitgcmReader
   - src/kelp/readers/oceananigans/_declare.py
+  - src/kelp/readers/mom6/_declare.py
   - src/kelp/readers/lonlat_centre/_declare.py
   doc: docs/configuration/mesh.md
   verified_at: 4a4bb97
@@ -903,6 +904,15 @@ dev_readers_fesom:
   - src/kelp/readers/fesom2.py:read_eddy_record
   doc: docs/dev/readers/fesom.md
   verified_at: a85431d
+dev_readers_mom6:
+  code:
+  - src/kelp/readers/mom6/reader.py:Mom6Reader
+  - src/kelp/readers/mom6/reader.py:bring_above_the_floor
+  - src/kelp/readers/mom6/_grid.py:load_grid
+  - src/kelp/readers/mom6/_grid.py:build_mesh
+  - src/kelp/readers/mom6/_declare.py
+  doc: docs/dev/readers/mom6.md
+  verified_at: 67472b5f
 dev_readers_roms:
   code:
   - src/kelp/readers/roms/reader.py:RomsReader
@@ -1430,6 +1440,15 @@ mitgcm_vertical_and_sampling:
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
   doc: docs/mitgcm/vertical_and_sampling.md
   verified_at: a85431d
+mom6:
+  code:
+  - src/kelp/readers/mom6/reader.py:Mom6Reader
+  - src/kelp/readers/mom6/reader.py:bring_above_the_floor
+  - src/kelp/readers/mom6/_grid.py:load_grid
+  - src/kelp/readers/mom6/_grid.py:build_mesh
+  - src/kelp/readers/mom6/_declare.py
+  doc: docs/mom6.md
+  verified_at: 67472b5f
 nemo:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader

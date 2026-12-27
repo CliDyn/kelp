@@ -77,7 +77,7 @@ modules:
 
 - **Scope, incompatibilities, and output:**
   - **3-D forward runs on z-levels or the layers of `roms` only** (`fesom2`, `fesom14`, `healpix` `dual`,
-    and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`, row `side_3d_biofouling`,
+    and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `roms` / `lonlat_centre`, row `side_3d_biofouling`,
     [cgrid_modules.md](../cgrid_modules.md); `euler`/`rk2`/`rk4`; `temporal_reconstruction: linear`).
     Refused in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, with
     `pchip`, and in backward runs (`BackwardPolicy.REFUSE`). Every field

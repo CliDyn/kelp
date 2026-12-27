@@ -4,7 +4,7 @@
 
 ## Setup
 
-`modules.regulated_sinking` in 3-D z-level **forward** runs (`fesom2`, `fesom14`, `healpix` `dual`, and all C-grid meshes: NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`; refused in 2-D, backward, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and with `buoyancy`, `dvm`, `biofouling`, or `oil`): set `law` (`relax` with `k_n` or `logistic` with `n_dep`/`tau_r`/`s_floor`), `w_min`/`w_max` (m d⁻¹), `tau` (h), `surface_outcome: clamp_alive`, `bed_outcome`, and 3-D DIN via `din_var` (refuses `pchip`) or `bgc_stream`; monthly DIN runs with a warning (`docs/regulated_sinking.md`, `docs/configuration/module_regulated_sinking.md` §8.9)
+`modules.regulated_sinking` in 3-D z-level **forward** runs (`fesom2`, `fesom14`, `healpix` `dual`, and all C-grid meshes: NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ROMS, `lonlat_centre`; refused in 2-D, backward, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and with `buoyancy`, `dvm`, `biofouling`, or `oil`): set `law` (`relax` with `k_n` or `logistic` with `n_dep`/`tau_r`/`s_floor`), `w_min`/`w_max` (m d⁻¹), `tau` (h), `surface_outcome: clamp_alive`, `bed_outcome`, and 3-D DIN via `din_var` (refuses `pchip`) or `bgc_stream`; monthly DIN runs with a warning (`docs/regulated_sinking.md`, `docs/configuration/module_regulated_sinking.md` §8.9)
 
 ## Keys
 

@@ -8,7 +8,7 @@
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 The mesh kind `side` in the table stands for every reader with velocities on the cell sides: `nemo` with
-`nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `roms` and `lonlat_centre`.
+`nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `roms` and `lonlat_centre`.
 
 A physics module written against `kelp.api.Module` and configured under the
 optional `modules:` section (`configuration/modules.md` §8) declares its per-particle
@@ -71,7 +71,7 @@ integrator, and diffusion scheme) using the capability table below. The table
 is generated from `kelp.engine.capabilities.ROWS` by `render_markdown()` and
 pinned against the code by `tests/test_engine_capabilities.py::test_docs_table_is_rendered`;
 rows are evaluated from top to bottom and the first matching row decides.
-Whether the layers of a NEMO, Oceananigans or MITgcm run move with the sea surface
+Whether the layers of a NEMO, Oceananigans, MOM6 or MITgcm run move with the sea surface
 (`nemo/moving_layers.md`, `mitgcm/moving_layers.md`) changes none of these answers.
 
 **MITgcm grids of several tiles** (`mitgcm/tiles.md`) are meshes of the kind `side` too, so the table holds for them. What has been run there:

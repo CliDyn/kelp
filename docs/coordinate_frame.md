@@ -11,7 +11,7 @@ step that breakdown by doing the whole computation in a **rotated coordinate
 frame**: it spins the sphere so that the awkward point — the pole — sits over
 land, far from any water a particle could reach, and then tracks in those
 rotated coordinates. The feature is **opt-in**. FESOM2, FESOM 1.4, HEALPix, NEMO with `nemo_grid: cgrid`, MITgcm,
-Oceananigans, ROMS and `lonlat_centre` have it; FESOM-C, FVCOM and the NEMO T-point path refuse it, because they have no
+Oceananigans, MOM6, ROMS and `lonlat_centre` have it; FESOM-C, FVCOM and the NEMO T-point path refuse it, because they have no
 path for rotating their velocity vectors. It is completely invisible from the outside: you still hand in geographic seed positions and you
 still get geographic trajectories back. This document explains why the rotation
 helps, the exact mathematics of the rotation, which quantities are transformed

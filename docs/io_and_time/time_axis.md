@@ -85,8 +85,8 @@ instant) skips the shift. If the key is left unset, the tracker warns and guesse
 a sensible default for the model family; `lonlat_centre` guesses nothing and requires
 `data.time_stamp` and `data.time_window`. In files of averages of Oceananigans the
 first record, a snapshot of the start, is left out ([oceananigans.md](../oceananigans.md) §5).
-ROMS and CROCO stamp an average at the centre of its window, so both their history files and their averages take
-`"instant"` ([roms/files.md](../roms/files.md) §2). The config keys are in
+ROMS, CROCO and MOM6 stamp an average at the centre of its window. The averages of ROMS and CROCO take `"instant"`, like their history files
+([roms/files.md](../roms/files.md) §2); those of MOM6 take `data.time_stamp: centre` with `data.time_window` ([mom6.md](../mom6.md) §5). The config keys are in
 [configuration/time.md](../configuration/time.md) §6.
 
 The shift moves the time *values*, not the origin they are measured from: the

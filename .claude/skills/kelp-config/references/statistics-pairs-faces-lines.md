@@ -160,7 +160,7 @@ statistics:
 - **What it gives and what not:** the faces are geographic, not the model's: the result is the
   transport carried by KELP's trajectories, exact as bookkeeping and as free of divergence as
   the trajectories conserve volume (interpolated node velocities do not conserve volume
-  exactly; paths from velocities on the cell sides (NEMO `cgrid`, MITgcm, Oceananigans, ROMS) do by their flux scheme). One pass sums every trajectory,
+  exactly; paths from velocities on the cell sides (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ROMS) do by their flux scheme). One pass sums every trajectory,
   also those still under way at the end of the run: by default add a second pass with
   `statistics.groups` and `group` in `by` when the transport of complete paths or by fate is
   wanted (kelp-experiment, two-pass campaigns).

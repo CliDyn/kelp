@@ -22,7 +22,7 @@ converts once, at read time (`src/kelp/readers/__init__.py:resolve_w_sign`):
 | FESOM-C (`fesomc`) | `w` (= `Wvel`) on `sigma` | positive **up**; the flux through the **sigma interfaces** per unit area, zero at the surface and the bottom (`fv_3D_vel.F90:vert_vel_sigma`) | negated; the step integrates the sigma fraction with it (below); `w_cart` is refused |
 | FVCOM (`fvcom`) | `omega` on `siglev` | positive **up**, m/s, the flow through the sigma levels, whatever the unit in the files says | as FESOM-C; `ww` is refused |
 | Currents at cell centres (`lonlat_centre`) | `wo` | positive up | negated |
-| C-grids (`nemo` `cgrid`, `mitgcm`, `oceananigans`, `roms`) | none is read | — | computed from the flow through the sides of the cells ([velocity_interpolation.md](../velocity_interpolation.md) §8), positive down from the start |
+| C-grids (`nemo` `cgrid`, `mitgcm`, `oceananigans`, `mom6`, `roms`) | none is read | — | computed from the flow through the sides of the cells ([velocity_interpolation.md](../velocity_interpolation.md) §8), positive down from the start |
 | `utils/reconstruct_w.py` output | `w` | positive **down** (KELP internal), stamped `positive = "down"` | none |
 | `utils/reconstruct_w_healpix.py` output (`healpix`, `data.ncinput_w`) | `avg_wo` on `level_w` | positive up, stamped `positive = "up"` and `standard_name = upward_sea_water_velocity` (`w_reconstruction.md` §6) | negated |
 
@@ -163,5 +163,5 @@ the surface and the floor. The statistic `w` is then 0.
 test of how much w matters. **When it does not fit:** upwelling, fronts, convection, the deep circulation. There, use output with w, or compute it
 where KELP can ([w_reconstruction.md](../w_reconstruction.md)). In a report say that w was set to zero.
 
-`file` is the opposite statement: w comes from the files. Readers that compute w from the flow (NEMO `cgrid`, MITgcm, Oceananigans, ROMS) refuse
+`file` is the opposite statement: w comes from the files. Readers that compute w from the flow (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ROMS) refuse
 it. A resumed run must have the same `w_source` as the first one.

@@ -66,6 +66,11 @@ along time. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused; `eta` is rea
 averages the first record, a snapshot of the start, is left out and the run says so. `mesh.meshpath` is one output
 file with the grid.
 
+**MOM6 (`mesh.type: mom6`; user page [mom6.md](../mom6.md))** — no directory scanning. `ncinput`, `ncinput_v` and
+`ncinput_scalars` take a file, a glob, or a list; every variable may have files of its own; `ssh`
+is read from `ncinput`. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused. `mesh.meshpath` is the static file of the run, with the
+same rows and columns as the output.
+
 **ROMS and CROCO (`mesh.type: roms`; user pages [roms.md](../roms.md))** — no directory scanning. `ncinput`, `ncinput_v` and
 `ncinput_scalars` take a file, a glob, or a list, joined along time in the order of the times. A file whose first record repeats the
 last one of the file before is joined without it. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused; `zeta` is read from `ncinput`.
@@ -248,7 +253,7 @@ data:
 file — pin those too with `mode.var_u/var_v/var_w/var_eta` if non-standard.
 With explicit files on FESOM2 there is no way to attach extra `sample_vars`
 files; sampling variables must live in one of the three files, or use directory
-mode with a clean directory. HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, ROMS and
+mode with a clean directory. HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ROMS and
 `lonlat_centre` take separate scalar files from `ncinput_scalars`.)
 
 `kelp info config.yaml` prints the mesh statistics and the time range of
@@ -259,7 +264,7 @@ outside the records, a `dt` unlike the records in discrete mode and one that
 misses them in an interpolated RK run. It
 opens the data as a run does, through the same helper: `ncinput` with
 `ncinput_v`/`ncinput_w`, `ncinput_eta`, `ncinput_scalars` (HEALPix, NEMO
-`cgrid`, MITgcm, Oceananigans, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_az` on
+`cgrid`, MITgcm, Oceananigans, MOM6, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_az` on
 NEMO `cgrid` and ROMS), the diffusion block when it reads a `var_az` field (FESOM2,
 NEMO `cgrid` and ROMS), the `data.time_*` stamp options (passed to the `fesom14` reader,
 applied to the opened dataset for every other one) and, for `fesom14` with
@@ -274,7 +279,7 @@ resolved the record times and the first and last resolved instant. For HEALPix
 with separate stores it prints a `Separate stores:` block, one line per variable
 the run reads with the store it comes from, and `wet mask: finite u` when
 `mesh.meshpath` holds no v ([healpix.md](../healpix.md) Section 2). When a reader attaches
-`scalar_sources` from `data.ncinput_scalars` (NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`), it
+`scalar_sources` from `data.ncinput_scalars` (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ROMS, `lonlat_centre`), it
 prints a `Separate files:` block listing each variable and its files. The stamp-option
 rules (`time_averaging` next to the options, the offset alone, and `on_exhausted: cycle`
 with snapshots on a calendar month or year cadence, the last for `fesom14` too) are

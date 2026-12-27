@@ -43,7 +43,7 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    record's time), `"fesomc"` and `"fvcom"` (sigma coordinates), `"healpix"` (HEALPix products,
    the mesh built from the data store; 2-D and 3-D — `healpix.md`), `"nemo"`
    (NEMO: exact C-grid, or a 2-D T-point path — `nemo.md`), `"mitgcm"`
-   (`mitgcm.md`), `"oceananigans"`, `"roms"`, or `"lonlat_centre"` (each `<name>.md`). The reader is a small set of
+   (`mitgcm.md`), `"oceananigans"`, `"mom6"`, `"roms"`, or `"lonlat_centre"` (each `<name>.md`). The reader is a small set of
    static functions that know how to turn that model's files into the generic
    structures the rest of the code consumes, so no domain-specific knowledge
    leaks past this boundary.
@@ -583,7 +583,7 @@ produced by `reader.read_velocities`.
 | `kh_layout` | `"node"` / `"element"` or `None` | mesh location of the Kh fields |
 | `scalars` | `dict` or `None` | optional scalar fields for sampling, on the nodes, or in the cells for `"side"` |
 | `az` | `(K, N)`, `(M, E)`, or `None` | vertical diffusivity at interfaces (`diffusion.var_az`): `(K, N)` on node meshes, `(M, E)` on `SideGrid.az_columns` on side-velocity meshes |
-| `stretch` | `(E,)` or `None` | layer thickness now / at rest on a C-grid (`nemo/moving_layers.md`, `mitgcm/moving_layers.md`, `oceananigans.md`, `roms/layers.md`); `None`: at rest |
+| `stretch` | `(E,)` or `None` | layer thickness now / at rest on a C-grid (`nemo/moving_layers.md`, `mitgcm/moving_layers.md`, `oceananigans.md`, `mom6.md`, `roms/layers.md`); `None`: at rest |
 
 The constructor checks the placement against the shapes: a 2-D field (`u`
 1-D) is always `"layer"`; `"level"` needs node layout, with or without `w`,

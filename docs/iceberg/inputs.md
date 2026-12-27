@@ -281,7 +281,7 @@ cell-centre ice speeds are refused; [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14
 elevation is 0 m (in a 3-D run whose layers move with the surface, that of the containing cell), and the bed is the floor of the containing cell on any mesh with levels
 ([§2.7](physics.md)).
 
-`oceananigans`, `lonlat_centre` and `roms` (2-D only) take icebergs with the same settings, but these
+`oceananigans`, `mom6`, `lonlat_centre` and `roms` (2-D only) take icebergs with the same settings, but these
 readers read no sea ice: leave `ice_stream` out and set `lock: false`.
 
 **NEMO (`mesh.nemo_grid: cgrid`)**, 3-D with sea ice from `siu`, `siv`, `siconc`, `sithick`

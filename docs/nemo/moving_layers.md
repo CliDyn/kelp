@@ -125,7 +125,7 @@ with `side thickness: files`. With one record, or without a readable time, the r
   layer gets 3 % thicker, an even cloud is therefore off by up to 0.2 % at the rim of a cell of 2 degrees at 77° N and 0.03 % for
   a quarter of a degree. It comes back with the surface.
 - **Rain and evaporation** count as motion of the surface. No particle leaves or enters through it.
-- **Other models.** The Oceananigans reader moves its layers in the same way, from `eta` ([oceananigans.md](../oceananigans.md) §4), and
+- **Other models.** The Oceananigans reader moves its layers in the same way, from `eta` ([oceananigans.md](../oceananigans.md) §4), the MOM6 reader from `ssh` ([mom6.md](../mom6.md) §4), and
   the MITgcm reader from `ETAN` when `mesh.moving_layers: rstar` is set ([mitgcm/moving_layers.md](../mitgcm/moving_layers.md) §11).
   In the ROMS reader they always move with `zeta`, on layers that follow the bottom ([roms/layers.md](../roms/layers.md) §4).
   `lonlat_centre` keeps its layers at rest.

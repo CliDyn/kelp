@@ -241,7 +241,7 @@ attribute `stokes_velocity_caveat` ([§6.2](output.md)):
 
 ### 1.5 Side-velocity (C-grid) meshes in 3-D
 
-On a 3-D side-velocity mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`;
+On a 3-D side-velocity mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `roms` / `lonlat_centre`;
 [cgrid_modules.md](../cgrid_modules.md)), `windage` and `stokes` (`source: waves`) enter
 every Runge-Kutta stage right after the ocean velocity is interpolated:
 

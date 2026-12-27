@@ -1,0 +1,15 @@
+# Developer notes — readers: MOM6
+
+> **Covers:** the package `readers/mom6/`: regional output on levels in metres, side speeds from the transports of the model.
+> **Index:** [readers.md](../readers.md).
+> **Code:** `src/kelp/readers/mom6/reader.py:Mom6Reader`, `src/kelp/readers/mom6/reader.py:bring_above_the_floor`, `src/kelp/readers/mom6/_grid.py:load_grid`, `src/kelp/readers/mom6/_grid.py:build_mesh`, `src/kelp/readers/mom6/_declare.py`.
+> **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
+
+User page: [../../mom6.md](../../mom6.md). The mesh, the records and the shared rules of the cell sides: [cgrid.md](cgrid.md).
+
+- *Grid:* `load_grid(path, zw) -> Grid` reads the static file. `_corner_shift` finds from the places of the corners whether corner `[j, i]` lies south-west or north-east of cell `[j, i]` (symmetric memory, a cut of it, or not symmetric), so no attribute decides. The masks `wet_u`, `wet_v` are required: an open boundary is a side of value 1 with one wet cell. The static file has no levels in depth: `load_mesh` takes them from `z_i` of the files of the velocity, which is why a 3-D mesh needs `data_cfg`.
+- *Levels:* `levels_of(depth, zw)`: a lowest layer thinner than a tenth of its level (`THIN`) is left out; its water is counted to the level above by the rule below.
+- *Transports over a step of the bed:* the model brings its transports to levels that are on a side as thick as the mean of its two cells (`MOM_diag_remap.F90`); a side of the mesh ends at the higher bed. `bring_above_the_floor` keeps the share of each level above that bed and lets the rest pass evenly over a layer above it, as thick as the water it came from, at least the lowest level. Tried and dropped: all of it into the lowest layer (speeds of many m/s in thin layers) and an even spread over the column (it moves deep water to the surface). The transport of a column is exact.
+- *Moving layers:* `ssh` gives `J = 1 + ssh / H`, `MovingLayers("files", ...)`. The speeds of the run are transport over the side at rest, so no rule for the thickness of a side now is needed; only from `uo`, `vo` the transport is made first, with the mean of the two stretched cells.
+- *Checks of a run:* `prepare` refuses mass transports without `mesh.rho0`, prints the part brought up in the first record, and compares the columns with `uo`, `vo` where the files hold them (`u_speed`, `v_speed`; a warning above 2 %).
+- Tests: `tests/test_mom6_reader.py`, files from `tests/_mom6_files.py`.

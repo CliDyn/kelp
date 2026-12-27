@@ -1,7 +1,7 @@
 # Currents at the cell centres of a longitude-latitude grid (Copernicus Marine)
 
 > **Covers:** `mesh.type: lonlat_centre`: which files it reads, how to download them from Copernicus Marine, the time stamps, how land, the sea floor and the vertical velocity are made, all messages, limits.
-> **Does not cover:** every key of the configuration ([configuration.md](configuration.md)), physics modules on such a mesh ([cgrid_modules.md](cgrid_modules.md)), a model's own C-grid output ([nemo.md](nemo.md), [mitgcm.md](mitgcm.md), [oceananigans.md](oceananigans.md)).
+> **Does not cover:** every key of the configuration ([configuration.md](configuration.md)), physics modules on such a mesh ([cgrid_modules.md](cgrid_modules.md)), a model's own C-grid output ([nemo.md](nemo.md), [mitgcm.md](mitgcm.md), [oceananigans.md](oceananigans.md), [mom6.md](mom6.md), [roms.md](roms.md)).
 > **Code:** `src/kelp/readers/lonlat_centre/reader.py:LonLatCentreReader`, `src/kelp/readers/lonlat_centre/_grid.py:load`, `src/kelp/readers/lonlat_centre/_declare.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -25,7 +25,7 @@ points form a grid with one axis of longitudes and one of latitudes. The spacing
 services look like this: the service has averaged the currents from the grid of the model to the centres of the cells.
 
 Do not use it for the model's own output, where each velocity lies on a side of the cell. That output conserves the
-transport exactly and has a reader of its own (`nemo`, `mitgcm`, `oceananigans`).
+transport exactly and has a reader of its own (`nemo`, `mitgcm`, `oceananigans`, `mom6`, `roms`).
 
 - **Cells.** Each point of the file becomes the centre of a cell. The corners lie half way between the points. The coast is a
   wall along the sides of the land cells.

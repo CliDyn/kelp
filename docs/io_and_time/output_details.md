@@ -15,7 +15,7 @@ have no `coordinates` attribute. `vel_u` and
 `vel_v` are east and north components in m/s, un-rotated to geographic on a
 rotated mesh. `vel_w` is the depth rate in m/s, positive down; on a sigma mesh
 it is the dia-sigma flux, positive down, not the rate of `z`
-([vertical/w.md](../vertical/w.md) §3). Where the layers of NEMO, Oceananigans or MITgcm move with the sea surface, and always with ROMS,
+([vertical/w.md](../vertical/w.md) §3). Where the layers of NEMO, Oceananigans, MOM6 or MITgcm move with the sea surface, and always with ROMS,
 it is likewise the flow through the moving layers: 0 for water that only rises
 and falls with the tide, although its `z` changes. The `long_name` names only the
 sigma case; the attribute `moving_layers = "yes"` tells the other one
@@ -167,7 +167,7 @@ records, the first and the last of them, their interval) with `data.eddy_velocit
 and `ice_*` data-decision attributes for pure sea-ice runs — `sea_ice/output.md` §8)
 only when the option is on. A 3-D NEMO, Oceananigans, MITgcm or ROMS run whose layers move with the sea surface
 writes `moving_layers = "yes"` and `side_thickness` (`files`, `layer` or `column`:
-where the thickness of the cell sides came from; Oceananigans always `column`, ROMS always `layer`, MITgcm `files` for `UVELMASS` and `column` for `UVEL`); a run with layers at rest writes
+where the thickness of the cell sides came from; Oceananigans always `column`, ROMS always `layer`, MOM6 always `files`, MITgcm `files` for `UVELMASS` and `column` for `UVEL`); a run with layers at rest writes
 neither. A pulsed release writes `n_pulses` (when above 1),
 a run with `time.max_age_days` writes `max_age_days` (float, days) and
 `max_age_steps` (int, the resolved number of steps), and a run with

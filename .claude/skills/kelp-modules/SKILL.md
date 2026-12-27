@@ -44,7 +44,7 @@ result (`docs/vertical/w.md` §3.1).
 | `sea_ice` | `pure` 2-D; `two_state` 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | `pure` yes; `two_state` with `backward: symmetric` |
 | `iceberg` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | no |
 
-None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it. For what is common to C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms`, `lonlat_centre`), see `docs/cgrid_modules.md`. On `oceananigans`, `roms` and `lonlat_centre` there is no stream of sea ice: no `sea_ice`, no ice options of `oil`, no `iceberg` with an `ice_stream`. On `roms` no 3-D `iceberg` at all; the bed of a module is the moving bed `h + zeta` (`docs/roms/modules.md`).
+None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it. For what is common to C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `roms`, `lonlat_centre`), see `docs/cgrid_modules.md`. On `oceananigans`, `mom6`, `roms` and `lonlat_centre` there is no stream of sea ice: no `sea_ice`, no ice options of `oil`, no `iceberg` with an `ice_stream`. On `roms` no 3-D `iceberg` at all; the bed of a module is the moving bed `h + zeta` (`docs/roms/modules.md`).
 
 ## Which modules run together
 

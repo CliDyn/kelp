@@ -24,7 +24,7 @@ from .._records import (cell_scalars, decode, files, held, join, open_raw_file, 
                         uneven_records, with_dims)
 from .._sides import (gather, layers_that_move, refuse_other_times, stretch_of_height, velocity_names,
                       vertical_velocity)
-from ._grid import CENTRE, HEAD, ON_U, ON_V, build_mesh, level_axis, lies, load_grid
+from ._grid import CENTRE, HEAD, LEVELS, ON_U, ON_V, build_mesh, level_axis, lies, load_grid
 
 TIME_DIMS = ("time",)
 #: u and v under the names of the model, the first pair in the files is taken: of a 3-D run (transports
@@ -72,6 +72,9 @@ def _on_sides(raws: list, name: str, place, three_d: bool) -> xr.DataArray:
                          "read, nor files with fewer points (_d2)")
     if three_d and da.ndim != 4:
         raise ValueError(f"{HEAD}: {name} {da.dims} has no levels; a 3-D run needs them")
+    if da.ndim == 4 and not three_d and da.dims[1] != "zl" and not LEVELS.fullmatch(str(da.dims[1])):
+        raise ValueError(f"{HEAD}: {name} lies on the axis {da.dims[1]}, whose first layer is not the surface; a "
+                         "2-D run needs ssu and ssv, or speeds on levels in metres")
     return da
 
 

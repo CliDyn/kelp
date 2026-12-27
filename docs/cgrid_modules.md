@@ -1,7 +1,7 @@
-# Physics modules on meshes with velocities on the cell sides (NEMO, MITgcm, Oceananigans, ROMS, `lonlat_centre`)
+# Physics modules on meshes with velocities on the cell sides (NEMO, MITgcm, Oceananigans, MOM6, ROMS, `lonlat_centre`)
 
-> **Covers:** what is common to every C-grid (side-velocity) mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` or `lonlat_centre`, or any reader declaring `velocity_layout == "side"`): which physics modules run in 2-D and 3-D, what a module reads from the cell and column, what happens at coasts and open edges, beaching, auxiliary streams, sea ice / oil / icebergs, and worked YAML examples.
-> **Does not cover:** model-specific setup and refusals ([nemo.md](nemo.md), [mitgcm.md](mitgcm.md), [oceananigans.md](oceananigans.md), [roms.md](roms.md), [lonlat_centre.md](lonlat_centre.md)), 3-D horizontal and vertical mixing rules ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) §4b), the full capability table ([capabilities.md](capabilities.md)), or the configuration keys of individual modules ([configuration/modules.md](configuration/modules.md)).
+> **Covers:** what is common to every C-grid (side-velocity) mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `roms` or `lonlat_centre`, or any reader declaring `velocity_layout == "side"`): which physics modules run in 2-D and 3-D, what a module reads from the cell and column, what happens at coasts and open edges, beaching, auxiliary streams, sea ice / oil / icebergs, and worked YAML examples.
+> **Does not cover:** model-specific setup and refusals ([nemo.md](nemo.md), [mitgcm.md](mitgcm.md), [oceananigans.md](oceananigans.md), [mom6.md](mom6.md), [roms.md](roms.md), [lonlat_centre.md](lonlat_centre.md)), 3-D horizontal and vertical mixing rules ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) §4b), the full capability table ([capabilities.md](capabilities.md)), or the configuration keys of individual modules ([configuration/modules.md](configuration/modules.md)).
 > **Code:** `src/kelp/engine/capabilities.py:ROWS`, `src/kelp/numerics/side_velocity.py:module_bed`, `src/kelp/numerics/side_velocity.py:module_layer`, `src/kelp/numerics/side_velocity.py:sample_side_cells`, `src/kelp/tracking.py:_end_on_land`, `src/kelp/side_checks.py:refuse_run`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -9,7 +9,7 @@
 
 ## 1. Which physics modules run on a C-grid
 
-Every reader that builds a `SideGrid` (`numerics.uv_interp: side`, set automatically for `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, `oceananigans`, `roms` and `lonlat_centre`) inherits the same physics-module support through the capability table ([capabilities.md](capabilities.md)).
+Every reader that builds a `SideGrid` (`numerics.uv_interp: side`, set automatically for `mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, `oceananigans`, `mom6`, `roms` and `lonlat_centre`) inherits the same physics-module support through the capability table ([capabilities.md](capabilities.md)).
 
 | Module | 2-D (`mode.Fdrift2D: true`) | 3-D z-levels (`mode.Fdrift3D: true`) | Capability rows and notes | Guide |
 |---|---|---|---|---|
@@ -27,7 +27,7 @@ Every reader that builds a `SideGrid` (`numerics.uv_interp: side`, set automatic
 
 Every other module is refused in 3-D (capability row `side_3d`).
 
-**Auxiliary forcing streams (`data.aux_streams`).** A C-grid run accepts `reader: cf_latlon` (for example 10-m wind, wave fields, or shortwave radiation), `reader: healpix` for the same fields on HEALPix pixels ([aux_streams/healpix.md](aux_streams/healpix.md)), and the run's own reader (`reader: nemo` on NEMO `cgrid`, `reader: mitgcm` on MITgcm) for sea ice on the run's own C-grid ([aux_streams.md](aux_streams.md) §3, [sea_ice/cgrid.md](sea_ice/cgrid.md) §14). Other (non-sea-ice) fields on a C-grid auxiliary stream are refused. The readers `oceananigans`, `roms` and `lonlat_centre` give no stream of sea ice: on their meshes `sea_ice`, the ice options of `oil` and `iceberg` with an `ice_stream` cannot run.
+**Auxiliary forcing streams (`data.aux_streams`).** A C-grid run accepts `reader: cf_latlon` (for example 10-m wind, wave fields, or shortwave radiation), `reader: healpix` for the same fields on HEALPix pixels ([aux_streams/healpix.md](aux_streams/healpix.md)), and the run's own reader (`reader: nemo` on NEMO `cgrid`, `reader: mitgcm` on MITgcm) for sea ice on the run's own C-grid ([aux_streams.md](aux_streams.md) §3, [sea_ice/cgrid.md](sea_ice/cgrid.md) §14). Other (non-sea-ice) fields on a C-grid auxiliary stream are refused. The readers `oceananigans`, `mom6`, `roms` and `lonlat_centre` give no stream of sea ice: on their meshes `sea_ice`, the ice options of `oil` and `iceberg` with an `ice_stream` cannot run.
 
 **Layers that follow the bottom** (`mesh.type: roms` in 3-D). One row, `side_terrain`, stands there in place of the rows `side_3d_*`. The same modules run, except `iceberg` and `buoyancy` with `resuspend`, which are refused, and `sea_ice`, for which the reader gives no stream ([roms/modules.md](roms/modules.md) §7).
 
@@ -47,7 +47,7 @@ Every other module is refused in 3-D (capability row `side_3d`).
 
 **Jumps of the depth near the bed.** A particle that passes the side of a cell keeps its place within the layer, so its depth in metres jumps where the lowest layers of the two cells differ in thickness: 90 m in one record at a step of the sea floor of 72 m, for a grain that sinks 25 m in that time ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) §4).
 
-**Layers that move with the sea surface** (NEMO output with a changing `e3t`, [nemo/moving_layers.md](nemo/moving_layers.md); Oceananigans output with moving axes and `eta`, [oceananigans.md](oceananigans.md) §4; MITgcm output with `mesh.moving_layers: rstar`, [mitgcm/moving_layers.md](mitgcm/moving_layers.md) §11; ROMS always, [roms/layers.md](roms/layers.md) §4). All depths count from the moving surface, so the depth of the floor changes with the tide:
+**Layers that move with the sea surface** (NEMO output with a changing `e3t`, [nemo/moving_layers.md](nemo/moving_layers.md); Oceananigans output with moving axes and `eta`, [oceananigans.md](oceananigans.md) §4; MOM6 output with `ssh`, [mom6.md](mom6.md) §4; MITgcm output with `mesh.moving_layers: rstar`, [mitgcm/moving_layers.md](mitgcm/moving_layers.md) §11; ROMS always, [roms/layers.md](roms/layers.md) §4). All depths count from the moving surface, so the depth of the floor changes with the tide:
 
 - The bed is the floor of the moment minus 1 mm. Contact with the bed is judged at the end of the step.
 - A settled grain (`SETTLED`) stays on the bed: its `z` is set to the depth of the bed in every step. A grounded iceberg stays at the surface.

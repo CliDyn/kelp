@@ -95,7 +95,7 @@ a field linear in `s`**; on a flat bed that is also linear in `z`, but **on a
 sloping bed a field linear in `z` is not claimed**: sigma data cannot represent
 it exactly in either mode.
 
-**Cell sides** (C-grids: NEMO `cgrid`, MITgcm, Oceananigans, ROMS, currents at cell centres). No table is built;
+**Cell sides** (C-grids: NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ROMS, currents at cell centres). No table is built;
 `mode.uv_vertical: linear` works on every side of a cell by itself. The speed follows straight lines between the centres of
 the layers of this side, with the thickness the side has in each layer (a partial lowest layer with its own). The place inside a
 layer is the fraction of the layer of the particle's cell: a thinner side is stretched over it, as with `layer`. At the interface between the layers `k-1` and `k`, of the thicknesses `h`, the speed is

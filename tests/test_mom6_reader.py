@@ -278,6 +278,7 @@ def _attrs(name, **attrs):
     (None, {"mode": {"var_u": "umo"}}, "set mode.var_u and mode.var_v together"),
     (None, {"three_d": False}, "ssu and ssv or uos and vos or uo and vo or u and v are not in the files"),
     (None, {"three_d": False, "mode": {"var_u": "umo", "var_v": "vmo"}}, "umo is a transport"),
+    (_rename(umo="uo", vmo="vo", z_l="rho2_l", z_i="rho2_i"), {"three_d": False}, "whose first layer is not the surface"),
     (None, {"mode": {"var_w": "wo"}}, "does not support mode.var_w"),
     (lambda ds: ds.assign_coords(xh=ds["xh"] + 1.0, xq=ds["xq"] + 1.0), {}, "files of another region"),
     (lambda ds: ds.isel(yh=slice(0, 5), yq=slice(0, 6)), {}, "cut the static file and the output alike"),

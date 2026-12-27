@@ -111,7 +111,7 @@
 - **`readers/_raster.py`** — `QuadGrid`, `QuadIds`, `build_quad_mesh`: the
   quadrilateral mesh with its `SideGrid` from single cells (wet cells, one ring of
   land cells); `RasterGrid`, `RasterIds`, `build_raster_mesh`: the same from a raster
-  of cell corners. Used by `readers/mitgcm/`, `readers/oceananigans/`,
+  of cell corners. Used by `readers/mitgcm/`, `readers/oceananigans/`, `readers/mom6/`,
   `readers/lonlat_centre/` and `readers/roms/`. Notes:
   [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/_tiles.py`** — grids stored as several tiles: `corners_from_sw`,
@@ -151,6 +151,10 @@
   `outer_flow`; `reader.py` with `OceananigansReader`): `LatitudeLongitudeGrid` with a floor, W from
   continuity, layers at rest or moving with eta. Notes: [readers/cgrid.md](../readers/cgrid.md); user page
   [../oceananigans.md](../../oceananigans.md).
+- **`readers/mom6/`** — MOM6 (a package: `_declare.py` with `DECLARATION`, option `rho0`; `_grid.py` with `Grid`,
+  `ReaderData`, `load_grid`, `build_mesh`, `lies`, `level_axis`; `reader.py` with `Mom6Reader`, `bring_above_the_floor`):
+  regional output on levels in metres, side speeds from mass transports, layers moving with `ssh`, W from continuity. Notes:
+  [readers/mom6.md](../readers/mom6.md); user page [../mom6.md](../../mom6.md).
 - **`readers/lonlat_centre/`** — currents at the cell centres of a lon-lat grid (a package: `_declare.py`
   with `DECLARATION`; `_grid.py` with `ReaderData`, `Currents`, `find_velocity`, `open_currents`, `load`;
   `reader.py` with `LonLatCentreReader`): side speeds as means of two centres, w from the files. Notes:

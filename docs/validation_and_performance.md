@@ -203,6 +203,17 @@ method, so they check the code; the last column shows what another method gives.
   What `linear` changes in this test, up to 30 days, stands in [vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1, *Cell sides*.
 - 800 grains that sink 20 m a day settle in the same step as in the numpy program and lie on the floor of the moment, which the tide moves by up to 5.6 m.
 
+### Reader for MOM6
+
+`mesh.type: mom6` was tested on synthetic files with a known answer (`tests/test_mom6_reader.py`) and on twelve monthly means of a hindcast of the Northwest
+Atlantic with 1/12 degree (Ross et al., 2023; [data](https://doi.org/10.5281/zenodo.7893386)), cut to 200 x 200 cells. 3000 particles, 60 days, 3-D:
+
+- Particles spread evenly over the water stay so: the fifths of the column lose particles over the open edges of the cut only.
+- A run back from the end points ends 0.35 m from the start (median), 203 m (90 %).
+- A step of 1 hour with RK2 and one of 10 minutes with RK4 differ by 90 m after 60 days (median), 0.8 km (90 %).
+
+It was not compared with another tracker. The other checks and what was tried on synthetic files only: [mom6.md](mom6.md) §8.
+
 ### MITgcm on several tiles: ECCO v4r4
 
 The published monthly fluxes of the ECCO Version 4 Release 4 ocean state estimate (llc90, 13 tiles, layers that stretch with the sea surface;
