@@ -51,6 +51,7 @@ A complete file: `examples/config_icon.yaml`.
 
 - **`data.ncinput` is needed for the mesh too**, also in 2-D: it says where water is.
 - **Edges of a cut are open**: particles leave there and end `outside`. Keep the seeds away from the edge, or cut a larger region.
+- **Coast and time step.** A long step can carry a particle onto land, where it stays `alive` with speed 0. For questions about the coast take `dt: 900` or less, or `numerics.beaching` with `criteria: [on_failure]` (`docs/icon.md` §6, numbers in §8).
 - **Monthly means** carry no eddies: tell the user that tracks spread too slowly. Daily means are better.
 - **Coarse runs** move water with parameterized eddies, which are not in `u`, `v`: tell the user.
 - **Vertical mixing**: `az_const` only, no `var_az`.

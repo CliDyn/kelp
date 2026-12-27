@@ -529,8 +529,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **ICON-O reader** (`mesh.type: icon`) — output on the triangles of the model,
   global or a region, 2D and 3D: each triangle cut into three quadrilaterals, the
   transports through the edges as in the model, W from continuity. The vertical
-  velocity was compared with that of the model on published CMIP6 output
-  ([`docs/icon.md`](docs/icon.md)).
+  velocity was compared with that of the model, and tracks were made, on published
+  CMIP6 output ([`docs/icon.md`](docs/icon.md)).
 - **ROMS reader** (`mesh.type: roms`) — history and average files of ROMS, 2D and
   3D, on layers that follow the bottom and move with the sea surface, W from
   continuity, rivers and open edges, vertical mixing from `AKs` or `AKt`.
