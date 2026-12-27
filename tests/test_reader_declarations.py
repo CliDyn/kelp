@@ -193,6 +193,21 @@ def test_what_the_roms_reader_declares():
     assert declaration("roms").normalise_yaml(raw)["mesh"]["time_origin"] == "2020-01-02"
 
 
+def test_what_the_mom6_reader_declares():
+    """Levels in metres; the density is recorded only where it is set."""
+    from kelp.core.config import var_az_refusal
+    from kelp.readers import default_time_averaging
+    from kelp.readers._declare import declaration, record_mesh_section, vertical_form
+    cfg = AppConfig(mesh=MeshConfig(type="mom6"))
+    assert cfg.numerics.uv_interp == "side" and vertical_form(cfg.mesh) == "z_level"
+    assert cfg.mesh.options == {"rho0": None}
+    assert record_mesh_section(cfg.mesh) == {"type": "mom6", **_SECTION}
+    assert record_mesh_section(MeshConfig(type="mom6", options={"rho0": 1025.0})) == {
+        "type": "mom6", **_SECTION, "rho0": 1025.0}
+    assert default_time_averaging("mom6") == "instant" and declaration("mom6").stamps_centred
+    assert "constant az_const" in var_az_refusal("mom6", cfg.mesh.options)
+
+
 @pytest.mark.parametrize("options", [{"moving_layers": "rstar"}, {"nemo_grid": "cgrid"}])
 def test_an_unknown_type_is_named_before_its_options(options):
     with pytest.raises(ValueError, match="unknown mesh type 'ecco': No reader registered for 'ecco'. "
