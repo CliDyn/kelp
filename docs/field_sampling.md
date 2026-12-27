@@ -1,6 +1,6 @@
 # KELP field sampling
 
-> **Covers:** recording the value of a node-based scalar field (temperature, salinity, or any other) at each particle's position along its trajectory — the shape-dispatched vertical handling, the four horizontal interpolation methods, and where in the step the value is read.
+> **Covers:** recording the value of a scalar field (temperature, salinity, or any other) at each particle's position along its trajectory — the shape-dispatched vertical handling, the four horizontal interpolation methods on node meshes, the rule on C-grids, and where in the step the value is read.
 > **Does not cover:** the config keys that switch sampling on (`mode.sample_vars`) and pick the method (`numerics.sample_interp`) — see `configuration.md`; the per-method horizontal weight formulas — see `interpolation.md` §4; the two-stage `W` interpolation that interface-located fields reuse — see `vertical.md`.
 > **Code:** `src/kelp/numerics/sampling.py:sample_field`, `src/kelp/tracking.py:_sample_record_fields` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -15,7 +15,8 @@ only *where did the particle go* but *what water did it travel through*.
 A **scalar field** here means a single number defined at every mesh node (in
 contrast to the velocity, which is a vector). "Node-based" means the field's
 values live at the mesh vertices — the points whose coordinates are
-`mesh.nodes_lon` / `mesh.nodes_lat`. The companion overview is
+`mesh.nodes_lon` / `mesh.nodes_lat`. On a C-grid the values belong to the cells: read
+the paragraph **C-grids** in §2; §3 does not apply there. The companion overview is
 `architecture.md`; the interpolation mathematics this feature reuses are in
 `interpolation.md` §4 and `vertical.md`.
 
@@ -83,9 +84,9 @@ is the number of vertical *interfaces* (the layer boundaries), so there are
   This case is delegated to the existing `W` interface-interpolation machinery
   (`interp_w_spatial` for z-level meshes, `interp_w_sigma_spatial` for sigma
   meshes), reusing its two-stage scheme described in `vertical.md` — on sigma
-  meshes that scheme samples the neighbour columns at the particle's σ since
-  2026-09-23 (the mid-layer case above still evaluates each neighbour at the
-  particle's depth, bottom-aware). Because the
+  meshes that scheme samples the neighbour columns at the particle's σ (the
+  mid-layer case above evaluates each neighbour at the particle's depth,
+  bottom-aware). Because the
   `W` kernels were built for an integration that has a direction, they take a
   `time_dir` sign argument; scalar sampling hardcodes `time_dir=+1.0`. Scalars
   are **direction-free** — the temperature at a point does not depend on whether
@@ -105,7 +106,7 @@ height) field** to be supplied for any 3D (`(K-1, N)` or `(K, N)`) sampling;
 `sample_field` raises a `ValueError` if it is missing. The column geometry is
 then computed per neighbour node as `H = max(depth + eta, Dmin)` — `Dmin` is a
 `sample_field` keyword, passed the run's `numerics.Dmin` by the record sampler
-(until 2026-09-24 it was a hard-coded 0.5 m) — and the interface/midpoint depths
+— and the interface/midpoint depths
 follow from the sigma levels. See
 `vertical/layers.md` for the sigma column geometry (§1: which model uses which
 coordinate).
@@ -117,7 +118,7 @@ layer. Above the first and below the last centre the value of that layer holds. 
 value of the particle's own layer is used. At and below the floor and on land the sample is NaN. With moving layers the
 lines move with the layers. A variable on one level (sea surface height, mixed-layer depth) gives the value of the cell.
 
-- `numerics.sample_interp: nearest` gives the value of the layer, as KELP 1.5.0 and earlier did. That value changes in jumps
+- `numerics.sample_interp: nearest` gives the value of the layer. That value changes in jumps
   from layer to layer, and it is off where the layers are thick: at 300 m in GLORYS12, between the levels at 266 m and 318 m, the
   temperature of a particle was 0.35 degC off the profile, always to the same side while the particle kept its depth.
 - `leastsq` (the default), `barycentric` and `idw` all mean linear in depth here. A run warns when `barycentric` or `idw`
@@ -186,19 +187,17 @@ The combine is **never-NaN by construction.** Whenever a method cannot produce a
 result for the local stencil — too few neighbours for the plane fit, a singular
 normal matrix, or no containing element found — it falls back to the
 nearest-node value rather than emitting `NaN`. The only ways a sampled value is
-`NaN` are a *dead particle* (one whose status is not ALIVE), a particle with
+`NaN` are a particle that is neither `ALIVE` nor `SURFACED`, a particle with
 no valid nearest node (`nearest < 0`), or a nearest node whose own source
 value is fill (below).
 
 Source-field `NaN`s at stencil nodes — decoded fill values at the coast or
-below the sea floor — are **filtered out of the blends** (2026-08-16):
+below the sea floor — are **filtered out of the blends**:
 `leastsq` skips non-finite neighbours and requires at least three finite
 points (otherwise the nearest fallback), `idw` skips them, and a containing
 element with a non-finite vertex sends `barycentric` to the nearest
 fallback. The nearest value itself is returned raw — when the particle's own
-nearest node carries fill, the honest sample is that fill value. A fully
-finite stencil takes bit-identically the same arithmetic as before the
-filtering. Two edges: a particle sitting exactly ON a fill node under `idw`
+nearest node carries fill, the honest sample is that fill value. Two edges: a particle sitting exactly ON a fill node under `idw`
 gets that raw fill (blending the remaining ring would invent water on a dry
 spot), and interface-shaped `(K, N)` sampled fields — which delegate to the
 unfiltered W kernels — still propagate a poisoned neighbour.
@@ -223,9 +222,7 @@ mode (see `io_and_time.md` for the two modes):
   there is no next record (the last step of an `on_exhausted: stop` run that
   reaches the end of the forcing, or, backward, the first record) the
   *start-of-step* record is used, one record behind the label; the sampled
-  variable's `comment` attribute says so. Until output format 2 every
-  discrete-mode sample came from the start-of-step record (a lag of one
-  record). The velocity diagnostics `vel_u`/`vel_v`/`vel_w` still belong to
+  variable's `comment` attribute says so. The velocity diagnostics `vel_u`/`vel_v`/`vel_w` still belong to
   the start of the step (`io_and_time/output_details.md` §5.4).
 
 - **Temporal-interpolation mode** (velocity blended between snapshots, allowing
@@ -249,11 +246,12 @@ The raw fields come from each reader's `read_scalar_fields` method
 (`src/kelp/readers/fesom2.py`, `src/kelp/readers/fesomc.py`,
 `src/kelp/readers/fesom14/reader.py`, `src/kelp/readers/healpix.py`,
 `src/kelp/readers/nemo/reader.py` (C-grid: the T-cell, linear in depth, `nemo/vertical_and_mixing.md` §5),
-`src/kelp/readers/mitgcm/reader.py` (cell centre, linear in depth, `mitgcm/vertical_and_sampling.md` §5); the HEALPix pixel geometry refuses sampling in v1;
+`src/kelp/readers/mitgcm/reader.py` (cell centre, linear in depth, `mitgcm/vertical_and_sampling.md` §5), and the readers
+of Oceananigans, ROMS and `lonlat_centre` in the same way; the HEALPix pixel geometry refuses sampling in v1;
 the FESOM 1.4 reader returns 3-D scalars `(K, N)` on the levels, filled below
 each bed with the column's last value). It reads
 the named node-based variables for one timestep and trims the vertical
-dimension so that it lines up with the mesh's vertical grid (`mesh.sigma`):
+dimension so that it lines up with the mesh's vertical grid:
 
 - FESOM2 trims an `nz1`-dimensioned variable to `K-1` layers and an
   `nz`-dimensioned variable to `K` interfaces; in 2D mode it picks a single

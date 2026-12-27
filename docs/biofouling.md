@@ -1,19 +1,19 @@
 # Biofouling (`modules.biofouling`)
 
-> **Covers:** algal biofouling of spherical microplastics in 3-D z-level runs (`kelp.modules.biofouling`, module id `39`, `version = "2"`) — the physical model, equations, and published sources; surface clamping, the held rule, and the biofilm on the bed; biofilm sub-steps (`dt_ode`) and the outer-step coupling limit; model variable mappings, accepted units, `data.ts_convention`, and the interval of the records; invalid samples and trajectory counters; supported setups, module incompatibilities, backward refusal, output attributes, and `kelp info`.
-> **Does not cover:** fixed-speed or unfouled settling laws (see `buoyancy.md`), auxiliary stream clock and grid rules (see `aux_streams.md`), vertical column integration and `A_z` diffusion (see `vertical.md`, `diffusion.md`), or internal module-author contracts (see `dev/engine.md`).
-> **Code:** `src/kelp/modules/biofouling.py:Biofouling`, `src/kelp/modules/biofouling.py:biofilm_geometry`, `src/kelp/modules/biofouling.py:encounter_kernel`, `src/kelp/modules/biofouling.py:loss_rate`, `src/kelp/modules/biofouling.py:phi1`, `src/kelp/modules/biofouling.py:biofilm_substep`, `src/kelp/modules/biofouling.py:bf_dietrich1982_npp`, `src/kelp/modules/biofouling.py:bf_w_term`, `src/kelp/engine/primary_cadence.py:check_primary_cadence`, `src/kelp/api/seawater.py:state` (authoritative implementation).
+> **Covers:** algal biofouling of spherical microplastics in 3-D runs: the equations and their sources, the rules at the surface and on the bed, sub-steps and the longest outer step, input variables and units, output and counters, which runs and modules it goes with.
+> **Does not cover:** settling without a biofilm (`buoyancy.md`), clocks and grids of auxiliary streams (`aux_streams.md`), the vertical step and `A_z` (`vertical.md`, `diffusion.md`), the internals (`dev/engine.md`).
+> **Code:** `src/kelp/modules/biofouling.py:Biofouling`, `src/kelp/modules/biofouling.py:biofilm_geometry`, `src/kelp/modules/biofouling.py:encounter_kernel`, `src/kelp/modules/biofouling.py:loss_rate`, `src/kelp/modules/biofouling.py:biofilm_substep`, `src/kelp/modules/biofouling.py:bf_w_term`, `src/kelp/engine/primary_cadence.py:check_primary_cadence` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
-The `biofouling` module (`kelp.modules.biofouling`, built-in module id `39`, `version = "2"`) models spherical microplastic particles that accumulate an algal biofilm, grow heavier, and sink through the water column, then lose biofilm through grazing and respiration in dark or cold water and may rise again. It implements the biofilm model of Kooi et al. (2017) in the 3-D host-model forcing form of Lobelle et al. (2021) and Fischer et al. (2022).
+The `biofouling` module (built-in module id `39`, `version = "2"`) models spherical microplastic particles that accumulate an algal biofilm, grow heavier and sink, then lose biofilm by grazing and respiration in dark or cold water and may rise again. It implements the biofilm model of Kooi et al. (2017) in the 3-D host-model forcing form of Lobelle et al. (2021) and Fischer et al. (2022).
 
-Each particle carries its attached algal cell density `bf_a` (`A`, in `cells m-2` of clean plastic surface), its fouled radius `bf_r_tot` (m), its fouled bulk density `bf_rho_tot` (`kg m-3`), and its settling velocity `bf_w` (`m s-1`, **positive down**). The module sets the entire vertical settling velocity of its particles inside the vertical column step (`vertical.md`) on top of ocean vertical advection `w` and any vertical `A_z` diffusion kick.
+Each particle carries its attached algal cell density `bf_a` (`A`, in `cells m-2` of clean plastic surface), its fouled radius `bf_r_tot` (m), its fouled bulk density `bf_rho_tot` (`kg m-3`), and its settling velocity `bf_w` (`m s-1`, **positive down**). The module sets the settling velocity inside the vertical column step (`vertical.md`), on top of the ocean's `w` and any `A_z` kick.
 
 ---
 
 ## 1. Quick-start configuration
 
-Microplastic spheres (`1 mm` LDPE) tracked in a 3-D FESOM2 run with daily ocean fields and 5-day REcoM biogeochemistry supplied through an auxiliary stream (a full runnable template is in `examples/config_biofouling.yaml`):
+LDPE spheres of `1 mm` in a 3-D FESOM2 run, 5-day REcoM fields from an auxiliary stream (full template: `examples/config_biofouling.yaml`):
 
 ```yaml
 mode:
@@ -125,7 +125,7 @@ Under `growth: none`, no production field is read and `mu_A = 0`; the biofilm gr
 
 - **Oscillations remain a hypothesis:** Fischer et al. (2022) note that the predicted defouling–resurfacing oscillation in the open ocean has not yet been observed experimentally, and that biofilm densities above seawater have mainly been measured in coastal waters (Amaral-Zettler et al. 2021 measured `1150`–`1180 kg m-3`, hence Fischer et al. 2022 used `rho_bf = 1170 kg m-3` rather than Kooi et al.'s `1388 kg m-3`). Treat a biofouling run as a test of the Kooi mechanism under the chosen forcing rather than an operational forecast.
 - **Validity of small and large particle sizes:** `r_pl` is restricted to `[1e-7, 1e-3]` m (`0.1 um` to `1 mm`); Lobelle et al. (2021) stop at `1 mm` because the Kooi formulation gives unrealistic sinking speeds for `10 mm` spheres. At the small end, Benner and Passow (2024) argue that algal biofouling cannot sink particles `<= 100 um` because `3 um` diatoms cannot coat `1`–`2 um` spheres as a dense shell and microbial biofilms can be lighter than seawater; particles near `0.1 um` are therefore outside the geometric assumptions of a uniform algal shell around a sphere.
-- **Spheres and one size per run:** particles are spheres with a single configured `r_pl` and `rho_pl` per run. Non-spherical fouled shapes and per-particle size or density distributions (e.g. via seed columns) are not included.
+- **Spheres and one size per run:** particles are spheres with a single configured `r_pl` and `rho_pl` per run. Non-spherical fouled shapes and per-particle size or density distributions are not included.
 - **Omitted processes:** fragmentation, aggregation with marine snow or biogenic particles (Michels et al. 2018; Benner and Passow 2024), Kooi et al.'s (2017) explicit light- and temperature-limited growth (which requires 3-D PAR with a diel cycle), host-model grazing fields (Fischer et al. 2022), wind-driven KPP mixing parameterisations (KELP uses its core vertical `A_z` diffusivity), and any two-way feedback onto the ocean biogeochemical fields are not included.
 
 ---
@@ -134,7 +134,7 @@ Under `growth: none`, no production field is read and `mu_A = 0`; the biofilm gr
 
 A clean buoyant plastic sphere (`rho_pl < rho_w`) starts with `bf_w < 0` and rises until it reaches the top of the water column (`z = z_top`, where `z_top = z_levels[0]`).
 
-- **`surface_outcome` must be `clamp_alive`.** Setting `surface_outcome: to_surfaced` is refused (`surface_outcome: to_surfaced; a surfaced particle stops fouling, and fouling is what ends its floating; valid: clamp_alive`). Because `update_state` runs only on `ALIVE` particles, transitioning to `SURFACED` would halt biofilm growth permanently and prevent the particle from ever becoming negatively buoyant.
+- **`surface_outcome` must be `clamp_alive`.** Setting `surface_outcome: to_surfaced` is refused. The biofilm grows only on `ALIVE` particles, so one that became `SURFACED` would never grow heavy enough to sink.
 - **The held rule at `z <= z_top`:** when a particle sits at or above the column top (`z <= z_top`) at the start of a step and its instantaneous velocity in a sub-step is upward (`w < 0`), the module sets `u_set = 0` in the encounter kernel `beta_A` (following Lobelle et al. 2021 and Fischer et al. 2022). A floating particle clamped at the surface is not moving vertically through the water and therefore cannot sweep up algae by differential settling. Brownian motion and advective shear remain active, so the biofilm grows until `rho_tot > rho_w` (`w >= 0`), at which point `u_set = |w|` is restored and the particle begins to sink. Without this rule, a stationary `1 mm` sphere at the surface would collect algae at its full rise speed and sink almost twice as early (about `14.9 d` instead of `27.5 d` under idealised `25 °C`, `1 mmol C m-3` conditions). A particle below `z_top`, or one at `z_top` that is already sinking (`w >= 0`), keeps `u_set = |w|`; so does one held on the base of an ice shelf, where algae then grow too fast (`vertical/ice_shelves.md` §6.5).
 - **At the bed (`bed_outcome: clamp_alive`):** a heavy particle stays `ALIVE` on the bed. In every step that starts on the bed it only loses biofilm, by grazing and respiration: `dA/dt = -(m_a + r20 * q10^((T - 20) / 10)) A`. If it is lighter than the bottom water at the end of the step it rises in that same step, and from the next step on it collects algae and grows again in the water (Kreczak et al. 2021 analyse such trapping below the surface). In shallow lit water a sphere can therefore go up and down between the bed and the water above it.
   - *Why nothing is collected:* the equations of §2.2 describe a sphere that moves through the water. One that lies on the bed does not move, so its settling speed `|w|` brings no algae to it. With that speed kept in `beta_A` a sphere on a shallow lit bed would grow heavier, count as faster, collect more, and grow without limit. That algae settle or grow on a sphere at the bed itself is not described by the model; the rule leaves it out.
@@ -220,8 +220,8 @@ KELP never guesses unknown biogeochemical or temperature units. Factors convert 
 
 | Field | Recognised `units` attribute (no key needed) | Explicit override key and factor |
 |---|---|---|
-| `algae`, `npp_denom` | `mmol/m3`, `mmol m-3` (`1`); `mol/m3`, `mol m-3` (`1e3`) | `algae_units`: `mmol_m3` (`1`), `mol_m3` (`1e3`) |
-| `npp` | `mmol/m3/s` (`1`); `mol/m3/s`, `molC/m3/s` (`1e3`) | `npp_units`: `mmol_m3_s` (`1`), `mol_m3_s` (`1e3`), `mmol_m3_d` (`1/86400`), `mol_m3_d` (`1e3/86400`), `mgC_m3_d` (`1/(12.011 * 86400)`, requires `basis: carbon`) |
+| `algae`, `npp_denom` | `mmol/m3`, `mmol m-3`, `mmol m**-3`, `mmol m^-3` (`1`); the same four spellings with `mol` (`1e3`) | `algae_units`: `mmol_m3` (`1`), `mol_m3` (`1e3`) |
+| `npp` | `mmol/m3/s`, `mmol m-3 s-1`, `mmol m**-3 s**-1` (`1`); the same three spellings with `mol`, and `molC/m3/s` (`1e3`) | `npp_units`: `mmol_m3_s` (`1`), `mol_m3_s` (`1e3`), `mmol_m3_d` (`1/86400`), `mol_m3_d` (`1e3/86400`), `mgC_m3_d` (`1/(12.011 * 86400)`, requires `basis: carbon`) |
 | `temp_var` | Kelvin: `K`, `kelvin`, `Kelvin` (offset `273.15`); Celsius: `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` (offset `0.0`) | None (missing or other `units` attribute is refused) |
 | `salt_var` | Not checked | Interpreted via `data.ts_convention` (`eos80` practical salinity vs `teos10` Absolute Salinity) |
 
@@ -305,7 +305,7 @@ Near the bed no sample is lost: below the mid-depth of a node's last wet layer t
 biofouling: <N> particle-steps with invalid temperature or salinity so far (no fouling, no settling), <M> with an invalid BGC sample so far (decay only), <K> with a layer crossing so far
 ```
 
-Total per-particle state is `44` bytes (all carried in restarts; the module makes no random draws, so sharded, resumed, and multi-threaded runs match the uncut run bit for bit).
+The state is `44` bytes per particle, all in the restarts. The module draws no random numbers: a sharded or resumed run matches the uncut run bit for bit.
 
 ---
 
@@ -318,14 +318,15 @@ Total per-particle state is `44` bytes (all carried in restarts; the module make
 - **Incompatible modules:**
   - Refused with **`modules.oil`** (rule `oil_biofouling`, regardless of `oil.vertical`): an oil particle starts at the surface as a slick rather than a plastic sphere in the water column.
   - Refused with any other writer of `velocity.vertical` — **`modules.buoyancy`**, **`modules.dvm`**, and **`modules.regulated_sinking`** (rule `vertical_biofouling`): `biofouling` computes the complete vertical settling speed from the particle's biofilm, and adding a second vertical velocity would move particles inconsistently with that biofilm state.
-  - Compatible with `modules.bgc_traits` (writes no vertical velocity) and with horizontal surface-drift modules (`windage`, `stokes`, subject to their own run scope).
+  - Refused with **`modules.iceberg`** (rule `iceberg_biofouling`): every particle of such a run is a berg.
+  - Compatible with `modules.bgc_traits` and `modules.sea_ice` in `mode: two_state` (they write no vertical velocity) and with horizontal surface-drift modules (`windage`, `stokes`, subject to their own run scope).
 - **Backward runs (`mode.time_dir < 0`) are refused** before any output and in `kelp info` (`BackwardPolicy.REFUSE`). Biofilm growth and decay integrate the forward history along the trajectory; for backward tracking of a particle with a fixed settling or rise speed, use `modules.buoyancy` with `clamp_alive` at both boundaries.
 
 ---
 
 ## 9. Global attributes and `kelp info`
 
-Every trajectory store carries shard-invariant `biofouling_*` global attributes: `biofouling_law`, `biofouling_growth`, `biofouling_n_ode`, `biofouling_r_pl`, `biofouling_rho_pl`, `biofouling_rho_bf`, `biofouling_v_a`, `biofouling_a0`, `biofouling_m_a`, `biofouling_r20`, `biofouling_q10`, `biofouling_gamma`, `biofouling_mu_max`, `biofouling_collision_eff`, `biofouling_dt_ode`, `biofouling_basis`; either `biofouling_algae_var` (and with `growth: npp`, `biofouling_npp_var` and `biofouling_npp_denom_var`) or `biofouling_bgc_stream` (and with `growth: npp`, `biofouling_npp_denom` as `"on"` or `"off"`); `biofouling_algae_factor` (and with `growth: npp`, `biofouling_npp_factor` and `biofouling_npp_denom_factor`); `biofouling_temp_var`, `biofouling_salt_var`, `biofouling_temp_offset`, optional `biofouling_ts_convention = "teos10"` (under `teos10` only), `biofouling_outer_step_limit_s`, `biofouling_guard_w_max` (float in `m s-1` or `"none"`), `biofouling_guard_layer_fraction`, `biofouling_surface_outcome`, `biofouling_bed_outcome`, `biofouling_n_sub`, `biofouling_dt_sub_s`, `biofouling_dz_min_m`, and `biofouling_max_bgc_interval_s` whenever it differs from `432000.0`.
+Every trajectory store carries the global attributes `biofouling_law`, `biofouling_growth`, `biofouling_n_ode`, `biofouling_r_pl`, `biofouling_rho_pl`, `biofouling_rho_bf`, `biofouling_v_a`, `biofouling_a0`, `biofouling_m_a`, `biofouling_r20`, `biofouling_q10`, `biofouling_gamma`, `biofouling_mu_max`, `biofouling_collision_eff`, `biofouling_dt_ode`, `biofouling_basis`; either `biofouling_algae_var` (and with `growth: npp`, `biofouling_npp_var` and `biofouling_npp_denom_var`) or `biofouling_bgc_stream` (and with `growth: npp`, `biofouling_npp_denom` as `"on"` or `"off"`); `biofouling_algae_factor` (and with `growth: npp`, `biofouling_npp_factor` and `biofouling_npp_denom_factor`); `biofouling_temp_var`, `biofouling_salt_var`, `biofouling_temp_offset`, optional `biofouling_ts_convention = "teos10"` (under `teos10` only), `biofouling_outer_step_limit_s`, `biofouling_guard_w_max` (float in `m s-1` or `"none"`), `biofouling_guard_layer_fraction`, `biofouling_surface_outcome`, `biofouling_bed_outcome`, `biofouling_n_sub`, `biofouling_dt_sub_s`, `biofouling_dz_min_m`, and `biofouling_max_bgc_interval_s` whenever it differs from `432000.0`.
 
 In `kelp info`, the `Modules:` block lists `output: bf_a, bf_r_tot, bf_rho_tot, bf_w`, `per trajectory: bf_invalid_ts_steps, bf_invalid_bgc_steps, bf_layer_cross_steps`, `backward: refuse`, and a preflight summary line:
 

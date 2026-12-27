@@ -58,9 +58,8 @@ initial tangent — the exponential map of the sphere, radius
 `R = METERS_PER_DEG_LAT / DEG2RAD` (the tracker's metric), implemented in
 `sphere_displace` / `sphere_displace_arrays` (`numerics/diffusion.py`). A pure
 northward kick of `dy` metres still moves exactly `dy / METERS_PER_DEG_LAT`
-degrees. Until 2026-09-23 the kick was applied on the longitude–latitude chart
-(`dx / (cos(lat)·METERS_PER_DEG_LAT)` degrees of longitude, `dy /
-METERS_PER_DEG_LAT` of latitude); that walk lacks the metric drift
+degrees. A kick on the longitude–latitude chart (`dx / (cos(lat)·METERS_PER_DEG_LAT)`
+degrees of longitude, `dy / METERS_PER_DEG_LAT` of latitude) would lack the metric drift
 `−K tan(lat)/R` of the diffusion operator on the sphere (its generator on
 `sin(lat)` is half the correct one, its equilibrium is uniform in latitude, not
 in area). For an isotropic constant `K` the great-circle kick is rotation-invariant, so it keeps
@@ -281,7 +280,7 @@ the GLOBAL index `pid_offset + i` (`DiffusionStepArgs.pid_offset`,
 `utils/split_seeds.py` writes into every shard file; `run_single_realization`
 and `track_particles` take `particle_offset=`). With one common seed, a sharded
 run merged by `utils/concat_trajectories.py` equals the unsharded run bit for
-bit (`tests/test_sharding.py::TestStochasticShards`, 2026-10-04). A pulsed
+bit (`tests/test_sharding.py::TestStochasticShards`). A pulsed
 release (`time.n_pulses > 1`, or more than one `time.release_dates`) replicates
 the seed set and cannot be sharded: any shard header or `data.particle_offset`
 next to it is refused, offset 0 included. The merge refuses shards whose
@@ -374,7 +373,8 @@ With diffusion enabled, each tracking step does the following, in order:
    its projected end-of-flow position and column
    (`nemo/vertical_and_mixing.md` section 4b), whereas a kick that leaves the
    mesh over an open edge reverts to the step-start position and marks the
-   particle `OUTSIDE` (`OUT_OF_BOUNDS`).
+   particle `OUTSIDE` (`OUT_OF_BOUNDS`). A kick into the ice of an ice shelf is
+   not made on any mesh (`vertical/ice_shelves.md` §6.4).
 
 5. In 3D (only `uniform`/`split`), after the horizontal kick on node and
    element meshes the depth `z` is **re-clamped** against the new local water
@@ -407,7 +407,7 @@ directions.
 ### Constant `A_z` (`az_const`)
 
 With a constant diffusivity `az_const` (m^2/s, available on every reader and the
-only source on HEALPix, FESOM 1.4 and MITgcm), each sub-step adds a plain Brownian
+only source on HEALPix, FESOM 1.4, MITgcm, Oceananigans and `lonlat_centre`), each sub-step adds a plain Brownian
 kick and folds the depth back into the local column by specular reflection
 (`diffusion_az_step_meters`, `reflect_depth`):
 
@@ -422,9 +422,7 @@ boundaries) keeps an evenly distributed column uniform at every step size.
 
 When `A_z(z)` varies with depth, a naive Brownian kick piles particles into
 quiet water where `A_z` is small. An explicit random walk with a drift term
-(Visser 1997) corrects that bias only in the limit of very small time steps:
-at ordinary tracking steps, sharp mixed-layer bases or thin bottom layers
-still empty out of the well-mixed state.
+(Visser 1997) corrects that bias only for very small time steps.
 
 For a field `A_z(z)` (linear in depth between the interfaces `z_levels`), KELP
 therefore takes a **Metropolis-adjusted Langevin step** (Roberts and Tweedie
@@ -546,7 +544,7 @@ Two sources are selected per run:
 | mesh | column |
 |---|---|
 | z-level (node/element) | `[z_levels[0], depth[nearest node]]` (as `clamp_depth`); from the base of an ice shelf (`vertical/ice_shelves.md` §6.4) |
-| z-level (side-velocity, 3-D) | `[z_levels[0], bed]` of the containing wet cell, where `bed = floor - 1e-3 m` (`BED_GAP`; with moving layers the floor `J * H0` at the end of the step); `A_z` is zero at `floor`; surfaced particles (`DiffusionStepArgs.surfaced`) skip the vertical kick (`nemo/vertical_and_mixing.md` §4b) |
+| cell sides (3-D, also layers that follow the bottom) | `[z_levels[0], bed]` of the containing wet cell, where `bed = floor - 1e-3 m` (`BED_GAP`; with moving layers the floor `J * H0` at the end of the step); `A_z` is zero at `floor`; surfaced particles (`DiffusionStepArgs.surfaced`) skip the vertical kick (`nemo/vertical_and_mixing.md` §4b) |
 | sigma | `[0, H_p - z0b_min]`, `H_p = max(depth + eta, Dmin)` interpolated at the particle like `w` with the end-of-step surface (as `clamp_depth_sigma(H_particle=)`); the nearest node's column when called without the step's column |
 
 ### The step of the kick (`az_dt_sub_max`) and randomness
@@ -615,7 +613,7 @@ with `var_az` also refuses to fall back to `az_const` if a velocity payload
 lacks the field. Multi-year FESOM2 datasets assemble `<var_az>.fesom.<year>.nc`
 into the family alongside u/v/w/ssh; on NEMO `cgrid`, a `grid_W` file can be
 named in `data.ncinput_scalars` (`nemo/inputs_and_layouts.md` §3). Limitations: no
-horizontal interpolation of `A_z`, no `A_z` field on HEALPix, FESOM 1.4 or MITgcm,
+horizontal interpolation of `A_z`, no `A_z` field on the readers named under "Constant `A_z`",
 and `A_z` is blended linearly in time (not PCHIP-reconstructed).
 
 ## 8. References

@@ -14,9 +14,6 @@
 > `src/kelp/readers/healpix.py:HealpixReader`,
 > `src/kelp/readers/healpix.py:_open_healpix_store`,
 > `src/kelp/readers/healpix.py:_join_separate_stores`.
->
-> **History:** phases 1–5 (dual mesh, reader, extracts, 3-D, validation)
-> shipped 2026-07/08.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 1. The dual mesh
@@ -45,8 +42,8 @@ build): exactly **8 triangles** at any nside, `E = npix + 2`, node valence
 4, zero boundary edges, Euler characteristic 2, spherical-excess areas
 summing to 4πR². Build cost: nside 512 ≈ 12 s / 3.6 GB peak; nside 1024 ≈
 48 s / 12.8 GB (element-centre + convexity passes dominate). Zoom 11
-runs whole-globe on a 256 GB node (~146 GiB per process, the 2026-09-24
-scaling legs, `performance.md` §2); `mesh.crop_bbox` is the memory lever
+runs whole-globe on a 256 GB node (~146 GiB per process,
+`performance.md` §2); `mesh.crop_bbox` is the memory lever
 below that.
 
 `_healpix_node_pix` (int64 NEST pixel id per node) + `_healpix_nside` are
@@ -67,7 +64,7 @@ with an empirically derived slot permutation that is asserted uniform
 across pixels and cross-checked between incident owners. Unlike the dual
 mesh, **coastal corners survive** (a corner adjacent to land is still a
 vertex of its wet pixel), so the tracked domain extends to the physical
-pixel edge. The flip side (2026-08 review): a corner with **< 3 incident
+pixel edge. The flip side: a corner with **< 3 incident
 wet pixels** (isolated cells, 1–2-pixel channels — ~3 % of z7 corner
 nodes) has too few pixels for the plane of the default `leastsq`; the
 velocity there is that of the pixel that contains the particle.
@@ -89,11 +86,9 @@ resolves them like every other polar pathology; the rotation path computes
 tangent factors for the **element** carrier).
 
 **v1 scope:** 2-D only; `sample_vars`, spatial Kh (em/m1) and 3-D fail
-fast with actionable messages (the corner-node aggregation those paths
-need is staged). Method comparison vs the dual mapping (2026-08-21, analytic
-solid-body + CORE2-twin z7 mini + FULL-YEAR z7 legs, post det-guard
-fix, conditioned on the common survivor set to remove composition
-bias): `pixel+leastsq` is statistically equal to `dual+barycentric` in
+fast with a text that names the way out. Comparison with the dual
+mapping (an analytic solid-body flow and a full year on the CORE2 twin at
+z7, over the particles that stay alive in both): `pixel+leastsq` is statistically equal to `dual+barycentric` in
 accuracy against the native truth (year medians 5.21 vs 4.94 km, +5 %)
 at ~1.8× the speed (fused PCHIP kernels apply on the element layout:
 182 vs 326 ms/step at 160k particles) and better coastal coverage
@@ -142,7 +137,7 @@ picks another) and ssh comes from `data.ncinput_eta` (auto-derived
 Variable names: `mode.var_*` overrides first (set-but-absent → `KeyError`,
 never a silent fallback), then aliases `avg_uoe`/`uo`/`u` etc.
 
-**Separate stores** (2026-11). v, w and the sampled scalars may each come from
+**Separate stores.** v, w and the sampled scalars may each come from
 a store of their own. `data.ncinput` is then u's store, the main store whose
 time axis and cells the others must match; `data.ncinput_v` holds v and
 `data.ncinput_w` holds w (one store each, a list is refused), and
@@ -185,8 +180,7 @@ main store (plus the eta store), and runs are unchanged. The rules:
   without the check the NaN rule below would track them with w = 0.
 - *Not opened.* In a 2-D run the w store is not opened (one warning); the
   scalar stores are not opened when the run reads no scalar (one warning).
-  `data.ncinput_scalars` is supported for `healpix`, `nemo` with `nemo_grid:
-  cgrid`, and `mitgcm`, and is refused for every other mesh type.
+  Which other mesh types read `data.ncinput_scalars`: `configuration/data.md`.
 - *`kelp info`* prints a `Separate stores:` block with one line per variable the
   run reads (u, v, w in 3-D, the sea-surface height, the sampled scalars and the
   dry mask) and the store it comes from. The time options apply to the joined
@@ -200,7 +194,7 @@ main store (plus the eta store), and runs are unchanged. The rules:
   a run with separate stores uses the whole stores, with `mesh.crop_bbox` for a
   region.
 
-**The vector frame of a FESOM2 remap** (2026-12). A store remapped from FESOM2
+**The vector frame of a FESOM2 remap.** A store remapped from FESOM2
 output keeps the `FESOM_autorotate_back_to_geo` and `FESOM_force_rotation`
 global attributes. When they say that the vectors are in the model's rotated
 frame (`FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation ≠ 0`), the
@@ -210,7 +204,7 @@ the vectors rotated back (−1 or 1), from an unrotated mesh, or without the
 attributes (the DestinE stores) are read as before. The rule and its reasons:
 `io_and_time/finding_files.md` §2, "The vector frame of FESOM2 output".
 
-**The wet mask from another store** (`mesh.wet_mask_vars`, 2026-12). An ice
+**The wet mask from another store** (`mesh.wet_mask_vars`). An ice
 velocity is NaN over open water in some stores (SIMIP-style `siu`/`siv`), so
 the mask "finite u and v at record 0" of an ice store covers only the first
 record's ice, and a particle that later drifts into newly frozen water leaves
@@ -249,7 +243,7 @@ Each record read is then:
   interpolation drops such nodes (zeroed, an ice node without a velocity would
   count as ice at rest).
 
-Every run without the module reads exactly as described above. The full
+The full
 pure-ice guide (stencil masking, clock and cadence rules, units from values,
 `LANDFAST`, year class, summaries, and refusals) is in `sea_ice.md`, with a
 ready template in `examples/config_sea_ice_healpix.yaml`.
@@ -271,7 +265,7 @@ the source: its `stepRange` gives the averaging interval (`0-24` for a daily
 mean) and its validity date and time give the end of that interval; compare
 them with the stamp the store shows for the same record. The settings:
 
-- stamps at the window end (gribscan): `data.time_averaging: mean`, as before
+- stamps at the window end (gribscan): `data.time_averaging: mean`
   (also the guess when the key is left out);
 - stamps at the window start, daily means: `data.time_stamp: start` with
   `data.time_window: calendar_day`, and no `time_averaging` (refused next to
@@ -297,7 +291,9 @@ K-th GRIB level is all-NaN padding), `avg_wo` sits **ON the K
 interfaces** (K data levels, surface interface w ≈ 0, finite-prefix
 columns), positive **up** like the FESOM2 `w` it derives from (ng5
 `avg_wo` is "Time-mean upward sea water velocity"), negated by the reader
-into the tracker's positive-down depth rate (`docs/vertical/w.md` §3). GRIB level axes carry only indices ⇒ 3-D **requires
+into the tracker's positive-down depth rate (`docs/vertical/w.md` §3;
+`mode.w_positive` names the direction of a store that differs). With
+`mode.w_source: zero` no w is read and none is needed. GRIB level axes carry only indices ⇒ 3-D **requires
 `mesh.levels`** (aux3d path or inline metres) unless the store carries
 its own `level_interfaces_m` table (an extract written with a table
 does); a store's own table wins, and a `mesh.levels` that differs from it
@@ -320,7 +316,7 @@ module reads get the same near the bed on FESOM2, `field_sampling.md` §2).
 T/S sampling: `mode.sample_vars: [avg_thetao, avg_so]` — **thetao is in
 Kelvin** (ng5 GRIB convention), written through unchanged.
 
-**The vertical axis of each variable** (2026-11). The reader finds the
+**The vertical axis of each variable.** The reader finds the
 vertical dim of every variable on its own: a dim whose lower-cased name is
 `level`, `lev`, `depth`, `deptht`, `z` or `height`, or starts with
 `level`; a variable with two such dims is refused. w may therefore sit on
@@ -328,8 +324,7 @@ its own axis — w on its own `level_w` axis next to the layer variables on
 `level` — as well as on the axis of u and v. In a 3-D run every vertical
 axis is checked **strictly against the FULL interface table** (K entries:
 the store's `level_interfaces_m`, else `mesh.levels`, taken before any
-`mode.max_levels` cut, which keeps cutting the interfaces and the
-per-step read as before):
+`mode.max_levels` cut):
 
 | variables | accepted entries on the vertical axis |
 |---|---|
@@ -342,26 +337,24 @@ untracked land cells never refuse a run. Layouts that pass: layer
 variables on `lev` (K−1) with w on `level` (K); w on its own `level_w`
 axis (K) next to the layer variables on `level` (K−1); a padded store
 with u, v and w on one `level` axis of K entries whose last level is
-empty for u and v. Anything else is refused with the numbers. Before
-2026-11 the reader only checked that an axis was long enough and read
-its first entries, so a table one interface short (the layer mid-depths
-given instead of the interface depths) paired each w level with the
-depth of another interface and dropped the deepest layer of u and v
-without a message. Velocities on the interfaces (u and v with data in
-their K-th level) are not supported: the rule refuses them.
+empty for u and v. Anything else is refused with the numbers: a table one
+interface short (the layer mid-depths given instead of the interface
+depths) would pair each w level with the depth of another interface.
+Velocities on the interfaces (u and v with data in their K-th level) are
+not supported: the rule refuses them.
 
 **Fail-fasts:** the pixel geometry (§1b) refuses 3-D, sampled scalars
 (`mode.sample_vars`, `statistics.variables`) and
 `em`/`m1` spatial Kh (`NotImplementedError`; the dual mesh supports all
-three), the separate-store refusals above (until 2026-11 `ncinput_v` /
-`ncinput_w` were refused, u, v and w had to live in one store), zoom mismatch
+three), the separate-store refusals above, zoom mismatch
 between mesh and data store → `ValueError`,
 3-D without `mesh.levels` → `ValueError`, missing w in 3-D → `KeyError` (the
 message points to `data.ncinput_w` and `utils/reconstruct_w_healpix.py`),
 more than 5 % of the wet nodes with non-finite u/v at a record →
 `ValueError` (the wrong store, variable or level, not mask drift).
 `mesh.rotation` is supported (§3).
-The vertical axes of a 3-D run (2026-11): w not on exactly K entries
+w named as a scalar to sample → `ValueError` (the output holds it as
+`vel_w`). The vertical axes of a 3-D run: w not on exactly K entries
 (checked first, so a table one interface short is reported for w), a
 layer variable on neither K−1 nor K entries, a layer variable on K
 entries with data in its last level, a variable with two vertical dims,
@@ -375,8 +368,7 @@ they are refused:
   which the engine calls with the run's mode (`run_tracking` right after
   the open, each realization at its entry, `kelp info` once), so `kelp
   info` refuses the same u/v/w configurations as `kelp run`, with the same
-  messages (before 2026-11 a missing w or an axis without a vertical dim
-  stopped the run at step 0, after the output file was created);
+  messages;
 - sampled scalars and the beaching dry mask in the run's sampling and
   dry-mask probes, at the start record, also before any output exists
   (`kelp info` reads no scalars);
@@ -397,7 +389,7 @@ one-time warning, up to 5 % of the wet nodes (above that the read fails,
 see the fail-fasts). Eta land masks differ from the u/v family on ~2% of
 coastal cells (ng5) — eta NaNs at wet nodes are zeroed silently.
 
-**Depth-linear u/v** (`mode.uv_vertical: linear`, 2026-10; the rule in
+**Depth-linear u/v** (`mode.uv_vertical: linear`; the rule in
 `vertical/uv_in_depth.md` §2.1). The zeroing above is the layer path's no-flow-at-ground
 treatment; a depth-linear read instead reads every wet vertex in its own
 column, down to the column's last usable point (a vertex whose bed lies above
@@ -433,10 +425,10 @@ profile. Two mechanisms see to that:
   drift is therefore refused, not zeroed (the CORE2 twin has none). With the
   option off nothing changes.
 
-## 3. Polar tracking — the rotated frame (shipped 2026-08-16) and residual limits
+## 3. Polar tracking — the rotated frame and residual limits
 
-> **Measured cost of skipping rotation (2026-08-22, E2 diagnostics):** on
-> global upsampled stress meshes, 50k-particle 8-step probes stepped in
+> **Measured cost of skipping rotation:** on
+> global upsampled test meshes, 50k-particle 8-step probes stepped in
 > ~28 ms rotated but **27 s (zoom 10) / 133 s (zoom 11) per step
 > unrotated** — the geographic-frame anchor degradation below is not a
 > corner case at scale; treat `mesh.rotation` as mandatory for global 3-D
@@ -463,8 +455,7 @@ kernels then stay OFF (one-time `RuntimeWarning`; tracking uses the unfused
 exact-anchor path — see `time_integration.md` §5). Under the default guard
 the fused kernels search exactly in-kernel and run on every HEALPix mesh.
 
-**`mesh.rotation` is now supported on HEALPix** (2026-08-16), with the
-explicit caution that this is not FESOM's native grid.
+**`mesh.rotation` on HEALPix.** This is not FESOM's native grid.
 Unlike fesom2 — whose model built its mesh in the rotated frame — the
 HEALPix remap carries geographic east/north on a global pixel grid, so
 rotation here is a pure runtime transform: node coordinates rotate AS
@@ -491,8 +482,8 @@ certificate PASSES (Arctic pixels are ordinary-sized in the rotated
 chart, the sparse polar rows sit over dry land), so with
 `mesh.exact_nearest: false` rotated HEALPix runs get the **fused
 barycentric kernels** the geographic frame is denied (under the default
-guard both frames run them). Arctic tracking at 85–89°N — the old cold-anchor/cap death
-zone — runs alive (`tests/test_healpix_rotation.py`, real-store leg).
+guard both frames run them). Particles at 85–89°N, where the geographic frame
+loses them, stay alive (`tests/test_healpix_rotation.py`, real-store leg).
 
 Residual limits without rotation: avoid releasing near the poles, or
 crop the caps away with `mesh.crop_bbox`.
@@ -530,7 +521,7 @@ of them** (a store cut to a smaller region is refused, naming the number of
 missing pixels and the first one). Cut such stores with the same `region` (bbox
 and `halo_layers`) as the run's store, or with a larger one.
 
-**Vertical axes** (extractor version 1.1, 2026-11). The extractor follows
+**Vertical axes** (extractor version 1.1). The extractor follows
 the reader's convention (§2) and its precedence for the table:
 
 - *The table* is the source's own `level_interfaces_m` when it carries
@@ -621,7 +612,7 @@ extractor and a `region.max_levels` of at least one more than the old
 extract's table (K + 1). The same layout without the v1.0 attribute — a
 raw store, or a v1.1 extract cut without a table — is refused.
 
-## 5. Validation against the native FESOM twin (2026-08-16)
+## 5. Validation against the native FESOM twin
 
 The CORE2 twin dataset
 (described by a dataset README kept with the stores, not in this
@@ -631,8 +622,7 @@ stores with daily node `uo/vo/wo/ssh/temp/salt`) closed the
 validation. Same 200 seeds, 30 daily RK2 steps, North Atlantic
 (38–50°N), native FESOM2 vs the HEALPix remaps — all runs
 **deterministic** (verified bit-identical across 1–64 numba threads),
-numbers measured 2026-08-16 with throwaway probe scripts (not in this
-repository) and frozen into
+numbers frozen into
 `tests/test_healpix_native_twin.py` (`@slow`, data-gated). The frozen
 bounds carry ≥1.5× headroom against *reseeding the particle set* (5
 independent draws measured), not just against the single realization:
@@ -672,19 +662,18 @@ steps incl. per-step I/O, 8 threads, a cluster login node): z6 2-D
 `unod` files carry 47 levels, so even a surface run pays the 3-D read).
 Mesh-from-store build: z6 1.2 s, z7 ~10 s cold / 0.5 s warm.
 
-## 5b. What still waits
+## 5b. Varying horizontal diffusivity, and what is not there
 
-**em/m1 spatial diffusion on pixels shipped (2026-08-16)**: put
+**em/m1 spatial diffusion on pixels**: put
 `Kh_zonal`/`Kh_meridional` (or the `diffusion.var_kh_*` names) into the
 SAME store on the pixel axis — the reader compacts them onto the wet
-nodes exactly like u/v (`kh_layout: node`), wet-NaN Kh is zeroed with a
-one-time warning, and the em/m1 kick runs through the layout-agnostic
+nodes exactly like u/v (`kh_layout: node`), and the em/m1 kick runs through the layout-agnostic
 `split_rk` composition (RK2/RK4; opt in via
 `diffusion.composition: split_rk`). The `combined` mode (em/m1 + Euler)
 remains impossible on healpix — its drift kernel is element-centre
 least-squares: the `uv_interp != "leastsq"` guard of
 `_apply_combined_em_step` fires first, with the node-layout guard right
-behind it. Negative Kh is rejected (shared contract); non-finite Kh at
+behind it. Negative and infinite Kh is refused; a missing Kh (NaN) at
 wet nodes is zeroed with a one-time warning — note the zero also enters
 the LSQ plane fit of the surrounding 1-rings (measured ~−11% on the
 neighbours plus a spurious outward ∂K drift), so a large bad fraction
@@ -700,12 +689,8 @@ twin stores carry no Kh variables, so the suite
 stores, including a temporal-interp run with time-varying Kh and an
 extract round-trip.
 
-The method comparison dual-mesh barycentric vs pixels-as-elements leastsq
-is implemented (`mesh.healpix_geometry: pixel`, §1b reports it). Still deferred: the
-built-mesh cache (zoom-9 direct build is 12 s; the extractor removes
-the main cost driver), and multi-year concatenated stores
-(one-year stores + the concatenation recipe are documented in the twin
-dataset's AGENTS.md).
+Not there: a cache of the built mesh (a direct build at zoom 9 takes 12 s; an
+extract is faster).
 
 ## 6. References
 

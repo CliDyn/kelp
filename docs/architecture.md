@@ -52,7 +52,7 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    returns a `Mesh`. As part of this, the spatial search structures used to
    locate which mesh cell a particle sits in are built (`build_search`): a
    grid-hash index always (with the node coordinate table `Mesh._node_xyz`
-   its nearest scans read, since 2026-09-22), and a KD-tree lazily on first
+   its nearest scans read), and a KD-tree lazily on first
    fallback use. `run_tracking` then sets the exact-nearest flag and the
    hash cell — an explicit `mesh.grid_hash_cell_size`, or the measured
    choice of `mesh.grid_hash_cell_rule` (`occupancy` by default; see
@@ -160,7 +160,7 @@ held in memory, so long runs on large meshes stay bounded in memory.
 ```mermaid
 flowchart TD
     cfg[config.yaml] -->|load_config| AC[AppConfig]
-    AC -->|get_reader(mesh.type)| R[Reader: fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm]
+    AC -->|get_reader(mesh.type)| R[Reader: one per model family]
     R -->|load_mesh| M[Mesh + build_search]
     R -->|open_dataset| DS[xarray Dataset]
     AC -->|build_release_state| PS[ParticleState]
@@ -217,7 +217,9 @@ optional `kh_scale` from the step-start `(status, reason)`; a field-kind
 stage via `FieldLock` and `stage_field_lock`), move the particles (with
 the `kh_scale` horizontal-diffusion restore after the split/`split_rk` kick and
 before any `A_z` kick), let icebergs that ran into a coast or an ice shelf slide along it or hold them
-(`engine/coast.py:hold_at_coast`, only when `ICEBERG` is declared), run the vertical column step (only when it runs, see
+(`engine/coast.py:hold_at_coast`, only when `ICEBERG` is declared), end or strand the particles whose step led over
+land (`_end_on_land`), stop those that ran into the ice of an ice shelf (`vertical/ice_shelves.md`), run the vertical
+column step (only when it runs, see
 below), fold them back into the periodic window (when configured), optionally
 apply the beaching rules (coastal criteria skipping `SURFACED / FROZEN_IN` and
 `SURFACED / ICEBERG`; `on_failure` also skipping `SURFACED / ICEBERG`),
@@ -545,8 +547,9 @@ particle is in.
 | `elem_nodes` | `(E, max_verts)` int | element→node connectivity, **0-based, -1 padded** (FESOM2 max_verts=3; FESOM-C 4) |
 | `elem_center_lon`, `elem_center_lat` | `(E,)` | element centre coordinates |
 | `node_to_elems`, `node_to_elems_count` | `(N, max_conn)`, `(N,)` | node→element adjacency (the local stencil) |
-| `sigma` | `(K,)` | vertical interfaces — physical depths for z-level meshes, sigma values for sigma meshes; empty for 2D |
-| `vertical_coord` | `"zlevel"` / `"sigma"` | selects the vertical-geometry backend |
+| `sigma` | `(K,)` | vertical interfaces — physical depths for z-level meshes, sigma values for sigma meshes, a nominal axis for layers that follow the bottom on a C-grid; empty for 2D |
+| `vertical_coord` | `"zlevel"` / `"sigma"` / `"terrain"` | selects the vertical-geometry backend (`"terrain"`: a C-grid whose layers follow the bottom, ROMS) |
+| `sides` | `SideGrid` or `None` | C-grid meshes (`cgrid_modules.md`): the sides of the cells, their neighbours, the wet layers of each cell and the layers (`src/kelp/core/side_grid.py`); `None` when the velocity sits on elements or nodes |
 | `rotation_angles` | `(α,β,γ)` or `None` | the Euler frame the coordinates live in; `None` = geographic |
 | `metadata` | `dict` | reader and run facts: e.g. the u/v data prefix `uv_data_last` (int `(N,)`; HEALPix, and FESOM 1.4's last wet level per column), the FESOM2 element bottoms `uv_data_last_elem` (int `(E,)`, each element's last wet layer) and `elem_bed` (float `(E,)`) from the mesh diagnostic's `nlevels` / `zbar_e_bottom` (with `elem_ulevels` when it has `ulevels`), the last wet layer of FESOM2's nodes and elements, `node_last_layer` (int `(N,)`, from `nlevels_nod2D`) and `elem_last_layer` (int `(E,)`, from `nlevels`), below which a missing velocity is zero (`io_and_time/finding_files.md` §2), and `scalars_filled_down` (HEALPix, FESOM 1.4), which the module scalars read near the bed (`field_sampling.md` §2), `mesh_cut` (regional-extract / crop tag set by the FESOM2 and HEALPix readers), `bed_stepped` (`True` on HEALPix when the bed comes from the deepest finite level), `node_first_layer` / `elem_ulevels` (ice-shelf cavity layers), and the uncut level table `sigma_full`; shared by shallow copies of the mesh |
 
@@ -571,16 +574,16 @@ produced by `reader.read_velocities`.
 
 | field | shape | meaning |
 |---|---|---|
-| `u`, `v` | `(E,)` 2D / `(K-1, E)` 3D | horizontal velocity; mesh location given by `uv_layout` (`"element"` or `"node"`); `(K, N)` for level data (below) |
+| `u`, `v` | `(E,)` 2D / `(K-1, E)` 3D | horizontal velocity; mesh location given by `uv_layout` (`"element"`, `"node"` or `"side"`); `(K, N)` for level data (below). `"side"`: `u` is the one normal speed per cell side, `(S,)` or `(K, S)`, and `v` is empty |
 | `uv_vertical` | `"layer"` / `"layer_linear"` / `"level"` | vertical placement of `u`/`v`: layer centres read per layer (default), layer centres read linearly in depth, or levels read linearly in depth (`vertical/uv_in_depth.md` §2.1) |
 | `eta` | `(N,)` | sea-surface height at nodes |
-| `w` | `(K, N)` or `None` | vertical velocity at interfaces; `None` for 2D |
+| `w` | `(K, N)`, `(K+1, E)` for `"side"`, or `None` | vertical velocity at interfaces; `None` for 2D |
 | `t` | `float` or `None` | the snapshot's time, when the reader sets it |
 | `kh_zonal`, `kh_meridional` | `(N,)` / `(E,)` or `None` | horizontal diffusivities; both present together or both absent |
 | `kh_layout` | `"node"` / `"element"` or `None` | mesh location of the Kh fields |
-| `scalars` | `dict` or `None` | optional node-based scalar fields for trajectory sampling |
+| `scalars` | `dict` or `None` | optional scalar fields for sampling, on the nodes, or in the cells for `"side"` |
 | `az` | `(K, N)`, `(M, E)`, or `None` | vertical diffusivity at interfaces (`diffusion.var_az`): `(K, N)` on node meshes, `(M, E)` on `SideGrid.az_columns` on side-velocity meshes |
-| `stretch` | `(E,)` or `None` | layer thickness now / at rest (`nemo/moving_layers.md`); `None`: at rest |
+| `stretch` | `(E,)` or `None` | layer thickness now / at rest on a C-grid (`nemo/moving_layers.md`, `mitgcm/moving_layers.md`, `oceananigans.md`, `roms/layers.md`); `None`: at rest |
 
 The constructor checks the placement against the shapes: a 2-D field (`u`
 1-D) is always `"layer"`; `"level"` needs node layout, with or without `w`,
@@ -618,7 +621,7 @@ is what lets the beaching hook compare against the pre-step status cheaply).
 | `status` | `(P,)` int32 | `ParticleStatus`: ALIVE (1) / BEACHED (2) / OUTSIDE (3) / NOT_RELEASED (4, delayed release — frozen until its step, written as a gap) / EXPIRED (5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) / SURFACED (6), SETTLED (7) and RETIRED (8) (declared only in a run whose modules state a boundary outcome or status proposal producing them; emitted by the absorbing boundary outcomes of the vertical column step and by `post_step` status proposals; output flag tables list them only when declared) |
 | `nearest_node` | `(P,)` int | cached nearest mesh node (-1 = unknown) |
 | `u`, `v`, `w` | `(P,)` or `None` | last interpolated velocity at the particle (flows to output as `vel_*`, NaN where the particle did not move with that component through the step: mobile set for `u`/`v`, column set for `w`; no `w` in 2-D) |
-| `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle changed status or died (0–4 always declared; 5–12 proposable by physics modules and declared when a module proposes or initializes them, e.g. `ICE_ABSENT` = 5, `LANDFAST` = 9, and `FROZEN_IN` = 11 for `modules.sea_ice`, and `MELTED` = 6, `GROUNDED` = 10, and `ICEBERG` = 12 for `modules.iceberg`; allocated under `mode.track_failure_reason` or when the run's modules need reasons; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and lists the run's declared codes in `flag_values`/`flag_meanings`) |
+| `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle changed status or died (0–4 always declared; 5–12 proposable by physics modules and declared when a module proposes or initializes them, e.g. `ICE_ABSENT` = 5, `LANDFAST` = 9, and `FROZEN_IN` = 11 for `modules.sea_ice`, and `MELTED` = 6, `GROUNDED` = 10, and `ICEBERG` = 12 for `modules.iceberg`; allocated under `mode.track_failure_reason` or when the run's modules need reasons; populated by all integrator paths; output variable keeps its name `failure_reason` and lists the run's declared codes in `flag_values`/`flag_meanings`) |
 | `elem` | `(P,)` int32 or `None` | carried containing element (`elem_search: walk`); `None` otherwise |
 | `release_step` | `(P,)` int32 or `None` | delayed-release activation step; `None` without a delayed release |
 | `release_lon`, `release_lat`, `release_z` | `(P,)` float64 or `None` | release position in the mesh frame, set when the run starts at global step 0, checkpointed; written (geographic) as the output's `release_*` variables. `None` only after a restart older than output format 2 |
@@ -658,34 +661,23 @@ names the boundaries; the depth lives there.
 - **`buoyancy.md`** — settling and rising particles (`modules.buoyancy`):
   prescribed `w_sink` sources, nine seawater drag laws via `kelp.api.seawater`,
   surface and bed boundary outcomes, and surface re-entrainment.
-- **`sea_ice.md`** — sea-ice drift (`modules.sea_ice`, pure and two-state
-  modes): concentration-masked velocity interpolation, velocity lock and
-  horizontal-diffusion restore, ice-end, freeze-in, release, and `LANDFAST`
-  rules, year class, sampled diagnostics, clock and cadence checks,
-  concentration units, FESOM2 vector frame, HEALPix wet mask and open water,
-  and 1-D trajectory summaries.
-- **`aux_streams.md`** — auxiliary forcing streams (`data.aux_streams`):
-  configuration, stream clocks, the `cf_latlon`, `fesom2`, and `healpix` stream
-  readers, calendars, coverage, cadence, units, vector frames, memory and
-  read-ahead, limits, and module-author interfaces (`update_state`,
-  `velocity_add`).
-- **`surface_drift.md`** — surface drift (`modules.windage`, `modules.stokes`):
-  direct 10-m wind drag (linear depth taper, surface-only, relative wind,
-  seed-column factors) and wave-induced Stokes drift (Phillips, exponential,
-  and monochromatic depth profiles, 2-D height-free archives, explicit wind
-  fraction, missing-sample counter, masked coastal band, coupled-wave caveat).
-- **`bgc_traits.md`** — super-individual weight and mortality
-  (`modules.bgc_traits`): exact exponential decay of `bgc_n`, constant/drawn/field
-  mortality, Q10 temperature scaling, primary passive scalar sampling,
-  retirement below a threshold, and dynamic statistics weights.
-- **`oil.md`** — oil spill drift, weathering, and wave entrainment
-  (`modules.oil`): surface slicks and submerged droplets, Fingas and MEDSLIK
-  evaporation, integer-quanta mass budgets, breaking-wave entrainment and rise
-  laws, oil records and emulsification, wind drag, Stokes drift, and sea-ice
-  velocity ramp.
+- **`sea_ice.md`** — sea-ice drift (`modules.sea_ice`): particles that are ice
+  (`mode: pure`) and water particles that freeze in and melt out (`mode: two_state`).
+- **`aux_streams.md`** — wind, waves, ice, light and other fields from files beside
+  the run's own output (`data.aux_streams`).
+- **`sediment.md`** — sand, silt and mud: grains that settle and are lifted off the bed
+  again by the current and the waves (`modules.buoyancy` with `resuspend`).
+- **`cgrid_modules.md`** — what is common to all C-grid meshes: modules, bed, coasts.
+- **`eddy_velocity.md`** — the eddy-induced velocity added to the resolved one.
+- **`surface_drift.md`** — surface drift: the direct push of the wind
+  (`modules.windage`) and the Stokes drift of the waves (`modules.stokes`).
+- **`bgc_traits.md`** — mortality (`modules.bgc_traits`): particles that stand for
+  many individuals and lose some of them on the way.
+- **`oil.md`** — oil spills (`modules.oil`): surface slicks and droplets,
+  evaporation, entrainment by breaking waves, drift with wind, waves and sea ice.
 - **`biofouling.md`** — algal biofouling of microplastic spheres
   (`modules.biofouling`): biofilm growth, size and density evolution, and
-  seawater settling laws in 3-D z-level runs.
+  seawater settling laws in 3-D runs.
 - **`regulated_sinking.md`** — nutrient-regulated phytoplankton sinking
   (`modules.regulated_sinking`): relaxation and logistic sinking-index laws
   driven by 3-D dissolved inorganic nitrogen.

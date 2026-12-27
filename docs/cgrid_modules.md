@@ -13,7 +13,7 @@ Every reader that builds a `SideGrid` (`numerics.uv_interp: side`, set automatic
 
 | Module | 2-D (`mode.Fdrift2D: true`) | 3-D z-levels (`mode.Fdrift3D: true`) | Capability rows and notes | Guide |
 |---|---|---|---|---|
-| `buoyancy` | no | yes (prescribed `w_sink` and settling `law`) | `side_3d_buoyancy`, `side_3d_buoyancy_v3` | [buoyancy.md](buoyancy.md) |
+| `buoyancy` | no | yes (prescribed `w_sink`, settling `law`, lift off the bed `resuspend`) | `side_3d_buoyancy`, `side_3d_buoyancy_v3`, `side_3d_buoyancy_resuspend` | [buoyancy.md](buoyancy.md), [sediment.md](sediment.md) |
 | `dvm` | no | yes | `side_3d_dvm` | [configuration/module_dvm.md](configuration/module_dvm.md) |
 | `biofouling` | no | yes | `side_3d_biofouling` | [biofouling.md](biofouling.md) |
 | `regulated_sinking` | no | yes | `side_3d_regulated_sinking` | [regulated_sinking.md](regulated_sinking.md) |
@@ -29,7 +29,7 @@ Every other module is refused in 3-D (capability row `side_3d`).
 
 **Auxiliary forcing streams (`data.aux_streams`).** A C-grid run accepts `reader: cf_latlon` (for example 10-m wind, wave fields, or shortwave radiation), `reader: healpix` for the same fields on HEALPix pixels ([aux_streams/healpix.md](aux_streams/healpix.md)), and the run's own reader (`reader: nemo` on NEMO `cgrid`, `reader: mitgcm` on MITgcm) for sea ice on the run's own C-grid ([aux_streams.md](aux_streams.md) §3, [sea_ice/cgrid.md](sea_ice/cgrid.md) §14). Other (non-sea-ice) fields on a C-grid auxiliary stream are refused. The readers `oceananigans`, `roms` and `lonlat_centre` give no stream of sea ice: on their meshes `sea_ice`, the ice options of `oil` and `iceberg` with an `ice_stream` cannot run.
 
-**Layers that follow the bottom** (`mesh.type: roms` in 3-D). One row, `side_terrain`, stands there in place of the rows `side_3d_*`. The same modules run, except `iceberg`, which is refused, and `sea_ice`, for which the reader gives no stream ([roms/modules.md](roms/modules.md) §7).
+**Layers that follow the bottom** (`mesh.type: roms` in 3-D). One row, `side_terrain`, stands there in place of the rows `side_3d_*`. The same modules run, except `iceberg` and `buoyancy` with `resuspend`, which are refused, and `sea_ice`, for which the reader gives no stream ([roms/modules.md](roms/modules.md) §7).
 
 **MITgcm grids of several tiles.** The table holds for them too. Which modules were run there, on synthetic and on real files, stands in [capabilities.md](capabilities.md).
 

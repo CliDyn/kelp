@@ -67,7 +67,7 @@ modules:
 | `npp_denom_vars` | — | `null` (uses `algae_vars`) | List of one primary variable name; refused when present beside `bgc_stream`; ignored when `growth: none` without `bgc_stream`. |
 | `bgc_stream` | — | `null` | Name of a `data.aux_streams` entry (cannot be `"primary"`) providing `algae`, `npp` (`growth: npp`), and `npp_denom` (`npp_denom: true`). |
 | `npp_denom` | — | `false` | Boolean (`true` valid only with `bgc_stream` and `growth: npp`; ignored with `growth: none`). |
-| `algae_units` | — | `null` | `mmol_m3` (`1`) or `mol_m3` (`1e3`); overrides the `units` attribute for both `algae` and `npp_denom`. Recognised attributes: `mmol/m3`, `mmol m-3`, `mol/m3`, `mol m-3`. |
+| `algae_units` | — | `null` | `mmol_m3` (`1`) or `mol_m3` (`1e3`); overrides the `units` attribute for both `algae` and `npp_denom`. Recognised attributes: `mmol/m3`, `mmol m-3`, `mmol m**-3`, `mmol m^-3` and the same with `mol`. |
 | `npp_units` | — | `null` | `mmol_m3_d`, `mmol_m3_s`, `mol_m3_s`, `mol_m3_d`, or (`basis: carbon` only) `mgC_m3_d`; ignored with `growth: none`. Recognised attributes: `mmol/m3/s`, `mol/m3/s`, `molC/m3/s`. |
 | `temp_var`, `salt_var` | — | `temp`, `salt` | Non-empty primary dataset variable names (`temp_var` requires kelvin or Celsius `units`; `salt_var` units not checked; follows `data.ts_convention`). |
 | `guard` | `{layer_fraction: 0.5}` | `{layer_fraction: 0.5}` | Optional mapping with `w_max` (finite `> 0` `m s-1`, optional) and `layer_fraction` (finite in `(0, 1]`). |
@@ -88,8 +88,8 @@ modules:
   - Refused with `modules.oil` (rule `oil_biofouling`, regardless of
     `oil.vertical`) and with any other writer of `velocity.vertical`
     (`buoyancy`, `dvm`, `regulated_sinking`; rule `vertical_biofouling`).
-    Allowed with `bgc_traits` and horizontal `velocity_add` modules
-    (`windage`, `stokes`).
+    Refused with `iceberg`, as every module. Allowed with `bgc_traits`,
+    `windage`, `stokes` and `sea_ice` with `mode: two_state`.
   - Declares `reads_ts_convention() = True`: setting `data.ts_convention:
     teos10` writes `biofouling_ts_convention = "teos10"` and records `teos10`
     in the resume run record and statistics compatibility record.
