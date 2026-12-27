@@ -163,7 +163,7 @@ _REFUSALS = {
         dict(fields=(_CHL,), props=(_P,),
              kernels=(_update(inputs=("field.chl", "field_ok.chl", "layer")),)), (OCEAN,),
         "modules.f: kernel kern: reads layer; layer and layer_dz need a 3-D run, on_bed a "
-        "3-D z-level run"),
+        "3-D run on z-levels or on layers that follow the bottom"),
     "statuses_on_post_step": (
         dict(writes=("status.proposal",), kernels=(_post(statuses=("BEACHED",)),)), (),
         "modules.f: kernel kern: statuses are driven for update_state and field-kind "
