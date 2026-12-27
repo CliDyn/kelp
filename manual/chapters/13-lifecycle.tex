@@ -210,7 +210,7 @@ sea-surface height in the dataset, or naming a dry-mask variable that is absent,
 HEALPix mesh with neither a bathymetry variable nor \conf{mesh.levels} the node depths are zero, and the depth criterion would strand every particle.
 
 \paragraph{Side-velocity (C-grid) meshes.} On a mesh with \code{Mesh.sides} (\cref{sec:mesh-sides}), beaching
-and resuspension run in both two and three dimensions. Because the vertical levels are fixed and nothing falls
+and resuspension run in both two and three dimensions. Because no cell falls
 dry, $H_{\text{raw}}$ stays infinite (every wet cell counts as under water for criteria and resuspension):
 \conf{on\_failure} is required in \conf{beaching.criteria} (alone or with \conf{coastal\_element} or
 \conf{stochastic}), while \conf{depth}, \conf{use\_eta}, \conf{dry\_mask\_var} and \conf{zone\_depth} are

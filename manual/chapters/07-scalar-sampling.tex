@@ -23,7 +23,7 @@ the tracked level in a two-dimensional run; the FESOM-C reader reduces sigma-lay
 dimensions with a node-aware reduction in a two-dimensional run; the HEALPix reader compacts pixels to nodes and fills each
 column downward from its deepest valid value, so that the bottom clamp reads bottom water, never a
 missing value (pixel geometry does not support sampling); the NEMO reader samples T-point fields
-only: on the T-point path at the surface, on the C-grid path (and any side-velocity mesh, \cref{sec:mesh-sides})
+only, on the T-point path at the surface; on the C-grid path and on every other side-velocity mesh (\cref{sec:mesh-sides}) a value is taken
 in the containing cell, without interpolation between cells and, in three dimensions, linear in depth (below); a particle at or below its
 column's floor, where the velocity is zero, reads a missing value. Values are recorded at the
 trajectory output cadence (every \conf{output\_freq} steps, \cref{ch:output}), not at
@@ -36,7 +36,7 @@ discrete-time mode the scalar is read from the snapshot at the end of the step -
 step already holds as the target of its Runge--Kutta stages --- so its instant is the record time as well.
 Only when no next snapshot exists, on the last step of a run that stops at the end of the forcing, is the
 snapshot at the start of the step used, one snapshot behind the record time; the variable's comment
-attribute says so. (Before output format~2 the discrete mode always sampled the start-of-step snapshot.)
+attribute says so.
 
 Each sampled field becomes a variable of the trajectory output with the dimensions of the positions,
 filled with missing values before its first record and in any record that does not carry it, and carrying

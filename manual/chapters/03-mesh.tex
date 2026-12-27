@@ -129,13 +129,13 @@ The engine treats FESOM2 levels as fixed depths (a \emph{z-level} vertical coord
 everywhere. In FESOM2 itself the interfaces follow the free surface (the zstar coordinate), and the
 recorded depth is therefore the reference depth, within $|\eta|$ of the physical one
 (\cref{sec:vert-wsign}).
-The alternative supported family, used by the FESOM-C model, is a
+The second family, used by the FESOM-C model, is a
 terrain-following \emph{sigma} coordinate in which the interface depths are a
 fixed fraction of the local water-column thickness and therefore vary in space and
 with the sea-surface height. The two families differ only in how an interface depth
-is computed; we defer the sigma geometry to \cref{ch:vertical}. FESOM~1.4, HEALPix products, NEMO and
-MITgcm grids, like those of Oceananigans and of currents at cell centres, use z-levels. ROMS and CROCO have layers that follow the bottom, with
-interfaces of its own in every cell (\cref{sec:vert-moving}).
+is computed; we defer the sigma geometry to \cref{ch:vertical}. FESOM~1.4, HEALPix products, NEMO,
+MITgcm and Oceananigans grids and currents at cell centres use z-levels. ROMS and CROCO have layers that follow the bottom, with
+their own interfaces in every cell (\cref{sec:vert-moving}).
 
 \section{Reading a mesh file}\label{sec:mesh-conventions}
 
@@ -388,7 +388,7 @@ volume with the vertical velocity of the model, so $w$ is read from the files an
 levels and 0 at the surface and at the floor. Polar and other curvilinear grids are refused. The page \srcfile{docs/lonlat\_centre.md}
 holds the download, the time stamps and every message.
 
-Both readers were tested on synthetic files; \srcfile{docs/validation\_and\_performance.md} says what was compared with real ones.
+The page \srcfile{docs/validation\_and\_performance.md} says which readers were compared with real output, and how closely.
 
 \begin{figure}[t]
 \centering
@@ -613,14 +613,14 @@ and \conf{var\_az} or \conf{data.ncinput\_scalars} on \conf{tpoint}; the MITgcm 
 \conf{diffusion.var\_az}, \conf{mode.var\_w}, \conf{mode.var\_eta} (read with \conf{mesh.moving\_layers: rstar}), \conf{mode.sigma\_layer},
 \conf{mode.sigma\_mean}, \conf{mode.w\_positive}, \conf{data.ncinput\_w} and \conf{mesh.crop\_bbox}).
 \fn{check\_layout} further verifies that the reader declaration, \code{Mesh.sides} and the probed record
-layout agree, and in three dimensions that \code{mesh.sigma} equals \code{sides.vertical.zw};
+layout agree, and in three dimensions that \code{mesh.sigma} equals \code{sides.vertical.nominal}, the depths of the interfaces at rest;
 \fn{readers.check\_az\_source} validates \conf{var\_az} (including the reader's optional \fn{check\_var\_az}
 hook on starting records) before any output. Physics modules follow the capability matrix
 (\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity
 mesh runs \code{buoyancy} (constant speeds and settling laws), \code{dvm}, \code{biofouling},
 \code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, \code{stokes} (\code{source: waves}),
-\code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader;
-row \code{side\_3d} refuses all other modules), and in two dimensions \code{windage}, \code{stokes}
+\code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader, NEMO or MITgcm;
+row \code{side\_3d} refuses all other modules; on layers that follow the bottom, row \code{side\_terrain}, neither \code{iceberg} nor the lift-off of \code{buoyancy} runs), and in two dimensions \code{windage}, \code{stokes}
 (also with \code{uniform} horizontal diffusion), \code{bgc\_traits}, \code{oil}, \code{iceberg}, and \code{sea\_ice}
 (\code{mode: pure} and \code{mode: two\_state}); icebergs run alone, forward and without diffusion. Plain (non-ice)
 auxiliary fields on C-grid stream readers are refused. The
@@ -630,7 +630,7 @@ cells (\code{cell\_levels > 0}).
 \paragraph{Adding another C-grid reader.} Because the core reads only \code{Mesh.sides},
 \code{VelocityField.uv\_layout = "side"} and the optional reader hooks (\fn{ReaderDeclaration},
 \fn{check\_run}, \fn{check\_var\_az}, \fn{mesh\_layout}, \fn{variable\_files}), supporting another structured
-C-grid ocean model with fixed z-levels requires only a reader module and its registration in
+C-grid ocean model, with levels or with layers that follow the bottom, requires only a reader module and its registration in
 \srcfile{readers/\_\_init\_\_.py}, with no change to the tracking core, integrators or statistics. The reader
 contract, declaration hooks and helper functions are documented in \code{docs/writing\_a\_cgrid\_reader.md}.
 
@@ -640,7 +640,7 @@ contract, declaration hooks and helper functions are documented in \code{docs/wr
 \fn{az\_at\_interfaces}, \fn{refuse\_other\_times}, \fn{refuse\_speeds\_on\_land} and \fn{SideStreams}
 (\srcfile{readers/\_sides.py}); \fn{MeshOption} and
 \fn{ReaderDeclaration} (\srcfile{readers/\_declare.py}); \fn{refuse\_run}, \fn{check\_layout} and
-\fn{kick\_length\_warning} (\srcfile{side\_checks.py}); \fn{interp\_side\_single}, \fn{interp\_side\_velocity},
+\fn{long\_step\_text} (\srcfile{side\_checks.py}); \fn{interp\_side\_single}, \fn{interp\_side\_velocity},
 \fn{interp\_side\_velocity\_3d}, \fn{side\_step\_3d}, \fn{apply\_side\_kicks}, \fn{into\_column},
 \fn{side\_column\_at}, \fn{sample\_side\_cells}, \fn{level\_coord}, \fn{cell\_thickness},
 \fn{cell\_floor}, \fn{BED\_GAP}, \fn{module\_bed} and \fn{module\_layer} (\srcfile{numerics/side\_velocity.py}).}
@@ -666,7 +666,7 @@ Three further tables are built from the connectivity when a run needs them and a
     \code{SideGrid.closed\_sides} so closed coasts are distinguished from open edges. Used by the beaching
     model (\cref{sec:life-beach}) and by three-dimensional horizontal kick rejection at closed raster borders.
   \item[Element areas.] Read from the model's mesh file when present (FESOM2 mesh diagnostics provide them;
-    ASCII meshes and regional extracts do not);
+    ASCII meshes do not);
     otherwise the spherical excess of the element's fan of triangles, times the square of the mesh radius.
     Used only as ratios, in the element-to-vertex averages of the barycentric scheme.
 \end{description}

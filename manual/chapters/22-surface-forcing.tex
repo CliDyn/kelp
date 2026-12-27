@@ -635,12 +635,13 @@ When \code{terms} is supplied, the step function queries \fn{\_fused\_choice}
     RK4, \code{edge\_leastsq}, \code{barycentric} with \code{elem\_search: walk}, or 2-D side-velocity
     meshes) invoke the matching unfused integrator whole-array
     with \code{stage\_hook = terms.stage}.
-  \item \emph{Refused families (\fn{REFUSED\_FAMILIES}).} The eight families without a generic twin
-    (\code{side\_3d}, \code{euler\_}\allowbreak\code{combined\_em}, \code{euler\_3d\_dl},
+  \item \emph{Refused families (\fn{REFUSED\_FAMILIES}).} The seven families without a generic twin
+    (\code{euler\_}\allowbreak\code{combined\_em}, \code{euler\_3d\_dl},
     \code{pchip\_rk2\_2d}, \code{pchip\_rk4\_2d}, \code{pchip\_}\allowbreak\code{rk2\_3d\_bary},
     \code{pchip\_}\allowbreak\code{rk2\_3d\_bary\_dl}, and
     \code{rk2\_3d\_}\allowbreak\code{bary\_tinterp\_dl}) are refused both statically at module resolution
-    (\cref{sec:surf-limits}) and dynamically inside \fn{generic\_step}.
+    (\cref{sec:surf-limits}) and dynamically inside \fn{generic\_step}. A 3-D run on cell sides (family
+    \code{side\_3d}) takes the terms in its own step \fn{side\_step\_3d}.
 \end{itemize}
 
 \begin{figure}[htbp]
@@ -1268,11 +1269,11 @@ summarizes every allowed and refused axis.
 \toprule
 Axis & Allowed & Refused before output \\
 \midrule
-Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}) in 2-D and 3-D; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}), HEALPix \code{pixel} geometry. \\
-Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level on \code{fesom2}, \code{healpix} (\code{dual}), and side-velocity meshes with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
+Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}, \code{oceananigans}, \code{roms}, \code{lonlat\_centre}) in 2-D and 3-D; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}), HEALPix \code{pixel} geometry. \\
+Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level on \code{fesom2}, \code{healpix} (\code{dual}), and side-velocity meshes, and on the layers of ROMS, with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
 Integrator / time & \code{euler}, \code{rk2}, \code{rk4}; \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted} \code{stop} or \code{cycle}; forward or backward & \code{rk45}; \code{pchip}. \\
 Diffusion & Off, \code{split} (\code{uniform}; isotropic in 3-D on side-velocity meshes), \code{split\_rk} (2-D RK2/RK4 \code{em}/\code{m1} on \code{fesom2}/\code{healpix}), vertical $A_z$ kick (3-D) & \code{composition: combined}; non-\code{uniform} diffusion on side-velocity meshes; unequal $K_h$ or porous partial cells in 3-D on side-velocity meshes. \\
-Other modules & \code{stokes (waves)} + \code{windage} (with \conf{stokes\_attribution}), \code{buoyancy}, \code{dvm}, \code{sea\_ice (two\_state)}, \code{bgc\_traits}, \code{biofouling}, \code{regulated\_sinking} & \code{windage} + \code{stokes (wind\_fraction)}; either with \code{sea\_ice (pure)} (\code{masked\_primary\_add}); \code{windage} + \code{oil} (\code{oil\_windage}). \\
+Other modules & \code{stokes (waves)} + \code{windage} (with \conf{stokes\_attribution}), \code{buoyancy}, \code{dvm}, \code{sea\_ice (two\_state)}, \code{bgc\_traits}, \code{biofouling}, \code{regulated\_sinking} & \code{windage} + \code{stokes (wind\_fraction)}; either with \code{sea\_ice (pure)} (\code{masked\_primary\_add}); \code{windage} + \code{oil} (\code{oil\_windage}); either with \code{iceberg} (\code{iceberg\_windage}, \code{iceberg\_stokes}). \\
 In-run statistics & All position-based items (\code{counts}, \code{crossings}, \code{regions}, \code{snapshots}, \code{face\_transports}, \code{budget}, \code{failures}, and \code{w}) & Every consumer of horizontal velocity (\code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy}, \code{delta\_u/v}, \code{change\_u/v}, \conf{references}, \code{age\_moments} \code{velocity}/\code{davis}, \conf{log\_properties} or \conf{along\_path.extrema} naming \code{u}/\code{v}, and \fn{FlowSampler}/\fn{sample\_velocity}). \\
 \bottomrule
 \end{tabularx}
@@ -1289,13 +1290,13 @@ plus windage and Stokes drift, whereas particles locked in sea ice (\code{SURFAC
 \code{FROZEN\_IN}) move at the sea-ice stream velocity alone and discard any windage or Stokes terms while
 locked.
 
-\paragraph{Side-velocity (C-grid) meshes and the coast rule.} On a side-velocity mesh (NEMO with
-\conf{mesh.nemo\_grid: cgrid} or MITgcm), \conf{windage} and \conf{stokes} execute in 2-D on the unfused path
+\paragraph{Side-velocity (C-grid) meshes and the coast rule.} On a side-velocity mesh
+(\cref{sec:mesh-sides}), \conf{windage} and \conf{stokes} execute in 2-D on the unfused path
 of \fn{generic\_step} and in 3-D (\conf{stokes} with \code{source: waves}) through \fn{side\_step\_3d} with
-\code{cf\_latlon} auxiliary streams and optional \code{uniform} horizontal diffusion (isotropic in 3-D) and
+\code{cf\_latlon} or \code{healpix} auxiliary streams and optional \code{uniform} horizontal diffusion (isotropic in 3-D) and
 vertical $A_z$ mixing; \code{nemo} and \code{mitgcm} auxiliary streams carry sea ice on the run's own mesh
 alone (\cref{sec:ice-cgrid}) and refuse plain wind or wave fields. In 3-D, the depth
-$d$ is measured below the resting sea surface ($z = 0$) in the cell containing each stage (including partial
+$d$ is measured below the sea surface (at rest on fixed z-levels, the moving one where the layers move with it) in the cell containing each stage (including partial
 bottom cells; on the full reference layer under \conf{mesh.nemo\_partial\_cells: porous}), and at the end of
 the drift \fn{into\_column} puts any wet alive particle below its cell's bed onto that bed (so waves and wind
 can lift a particle at the bed over a bottom step, which the current alone cannot do). Because wind, waves, and
@@ -1304,7 +1305,7 @@ two-dimensional diffusion kicks can carry a particle across a closed coastal sid
 round through water as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its step-start position when beaching is off,
 or strand it as \code{BEACHED} / \code{NONE} when \conf{numerics.beaching} is enabled
 (\cref{sec:mod-sides,sec:life-beach}; seeds on land end \code{OUTSIDE} at once). Keep \conf{numerics.dt} short
-against the scales of the flow and the coast: a step spanning several cells can no longer jump over land, but
+against the scales of the flow and the coast: a step spanning several cells does not jump over land, but
 when stopped it ends at its start position.
 
 \paragraph{Backward tracking and particle densities.} Both \conf{windage} and \conf{stokes} declare
@@ -1392,8 +1393,9 @@ data archives are required):
         backward; sinking across the \SI{0.1}{\metre} taper in one \SI{600}{\second} RK4 step matches stage-depth
         RK4 quadrature to $10^{-9}$ relative.
     \end{itemize}
-  \item \emph{Failures, missing-step counter, resume, and sharding.}
-    \srcfile{tests/test\_surface\_drift\_plumbing.py} verifies missing-wind failure and
+  \item \emph{Failures, the counter of missing steps, resume, and shards.} These cases stand in one file.
+    Tests in
+    \srcfile{test\_surface\_drift\_plumbing.py} verify missing-wind failure and
     \conf{beaching.on\_failure} remapping, joint vector validity in \code{stokes\_missing\_}\allowbreak\code{steps}
     (\code{[0, 1, 1, 1]}), forward/backward missing counts (\code{47/48} mobile, \code{0/0} unmasked,
     \code{0/1} depth-stranded, \code{1/1} failed-stencil corner), bit-for-bit parity across

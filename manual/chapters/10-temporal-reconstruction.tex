@@ -61,8 +61,7 @@ $T_{M_2}/64\approx\SI{698.66}{s}$ does not; for monthly means stamped at the cen
 windows any divisor of half a day fits. With a $\dt$ that is not a whole number of seconds the run
 clock carries rounding error, so a step meant to land on a snapshot ends slightly before or after it.
 A step that reaches a snapshot to within $10^{-5}\,\dt$ ends exactly on it and the clock is set to the
-snapshot, so the error never accumulates past a snapshot; such steps used to run steady about half of
-the time.
+snapshot, so the error never accumulates past a snapshot.
 
 \section{The order cap, and monotone-cubic reconstruction}\label{sec:temp-pchip}
 

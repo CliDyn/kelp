@@ -1,7 +1,7 @@
 \chapter{Verification and Validation}\label{ch:validation}
 
 The numerical methods of the preceding chapters are exercised by an automated test suite of about
-\num{4700} tests, plus \num{47} slow ones that need external data and run separately. The large majority guard low-level invariants --- array shapes, configuration parsing,
+\num{16000} tests, plus some slow ones that need external data and run separately. The large majority guard low-level invariants --- array shapes, configuration parsing,
 byte-for-byte reproducibility --- and are not individually informative. This chapter does not enumerate
 them. Instead it describes the tests that verify the numerical \emph{physics} against independent
 references, organized by the kind of evidence they provide, and names each so that a reader may locate it.
@@ -140,6 +140,14 @@ step of \SI{60}{\second}, 2000 particles at all depths differ by \SI{2}{\metre} 
 they have not met the coast or layers thinner than \SI{0.5}{\metre}; after a cell at the coast the numbers are \SI{11}{\metre} and
 \SI{0.73}{\kilo\metre}. The difference falls in proportion to the step. With the vertical diffusivity of the files an evenly mixed water column stays even within
 the sampling error of 5000 particles. The full tables stand in \srcfile{docs/roms/validation.md}.
+
+The readers for Oceananigans and for currents at cell centres are compared with a second program that is written with
+numpy alone and reads the same files. For four regional and global products of the Copernicus Marine Service and for a run of
+Oceananigans the largest distance between the two programs after a day is below \SI{1}{\milli\metre}. The vertical velocity
+that KELP computes from the fluxes equals the one of Oceananigans to \SI{4e-11}{\metre\per\second} in snapshots. Oceananigans
+also moves particles of its own; their distance to those of KELP is \SI{3}{\metre} at depths of
+\SIrange{100}{600}{\metre} and \SIrange{0.5}{1.6}{\kilo\metre} at \SI{5}{\metre}, and \SI{25}{\metre} there with
+\conf{mode.uv\_vertical: linear}. The tables stand in \srcfile{docs/validation\_and\_performance.md}, section~3.
 
 \begin{figure}[t]
 \centering

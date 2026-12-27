@@ -90,7 +90,7 @@ practical salinity from TEOS-10 Conservative Temperature and Absolute Salinity. 
 \conf{data.ts\_convention} (default \code{eos80}) therefore specifies how the model's temperature $T$
 ($^{\circ}$C after unit offset) and salinity $S$ are interpreted inside \fn{seawater.state}:
 \begin{itemize}[leftmargin=1.5em]
-  \item \code{eos80} (\code{teos = 0.0}, default; FESOM2, FESOM~1.4, FESOM-C, NEMO with \code{ln\_eos80}, MITgcm default):
+  \item \code{eos80} (\code{teos = 0.0}, default; FESOM2, FESOM~1.4, FESOM-C, ROMS, NEMO with \code{ln\_eos80}, MITgcm default):
     $T$ is potential temperature $\theta$ and $S$ is practical salinity $S_P$. Reference Salinity
     $S_A = (35.16504 / 35)\,S_P$ stands in for Absolute Salinity, $\Theta = \fn{ct\_from\_pt}(S_{A,0}, \theta)$
     enters \cref{eq:col-rhow}, and $\theta$ enters \cref{eq:col-muw,eq:col-mua,eq:col-mub} directly.
@@ -110,8 +110,8 @@ practical salinity from TEOS-10 Conservative Temperature and Absolute Salinity. 
     bit-identical $\rho_w$.
 \end{itemize}
 
-Any module that calls \fn{seawater.state} declares \fn{reads\_ts\_convention() = True} (currently
-settling-law \conf{buoyancy} and \conf{biofouling}). When \conf{data.ts\_convention: teos10} is active
+Any module that calls \fn{seawater.state} declares \fn{reads\_ts\_convention() = True} (settling-law
+\conf{buoyancy}, \conf{biofouling} and \conf{oil}). When \conf{data.ts\_convention: teos10} is active
 with such a module, the trajectory store records \code{<module>\_ts\_convention = "teos10"} and both
 \code{kelp\_run\_record} and the statistics compatibility record store \code{data.ts\_convention =
 "teos10"}, refusing any convention flip across resumed legs or merged shards. When \code{eos80} is used
@@ -1177,12 +1177,13 @@ modules:
 policies, and module-pair rules enforced by \srcfile{engine/capabilities.py},
 \srcfile{engine/resources.py}, and \srcfile{engine/registry.py}. All four modules refuse \conf{rk45}.
 Reading any primary passive scalar refuses \conf{numerics.\allowbreak temporal\_reconstruction: pchip} and
-HEALPix \code{pixel} geometry; on side-velocity meshes (such as NEMO with \code{mesh.nemo\_grid: cgrid}),
+HEALPix \code{pixel} geometry; on side-velocity meshes (\cref{sec:mesh-sides}),
 primary scalars are read in the containing cell, linear in depth between the centres of its layers, and the bed and layer
 thickness belong to that cell (\cref{sec:samp-modules,sec:mod-sides}). Under
 \conf{time.\allowbreak on\_exhausted: cycle} an auxiliary stream repeats with the ocean. In 2-D runs \conf{biofouling},
 \conf{regulated\_\allowbreak sinking}, and \conf{buoyancy} with a settling law are refused by the capability rows. On FESOM-C
-sigma meshes the settling laws run (row \code{buoyancy\_v3\_sigma}) and the other two are refused.
+sigma meshes the settling laws run (row \code{buoyancy\_v3\_sigma}) and the other two are refused. On the layers of
+ROMS, which follow the bottom, all four modules run (row \code{side\_terrain}), \conf{buoyancy} without \conf{resuspend}.
 
 Two sets of pair rules in \fn{PAIR\_RULES} (\srcfile{engine/resources.py}) enforce physical exclusivity:
 \conf{biofouling} and \conf{regulated\_sinking} are both refused alongside \conf{modules.oil}
@@ -1192,8 +1193,8 @@ Two sets of pair rules in \fn{PAIR\_RULES} (\srcfile{engine/resources.py}) enfor
 its own internal state. By contrast, \conf{bgc\_traits} writes no velocity and combines freely with
 \conf{buoyancy}, \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{sea\_ice},
 \conf{windage}, and \conf{stokes}, but not with \conf{oil} (both start a property from the seed file's one
-weight column); \conf{biofouling} and \conf{regulated\_sinking} also combine with
-horizontal \code{velocity\_add} modules (\conf{windage}, \conf{stokes}) within their common 3-D z-level
+weight column); \conf{iceberg} excludes all four modules; \conf{biofouling} and \conf{regulated\_sinking} also combine with
+horizontal \code{velocity\_add} modules (\conf{windage}, \conf{stokes}) within their common 3-D
 scope.
 
 \begin{table}[htbp]
@@ -1206,14 +1207,14 @@ water-column modules (\srcfile{engine/capabilities.py}, \srcfile{engine/resource
 \toprule
 Property & \code{buoyancy} (\conf{law}) & \code{bgc\_traits} & \code{biofouling} & \code{regulated\_}\allowbreak\code{sinking} \\
 \midrule
-Dimensions & 3-D only, z-level or sigma & 2-D and 3-D z-level & 3-D z-level only & 3-D z-level only \\
-Meshes & FESOM2, FESOM~1.4, FESOM-C, HEALPix (\code{dual}; \code{pixel} if \conf{fixed\_water}), 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}) & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, 2-D FESOM-C, 2-D and 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}); without a primary scalar also HEALPix \code{pixel} & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}) & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes (e.g.\ NEMO \code{cgrid}) \\
-Refused setups & 2-D, \code{rk45}, \code{pchip} (if sampled) & sigma, \code{rk45}; with a primary scalar also \code{pchip}, \code{pixel} & 2-D, sigma, \code{rk45}, \code{pchip}, \code{pixel}, 2-D fields & 2-D, sigma, \code{rk45}, \code{pchip} (primary), \code{pixel}, 2-D fields \\
+Dimensions & 3-D only, z-level, sigma or ROMS layers & 2-D and 3-D, z-level or ROMS layers & 3-D only, z-level or ROMS layers & 3-D only, z-level or ROMS layers \\
+Meshes & FESOM2, FESOM~1.4, FESOM-C, HEALPix (\code{dual}; \code{pixel} if \conf{fixed\_water}), 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, 2-D FESOM-C, 2-D and 3-D side-velocity meshes; without a primary scalar also HEALPix \code{pixel} & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes \\
+Refused setups & 2-D, \code{rk45}, \code{pchip} (if sampled) & FESOM-C sigma, \code{rk45}; with a primary scalar also \code{pchip}, \code{pixel} & 2-D, FESOM-C sigma, \code{rk45}, \code{pchip}, \code{pixel}, 2-D fields & 2-D, FESOM-C sigma, \code{rk45}, \code{pchip} (primary), \code{pixel}, 2-D fields \\
 \conf{on\_exhausted:}\allowbreak\code{ cycle} & Allowed & Allowed & Allowed (seam checked) & Allowed (seam checked) \\
 Backward (\code{time\_dir} $<0$) & Allowed only if both outcomes \code{clamp\_alive} & \code{FREEZE\_STATE} (refused with \conf{retire\_below}) & Refused & Refused \\
 \fn{reads\_ts\_}\allowbreak\fn{convention} & \code{True} & \code{False} & \code{True} & \code{False} \\
 State / particle & \SI{8}{B} $+$ \SI{8}{B}/seed col $+$ \SI{8}{B} counters (if sampled) & \SI{8}{B} (\code{bgc\_n}) $+$ \SI{8}{B} (drawn) $+$ \SI{4}{B} (sampled) & \SI{44}{B} (4 \code{float64}, 3 \code{int32}) & \SI{24}{B} (2 \code{float64}, 2 \code{int32}) \\
-Pair exclusions & \code{oil}, \code{biofouling}, \code{regulated\_}\allowbreak\code{sinking} & \code{oil} (one seed weight column) & \code{oil}, \code{buoyancy}, \code{dvm}, \code{regulated\_}\allowbreak\code{sinking} & \code{oil}, \code{buoyancy}, \code{dvm}, \code{biofouling} \\
+Pair exclusions & \code{oil}, \code{iceberg}, \code{biofouling}, \code{regulated\_}\allowbreak\code{sinking} & \code{oil} (one seed weight column), \code{iceberg} & \code{oil}, \code{iceberg}, \code{buoyancy}, \code{dvm}, \code{regulated\_}\allowbreak\code{sinking} & \code{oil}, \code{iceberg}, \code{buoyancy}, \code{dvm}, \code{biofouling} \\
 \bottomrule
 \end{tabularx}
 \end{table}

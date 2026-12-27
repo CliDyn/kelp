@@ -82,14 +82,12 @@ offset, so the midpoint method with PCHIP is the cost-effective way to buy tempo
 \paragraph{Three dimensions.} The fused three-dimensional midpoint kernel for node-layout
 barycentric velocities on z-level meshes (\cref{ch:fused}) evaluates the whole step, including the
 four-snapshot PCHIP blend, per particle; on steady steps its cost per particle does not depend on the
-mesh (\cref{sec:perf-mesh}). The unfused three-dimensional paths --- among them RK4, sigma meshes, and
+mesh (\cref{sec:perf-mesh}). The unfused three-dimensional paths --- among them RK4, sigma meshes, C-grids, and
 \conf{w\_interp} other than nearest or barycentric --- blend whole fields per stage. Those blends
 run in a parallel kernel over contiguous double-precision fields, and RK4 reconstructs its repeated
 midpoint stage once: a four-snapshot PCHIP blend of a global field of \num{47} layers by
 \num{244000} elements (an element velocity field of the \emph{core2} mesh) takes \SI{46}{ms} at eight threads instead of \SI{953}{ms} serially, and a full
-RK4 stage set (u, v, w, surface) about \SI{275}{ms} at eight threads and \SI{136}{ms} at 32. The
-whole-field reconstruction is therefore no longer a multi-second floor of three-dimensional PCHIP
-runs.
+RK4 stage set (u, v, w, surface) about \SI{275}{ms} at eight threads and \SI{136}{ms} at 32.
 
 \codeanchor{Parallel blends: \fn{\_pchip\_blend4\_flat} in
 \srcfile{numerics/temporal\_reconstruct.py} and \fn{\_blend} in \srcfile{core/io.py}; the lazy
@@ -157,7 +155,7 @@ nearest node is proven. Three measures keep this term small.
 
 \paragraph{The cell is chosen by measurement.} The automatic cell of the reader is
 $2\sqrt{A/N}$, with $A$ the bounding-box area of the mesh in square degrees, and at least \ang{0.05}. On a mesh whose resolution varies by orders of magnitude, a cell
-sized for the coarse part holds thousands of nodes in the refined part. Since September 2026 every
+sized for the coarse part holds thousands of nodes in the refined part. Every
 run chooses the cell itself (\conf{mesh.grid\_hash\_cell\_rule: occupancy}): it samples up to
 \num{200000} element centres, finds each one's exact nearest node once, and, for candidate cells
 $\ell_{\text{legacy}}/\sqrt{2}^{\,k}$, evaluates a per-query cost estimate --- the nodes of the window
@@ -515,11 +513,8 @@ per-step numbers leave out the decoding of the inputs at the start and the final
 configuration wrote no checkpoints, and with checkpoints each statistics checkpoint falls into the \code{rec=}
 phase of its step.
 
-% COST-ROWS-PLACEHOLDER: replace the next sentence with the measured rows of runs (p), (q), (r)
-% and (v) of statistics_cost.py: along_path, positions at ages, an item by class, budget and the end record.
-\textbf{[The cost of the per-particle tables (\code{along\_path}, positions at ages, the end record), of
-\code{budget} and of an item split by hash classes is not yet measured on this node; its rows will be added
-here from the same benchmark.]}
+The cost of the per-particle tables (\code{along\_path}, positions at ages, the end record), of
+\code{budget} and of an item split by hash classes has not been measured on this node.
 
 \codeanchor{\raggedright \srcfile{benchmarks/single\_node/statistics\_cost.py} and its rows in
 \srcfile{benchmarks/single\_node/statistics\_cost.md}; the phase timing is the verbose branch of
@@ -530,7 +525,7 @@ here from the same benchmark.]}
 A release is sharded in three steps: the seeds are sorted spatially (by HEALPix cell, then depth),
 so that consecutive particles share cached velocity data --- worth 17\,\% on the fused
 three-dimensional step at a million particles; the sorted file is split into contiguous shares, one
-per process; and the per-process outputs are merged in shard order afterwards. A deterministic run
+per process; and the per-process outputs are merged in shard order afterwards. A run
 with a single release, sharded and merged, is data-identical to the unsharded run, stochastic features
 included: the splitting tool writes each shard's position in the full release into the shard file, and
 the engine keys every random draw by the particle's index in the full release (\cref{sec:diff-rng}).

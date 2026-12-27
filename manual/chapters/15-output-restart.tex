@@ -32,7 +32,6 @@ included; \code{kelp run} and \code{kelp info} name every file it replaces.
 \end{equation}
 so a chunk holds about \SI{4}{MB}. Up to half a million particles the particle axis is one block and a chunk
 is one or more complete time columns; above that, a subset of particles reads only the blocks it touches.
-Outputs written before this layout (August 2026) keep a single particle block.
 
 \section{What is written}\label{sec:out-schema}
 

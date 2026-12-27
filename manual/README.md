@@ -6,7 +6,7 @@ claim linked to the source (`file:function`), with a purpose-built schematic for
 each non-trivial method. Scope is the engine's numerics and code linkage (no
 experiment results; engineering measurements of speed and memory are in chapter 17), plus a
 final part on the in-run statistics (chapter 18), the agent skills (chapter 19) and physics
-modules (chapters 20-25). The built `main.pdf` has about 440 pages.
+modules (chapters 20-25). The built `main.pdf` has about 455 pages.
 
 ## Build
 
@@ -27,7 +27,7 @@ overfull boxes, all references and citations resolved**.
 - `figs/` — the one reused result PNG (`revtest_roundtrip.png`); every other figure is inline TikZ
   or pgfplots.
   `\graphicspath` is `{figs/}`, so the manual builds standalone.
-- `refs.bib` — bibliography. `PROGRESS.md` — chapter checklist / plan of record.
+- `refs.bib` — bibliography. `PROGRESS.md` — which page of `docs/` belongs to which chapter.
 
 ## Updating the manual
 

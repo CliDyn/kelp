@@ -456,9 +456,11 @@ where $V_{\mathrm{raw}}(\mathbf{w})$ is evaluated once at preflight from the fre
 Over one outer step $\dt$, \fn{\_fractions} advances the seven fractions with a two-stage
 midpoint-exponential integrator (\fn{\_decay}):
 \begin{equation}\label{eq:oil-frac-step}
-  c_i' = c_{i,n}\,\exp\!\left(-\tfrac{1}{2}\,a_i\,v(\mathbf{c}_n)\,\dt\right), \qquad
-  c_{i,n+1} = c_{i,n}\,\exp\!\left(-a_i\,v(\mathbf{c}')\,\dt\right), \qquad
-  F_{n+1} = \max\!\left(F_n,\; 1 - w_{\mathrm{res}} - \sum_{i=1}^{7} c_{i,n+1}\right).
+\begin{aligned}
+  c_i' &= c_{i,n}\,\exp\!\left(-\tfrac{1}{2}\,a_i\,v(\mathbf{c}_n)\,\dt\right), \qquad
+  c_{i,n+1} = c_{i,n}\,\exp\!\left(-a_i\,v(\mathbf{c}')\,\dt\right), \\
+  F_{n+1} &= \max\!\left(F_n,\; 1 - w_{\mathrm{res}} - \sum_{i=1}^{7} c_{i,n+1}\right).
+\end{aligned}
 \end{equation}
 This update is second-order accurate in $\dt$, exact whenever $v$ is constant (such as a single fraction
 without residue), guarantees $0 \le c_{i,n+1} \le c_{i,n}$ and $F_{n+1} \ge F_n$, and imposes no stability
@@ -707,8 +709,8 @@ constant oil properties with temperature-, evaporation-, and emulsion-dependent 
 $T_K = T + 273.15$ and step-start $(F_n, Y_n)$ (plus step-start fractions $\mathbf{c}_n$ under
 \code{fractions}):
 \begin{align}
-  \rho_{\mathrm{line}}(T_K) &= \rho_a + \rho_b\,T_K, \qquad
-  \rho_{\mathrm{oil}} = \begin{cases}
+  \rho_{\mathrm{line}}(T_K) &= \rho_a + \rho_b\,T_K, \notag \\
+  \rho_{\mathrm{oil}} &= \begin{cases}
     \rho_{\mathrm{line}}(T_K), & \code{fingas\_log},\;\code{medslik},\;\code{none}, \\[0.5ex]
     \rho_{\mathrm{line}}(T_K)\,V_{\mathrm{raw}}(\mathbf{w})\,\dfrac{w_{\mathrm{res}} + \sum_{i=1}^7 c_{i,n}}{V_{\mathrm{raw}}(\mathbf{c}_n)}, & \code{fractions},
   \end{cases} \label{eq:oil-fit-state} \\
@@ -1424,12 +1426,12 @@ is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-
 (\srcfile{engine/resources.py}), \fn{Oil.for\_run}, registry checks, and preflight:
 \begin{itemize}[leftmargin=1.5em]
   \item \emph{Meshes and dimensions:} allowed by rows \code{oil\_fesom2\_2d}, \code{oil\_fesom2\_z},
-    \code{oil\_healpix\_2d}, \code{oil\_healpix\_z}, \code{oil\_side\_2d}, and \code{side\_3d\_oil} on
-    \code{fesom2}, \code{healpix} (\conf{mesh.healpix\_geometry: dual}), and C-grid side-velocity meshes
-    (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, and \code{mitgcm}) in 2-D and 3-D z-level runs. On
-    C-grid meshes, temperature and salinity come from the containing cell, linear in depth between the centres of its layers (lowest wet layer holding
-    at the bed), sea ice comes from a stream using the reader of the run's own mesh (\cref{sec:ice-cgrid}),
-    wind and waves come from \code{cf\_latlon} streams, the droplet bed is the containing cell's floor minus
+    \code{oil\_healpix\_2d}, \code{oil\_healpix\_z}, \code{oil\_side\_2d}, \code{side\_3d\_oil}, and \code{side\_terrain} on
+    \code{fesom2}, \code{healpix} (\conf{mesh.healpix\_geometry: dual}), and all side-velocity meshes
+    (\cref{sec:mesh-sides}) in 2-D and 3-D. On
+    these meshes, temperature and salinity come from the containing cell, linear in depth between the centres of its layers (lowest wet layer holding
+    at the bed), sea ice comes from a stream using the reader of the run's own mesh, which only NEMO and MITgcm have (\cref{sec:ice-cgrid}),
+    wind and waves come from \code{cf\_latlon} or \code{healpix} streams, the droplet bed is the containing cell's floor minus
     \SI{1}{\milli\metre} (\fn{BED\_GAP}, \fn{module\_bed} in \srcfile{numerics/side\_velocity.py}), and steps
     ending on land strand as \code{BEACHED} / \code{NONE} with beaching (\conf{criteria: [on\_failure]},
     \conf{resuspension: never}) or end as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} without beaching, keeping
@@ -1495,6 +1497,8 @@ Partner module & Verdict & Enforcement and physical reason \\
   Pair rule \code{oil\_windage}: \conf{oil} carries its own slick wind drag (\conf{oil.windage}). \\
 \conf{sea\_ice} (\code{pure} or \code{two\_state}) & refused &
   Pair rule \code{oil\_sea\_ice}: different particle type; oil in ice uses \conf{oil.ice\_ramp}. \\
+\conf{iceberg} & refused &
+  Pair rule \code{iceberg\_oil}: every particle of a run with icebergs is a berg. \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -1568,8 +1572,8 @@ independent reference modules (\srcfile{tests/\_oil\_reference.py},
     pair rules, \conf{resuspension} refusal, backward policy, checks of the record interval, global attributes,
     64-bit \fn{leg\_summary} sums, and scalar AST/finite-branch compliance of all 20 functions in
     \fn{KERNEL\_FUNCTIONS}.
-  \item \emph{Evaporation by boiling fractions} (\srcfile{tests/test\_oil\_fractions.py},
-    \srcfile{tests/test\_oil\_fractions\_runs.py}, \srcfile{tests/test\_oil\_golden.py}): verifies
+  \item \emph{Evaporation by boiling fractions} (\srcfile{test\_oil\_golden.py},
+    \srcfile{test\_oil\_fractions.py} and \srcfile{test\_oil\_fractions\_runs.py}): verifies
     \fn{record\_fractions} on hand-worked mass- and volume-fraction curves and all refusals; checks
     fraction vapour pressures, molar masses, and densities, the two-stage midpoint-exponential step against
     \SI{1}{\second} integration (within $0.05$ percentage points over two days at $\dt = \SI{3600}{\second}$),

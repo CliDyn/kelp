@@ -2,13 +2,14 @@
 
 In a three-dimensional run the particle also moves vertically, driven by the model vertical velocity
 $\Wvel$. This chapter describes the sign convention of $\Wvel$ and how each reader establishes it,
-how the depth coordinate is organized for the two vertical-coordinate families, how the layer
+how the depth coordinate is organized, how the layer
 containing a particle is found, how the horizontal velocity is read in depth --- per layer or linearly
 between its data points --- how $\Wvel$ is interpolated to the particle in the vertical and then
 in the horizontal, how a step advances the depth on a terrain-following mesh, and how a particle is
-held within the water column. The two families are the fixed depth levels (z-levels) of FESOM2, FESOM~1.4
+held within the water column. On meshes with velocities at nodes or elements there are two families: the fixed depth levels (z-levels) of FESOM2, FESOM~1.4
 and the HEALPix products, and the terrain-following sigma coordinate of FESOM-C; they are implemented by
-\emph{separate} routines throughout, and we give each explicitly. Depth $\depx$ and vertical velocity
+\emph{separate} routines throughout, and we give each explicitly. On C-grids the step runs in the layers of the cell, which may move with the
+sea surface or follow the bottom (\cref{sec:vert-moving}). Depth $\depx$ and vertical velocity
 $\Wvel$ are positive downward (\cref{sec:intro-conv}). On a z-level mesh the vertical position update
 is
 \begin{equation}\label{eq:vert-update}
@@ -62,19 +63,18 @@ producer (reader) & variable & file convention & conversion \\
 FESOM2 (\code{fesom2}) & \code{w} & positive up; in the zstar coordinate the velocity \emph{through} the moving interfaces & negated \\
 HEALPix products (\code{healpix}) & \code{wo}, \code{avg\_wo} & positive up (``upward sea water velocity'') & negated \\
 FESOM-C (\code{fesomc}) & \code{w} & positive up; the flux through the sigma interfaces per unit area, zero at the surface and the bottom & negated \\
+FESOM~1.4 (\code{fesom14}) & \code{wo} & positive up & negated \\
+currents at cell centres (\code{lonlat\_centre}) & \code{wo} & positive up & negated \\
 offline reconstruction & \code{w} & positive down, attribute \code{positive = "down"} & none \\
 \bottomrule
 \end{tabular}
 \caption{Vertical-velocity conventions of the supported producers and the conversion each reader
-applies. The FESOM-C diagnostic \code{w\_cart} is refused: its flux term lacks the dia-sigma part of the
+applies. The other C-grid readers compute the vertical velocity from the flow through the sides and read none. The FESOM-C diagnostic \code{w\_cart} is refused: its flux term lacks the dia-sigma part of the
 Cartesian vertical velocity.}
 \label{tab:vert-wsign}
 \end{table}
 
-\codenote{Engine versions before September 2026 applied no conversion, so their three-dimensional
-FESOM2 and HEALPix runs moved particles vertically in the wrong direction. The sign is now tested
-against the equatorial upwelling in real model output. A vertical-velocity file written by the offline
-reconstruction before that date carries no attribute and is read with \conf{w\_positive: down}.}
+The sign is tested against the equatorial upwelling in real model output.
 
 \paragraph{The zstar coordinate of FESOM2.} FESOM2's interfaces move with the sea surface, and its
 \code{w} is the flow through them. The engine integrates it on the fixed reference levels, where the
@@ -83,8 +83,8 @@ error $\eta/H$ in the vertical rate, about $10^{-4}$ in the deep ocean and \SIra
 shelf \SIrange{50}{100}{\metre} deep. The recorded depth is the zstar (reference) depth, which differs
 from the physical depth by $\eta\,(1-\depx/H)$, at most $|\eta|$.
 
-\codeanchor{\fn{resolve\_w\_sign} in \srcfile{readers/\_\_init\_\_.py}, applied by the FESOM2,
-HEALPix and FESOM-C readers; the key \conf{mode.w\_positive} is validated in \srcfile{core/config.py}.}
+\codeanchor{\fn{resolve\_w\_sign} in \srcfile{readers/\_\_init\_\_.py}, applied by the readers of
+\cref{tab:vert-wsign}; the key \conf{mode.w\_positive} is validated in \srcfile{core/config.py}.}
 
 \section{Vertical coordinate: z-levels and sigma}\label{sec:vert-coord}
 
@@ -735,7 +735,7 @@ serves them, with a table of thicknesses for each cell in place of one for all. 
 files do not name the transform, \conf{mesh.vertical\_transform} must. The depth of a particle counts from the moving surface, and a seed deeper than
 $h+\zeta$ lies below the bed. The variable \code{w} of the files is refused: it holds the motion along the sloping layers, which the particle
 has already by staying in its layer. In the output of a tidal fjord that would be an error of 44 to 81\,\% of \code{w} (rms). The computed flow through the
-layers together with the motion of the layers gives \code{w} of the files to 1 to 3\,\% (\srcfile{docs/roms/layers.md}). The statistic \code{w} and three-dimensional icebergs are
+layers together with the motion of the layers gives \code{w} of the files to 1 to 3\,\% (\srcfile{docs/roms/layers.md}). The statistic \code{w}, three-dimensional icebergs and the lift-off of grains from the bed are
 refused on such layers.
 
 \codeanchor{The decision is \fn{\_decide\_moving\_layers} (\srcfile{readers/nemo/reader.py}); \fn{cell\_stretch},

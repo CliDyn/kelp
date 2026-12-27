@@ -612,10 +612,10 @@ Three integration points carry the added names so that every reader and cache se
   \item \fn{\_open\_run\_dataset} (\srcfile{readers/\_\_init\_\_.py}) passes a shallow copy of \code{mode} with
     the added names appended to \code{sample\_vars} whenever \fn{added\_read\_vars} is non-empty (leaving the
     original \code{mode} object unchanged for trajectory output and the compatibility record, and passing the
-    original object untouched when no names are added), so multi-file FESOM2, FESOM~1.4 and NEMO readers open
+    original object untouched when no names are added), so readers with several files open
     the statistics-only scalars without per-reader code changes;
   \item \fn{\_scalar\_names} in \srcfile{readers/\_\_init\_\_.py} adds \conf{statistics.variables}, so separate
-    HEALPix scalar stores (\conf{data.ncinput\_scalars}) are joined and described by \code{kelp info};
+    files of scalars (\conf{data.ncinput\_scalars}) are joined and described by \code{kelp info};
   \item \fn{\_shared\_fields\_tag} (\srcfile{tracking.py}) adds the sorted distinct names under its own key only
     when \conf{statistics.variables} is non-empty, separating shared-cache generations of runs with and without
     statistics variables while leaving existing cache tags byte-identical.
@@ -664,7 +664,7 @@ interpolation is undefined) that is a pure function of the sampled point and ins
     \si{m\,s^{-1}} positive downward (the sign of the trajectory output). Refused at start in two-dimensional
     runs, on sigma meshes, where the model's vertical velocity is the dia-sigma flux rather than $\dd\depx/\dd t$, and
     where the layers move with the sea surface (\cref{sec:vert-moving}), where it is the flux through the moving layers.
-  \item \emph{Side-velocity meshes (\code{Mesh.sides}, e.g.\ NEMO with \conf{mesh.nemo\_grid: cgrid}).} In two
+  \item \emph{Side-velocity meshes (\code{Mesh.sides}: C-grids and currents at cell centres).} In two
     dimensions, $u$ and $v$ call the surface flux interpolator (\fn{interp\_side\_velocity}). In three
     dimensions, because that registry function reads only the surface sides, the sampler instead runs the first
     stage of \fn{side\_step\_3d} on the compact subset of masked particles: nearest node, containing cell,
@@ -721,9 +721,9 @@ of the section and the compatibility record only when it is set, and a store wit
 
 \paragraph{Inputs, units and \texttt{data.ts\_convention}.} What the two input variables represent is set by
 \conf{data.ts\_convention} (accepted for every reader, matched exactly): \code{eos80} (the default) means
-potential temperature referenced to \SI{0}{dbar} and practical salinity (FESOM2, FESOM~1.4, FESOM-C, NEMO
-run with \code{ln\_eos80}, and MITgcm default); \code{teos10} means Conservative Temperature and Absolute
-Salinity (NEMO run with \code{ln\_teos10} or MITgcm TEOS-10). Set \conf{data.ts\_convention} from the model run's namelist or documentation rather than
+potential temperature referenced to \SI{0}{dbar} and practical salinity (FESOM2, FESOM~1.4, FESOM-C, ROMS, NEMO
+run with \code{ln\_eos80}, and MITgcm by default); \code{teos10} means Conservative Temperature and Absolute
+Salinity (NEMO run with \code{ln\_teos10}, MITgcm or Oceananigans with TEOS-10). Set \conf{data.ts\_convention} from the model run's namelist or documentation rather than
 from file labels, since some stores call the salinity ``practical salinity'' with units \si{g\,kg^{-1}} either
 way; a wrong choice biases $\sigma_2$ by about \SIrange{0.02}{0.17}{kg\,m^{-3}} (\SI{0.13}{kg\,m^{-3}} at
 $\Theta=\SI{10}{\degreeCelsius}$ and $S_{\mathrm{A}}=\SI{35}{g\,kg^{-1}}$). The units of \conf{theta}
@@ -847,7 +847,7 @@ cast. A finite sample within its bound yields the integer sample $I(x) = \operat
 Quantity & Units & Default $q$ & Default $Q_{\max}$ & Notes \\
 \midrule
 \code{u}, \code{v} & \si{m\,s^{-1}} & \num{1e-3} & \num{6} & flow velocity, geographic east/north \\
-\code{w} & \si{m\,s^{-1}} & \num{2e-6} & \num{1e-2} & 3-D z-level runs only, positive down \\
+\code{w} & \si{m\,s^{-1}} & \num{2e-6} & \num{1e-2} & 3-D z-level runs with layers at rest, positive down \\
 \code{z} & \si{m} & \num{2} & \num{12000} & 3-D runs only \\
 \code{dx}, \code{dy} & \si{m} & \num{100} & \num{5.0e7} & \code{age\_moments} displacement only; refused in \code{sums}, \conf{log\_properties} and \conf{variables} \\
 \code{age} & steps & \num{1} (exact) & scope steps & exact integer $g - r + 1$; no \conf{quantities} entry allowed \\
@@ -1192,10 +1192,10 @@ steps and, within a step, the order of the crossings by $f$, then by piece (the 
 \code{first\_hit\_order}); the hit is decided once, and later crossings never change it, while they are still
 counted in \code{count} like every other crossing. Four columns join the item's per-particle table (the summary
 columns of \conf{per\_particle} come first when that key is set too):
-\begin{center}\footnotesize
+\begin{center}\footnotesize\setlength{\tabcolsep}{5pt}
 \begin{tabular}{@{}llll@{}}
 \toprule
-Column & Type & Meaning & Without a hit \\
+Column & Type & Meaning & No hit \\
 \midrule
 \code{first\_hit\_line} & int32 & the line, an index into the coordinate \code{line} & $-1$ \\
 \code{first\_hit\_g} & int64 & the global step of the crossing & $-1$ \\
@@ -2404,10 +2404,10 @@ writes five verification attributes into the NetCDF file:
     velocity stores, $\dt$, integrator, temporal settings, \conf{on\_exhausted}, diffusion and its seed, beaching
     and its dry mask, or rotation changes the key;
   \item \code{kelp\_version}: the engine version that wrote the first pass;
-  \item \code{jobs}: a JSON list of per-job entries \code{\{job,} \code{n\_particles,} \code{t\_g0\_hex[,}
+  \item \code{jobs}: a JSON list with one entry per job, \code{\{job,} \code{n\_particles,} \code{t\_g0\_hex[,}
     \code{release\_fingerprint]\}}.
-    For every full format-2 job, the engine computes a \emph{release fingerprint} (\fn{release\_fingerprint}) at
-    preflight as the SHA-256 over the contiguous little-endian \code{float64} arrays
+    For every full format-2 job, the engine computes at preflight a \emph{release fingerprint}
+    (\fn{release\_fingerprint}) as the SHA-256 over the contiguous little-endian \code{float64} arrays
     \code{(release\_lon,} \code{release\_lat,} \code{release\_z,} \code{release\_time)} in global particle order
     --- followed, when the run's physics modules read seed-file columns at release, by a fixed tag and each such
     column's number (\code{int64}) and values (\code{float64}) in ascending column order (without such columns,
@@ -2685,10 +2685,7 @@ the weights. The state takes \SI{28}{B} per pair and is checkpointed, the per-st
 the pair index \SI{16}{B} per pair; \code{kelp info} prints the pair count when the seed file exists. Each active
 pair costs two separations per step.
 
-% COST-ROWS-PLACEHOLDER: replace the next sentence with the measured cost of run (t) of
-% statistics_cost.py: a pair_separation item.
-\textbf{[The measured cost of a \code{pair\_separation} item is not yet in this manual; it will be added from the
-cost benchmark (\cref{sec:perf-stats}).]}
+The time that a \code{pair\_separation} item takes has not been measured (\cref{sec:perf-stats}).
 
 \codeanchor{\raggedright \fn{read\_seed\_pairs} in \srcfile{core/release.py}; \fn{resolve\_pairs},
 \fn{check\_members} and \fn{ParticlePairs} in \srcfile{statistics/pairs.py}; \fn{PairSeparation} and its kernels in
@@ -2929,10 +2926,7 @@ balance is pinned on step sets aimed at grid corners and edges and on random tra
 against the every-step oracle by \code{tests/test\_statistics\_transport\_oracle.py}, the helpers by
 \code{tests/test\_statistics\_streamfunctions.py}.}
 
-% COST-ROWS-PLACEHOLDER: replace the next sentence with the measured cost of a face_transports item
-% from statistics_cost.py.
-\textbf{[The measured cost of a \code{face\_transports} item is not yet in this manual; it will be added from the
-cost benchmark (\cref{sec:perf-stats}).]}
+The time that a \code{face\_transports} item takes has not been measured (\cref{sec:perf-stats}).
 
 \section{The velocity a run reads, and seeds by transport}\label{sec:stats-seeding}
 
@@ -4000,11 +3994,8 @@ does \code{by: class}. A \code{budget} item makes one pass over all particles at
 extremum and per mixed-layer depth; a \code{snapshots} item with \conf{per\_particle} copies the positions of the
 particles that reach an age in that step; the end record compares the two status arrays and writes only the rows of the particles whose status changed.
 
-% COST-ROWS-PLACEHOLDER: replace the next sentence with the measured cost of runs (p), (q),
-% (r) and (v) of statistics_cost.py: along_path with the end record, positions at ages, an item by class, budget.
-\textbf{[The measured cost of \code{along\_path}, the end record, positions at ages, an item split by hash
-classes and \code{budget} is not yet in this manual; it will be added from the cost benchmark
-(\cref{sec:perf-stats}).]}
+The time that \code{along\_path}, the end record, positions at ages, an item split by hash
+classes and \code{budget} take has not been measured (\cref{sec:perf-stats}).
 
 \section{Verification}\label{sec:stats-tests}
 
@@ -4095,7 +4086,7 @@ Five groups of tests carry the claims of this chapter:
   \item Under \conf{numerics.temporal\_reconstruction: pchip}, endpoint samples (\cref{sec:stats-sampler}) remain
     linearly blended between the two bracketing records rather than using the four-snapshot cubic.
   \item On a sigma mesh, \code{w} is refused in \code{sums} and \conf{log\_properties}, because the model's
-    vertical velocity there is the dia-sigma flux rather than $\dd\depx/\dd t$; it is refused likewise where NEMO layers
+    vertical velocity there is the dia-sigma flux rather than $\dd\depx/\dd t$; it is refused likewise where the layers of a C-grid model
     move with the sea surface (\cref{sec:vert-moving}). There a particle that stays in its water crosses fixed depth
     edges with the tide, and counts of such crossings contain the tide.
   \item In \code{field\_events}, crossing fractions are interpolated linearly between the two step-end field

@@ -1,12 +1,12 @@
 \chapter{Horizontal Velocity Interpolation}\label{ch:hvel}
 
 Once a particle has been located (\cref{ch:localization}), the horizontal velocity must be
-interpolated from the surrounding mesh values to the particle position. \textsf{KELP} provides
+interpolated from the surrounding mesh values to the particle position. For velocities at nodes and elements \textsf{KELP} provides
 three schemes, selected by the configuration key \conf{uv\_interp}: a \emph{barycentric} scheme,
 which blends the values at the vertices of the containing element; a \emph{least-squares} scheme
 (the default), which fits a plane to the velocities at the element centres around the nearest node;
 and an \emph{edge least-squares} scheme, which fits the plane to the containing element and its
-edge neighbours, with a wall condition at the coast. The schemes are matched to the storage layout
+edge neighbours, with a wall condition at the coast. Velocities on the cell sides of a C-grid have a scheme of their own, set by the reader (\cref{sec:mesh-sides}). The schemes are matched to the storage layout
 of the velocity (\cref{sec:mesh-anatomy,tab:hvel-layouts}): the two least-squares schemes read
 element-centre values, so supplying node-layout velocity to either is refused at startup. This
 chapter gives the three schemes explicitly, including the local planar frames in which they compute,
@@ -20,7 +20,7 @@ velocity source & layout & admissible \conf{uv\_interp} \\
 \midrule
 FESOM2 \code{u}/\code{v}; FESOM-C element fields; HEALPix pixel geometry & element & \conf{leastsq}, \conf{edge\_leastsq}, \conf{barycentric} \\
 FESOM2 \code{unod}/\code{vnod}; FESOM~1.4 \code{uo}/\code{vo}; FESOM-C node fields; HEALPix dual mesh; NEMO T-point path (C-grid faces averaged to T-points) & node & \conf{barycentric} \\
-Side-velocity meshes (e.g.\ NEMO with \conf{mesh.nemo\_grid: cgrid}) & side & \conf{side} \\
+NEMO with \conf{mesh.nemo\_grid: cgrid}; MITgcm; Oceananigans; ROMS; currents at cell centres (averaged to the sides) & side & \conf{side} \\
 \bottomrule
 \end{tabular}
 \caption{Velocity layouts by source and the interpolation schemes each admits. The layout is detected
@@ -304,7 +304,7 @@ starts.}
 The barycentric scheme of \cref{sec:hvel-bary} generalizes from the triangular meshes of FESOM2 to
 meshes with quadrilaterals: the mixed meshes of FESOM-C, the dual mesh built from a HEALPix grid
 (mostly quadrilaterals; an all-wet sphere has exactly eight triangles), the pixel geometry of a
-HEALPix grid and the meshes built from structured NEMO grids (quadrilaterals only). Every horizontal
+HEALPix grid and the meshes built from structured grids (quadrilaterals only). Every horizontal
 interpolator is split into a \emph{geometric weight stage}, which depends on the number of vertices of
 the containing element, and a \emph{value stage}, which depends only on the field layout. The plain
 least-squares scheme bypasses the geometric stage entirely --- it reads one velocity per element
@@ -381,7 +381,7 @@ weight stage after containment has been established. The same vertex-count branc
 sampling (\cref{ch:sampling}); the \conf{nearest}, \conf{idw} and \conf{leastsq} options of those
 routines are independent of element shape. Element areas enter only when an element-layout vertex
 value is formed as an area-weighted average (\cref{sec:hvel-bary}). They are read from the model's mesh
-file when it provides them (FESOM2 mesh diagnostics do; ASCII meshes and regional extracts do not); otherwise they are computed on the sphere as the
+file when it provides them (FESOM2 mesh diagnostics do; ASCII meshes do not); otherwise they are computed on the sphere as the
 spherical excess of the element's fan of triangles times the square of the mesh radius. Because they
 appear only as ratios, their absolute scale is immaterial.
 
