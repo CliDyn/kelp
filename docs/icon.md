@@ -89,6 +89,7 @@ vertical coordinates of the model (z and z-star). The movement of the sea surfac
 
 - **Modules** run as on the C-grid meshes with z-levels ([cgrid_modules.md](cgrid_modules.md)); what they read of this model are fields at the centres of the triangles.
 - **Water for settling laws:** `temp_var: to`, `salt_var: so` (CMIP6: `thetao`, `so`), with `data.ts_convention: eos80` for potential temperature and practical salinity.
+- **Horizontal mixing (3-D):** constant `uniform` (`kh_zonal == kh_meridional`), or `hastings1970` with a triangle-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)).
 - **Vertical mixing:** the constant `numerics.diffusion.az_const` only.
 - **Sampled fields** (`mode.sample_vars`): the value of the triangle, on the levels of the velocity or without levels.
 - **Eddy transports** of a coarse run (the parameterization of Gent and McWilliams) are not in `u`, `v` and thus not in the tracks.
@@ -149,7 +150,7 @@ wet, 64 levels.
 
 **Not tried on output of the model:** the files as the model itself writes them, snapshots, daily means, cuts, grids with a refined part.
 
-**Not there:** `mass_flux` and other variables on the edges; layers that move with the sea surface; the mixing coefficients of the model; its eddy transports; sea ice.
+**Not there:** `mass_flux` and other variables on the edges; layers that move with the sea surface; the vertical mixing coefficients of the model; its eddy transports; sea ice.
 
 ## References
 

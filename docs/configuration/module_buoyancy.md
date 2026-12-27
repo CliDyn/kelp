@@ -57,8 +57,8 @@ behaviour, capabilities, drivers, attributes, and records.
 | `resuspend.critical_stress` | *(for `resuspend`)* | Finite real number `> 0` (N m⁻²), or `{source: seed_column, column: <int >= 7>}` for one value per particle. No grain leaves the bed below this stress. |
 | `resuspend.rate` | *(for `resuspend`)* | Finite real number `> 0` (s⁻¹): the rate at which grains leave the bed at twice the critical stress. A grain at rest leaves within the time `t` with the chance `1 - exp(-rate · t)`. |
 | `resuspend.height` | *(for `resuspend`)* | Finite real number `> 0` (m): a lifted grain starts at a height drawn evenly in `[0, height]` above the bed. |
-| `resuspend.drag_coefficient` | `0.0025`; no default on sigma meshes | Finite real number `> 0`: `C_d` of the stress `rho · C_d · (u² + v²)` with `rho` = 1025 kg m⁻³. |
-| `resuspend.roughness` | *(sigma meshes only)* | Finite real number `> 0` (m), in place of `drag_coefficient`: the roughness length `z0` of the bed. The stress is `rho · (0.4 · U / ln(1 + z_b/z0))²` with `z_b` half the thickness of the lowest layer at the particle. One of the two keys has to be given on a sigma mesh. |
+| `resuspend.drag_coefficient` | `0.0025`; no default on layers that follow the bottom (`fesomc`, `fvcom`, `roms`) | Finite real number `> 0`: `C_d` of the stress `rho · C_d · (u² + v²)` with `rho` = 1025 kg m⁻³. |
+| `resuspend.roughness` | *(`fesomc`, `fvcom` and `roms` only)* | Finite real number `> 0` (m), in place of `drag_coefficient`: the roughness length `z0` of the bed. The stress is `rho · (0.4 · U / ln(1 + z_b/z0))²` with `z_b` half the thickness of the lowest layer at the particle. One of the two keys has to be given there. On `roms` the lowest layer is that of the cell, at the end of the step. |
 | `guard.layer_fraction` | `0.5` | Finite real number `c_w` in `(0, 1]` used in the layer-crossing guards `c_w · Δz_min / max|w_sink|`. |
 | `seed` | `null` | Optional integer in `[0, 2⁶⁴)` (`bool` refused). When unset, omitted from the canonical configuration and falls back to `numerics.diffusion.seed` (default `0`). |
 
@@ -155,12 +155,11 @@ modules:
     is therefore never lifted in the step in which it settles.
   - *Stress:* `tau = 1025 · drag_coefficient · (u² + v²)` with the velocity of the lowest wet layer (also where the
     bed cuts that layer) at the place of the grain and at the start of the step.
-  - *Stress on a sigma mesh (FESOM-C):* with `roughness` the stress is `tau = 1025 · (0.4 · U / ln(1 + z_b/roughness))²`,
-    the logarithmic profile above the bed (Soulsby 1997). `U` is the speed in the lowest layer at the start of the step,
-    `z_b = 0.5 · |Δσ| · H` with the share `|Δσ|` of the lowest layer and the depth `H = max(depth + eta, Dmin)` of the water
-    at the grain at the end of the step. The grain rests at `H - z0b_min`. Where `H` is `Dmin` the column is dry and no
-    grain is lifted, with `drag_coefficient` too. `kelp info` gives the threshold for a column of the median depth of the wet
-    nodes. When `z_b` there is above 5 m the run warns, because the profile holds for a few metres only.
+  - *Stress on layers that follow the bottom (`fesomc`, `fvcom`, `roms`):* with `roughness`, `tau = 1025 · (0.4 · U / ln(1 + z_b/roughness))²`
+    (Soulsby 1997), with lowest-layer speed `U` at step start. On sigma meshes,
+    `z_b = 0.5 · |Δσ| · H` (`H = max(depth + eta, Dmin)` at step end); grains rest at `H - z0b_min`, and where `H = Dmin` no
+    grain is lifted, with `drag_coefficient` too. On `roms`, `z_b` is half the cell's lowest wet layer at step end. `kelp info` prints the threshold at the median wet depth
+    (on `roms`: in the median cell, with the mesh range where thicknesses differ) and warns if `z_b > 5 m`.
   - *Probability:* `P = 1 - exp(-|dt| · r)` with `r = rate · max(tau / critical_stress - 1, 0)`, the excess stress of
     Partheniades (1965, J. Hydraul. Div. ASCE 91, 105–139), read as the chance that one grain leaves the bed. Below
     the critical stress nothing moves. Under a steady stress the share of grains that has not left the bed even once
@@ -284,7 +283,7 @@ modules:
     - invalid `tau` (boolean, non-real, non-finite, or `<= 0`: `"reentrain.tau: <v>; valid: a finite number of seconds > 0"`);
     - invalid `depth` (not a 2-element list or tuple: `"reentrain.depth: <v>; valid: [d1, d2] in m with 0 <= d1 < d2"`; element boolean, non-real, or non-finite: `"reentrain.depth[<i>]: <v>; valid: a finite number"`; negative or `d1 >= d2`: `"reentrain.depth: [<d1>, <d2>]; valid: [d1, d2] in m with 0 <= d1 < d2"`);
     - `reentrain` with `surface_outcome` other than `to_surfaced` (`"reentrain: needs surface_outcome: to_surfaced; valid: surface_outcome: to_surfaced, or leave reentrain out"`);
-  - `resuspend` without `bed_outcome: to_settled` (`"resuspend: needs bed_outcome: to_settled; valid: bed_outcome: to_settled, or leave resuspend out"`), without `critical_stress`, `rate` or `height`, with an unknown key, or with a value that is not a finite number `> 0`; with both `drag_coefficient` and `roughness` (`"valid: one of the two"`), with neither on a sigma mesh, with `roughness` on any other mesh; with a `mode.max_levels` that cuts off the lowest layer of a wet column (`"resuspend: needs the velocity of the lowest layer, which mode.max_levels cuts off"`), or on an extract that does not hold it; a value of the seed column that is not finite and positive is refused before any output, with the count and the first particle id;
+  - `resuspend` without `bed_outcome: to_settled` (`"resuspend: needs bed_outcome: to_settled; valid: bed_outcome: to_settled, or leave resuspend out"`), without `critical_stress`, `rate` or `height`, with an unknown key, or with a value that is not a finite number `> 0`; with both `drag_coefficient` and `roughness` (`"valid: one of the two"`), with neither on `fesomc`, `fvcom` or `roms` in 3-D, with `roughness` on any other mesh; with a `mode.max_levels` that cuts off the lowest layer of a wet column (`"resuspend: needs the velocity of the lowest layer, which mode.max_levels cuts off"`), or on an extract that does not hold it; a value of the seed column that is not finite and positive is refused before any output, with the count and the first particle id;
   - `resuspend.waves` without `stream` or `grain_diameter`, with an unknown key, with another `period_kind` than `tm02` or `tp`, with a diameter (or a value of its seed column) that is not finite and positive, with a stream that is not in `data.aux_streams` or lacks one of the two roles, or on a mesh that counts the depth in a partial bottom cell on the full layer (`mesh.nemo_partial_cells: porous`), because the depth there is not that of the water;
   - `w_sink.source: per_group` (`"KELP has no release groups; valid: seed_column (one value per seed row), or constant, seed_column, uniform, normal, lognormal"`) or any unknown `w_sink.source`;
   - invalid parameter values or types: booleans, non-real or non-finite numbers, `column` not an integer or `< 7` (`"columns 1-6 are the seed file's own"`), `high < low`, `sd < 0`, `sigma_ln < 0`, `guard.layer_fraction` outside `(0, 1]`, `seed` not an integer or outside `[0, 2**64)`, or an invalid outcome name (such as `to_settled` at the surface or `to_surfaced` at the bed).
@@ -311,9 +310,8 @@ modules:
     supported on FESOM2 z-level, FESOM-C sigma, NEMO `cgrid` 3-D and ROMS 3-D runs; on other readers
     (including MITgcm) it is refused before output by `readers.check_az_source`,
     so use `az_const` there. Refused with `numerics.integrator: rk45`.
-  - With `resuspend`: z-level meshes, 3-D side-velocity meshes and FESOM-C sigma meshes (rows
-    `default`, `side_3d_buoyancy_resuspend` and `buoyancy_resuspend_sigma`); refused on layers that follow the
-    bottom (`mesh.type: roms`, row `side_terrain_other`), in 2-D (`buoyancy_resuspend_2d`), with
+  - With `resuspend`: z-level meshes, 3-D side-velocity meshes, the layers of `roms` and sigma meshes (`fesomc`, `fvcom`) (rows
+    `default`, `side_3d_buoyancy_resuspend`, `side_terrain` and `buoyancy_resuspend_sigma`); refused in 2-D (`buoyancy_resuspend_2d`), with
     `data.eddy_velocity`, with `temporal_reconstruction: pchip`, on
     node and element meshes with `uv_interp` other than `barycentric` or `leastsq`, and with the HEALPix pixel geometry.
   - **Backward 3-D runs (`mode.time_dir < 0`)** are allowed only when both
@@ -454,7 +452,7 @@ modules:
   `tests/test_buoyancy_reentrain.py`; runs with the lift off the bed (decay of the number at
   rest, threshold, velocity of the lowest layer on FESOM2 and on a C-grid, balance with
   settling, resume, shards, statistics, maximum age) live in
-  `tests/test_buoyancy_resuspend.py`; slow-tier statistical validation
+  `tests/test_buoyancy_resuspend.py`, `tests/test_buoyancy_resuspend_waves.py`, `tests/test_buoyancy_resuspend_sigma.py`, and `tests/test_buoyancy_resuspend_terrain.py`; slow-tier statistical validation
   against analytic and finite-volume advection–diffusion solutions (well-mixed
   column with and without sub-steps, closed-column equilibrium forward and
   backward, rising fish eggs, settling microplastics, oil droplets surfacing and

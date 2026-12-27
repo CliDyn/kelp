@@ -4,7 +4,7 @@ The resolved velocity field carries particles by advection, but it omits the mix
 the model's resolution. The engine can represent this unresolved mixing as a random walk superimposed on
 the advective step, turning the trajectory equation into a stochastic differential equation. This chapter
 sets out the random-walk model and its treatment of the integration direction, how a horizontal kick moves
-a particle on the sphere, the three horizontal schemes, the way the diffusivity and its gradient are
+a particle on the sphere, the four horizontal schemes, the way the diffusivity and its gradient are
 sampled from the mesh, the vertical random walk, the counter-based random-number generator that makes the
 result reproducible and restart-safe, and how the kicks compose with the integrators. Diffusion is off by
 default; when disabled it is byte-for-byte identical to a purely advective run.
@@ -82,18 +82,18 @@ crosses the edge returns to where the step began, none was lost, and the density
 \fn{into\_column} (\srcfile{numerics/side\_velocity.py}); coast-along-step check in \fn{stopped\_on\_the\_way}
 and \fn{crossed\_land} (\srcfile{engine/coast.py}).}
 
-\section{The three horizontal schemes}\label{sec:diff-schemes}
+\section{The four horizontal schemes}\label{sec:diff-schemes}
 
-The key \conf{diffusion.scheme} selects among three realizations of increasing fidelity to a spatially
-varying diffusivity. The \conf{uniform} scheme uses a constant diffusivity taken from the configuration
+The key \conf{diffusion.scheme} selects among four horizontal schemes. The \conf{uniform} scheme uses a constant diffusivity taken from the configuration
 (\conf{kh\_zonal}, \conf{kh\_meridional}) and adds the kick of \cref{eq:diff-step} with no gradient term.
-The \conf{em} scheme (Euler--Maruyama) reads a spatially varying diffusivity from the dataset and adds the
+In three dimensions, \conf{hastings1970} handles a spatially varying horizontal diffusivity (\conf{var\_kh}, or one constant number with $\conf{kh\_zonal} = \conf{kh\_meridional}$) without computing gradients, as set out below.
+The two-dimensional \conf{em} scheme (Euler--Maruyama) reads a spatially varying diffusivity from the dataset and adds the
 Itô drift, per component,
 \begin{equation}\label{eq:diff-em}
   \Delta x = u\,\dt+\partial_x K_x\,\lvert\dt\rvert + \sqrt{2K_x\lvert\dt\rvert}\;\xi_1 ,
 \end{equation}
 the drift being what prevents particles from accumulating spuriously in regions of low diffusivity and so
-keeps the scheme consistent with the diffusion equation. The \conf{m1} scheme (Milstein) adds the next
+keeps the scheme consistent with the diffusion equation. The two-dimensional \conf{m1} scheme (Milstein) adds the next
 term, $\tfrac12\partial_x K_x\,\lvert\dt\rvert\,(\xi_1^2-1)$; it is rigorous only for a separable diagonal
 diffusivity and warns once whenever the field varies in space, for which \conf{em} is the safer
 choice. With Euler (the combined composition) the diffusive part --- drift, Milstein term and noise ---
@@ -101,6 +101,14 @@ moves the particle along the great circle from the start of the step (\cref{sec:
 advective part is added on the chart; with RK2 and RK4 (the split composition) the kick is applied at the
 position the deterministic step reached. Where the diffusivity is constant, \conf{em} and \conf{m1} draw
 the same normals as \conf{uniform}; only where the kick is applied differs.
+
+\paragraph{Spatially varying horizontal diffusivity in 3-D (\texttt{hastings1970}).}
+After the flow of a step, a particle at $x$ gets the horizontal great-circle kick of size $\sqrt{2K(x)\lvert\dt\rvert}$ along each axis at constant depth. The kick to $y$ (at distance $r$) is accepted with the probability of \citet{hastings1970monte},
+\begin{equation}\label{eq:diff-hastings}
+  \alpha(x, y) = \min\!\left(1,\; \frac{K(x)}{K(y)}\,\exp\!\left(-\frac{r^2}{4\lvert\dt\rvert}\left(\frac{1}{K(y)} - \frac{1}{K(x)}\right)\right)\right),
+\end{equation}
+and otherwise the particle stays where the flow has left it. No spatial derivative of $K$ is needed, and evenly filled water stays even at any time step. A kick is also rejected if its end lies on land, outside the mesh, below the sea bed, in an ice shelf, or where $K = 0$, or if its straight line crosses a coast or an open edge of the mesh without a short way round through water (\fn{stopped\_on\_the\_way}). Because every condition is symmetric between a kick and the return kick, the walk ends no particle and strands none; only the flow and physics modules carry particles out. The diffusivity $K$ is the value of the layer the particle is in (no blend in depth) at the nearest node (FESOM2, FESOM~1.4 column-only, HEALPix dual) or containing cell (NEMO \conf{cgrid}, MITgcm, Oceananigans, MOM6, ICON-O, ROMS/CROCO, \code{lonlat\_centre}); fields on interfaces, sides, or corners are refused. Sigma layers (FESOM-C, FVCOM), two-dimensional runs, periodic windows, \conf{rk45}, \conf{nemo\_grid: tpoint}, and \conf{nemo\_partial\_cells: porous} are refused.
+At a jump of $K$ from \SI{100}{\metre\squared\per\second} to \SI{1000}{\metre\squared\per\second} the observed error was $0.075$, $0.040$, and $0.021$ at steps of \num{14400}, \num{3600}, and \SI{900}{\second}, and a cloud spreads too little by about \SI{4}{\percent} in variance at kicks of \SI{2.7}{\kilo\metre} (a quarter of the step halves that). Because bed, ice, and $K = 0$ are tested only at the kick endpoint, \code{kelp info} and the run log print the largest kick standard deviation beside the median column width and warn above half that width. With temporal interpolation $K$ is blended to the start of the step; with moving layers depth below the moving surface is kept and bed and layers are evaluated at step end. A horizontal walk crosses tilted density surfaces of small slope $S$ with effective vertical diffusivity $K S^2$, which should be compared against $A_z$ before using an isopycnal diffusivity below the mixed layer. On real model output of FESOM2, HEALPix, NEMO (SalishSeaCast), and ROMS (Hood Canal, doi:10.5281/zenodo.10810102) with $K$ computed from current shear, evenly filled water stayed even and kicks beside coasts and slopes followed the rule, at about \SI{20}{\percent} higher step cost on HEALPix and ROMS and \SI{5}{\percent} on NEMO against \conf{uniform}. Full details and per-reader notes stand in \srcfile{docs/diffusion/varying\_in\_3d.md}.
 
 \section{Sampling the diffusivity}\label{sec:diff-sampling}
 
@@ -175,9 +183,7 @@ cell's bed ($\text{floor} - \SI{1e-3}{\metre}$, with moving layers the floor at 
 particles projected into $[z_{\text{top}}, \text{bed}]$ by \fn{into\_column} before kicks act, so a seed below
 a wet cell's floor moves to the bed on its first step, while surfaced particles receive the horizontal kick at
 $z_{\text{top}}$ and skip the vertical kick), and the particle's end-of-step column less $z_{0b}$ on a sigma
-mesh, the same bounds as the depth clamp of \cref{sec:vert-clamp}. The vertical kick composes only with the
-\conf{uniform} horizontal scheme; in runs without physics modules it runs inside the step function after the
-deterministic step and the horizontal kick, and with no source configured the facility is dormant.
+mesh, the same bounds as the depth clamp of \cref{sec:vert-clamp}. The vertical kick composes with the \conf{uniform} and \conf{hastings1970} horizontal schemes; in runs without physics modules it runs inside the step function (or via \fn{split\_kicks} after coast and ice rules) after the deterministic step and the horizontal kick, and with no source configured the facility is dormant.
 
 \paragraph{A field on sigma layers (FESOM-C, FVCOM).} Sigma layers are moving layers too. On the axis $1-\sigma$, from 0 at the
 surface to 1 at the bed, they are at rest in every column, and the stretch is the height $H_p$ of the water at the
@@ -228,7 +234,7 @@ The random kicks are generated not by a sequential pseudo-random stream but by a
 generator \citep{salmon2011philox}, in which each draw is a stateless hash of an integer key. The key is the
 tuple of the configuration seed, the realization index, the \emph{original} particle index, the global step
 index, and the component --- zero for the horizontal pair, one for the vertical kick proposal, two for the
-vertical Metropolis acceptance uniform draw --- from which a 64-bit
+vertical Metropolis acceptance uniform draw, three for the horizontal Hastings acceptance uniform draw --- from which a 64-bit
 hash produces a uniform pair that is converted to a normal pair. Because each draw depends only on its key
 and not on the order in which draws are issued, the result is bit-for-bit identical regardless of the
 number of threads or the order of execution, and it is identical across a restart --- the same step index
@@ -239,13 +245,13 @@ over one shard of a larger release (\cref{sec:perf-shard}) adds the global index
 particle draws the same numbers in the shard as in the unsharded run. The 64-bit component slot is structured
 by \fn{comp\_code} (\srcfile{numerics/rng.py}) from the sub-step index, stream identifier and module identifier
 (ids $\ge 32$ for physics modules, leaving the core slots --- horizontal diffusion 0, vertical diffusion 1,
-vertical acceptance 2, beaching 10 and 11 --- disjoint from module streams; \cref{sec:mod-layer}).
+vertical acceptance 2, horizontal acceptance 3, beaching 10 and 11 --- disjoint from module streams; \cref{sec:mod-layer}).
 
 \section{Composition with the integrator}\label{sec:diff-composition}
 
 How the stochastic kick combines with the deterministic step depends on the scheme and the integrator
-(\conf{diffusion.composition}, resolved when the run starts). The \conf{uniform} scheme composes by
-\emph{splitting}: the deterministic step (of any integrator, including RK45) is taken first and the kick
+(\conf{diffusion.composition}, resolved when the run starts). The \conf{uniform} scheme (any integrator, including RK45) and \conf{hastings1970} (Euler, RK2, RK4 in 3-D) compose by
+\emph{splitting}: the deterministic step is taken first and the kick
 added afterward. The \conf{em} and \conf{m1} schemes with the Euler integrator \emph{combine}: the
 stochastic differential equation replaces the Euler step as a whole; this mode needs element-layout
 least-squares velocities. The same schemes with RK2 or RK4 use an opt-in split
@@ -256,14 +262,14 @@ scheme. The spatially varying schemes do not combine with RK45.
 
 The kicked position is checked like any other: on node and element meshes (and in two dimensions on
 side-velocity meshes), a kick that leaves the mesh returns the particle to its position at the \emph{start}
-of the step with status \code{OUTSIDE}. In three dimensions only the \conf{uniform}/split combination is
+of the step with status \code{OUTSIDE}. In three dimensions only the \conf{uniform}/split and \conf{hastings1970}/split combinations are
 available for the horizontal kick, and the kick is made at constant depth. On node and element meshes a kick
 that would end below the bed there is refused, and the particle stays where the deterministic step has left it:
 kicks are then refused from both sides of a slope alike, and evenly filled water stays even. On three-dimensional
 side-velocity meshes (\conf{uv\_interp: side}), horizontal diffusion requires equal \conf{kh\_zonal} and
-\conf{kh\_meridional} and shrunk partial cells (\code{cell\_metres = "shrunk"}; porous partial cells and
+\conf{kh\_meridional} (or \conf{var\_kh} with \conf{hastings1970}) and shrunk partial cells (\code{cell\_metres = "shrunk"}; porous partial cells and
 unequal $K_h$ are refused), and a horizontal kick ending in a dry cell or below the end cell's bed is
-rejected rather than lost, while a kick outside the mesh reverts to step start as \code{OUTSIDE}.
+rejected rather than lost, while a \conf{uniform} kick outside the mesh reverts to step start as \code{OUTSIDE} (a \conf{hastings1970} kick across an open edge is rejected too).
 The combined and split-with-Runge--Kutta modes are refused in three dimensions, before any output and by
 \code{kelp info}, rather than apply an unvalidated scheme. In time, the diffusivities are interpolated linearly with the velocity payload and are not included
 in the monotone-cubic reconstruction. In runs with a state-kind \code{velocity\_lock} module declaring
@@ -271,11 +277,11 @@ in the monotone-cubic reconstruction. In runs with a state-kind \code{velocity\_
 \code{kh\_scale} $= 0$ is undone after the step; the \conf{combined} composition is refused with any velocity lock
 (\cref{sec:mod-hooks,sec:ice-two-state-lock}).
 
-\codeanchor{The schemes, the drift, and the Milstein term are \fn{diffusion\_uniform\_step\_meters},
-\fn{diffusion\_em\_step\_meters} and \fn{diffusion\_m1\_step\_meters}; the counter-based generator --- a
+\codeanchor{The schemes, the drift, the Milstein term, and the Hastings ratio are \fn{diffusion\_uniform\_step\_meters},
+\fn{diffusion\_em\_step\_meters}, \fn{diffusion\_m1\_step\_meters}, \fn{hastings\_ratio}, \fn{horizontal\_kick\_accepted} and \fn{scan\_kh}; the counter-based generator --- a
 keyed SplitMix64 hash in the counter-based spirit of \citet{salmon2011philox} --- and the Box--Muller pair
-are in the same module, \srcfile{numerics/diffusion.py}. The composition is resolved by
+are in the same module, \srcfile{numerics/diffusion.py}. The 3-D spatially varying horizontal kick is \fn{node\_kick} and \fn{cell\_kick} (\srcfile{numerics/varying\_kh.py}), with field validation in \fn{check\_kh\_source} (\srcfile{readers/\_kh.py}) and kick-size reporting in \fn{kick\_size\_line} (\srcfile{side\_checks.py}). The composition is resolved by
 \fn{resolve\_composition} (\srcfile{core/config.py}; delegated by \fn{\_resolve\_composition} in
-\srcfile{tracking.py}) and applied by \fn{\_apply\_split\_diffusion\_kick},
+\srcfile{tracking.py}) and applied by \fn{\_apply\_split\_diffusion\_kick}, \fn{split\_kicks},
 \fn{\_apply\_combined\_em\_step} and \fn{\_apply\_split\_rk\_em\_kick} (\srcfile{numerics/integrators.py});
 the default offset is \fn{\_compute\_default\_dres\_m} (\srcfile{tracking.py}).}

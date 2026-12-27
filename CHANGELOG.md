@@ -7,8 +7,12 @@ the tracker was developed privately from 2026-06.
 
 ## [Unreleased]
 
+Finish a chain of jobs with the version that began it.
+
 ### Added
 
+- **A horizontal diffusivity that varies in space, in 3-D** (`numerics.diffusion.scheme: hastings1970`, `var_kh`; `docs/diffusion/varying_in_3d.md`), on FESOM2, FESOM 1.4 (one value per column), HEALPix (`dual`), NEMO (`cgrid`), MITgcm, Oceananigans, MOM6, ICON-O, ROMS/CROCO and files on cell centres (Hastings, 1970). Each horizontal kick is accepted or rejected with the Hastings probability at constant depth, needing no derivative of `K`, keeping evenly filled water even at any time step and beside coasts, slopes and ice shelves; kicks over coasts or open edges are rejected, so the walk ends no particle. Refused on sigma layers (`fesomc`, `fvcom`), in 2-D and with periodic windows.
+- **Lift-off of sediment on layers that follow the bottom (`mesh.type: roms`, ROMS and CROCO)** (`modules.buoyancy.resuspend`, with `roughness` or `drag_coefficient`; `docs/sediment.md` §3, `docs/roms/modules.md` §7): grains settled on the bed return to the water under current and wave stress, with one of `roughness` (m) or `drag_coefficient` required; with `roughness` the drag follows from the logarithmic profile (Soulsby, 1997) and half the thickness of each cell's lowest wet layer at the end of the step.
 - **ICON-O output (`mesh.type: icon`)** (`docs/icon.md`): tracks on the triangles of the model, global or a region, in 2-D and in 3-D, forward and backward, also on the files
   published for CMIP6. The transports through the edges are those of the model, and the vertical velocity follows from them. Example: `examples/config_icon.yaml`; skill: `kelp-icon`.
 - **MOM6 output (`mesh.type: mom6`)** (`docs/mom6.md`): tracks through regional output on levels in metres, in 2-D and in 3-D, forward and backward. The

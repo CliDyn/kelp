@@ -1,7 +1,7 @@
 # KELP stochastic diffusion
 
-> **Covers:** how a random "kick" is added to each particle to represent turbulent (sub-grid) horizontal mixing — the random-walk model, the three schemes (`uniform` / `em` / `m1`), the deterministic drift correction that variable-diffusivity schemes need, the counter-based random-number generator, and how the kick composes with the deterministic integrator.
-> **Does not cover:** the deterministic advection step itself (see `time_integration.md`); how the diffusivity field `Kh` and its gradient are sampled in space (see `interpolation.md` §5); the YAML keys that turn diffusion on and configure it (see `configuration/diffusion_and_beaching.md` §3.1).
+> **Covers:** the random-walk model, the four horizontal schemes (`uniform`, `hastings1970`, `em`, `m1`), the 2-D drift correction, counter-based random numbers, integrator composition, and vertical `A_z` mixing. Spatially varying horizontal diffusivity in 3-D (`hastings1970`, `var_kh`): [diffusion/varying_in_3d.md](diffusion/varying_in_3d.md).
+> **Does not cover:** deterministic advection (`time_integration.md`), spatial `Kh` gradient sampling (`interpolation.md` §5), or YAML keys (`configuration/diffusion_and_beaching.md` §3.1).
 > **Code:** `src/kelp/numerics/diffusion.py:diffusion_uniform_step_meters`, `src/kelp/numerics/diffusion.py:diffusion_em_step_meters`, `src/kelp/numerics/diffusion.py:_philox_uint64` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -10,8 +10,8 @@ single smooth streamline. Real ocean tracers do not: on top of the large-scale
 flow there is turbulent stirring at scales the model grid does not resolve.
 KELP represents that unresolved stirring as a **random displacement** added
 to each particle every step — a random walk superimposed on the deterministic
-advection. This document explains the physics of that kick, the three numerical
-schemes that produce it, the correction term the spatially-varying schemes need
+advection. This document explains the physics of that kick, the four numerical
+schemes that produce it, the correction term the 2-D spatially-varying schemes need
 to stay physically faithful, and the reproducible random-number machinery behind
 it. When diffusion is switched off (the default) none of this runs and the output
 is byte-for-byte identical to a pure-advection run.
@@ -111,12 +111,11 @@ The metre-space kernels (`diffusion_uniform_step_meters` and the EM/M1 kernels)
 return `(dx, dy)` in metres; the integrator moves the particle along the great circle.
 
 
-## 3. Three schemes
+## 3. Four schemes
 
-KELP offers three diffusion schemes, selected by `numerics.diffusion.scheme`
+KELP offers four diffusion schemes, selected by `numerics.diffusion.scheme`
 (`configuration/diffusion_and_beaching.md` §3.1). They differ in whether the diffusivity is a single
-constant or a spatially-varying field, and — when it varies — in how carefully
-they correct for that variation.
+constant or a spatially-varying field, and — when it varies — in how they handle that variation.
 
 ### A coast loses particles
 
@@ -181,7 +180,11 @@ $$
 
 where `(N_1, N_2)` is an independent standard-normal pair. Because `Kh` is
 constant there is no spatial gradient to worry about, so this scheme adds nothing
-but the random kick. It is the only scheme available in 3D.
+but the random kick. In 3-D it takes one number; for a diffusivity that varies from place to place use `hastings1970`.
+
+### `hastings1970` — spatially varying `Kh` in 3-D (Hastings, 1970)
+
+Accepts or rejects each horizontal kick at constant depth with the Hastings (1970) ratio, needing no gradient of `K` and keeping evenly filled water even on z-levels and C-grids (one number or `var_kh`): [diffusion/varying_in_3d.md](diffusion/varying_in_3d.md).
 
 ### `em` — Euler-Maruyama, with the drift correction for varying `Kh`
 
@@ -309,7 +312,7 @@ is the *composition*, set by `numerics.diffusion.composition` but normally left 
 auto-resolution by `resolve_composition` in `core/config.py`. There are three modes,
 each matched to a scheme/integrator pairing:
 
-- **`split`** — used for the `uniform` scheme with *any* integrator. The
+- **`split`** — used for `uniform` (any integrator) and `hastings1970` (Euler, RK2, RK4 in 3-D). The
   integrator runs its full deterministic step first; then the dispatch helper
   `_apply_split_diffusion_kick` adds the Brownian kick on top and re-validates the
   result. This is the simplest composition: deterministic move, then noise.
@@ -329,7 +332,7 @@ each matched to a scheme/integrator pairing:
   scheme, so it emits a one-time `RuntimeWarning` per realization; it is also 2D
   only: a 3-D run with it is refused before any output and by `kelp info`.
 
-`resolve_composition` enforces these pairings automatically: `uniform → split`;
+`resolve_composition` enforces these pairings automatically: `uniform` / `hastings1970` → `split`;
 `em`/`m1` + Euler → `combined`; `em`/`m1` + RK → the user must set `split_rk`. The
 resolved value (not the raw config value) is what gets recorded in the output
 metadata. The configuration keys are documented in `configuration/diffusion_and_beaching.md` §3.1.
@@ -339,7 +342,7 @@ The kicks never read `u`/`v`, so a horizontal velocity linear in depth
 uniform kick and the Az kick unchanged: the deterministic part of the step is
 the depth-linear step, the kicks follow as above; `em`/`m1` stay 2-D only.
 
-On side-velocity meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid` or MITgcm with `mesh.type: mitgcm`), `uniform` horizontal diffusion runs in both 2-D and 3-D (with `kh_zonal == kh_meridional` and `nemo_partial_cells: shrunk` in 3-D), together with vertical `A_z` mixing in 3-D (`az_const` on every side-velocity reader, and `var_az` on NEMO `cgrid` and ROMS). `em`/`m1`, unequal `kh_zonal` and `kh_meridional` in 3-D, and 3-D diffusion with `nemo_partial_cells: porous` are refused (`side_checks.py`, `nemo/vertical_and_mixing.md` §4b and `nemo/refusals.md` §6).
+On side-velocity meshes (`uv_interp: side`, e.g. NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`), `uniform` (2-D and 3-D, equal `kh_zonal`/`kh_meridional` in 3-D) and `hastings1970` (3-D, [diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)) run with `nemo_partial_cells: shrunk` alongside 3-D `A_z` mixing (`az_const` everywhere, `var_az` on NEMO `cgrid` and ROMS). `em`/`m1`, unequal 3-D `Kh`, and 3-D diffusion with `porous` partial cells are refused (`nemo/vertical_and_mixing.md` §4b, `nemo/refusals.md` §6).
 
 
 ## 6. What is called when
@@ -378,7 +381,7 @@ With diffusion enabled, each tracking step does the following, in order:
    particle `OUTSIDE` (`OUT_OF_BOUNDS`). A kick into the ice of an ice shelf is
    not made on any mesh (`vertical/ice_shelves.md` §6.4).
 
-5. In 3-D (only `uniform`/`split`) the kick keeps the depth `z`, in metres. On
+5. In 3-D (`uniform` or `hastings1970`, both `split`) the kick keeps the depth `z`, in metres. On
    node and element meshes a kick that ends below the bed there (z-levels: that
    of the nearest node; sigma: `H_p - z0b_min` at the end of the step) is refused:
    the particle stays `ALIVE` where the deterministic step has left it, also when
@@ -529,14 +532,11 @@ Two sources are selected per run:
   - On **ROMS and CROCO**, `AKs` or `AKt` on the interfaces of the layers of the particle's cell, 0 at the bed
     ([roms/mixing.md](roms/mixing.md) §6).
   - The field is time-blended linearly like the other fields
-    (`VelocityField.az`, lazily in temporal-interp runs). Any other reader
-    (`"diffusion.var_az: the reader of mesh.type 'healpix' reads no field of the
-    vertical diffusivity; valid: the constant az_const"`), NEMO `tpoint` (`"diffusion.var_az: mesh.type 'nemo' reads A_z with
-    nemo_grid: cgrid only; use the constant az_const"`), MITgcm
-    (`"diffusion.var_az: mesh.type 'mitgcm' runs support the constant az_const
-    only (the value of its diagnostics at the sea floor is not established)"`)
-    with `var_az` set fails before any output through
-    `readers.check_az_source` (in `kelp run`, `kelp info`, and `FlowSampler`).
+    (`VelocityField.az`, lazily in temporal-interp runs). Readers without a
+    vertical diffusivity field (HEALPix, FESOM 1.4, NEMO `tpoint`, MITgcm,
+    Oceananigans, MOM6, ICON-O, `lonlat_centre`) refuse `var_az` before any
+    output via `readers.check_az_source` (in `kelp run`, `kelp info`, and
+    `FlowSampler`), naming `az_const` as the valid alternative.
 
 **Reflective column bounds** mirror the deterministic bounds:
 

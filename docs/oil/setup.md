@@ -154,7 +154,7 @@ output records the value for wind and waves.
 
 with `euler`, `rk2`, or `rk4`, `numerics.temporal_reconstruction: linear`, and
 horizontal diffusion off or `split`/`split_rk` (on C-grid meshes, `scheme:
-uniform` only, isotropic `kh_zonal == kh_meridional` with `nemo_partial_cells:
+uniform` or 3-D `hastings1970`, isotropic `kh_zonal == kh_meridional` with `nemo_partial_cells:
 shrunk` in 3-D, and optional vertical `A_z` mixing; see [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md)
 §4b and [mitgcm/vertical_and_sampling.md](../mitgcm/vertical_and_sampling.md) §4). Under `time.on_exhausted: cycle` the
 streams (`atmos_stream`, `waves_stream`, `ice_stream`, and those of the `stokes` module)

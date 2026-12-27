@@ -143,7 +143,7 @@ time axis and cells the others must match; `data.ncinput_v` holds v and
 `data.ncinput_w` holds w (one store each, a list is refused), and
 `data.ncinput_scalars` (one store or a list) is searched for the variables the
 run reads as scalars: `mode.sample_vars`, the variables a `statistics:` section
-reads (`statistics.variables`) and, with beaching enabled,
+reads (`statistics.variables`), `numerics.diffusion.var_kh` (with `scheme: hastings1970` in 3-D), and, with beaching enabled,
 `beaching.dry_mask_var`. Without these keys the dataset is exactly that of the
 main store (plus the eta store), and runs are unchanged. The rules:
 
@@ -663,7 +663,9 @@ Mesh-from-store build: z6 1.2 s, z7 ~10 s cold / 0.5 s warm.
 
 ## 5b. Varying horizontal diffusivity, and what is not there
 
-**em/m1 spatial diffusion on pixels**: put
+**3-D spatial diffusion (`hastings1970`, `var_kh`)**: in 3-D on the dual mesh, `numerics.diffusion.scheme: hastings1970` reads `var_kh` (one value per column or per layer on the pixel axis) from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)). Values are continued downward on reading, so a missing `var_kh` in the lowest water of a pixel is not reported; the value above holds.
+
+**em/m1 spatial diffusion on pixels (2-D)**: put
 `Kh_zonal`/`Kh_meridional` (or the `diffusion.var_kh_*` names) into the
 SAME store on the pixel axis — the reader compacts them onto the wet
 nodes exactly like u/v (`kh_layout: node`), and the em/m1 kick runs through the layout-agnostic

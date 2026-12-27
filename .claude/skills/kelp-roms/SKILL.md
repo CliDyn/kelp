@@ -57,11 +57,11 @@ A complete file with vertical mixing and samples: `examples/config_roms.yaml`.
 - **Depth counts from the moving surface.** The largest seed depth is `h + zeta` of the first record, not `h`: a seed below the bed at low water never moves. Take the bed from `FlowSampler.bed_depth` (kelp-run, step 2; it needs `time.start_date` and no `windage`, `stokes` or `oil` in the configuration: give it a copy), also for "1 m above the bed". Read `below the floor` in the line `Seeds:`.
 - **The layers always move with `zeta`.** There is no `mesh.moving_layers` here. `z` of a drifting particle changes with the tide and over a slope.
 - **`w` of the files is not used and must not be**: it holds the motion along the sloping layers. `data.ncinput_w` and `mode.var_w` are refused.
-- **Vertical mixing**: `numerics.diffusion` with `enabled: true`, `scheme: uniform`, `kh_zonal: 0.0`, `kh_meridional: 0.0`, `az_enabled: true`, `var_az: AKs` (or `AKt`). Not `AKv`: it is the viscosity, and the run only warns. `kelp info` names the variable in `A_z kick:`.
+- **Mixing**: vertical `numerics.diffusion` with `enabled: true`, `scheme: uniform` (or `hastings1970` with a rho-point `var_kh` in 3-D, `docs/diffusion/varying_in_3d.md`), `kh_zonal: 0.0`, `kh_meridional: 0.0`, `az_enabled: true`, `var_az: AKs` (or `AKt`). Not `AKv`: it is the viscosity, and the run only warns. `kelp info` names the variable in `A_z kick:`.
 - **`outside: ... left the water at the coast`** at the end counts particles that a long step led onto land, mostly in shallow cells. Take a shorter step or beaching with `on_failure` (`docs/roms/edges.md` §8).
 - **`outside` at the end** means left through an open edge, apart from those that line counts. Report the share.
 - **Rivers** through a side are found by themselves and counted in the layout line. Rivers from above (`LwSrc`) push no particle.
-- **Modules**: `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `oil` (without `ice_ramp`) run in 3-D. `iceberg` does not in 3-D, `sea_ice` not at all.
+- **Modules**: `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `oil` (without `ice_ramp`) run in 3-D. `buoyancy.resuspend` needs `roughness` (m) or `drag_coefficient`. `iceberg` does not in 3-D, `sea_ice` not at all.
 - **Vectors of the files** (wind, stress) point along the axes of the grid; sampled values are not turned.
 - **Refused keys**: `mesh.crop_bbox`, `mode.sigma_layer`, `mode.sigma_mean`, `mode.max_levels` in 3-D, `mode.w_source: file`, `mode.w_positive`, `rk45`, `temporal_reconstruction: pchip`, diffusion `em`/`m1`, `mode.uv_vertical: linear` with `windage`, `stokes` or `oil`.
 

@@ -7,8 +7,8 @@ on FESOM-C from `examples/config_sediment_fesomc.yaml`.
 ## Setup
 
 3-D and forward, on `fesom2`, `healpix` (`dual`), `nemo` with `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`,
-`lonlat_centre`, `fesomc` or `fvcom` (what is said of `fesomc` below holds for `fvcom` too). Refused on
-`roms`, on `fesom14`, with `data.eddy_velocity`, in 2-D, backward, with `rk45`, with `temporal_reconstruction: pchip`, and on `fesom2`, `healpix` and `fesomc` with another
+`lonlat_centre`, `roms`, `fesomc` or `fvcom` (what is said of `fesomc` below holds for `fvcom` too). Refused on
+`fesom14`, with `data.eddy_velocity`, in 2-D, backward, with `rk45`, with `temporal_reconstruction: pchip`, and on `fesom2`, `healpix` and `fesomc` with another
 `uv_interp` than `barycentric` or `leastsq`. Refused too: a `mode.max_levels` (or an extract) without the lowest layer of
 a wet column, and `waves` with `mesh.nemo_partial_cells: porous`. Switch vertical mixing on (`numerics.diffusion.az_enabled: true`):
 without it a lifted grain sinks straight back (KELP warns).
@@ -25,8 +25,8 @@ modules:
       critical_stress: 0.12         # N m-2, required; or {source: seed_column, column: 8}
       rate: 1.0e-3                  # s-1, required: the rate of leaving the bed at twice the critical stress
       height: 1.0                   # m, required: a lifted grain starts between the bed and this height
-      drag_coefficient: 0.0025      # default; better that of the ocean model. On fesomc no default: see roughness
-      # roughness: 4.0e-4           # m, fesomc only, in place of drag_coefficient: the roughness length of the bed
+      drag_coefficient: 0.0025      # default; better that of the ocean model. On fesomc, fvcom and roms no default: see roughness
+      # roughness: 4.0e-4           # m, fesomc, fvcom and roms only, in place of drag_coefficient: the roughness length of the bed
       waves:                        # optional
         stream: waves               # required: data.aux_streams entry with the roles hs and tm02 (or tp)
         period_kind: tm02           # tm02 (default) | tp
@@ -41,7 +41,7 @@ modules:
 | Speed of mud | `w_sink` of the flocs, usually 0.5 to 5 mm/s in estuaries; never the size of a clay grain in a law | the owner |
 | Critical stress of clean sand and silt | `kelp.modules.buoyancy.critical_stress_soulsby_whitehouse1997(diameter, 2650.0)` | you |
 | Critical stress of mud | no formula; published values usually lie between 0.1 and 5 N m-2 | the owner; without a value run a low and a high one |
-| `roughness` or `drag_coefficient` on `fesomc` (one is required) | `roughness`: 2.0e-4 m for mud, 4.0e-4 m for flat sand (Whitehouse and Chesher 1994); the flat value on ripples too, because grains feel the skin friction only. A `drag_coefficient` when the owner wants one fixed number | you; name the choice in the handback |
+| `roughness` or `drag_coefficient` on `fesomc`, `fvcom` and `roms` (one is required) | `roughness`: 2.0e-4 m for mud, 4.0e-4 m for flat sand (Whitehouse and Chesher 1994); the flat value on ripples too, because grains feel the skin friction only. A `drag_coefficient` when the owner wants one fixed number | you; name the choice in the handback |
 | `rate`, `height` | `1.0e-3` and `1.0`, then `rate` times and divided by 10, `height` times and divided by 3 | you; report the spread |
 | Waves | when grains rest in shallow water and a wave file exists | say it in the handback when they are left out |
 
@@ -72,8 +72,8 @@ modules:
    file has gaps near the coast.
 4. A grain can settle many times. Take the final deposit from `end_record: true` of the statistics, not from the
    transition `alive_to_settled`, which counts every arrival.
-5. On `fesomc` `z` counts from the moving surface: a resting grain goes up and down with the tide; `z - eta` with
-   `mode.sample_vars: [eta]` does not.
+5. On `fesomc`, `fvcom` and `roms` `z` counts from the moving surface: a resting grain goes up and down with the tide; `z - eta` with
+   `mode.sample_vars: [eta]` (or `zeta` on `roms`) does not.
 6. In the handback name the source of every value, the spread over `rate` and `height`, and the limits: no more mixing by
    waves, no clumping, no sand rolling along the bed, no limited stock, no change of the bed, too little lift on
    tidal flats next to dry cells (`docs/sediment.md` §8).

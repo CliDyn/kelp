@@ -16,7 +16,7 @@ result, stands in [roms/hood_canal.md](roms/hood_canal.md) §3.
 | A run from published files, step by step | [roms/hood_canal.md](roms/hood_canal.md): §3 |
 | What does depth mean when the layers follow the bottom and the tide? Why is `w` of the files not used? | [roms/layers.md](roms/layers.md): §4 |
 | Which time step? Hourly records or daily means? What does a run cost? | [roms/time_step.md](roms/time_step.md): §5 |
-| How do I switch on the vertical mixing of the model? | [roms/mixing.md](roms/mixing.md): §6 |
+| How do I switch on vertical or spatially varying horizontal mixing? | [roms/mixing.md](roms/mixing.md): §6 |
 | Which physics modules run? A sinking grain | [roms/modules.md](roms/modules.md): §7 |
 | What happens at open edges, rivers and coasts? What does `outside` mean? | [roms/edges.md](roms/edges.md): §8 |
 | A run is refused or warns | [roms/refusals.md](roms/refusals.md): §9 |

@@ -32,9 +32,10 @@
   about what the long means lose (skill **kelp-modules**, step 2).
 - **Diffusion:** none → omit. Constant eddy diffusivity → `enabled: true`, `scheme: uniform`
   with `kh_zonal`/`kh_meridional` (m²/s) and a `seed`. Spatially-varying `Kh`
-  from the dataset → `scheme: em` (Euler–Maruyama, the safe general choice);
-  `m1` only for separable `Kh`; both in 2-D on FESOM2, FESOM-C and HEALPix alone. **3-D horizontal diffusion: only `uniform` works**
-  (vertical Az mixing is separate: `diffusion.az_enabled`, `kelp-config`).
+  from the dataset → in 2-D `scheme: em` (Euler–Maruyama, the safe general choice;
+  `m1` only for separable `Kh`, on FESOM2, FESOM-C and HEALPix); in 3-D
+  `scheme: hastings1970` with `var_kh` (z-levels and C-grids; refused on sigma layers `fesomc`/`fvcom`, in 2-D, and with periodic windows; `docs/diffusion/varying_in_3d.md`).
+  Vertical Az mixing is separate (`diffusion.az_enabled`, `kelp-config`).
   **Under `mesh.rotation` use ISOTROPIC Kh** (equal scalars/fields; an
   unequal pair rides the rotated axes and the run warns — spatial
   variation is fine as long as the two components are equal). On C-grids in 3-D the two must be equal

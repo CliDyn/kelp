@@ -92,14 +92,15 @@ beaching & map & off & Beaching sub-configuration (below). \\
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
 enabled & bool & \code{false} & Master switch; when off, byte-identical to no diffusion. \\
-scheme & str & \code{uniform} & \code{uniform} / \code{em} (Euler--Maruyama) / \code{m1} (Milstein). Only \code{uniform} for the horizontal kick in 3-D. \\
-kh\_zonal, kh\_meridional & float & \code{0.0} & Constant diffusivities (\code{uniform} only), m$^2$/s. Every coast absorbs the random walk on node and element meshes (and in 2-D on side-velocity meshes) unless beaching closes it (\cref{sec:diff-sphere,sec:life-beach}); in 3-D on side-velocity meshes the two values must be equal, and kicks into dry cells, over closed raster borders, or below the bed are rejected. \\
+scheme & str & \code{uniform} & \code{uniform} / \code{hastings1970} (3-D varying $K_h$ on z-levels and C-grids; \cref{sec:diff-schemes}) / \code{em} (2-D Euler--Maruyama) / \code{m1} (2-D Milstein). \\
+kh\_zonal, kh\_meridional & float & \code{0.0} & Constant diffusivities (\code{uniform}, and \code{hastings1970} with equal values when \conf{var\_kh} is unset), m$^2$/s. Every coast absorbs the \code{uniform} random walk on node and element meshes (and in 2-D on side-velocity meshes) unless beaching closes it (\cref{sec:diff-sphere,sec:life-beach}); in 3-D on side-velocity meshes the two values must be equal, and kicks into dry cells, over closed raster borders, or below the bed are rejected. \\
+var\_kh & str & \code{null} & Dataset horizontal diffusivity variable (\si{\metre\squared\per\second}) for \conf{scheme: hastings1970} in 3-D: one value per node or cell, per column or per layer (FESOM2, FESOM~1.4 column-only, HEALPix dual, NEMO \conf{cgrid}, MITgcm, Oceananigans, MOM6, ICON-O, ROMS/CROCO, \code{lonlat\_centre}); refused on sigma layers (FESOM-C, FVCOM), in 2-D, with periodic windows, or on interfaces/sides/corners. \\
 var\_kh\_zonal, var\_kh\_meridional & str & auto & Dataset diffusivity variable names (\code{em}/\code{m1}). \\
 dres\_m & float (m) & auto & Central-difference offset for the diffusivity gradient. \\
 seed & int & \code{0} & Counter-based RNG seed (\cref{sec:diff-rng}); restart-safe. \\
 composition & str & \code{split} & How the kick composes with the step: \code{split}/\code{combined}/\code{split\_rk}. \\
 kh\_eval\_position & str & \code{end} & \code{split\_rk} only: sample diffusivity at \code{start} or \code{end} of step. \\
-az\_enabled & bool & \code{false} & Vertical random walk (\cref{sec:diff-vertical}); needs \conf{enabled} and the \code{uniform} scheme. \\
+az\_enabled & bool & \code{false} & Vertical random walk (\cref{sec:diff-vertical}); needs \conf{enabled} and the \code{uniform} or \code{hastings1970} scheme. \\
 az\_const & float & \code{0.0} & Constant vertical diffusivity, m$^2$/s, $\ge 0$. \\
 var\_az & str & \code{null} & Vertical diffusivity variable on the interfaces (FESOM2 z-level, FESOM-C sigma, for example \code{snu}, FVCOM \code{kh}, NEMO \conf{cgrid} 3-D W points, ROMS 3-D \code{AKs} or \code{AKt}; MITgcm and other readers support \conf{az\_const} only). \\
 az\_dt\_sub\_max & float (s) & \code{null} (\code{300.0} with \conf{var\_az}) & Longest sub-step of the vertical $A_z$ kick, with and without physics modules ($N_{\mathrm{sub}} \ge \lceil|\dt|/\dt_{\mathrm{sub,max}}\rceil$; \cref{sec:diff-vertical,sec:mod-column}). Defaults to \SI{300}{\second} with a diffusivity field (\conf{var\_az}) and to \code{null} (one kick per step) with constant \conf{az\_const}. Must be a finite number $>0$, or \code{null} (booleans refused; checked in runs with the kick before any output). With modules that move particles vertically and the kick off, draws a warning of no effect. Recorded in the run record as the effective sub-step limit whenever the 3-D kick runs. \\
@@ -164,7 +165,7 @@ ncinput\_u & str & \code{""} & Separate $u$-velocity file, accepted by readers w
 ncinput\_v & str or list & \code{""} & Separate $v$-velocity file, if not in \conf{ncinput} (NEMO: overrides grid-V; MITgcm, Oceananigans, MOM6, ICON-O, ROMS, \code{lonlat\_centre}: file, glob or list when $v$ lies elsewhere; HEALPix: $v$'s own store, checked against the main store's time axis and cells). \\
 ncinput\_w & str & \code{""} & Separate vertical-velocity file (3-D), if applicable (HEALPix: a $w$-only store, e.g.\ written by \code{utils/reconstruct\_w\_healpix.py}; \code{lonlat\_centre}: file, glob or list; refused by NEMO C-grid, MITgcm, Oceananigans, MOM6, ICON-O and ROMS). \\
 ncinput\_eta & str & \code{""} & HEALPix: separate sea-surface-height store. \\
-ncinput\_scalars & str or list & \code{""} & HEALPix, NEMO \conf{cgrid}, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and \code{lonlat\_centre}: separate store(s), file(s) or glob(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, and files for \conf{diffusion.var\_az} (NEMO \conf{cgrid} \code{grid\_W}, ROMS). \\
+ncinput\_scalars & str or list & \code{""} & HEALPix, NEMO \conf{cgrid}, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and \code{lonlat\_centre}: separate store(s), file(s) or glob(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, \conf{diffusion.var\_kh} (\code{hastings1970}), and files for \conf{diffusion.var\_az} (NEMO \conf{cgrid} \code{grid\_W}, ROMS). \\
 inicloud & str & required & Release positions: rows of \code{lon lat [depth] [release\_sec] [weight] [cluster] [extra...]}, geographic (\cref{sec:life-release}); column~5 is read with \conf{statistics.weights} (\cref{sec:stats-weights}), column~6 with \conf{statistics.pairs} (\cref{sec:stats-pairs}), and columns $\ge 7$ by physics-module \code{init\_particles} kernels such as \code{modules.buoyancy} \code{seed\_column}. \\
 particle\_offset & int & \code{null} & Global index of the file's first particle in a sharded release (\cref{sec:perf-shard}); \code{null} = the file's \code{\# kelp particle\_offset N} header, else 0. Keys every random draw. \\
 output\_path & str & memory & Output; \code{.zarr} selects Zarr, otherwise NetCDF4 (\cref{ch:output}). \\
@@ -464,12 +465,12 @@ bed\_outcome & str & required & \code{clamp\_alive}, \code{to\_settled} or \code
 reentrain & map & \code{null} & Optional surface-slick re-entrainment \code{\{tau, depth\}} (\code{null} = off); requires \code{surface\_outcome: to\_surfaced}, prescribed \conf{w\_sink} (refused with \conf{law}), and a forward run. \\
 reentrain.tau & float (s) & for \code{reentrain} & Finite real number $>0$; mean re-entrainment timescale $\tau$ (per-step probability $1-\exp(-|\dt|/\tau)$; keep $|\dt|\ll\tau$). \\
 reentrain.depth & [d1, d2] & for \code{reentrain} & Two finite real numbers in metres (positive down) with $0 \le d_1 < d_2$; uniform re-entry depth clipped to the end-of-step column. \\
-resuspend & map & \code{null} & Optional lift of settled grains off the bed (\code{null} = off; \cref{sec:mod-buoy-resuspend}); requires \code{bed\_outcome: to\_settled} and a forward 3-D run on z-levels (side-velocity meshes included) or FESOM-C sigma layers, not on the layers of ROMS; runs with \conf{w\_sink} and with \conf{law}. \\
+resuspend & map & \code{null} & Optional lift of settled grains off the bed (\code{null} = off; \cref{sec:mod-buoy-resuspend}); requires \code{bed\_outcome: to\_settled} and a forward 3-D run on z-levels, side-velocity meshes (ROMS included) or sigma layers (FESOM-C, FVCOM); runs with \conf{w\_sink} and with \conf{law}. \\
 resuspend.\allowbreak critical\_stress & float or map & for \code{resuspend} & Finite real number $>0$ (\si{\newton\per\square\metre}), or \code{\{source: seed\_column, column: k\}} ($k\ge 7$); below it no grain leaves the bed. \\
 resuspend.\allowbreak rate & float (s$^{-1}$) & for \code{resuspend} & Finite real number $>0$; chance per second that a grain leaves the bed at twice the critical stress. \\
 resuspend.\allowbreak height & float (m) & for \code{resuspend} & Finite real number $>0$; a lifted grain starts at a height drawn evenly between the bed and this value. \\
-resuspend.\allowbreak drag\_coefficient & float & \code{0.0025}; none on sigma meshes & Finite real number $>0$; $C_d$ of the stress of the current. \\
-resuspend.\allowbreak roughness & float (m) & none & Sigma meshes only, in place of \conf{drag\_coefficient}: finite real number $>0$, the roughness length of the bed (\cref{eq:mod-buoy-rough}). On a sigma mesh one of the two keys is required. \\
+resuspend.\allowbreak drag\_coefficient & float & \code{0.0025}; none on FESOM-C, FVCOM and ROMS & Finite real number $>0$; $C_d$ of the stress of the current. \\
+resuspend.\allowbreak roughness & float (m) & none & FESOM-C, FVCOM and ROMS only, in place of \conf{drag\_coefficient}: finite real number $>0$, the roughness length of the bed (\cref{eq:mod-buoy-rough}). One of the two keys is required there. \\
 resuspend.\allowbreak waves & map & \code{null} & Optional stress of waves (\code{null} = the current alone). \\
 resuspend.\allowbreak waves.\allowbreak stream & str & for \code{waves} & A \conf{data.aux\_streams} entry with the roles \code{hs} (m) and the period role (s). \\
 resuspend.\allowbreak waves.\allowbreak period\_kind & str & \code{tm02} & \code{tm02} (zero-crossing period) or \code{tp} (peak period, divided by 1.28). \\
@@ -577,7 +578,7 @@ Built-in module id~35 (\cref{sec:surf-windage}); adds horizontal wind drag at ev
 \code{velocity\_add}. Supported on FESOM2 and HEALPix (\code{dual}) meshes in 2-D (surface only:
 \conf{mode.sigma\_layer} null or 0, \conf{mode.sigma\_mean: false}) or 3-D z-level with \conf{mode.uv\_vertical:
 layer}, and on side-velocity meshes (\cref{sec:mesh-sides}) in 2-D and 3-D, the layers of ROMS included (with the
-coast rule of \cref{sec:mod-sides} and \code{uniform} diffusion only), with fixed-step \code{euler},
+coast rule of \cref{sec:mod-sides} and \code{uniform} or 3-D \code{hastings1970} diffusion), with fixed-step \code{euler},
 \code{rk2}, or \code{rk4}, \conf{numerics.temporal\_reconstruction: linear}, and diffusion off or
 \code{split}/\code{split\_rk}. Under \conf{time.on\_exhausted: cycle} the wind and the waves repeat with the ocean. Backward runs are allowed
 (\code{BackwardPolicy.ALLOW}). A boolean or a non-finite number given for a numeric key is refused at load.

@@ -137,9 +137,11 @@ never by their names:
   writer, the CMIP6 names, others). Other variables and files are ignored.
 - Consumed: `mode.var_u` / `var_v` (`uo` / `vo`), in 3-D `var_w` (`wo`), the
   sea-surface height `var_eta` (`zos`) when some file holds it, every
-  `mode.sample_vars` entry (`thetao`, `so`, …) and, with beaching enabled,
-  `beaching.dry_mask_var`. A required variable that no file holds is refused,
-  listing the variables the files hold.
+  `mode.sample_vars` entry (`thetao`, `so`, …), `numerics.diffusion.var_kh`
+  (with `scheme: hastings1970` in 3-D: one value per column; a field with a
+  depth lies on the levels and is refused; [diffusion/varying_in_3d.md](../diffusion/varying_in_3d.md)),
+  and, with beaching enabled, `beaching.dry_mask_var`. A required variable that
+  no file holds is refused, listing the variables the files hold.
 - Each variable's time axis is decoded file by file (each file's own epoch and
   calendar) and resolved (the `fesom14` part of the `data.time_stamp` row of
   [§5](data.md)); then every consumed
@@ -269,16 +271,19 @@ outside the records, a `dt` unlike the records in discrete mode and one that
 misses them in an interpolated RK run. It
 opens the data as a run does, through the same helper: `ncinput` with
 `ncinput_v`/`ncinput_w`, `ncinput_eta`, `ncinput_scalars` (HEALPix, NEMO
-`cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_az` on
+`cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_kh` with `hastings1970` and `var_az` on
 NEMO `cgrid` and ROMS), the diffusion block when it reads a `var_az` field (FESOM2,
 NEMO `cgrid` and ROMS), the `data.time_*` stamp options (passed to the `fesom14` reader,
 applied to the opened dataset for every other one) and, for `fesom14` with
 beaching enabled, `beaching.dry_mask_var`; it cuts
 `mode.max_levels` from the levels (the `sigma:` line shows the file's count),
-runs the reader's checks against the mesh on the kept levels, and runs
+runs the reader's checks against the mesh on the kept levels, runs
 `readers.check_az_source` (refusing unsupported `var_az` readers, 2-D `A_z`,
 missing variables, wrong layouts, and missing wet values in starting records
-even without `dt`). For `fesom14`, and for
+even without `dt`), and runs `readers._kh.check_kh_source` for `hastings1970`
+(refusing unsupported readers, missing or wrong-layout `var_kh`, and missing or
+negative wet values in the records of the first steps, and printing the
+`Horizontal kicks:` line). For `fesom14`, and for
 any other mesh type with `data.time_stamp` / `time_window` set, it also prints what
 resolved the record times and the first and last resolved instant. For HEALPix
 with separate stores it prints a `Separate stores:` block, one line per variable

@@ -311,8 +311,9 @@ annotated template: [`config.yaml`](config.yaml).
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `enabled` | `false` | turn diffusion on |
-| `scheme` | `uniform` | `uniform` (scalar Kh) / `em` / `m1` (spatial Kh from the dataset) |
-| `kh_zonal`, `kh_meridional` | `0.0` | m²/s, `uniform` only |
+| `scheme` | `uniform` | `uniform` (scalar Kh) / `hastings1970` (3-D varying Kh via `var_kh`, or scalar) / `em` / `m1` (2-D spatial Kh from the dataset) |
+| `kh_zonal`, `kh_meridional` | `0.0` | m²/s, `uniform` (and `hastings1970` with equal values when `var_kh` is unset) |
+| `var_kh` | `null` | 3-D horizontal diffusivity variable name (`hastings1970`, m²/s; z-levels and C-grids) |
 | `var_kh_zonal`, `var_kh_meridional` | `null` | dataset Kh variable names (`em`/`m1`) |
 | `dres_m` | `null` (mesh-derived) | central-difference offset (m) for Kh gradients |
 | `seed` | `0` | counter-RNG seed (reproducible, thread- and restart-independent) |
@@ -564,9 +565,11 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   window after each step (the mesh carries a ghost band past the window; off =
   byte-identical).
 - **Stochastic diffusion** -- horizontal: constant or spatially-varying Kh via
-  Euler-Maruyama / Milstein, with the Ito drift correction (in 3-D: uniform Kh at
-  constant depth, a kick that would end below the bed is not made; on C-grid
-  meshes isotropic, with kick rejection at dry cells too);
+  Euler-Maruyama / Milstein in 2-D, with the Ito drift correction (in 3-D:
+  uniform Kh or, with `hastings1970`, a spatially varying field `var_kh` at
+  constant depth, accepting kicks with the Hastings, 1970 probability and
+  rejecting kicks onto land, across coasts or below the bed; on C-grid meshes
+  isotropic);
   vertical (3D): constant-`A_z` Brownian walk with reflective surface/bottom
   boundaries, or a Metropolis-adjusted Langevin step in transformed coordinate
   `s` (Roberts and Tweedie, 1996; Hastings, 1970; Bou-Rabee, Donev and

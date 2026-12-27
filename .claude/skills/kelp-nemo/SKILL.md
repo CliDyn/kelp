@@ -60,7 +60,7 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    cavities are refused. Partial cells: `mesh.nemo_partial_cells: shrunk`
    (NEMO <= 4.2) or `porous` (NEMO 5); only the depth in metres differs, and
    3-D diffusion and the waves of `modules.buoyancy.resuspend` require `shrunk` (refused with `porous`).
-   In 3-D, `diffusion.scheme: uniform` with `kh_zonal == kh_meridional` and vertical
+   In 3-D, `diffusion.scheme: uniform` (one number, `kh_zonal == kh_meridional`) or `hastings1970` with a cell-centre `var_kh` (from `data.ncinput` or `data.ncinput_scalars`; `docs/diffusion/varying_in_3d.md`) and vertical
    mixing (`diffusion.az_enabled: true` with `az_const` or W-point `var_az`)
    run on `[z_top, bed]` (`bed = floor - 1e-3 m`): kicks into dry cells, across
    land or a closed raster border (`docs/beaching.md` section 7), or below the

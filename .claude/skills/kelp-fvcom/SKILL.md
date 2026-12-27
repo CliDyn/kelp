@@ -56,7 +56,7 @@ A complete file with vertical mixing and samples: `examples/config_fvcom.yaml`.
 - **`differ from node to node`**: the levels depend on the depth in this run of the model. Only 2-D works, of one layer or of `ua`, `va`.
 - **Wind of the files** lies on the triangles and cannot be sampled; give wind as a stream (`data.aux_streams`) where a module takes it.
 - **Modules**: 3-D `buoyancy` (with a settling law and lift-off) and `dvm`; 2-D also `bgc_traits`. Others are refused.
-- **Refused keys**: `mesh.rotation`, `mesh.crop_bbox`, `mode.Vpuls`, `data.ncinput_v`, `data.ncinput_w`, `var_kh_zonal`, `var_kh_meridional`.
+- **Refused keys**: `mesh.rotation`, `mesh.crop_bbox`, `mode.Vpuls`, `data.ncinput_v`, `data.ncinput_w`, `diffusion.scheme: hastings1970` (sigma layers), `var_kh_zonal`, `var_kh_meridional`.
 - **`outside` at the end** in a closed lake or bay means lost at the shore (12 of 3000 in two days on Lake Erie). `criteria: [on_failure]` holds or strands them (`docs/beaching.md`).
 - Tell the user what was not tried on real files: tidal flats, projections, files of averages (`docs/fvcom.md` §8). With such files compare depths and `temp` along the first tracks with the files.
 

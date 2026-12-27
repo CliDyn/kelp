@@ -54,7 +54,7 @@ A complete file: `examples/config_mom6.yaml`.
 - **`zos` is not `ssh`**: its mean over the area was taken away. It is refused.
 - **Edges of a cut are open**: particles leave there and end `outside`. Keep the seeds away from the edge, or cut a larger region.
 - **Monthly means** carry no eddies: tell the user that tracks spread too slowly. Daily means are better.
-- **Vertical mixing**: `az_const` only, no `var_az`.
+- **Mixing in 3-D**: horizontal `uniform` (equal `kh_zonal`/`kh_meridional`) or `hastings1970` with a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` (`docs/diffusion/varying_in_3d.md`); vertical `az_const` only, no `var_az`.
 - **Refused keys**: `mesh.crop_bbox`, `mode.var_w`, `mode.w_positive`, `mode.sigma_layer`, `mode.sigma_mean`, `data.ncinput_w`.
 - Tell the user what was tried on synthetic files only (`docs/mom6.md` §8): output that is not symmetric, snapshots, `ssu` and `ssv`.
 

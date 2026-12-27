@@ -119,7 +119,7 @@ This skill is the way to a correct configuration. What a key means, its default 
      `leastsq`. Decide from the variable's dimension, never from its name.
    - 3-D with velocities on nodes and `rk2`: set `w_interp: barycentric`; the default takes a slow path without a word,
      and on a mesh with ice-shelf cavities it is refused.
-   - 3-D diffusion: horizontal only `scheme: uniform`; vertical mixing is `diffusion.az_enabled: true` with `az_const` or,
+   - 3-D diffusion: horizontal `scheme: uniform` (one number) or `hastings1970` with `var_kh` (z-levels and C-grids; `docs/diffusion/varying_in_3d.md`); vertical mixing is `diffusion.az_enabled: true` with `az_const` or,
      where the reader takes a field, `var_az`.
    - `mode.w_positive` is written, with the number that decided it (kelp-run, step 4); unset where the reader computes w
      (MITgcm, Oceananigans, MOM6, ICON-O, ROMS, NEMO `cgrid`) and with `mode.w_source: zero`.

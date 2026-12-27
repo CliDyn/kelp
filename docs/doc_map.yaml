@@ -140,6 +140,7 @@ cgrid_modules:
   code:
   - src/kelp/engine/capabilities.py:check_capabilities
   - src/kelp/numerics/side_velocity.py:module_bed
+  - src/kelp/numerics/side_velocity.py:module_bed_layer
   - src/kelp/numerics/side_velocity.py:module_layer
   - src/kelp/numerics/side_velocity.py:sample_side_cells
   - src/kelp/tracking.py:_end_on_land
@@ -230,6 +231,8 @@ configuration_module_buoyancy:
   - src/kelp/modules/buoyancy.py:reentrain
   - src/kelp/modules/buoyancy.py:resuspend
   - src/kelp/modules/buoyancy.py:resuspend_waves
+  - src/kelp/modules/buoyancy.py:resuspend_terrain
+  - src/kelp/modules/buoyancy.py:resuspend_waves_terrain
   - src/kelp/modules/buoyancy.py:Resuspension
   - src/kelp/modules/buoyancy.py:BedWaves
   - src/kelp/modules/buoyancy.py:critical_stress_soulsby_whitehouse1997
@@ -237,6 +240,7 @@ configuration_module_buoyancy:
   - tests/test_buoyancy_reentrain.py
   - tests/test_buoyancy_resuspend.py
   - tests/test_buoyancy_resuspend_waves.py
+  - tests/test_buoyancy_resuspend_terrain.py
   doc: docs/configuration/module_buoyancy.md
   verified_at: c0d262c0
 configuration_module_dvm:
@@ -706,6 +710,7 @@ dev_integrators_side_and_ice:
 dev_integrators_step_functions:
   code:
   - src/kelp/numerics/integrators.py:rk4_step
+  - src/kelp/numerics/integrators.py:split_kicks
   - src/kelp/numerics/temporal_reconstruct.py:reconstruct_pchip
   - src/kelp/engine/column.py:ColumnStep
   - src/kelp/engine/column.py:hand_over_kick
@@ -771,6 +776,11 @@ dev_numerics_diffusion_and_beaching:
   code:
   - src/kelp/numerics/diffusion.py:DiffusionStepArgs
   - src/kelp/numerics/diffusion.py:az_field_kick
+  - src/kelp/numerics/diffusion.py:hastings_ratio
+  - src/kelp/numerics/diffusion.py:horizontal_kick_accepted
+  - src/kelp/numerics/diffusion.py:scan_kh
+  - src/kelp/numerics/varying_kh.py:node_kick
+  - src/kelp/numerics/varying_kh.py:cell_kick
   - src/kelp/numerics/rng.py:comp_code
   - src/kelp/numerics/beaching.py:coastal_set
   - src/kelp/numerics/beaching.py:evaluate_beaching
@@ -831,6 +841,7 @@ dev_numerics_side_velocity:
   - src/kelp/numerics/side_velocity.py:_interp_side_core
   - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
   - src/kelp/numerics/side_velocity.py:module_bed
+  - src/kelp/numerics/side_velocity.py:module_bed_layer
   - src/kelp/numerics/side_velocity.py:module_layer
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
   - src/kelp/numerics/side_velocity.py:into_column
@@ -966,6 +977,8 @@ dev_readers_interface:
   - src/kelp/readers/__init__.py:check_az_source
   - src/kelp/readers/__init__.py:start_records
   - src/kelp/readers/__init__.py:scalar_sources
+  - src/kelp/readers/_kh.py:check_kh_source
+  - src/kelp/readers/_kh.py:kh_columns
   - src/kelp/readers/_w_source.py
   - src/kelp/readers/_velocities.py
   - src/kelp/readers/__init__.py:load_run_mesh
@@ -1171,6 +1184,18 @@ diffusion:
   - src/kelp/engine/coast.py:stopped_on_the_way
   - src/kelp/engine/coast.py:crossed_land
   doc: docs/diffusion.md
+  verified_at: c0d262c0
+diffusion_varying_in_3d:
+  code:
+  - src/kelp/numerics/varying_kh.py:node_kick
+  - src/kelp/numerics/varying_kh.py:cell_kick
+  - src/kelp/numerics/diffusion.py:hastings_ratio
+  - src/kelp/numerics/diffusion.py:horizontal_kick_accepted
+  - src/kelp/numerics/diffusion.py:scan_kh
+  - src/kelp/readers/_kh.py:check_kh_source
+  - src/kelp/side_checks.py:kick_size_line
+  - src/kelp/core/config.py:hastings_refusal
+  doc: docs/diffusion/varying_in_3d.md
   verified_at: c0d262c0
 doc-sync:
   code:
@@ -1692,6 +1717,7 @@ roms_validation:
   - tests/_roms_files.py
   - tests/test_terrain_layers.py
   - tests/test_terrain_modules.py
+  - tests/test_buoyancy_resuspend_terrain.py
   doc: docs/roms/validation.md
   verified_at: c0d262c0
 running:
@@ -1790,6 +1816,8 @@ sediment:
   - src/kelp/modules/buoyancy.py:resuspend_waves
   - src/kelp/modules/buoyancy.py:resuspend_sigma
   - src/kelp/modules/buoyancy.py:resuspend_waves_sigma
+  - src/kelp/modules/buoyancy.py:resuspend_terrain
+  - src/kelp/modules/buoyancy.py:resuspend_waves_terrain
   - src/kelp/modules/buoyancy.py:Resuspension
   - src/kelp/modules/buoyancy.py:BedWaves
   - src/kelp/modules/buoyancy.py:critical_stress_soulsby_whitehouse1997

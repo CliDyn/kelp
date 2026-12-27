@@ -219,7 +219,7 @@ periodic in longitude; `rk45`, `pchip`, and the other options that no C-grid run
 `modules.oil` and `modules.iceberg` with `ice_stream` do not run on this mesh. Wind, waves and light come from
 `reader: cf_latlon` or `reader: healpix` streams as on every mesh ([aux_streams.md](aux_streams.md)); they need dates (§5).
 
-**The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)).
+**The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)). In 3-D, spatially varying horizontal diffusion (`numerics.diffusion.scheme: hastings1970`) reads a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)); vertical mixing uses constant `az_const` only.
 
 **Tested** on the output of a regional case of 30 days with version 0.120, with layers at rest and with moving layers, and on synthetic files with the names, dimensions and attributes that version 0.120 of the model writes
 (`tests/test_oceananigans_reader.py`). Open boundaries, a grid around the Earth, split output, a clock of dates and files of other

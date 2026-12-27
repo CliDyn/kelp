@@ -37,13 +37,17 @@
   refused), and accepts either full 3-D velocity files or surface-only files
   (level 1, size-1 vertical axis, or no vertical axis).
 - **3-D mixing.** Uniform isotropic horizontal mixing (`diffusion.scheme:
-  uniform`, `kh_zonal == kh_meridional`) and vertical mixing with a constant
-  diffusivity (`diffusion.az_enabled: true`, `diffusion.az_const`) run in 3-D
-  under the same wet-column, kick-rejection (including kicks across land,
-  [beaching.md](../beaching.md) section 7), and surfaced-particle rules as NEMO
-  `cgrid` ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) section 4b). Reading a 3-D
-  diffusivity field (`diffusion.var_az`) is refused for `mesh.type: mitgcm`
-  ([refusals.md](refusals.md) §7, §8).
+  uniform`, `kh_zonal == kh_meridional`), spatially varying 3-D horizontal
+  mixing (`diffusion.scheme: hastings1970` with a cell-centre `var_kh` from
+  `data.ncinput` or `data.ncinput_scalars`,
+  [diffusion/varying_in_3d.md](../diffusion/varying_in_3d.md)), and vertical
+  mixing with a constant diffusivity (`diffusion.az_enabled: true`,
+  `diffusion.az_const`) run in 3-D under the same wet-column, kick-rejection
+  (including kicks across land, [beaching.md](../beaching.md) section 7), and
+  surfaced-particle rules as NEMO `cgrid`
+  ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) section 4b).
+  Reading a 3-D vertical diffusivity field (`diffusion.var_az`) is refused for
+  `mesh.type: mitgcm` ([refusals.md](refusals.md) §7, §8).
 
 ## 5. Output and sampling
 

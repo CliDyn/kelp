@@ -9,7 +9,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
    `kelp-mom6`, `kelp-icon`, `kelp-roms`, `kelp-lonlat`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
   ELEMENT layout: keep `leastsq` (default, fused); decide from the variable's
   dimension (`elem` vs `nod2`), never from the name.
-- 3-D horizontal diffusion: only `scheme: uniform` works; `em`/`m1` raise (on
+- 3-D horizontal diffusion: `scheme: uniform` (one number) or `hastings1970` with `var_kh` (z-levels and C-grids; refused on sigma layers `fesomc`/`fvcom`, in 2-D, and with periodic windows; `docs/diffusion/varying_in_3d.md`); `em`/`m1` raise (on
   side-velocity meshes such as NEMO `cgrid` and MITgcm, `kh_zonal` and
   `kh_meridional` must be equal in 3-D, `nemo_partial_cells` must be
   `shrunk`, and kicks into dry cells, across land or closed raster borders

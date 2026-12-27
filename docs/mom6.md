@@ -115,7 +115,8 @@ MOM6 stamps a mean at the **centre** of its window and a snapshot with its own t
 - **Modules** run as on the other C-grid meshes with z-levels ([cgrid_modules.md](cgrid_modules.md)); what they read of this model are fields at the cell centres.
 - **Water for settling laws:** `temp_var: thetao`, `salt_var: so`. `data.ts_convention: eos80` fits as long as the model writes potential temperature and practical salinity;
   a run with conservative temperature needs `teos10`.
-- **Vertical mixing:** the constant `numerics.diffusion.az_const` only. The model writes its diffusivities on the interfaces, which the reader does not take.
+- **Horizontal mixing (3-D):** constant `uniform` (`kh_zonal == kh_meridional`), or `hastings1970` with a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)).
+- **Vertical mixing:** the constant `numerics.diffusion.az_const` only. The model writes its vertical diffusivities on the interfaces, which the reader does not take.
 - **Sampled fields** (`mode.sample_vars`): variables at the cell centres, on the levels of the velocity or without levels, for example `[thetao, so]`.
 - **Sea ice** of the coupled model (SIS2) is not read. Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
 
@@ -173,7 +174,7 @@ mortality says; swimmers with a band of 20 to 60 m were in it at the end (99.95 
 
 **Tried on synthetic files only:** output without `SYMMETRIC_MEMORY_`, snapshots, `uh` and `vh`, `ssu` and `ssv`, sampled fields.
 
-**Not there:** global grids; the layers of the model itself and density layers; the mixing coefficients of the model; sea ice. Ice shelves were not tried.
+**Not there:** global grids; the layers of the model itself and density layers; the vertical mixing coefficients of the model; sea ice. Ice shelves were not tried.
 
 ## References
 
