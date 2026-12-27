@@ -787,9 +787,9 @@ step is \fn{ColumnStep} (\srcfile{engine/column.py}).}
 
 On a FESOM2 mesh with ice-shelf cavities the water of an element $e$ begins at the base of the ice,
 \begin{equation}\label{eq:vert-ice-top}
-  a_e = z_{\code{ulevels}_e-1}, \qquad h_e = z_{\code{ulevels}_e} - a_e ,
+  a_e = z_{\code{ulevels}_e-1}, \qquad \delta_e = z_{\code{ulevels}_e} - a_e ,
 \end{equation}
-with $h_e$ the thickness of its first layer of water. A three-dimensional run keeps its particles below $a_e$ of the element that
+with $\delta_e$ the thickness of its first layer of water. A three-dimensional run keeps its particles below $a_e$ of the element that
 contains them. The base at the nearest node is not used, because a node begins at the shallowest element around it.
 Nothing has to be switched on; a two-dimensional run knows no base.
 
@@ -800,7 +800,7 @@ with the limit of the element $e$ there:
     stopped by the ice, however small the difference is.
   \item \emph{A step of the base under the ice.} For a particle that came from an element $e_0$ under the ice the height of
     the step is $a_e - \max(\depx, a_{e_0})$.
-    A step of more than $h_e$ is a wall, and a lower one is followed: the particle is put on the base, $\depx = a_e$. The base
+    A step of more than $\delta_e$ is a wall, and a lower one is followed: the particle is put on the base, $\depx = a_e$. The base
     in the model is a stair of whole layers, and water that follows it must be able to go down a stair.
   \item Where \conf{mode.max\_levels} keeps no layer of water below the ice, $a_e = \infty$: such an element is closed at every
     depth.
