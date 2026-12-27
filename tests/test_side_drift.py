@@ -375,6 +375,25 @@ def test_a_kick_onto_land_without_modules(tmp_path, capsys):
     assert f"outside: {ended.sum()} left the water at the coast" in log
 
 
+@pytest.mark.parametrize("speed", [0.0, -2.0])
+def test_a_walk_that_looks_at_the_coast_without_modules(tmp_path, capsys, speed):
+    """``hastings1970`` in 3-D: its kick is not done where it would end on land, so in still water no
+    particle ends; whom the current of 2 m/s carries onto land ends where that step began, without
+    a kick.  Mutants: that kick done over the shore; the end at the place after the kick."""
+    _write(tmp_path, Flow.uniform(speed, 0.0), dt_file=SPAN, three_d=True)
+    seeds = np.column_stack([np.full(40, -22.5), np.linspace(-15.0, 10.0, 40), np.full(40, 1.0)])
+    x, y, out, log = _run(_config(tmp_path, "walk", seeds, {}, three_d=True, integrator="euler", diffusion={
+        "enabled": True, "scheme": "hastings1970", "kh_zonal": 50.0, "kh_meridional": 50.0, "seed": 11}), capsys)
+    if speed == 0.0:
+        assert (out["status"] == ALIVE).all() and (x > SHORE).all() and "outside:" not in log
+        assert (np.abs(np.diff(x, axis=1)) > 0).mean() > 0.5 and x.min() < SHORE + 0.1
+        return
+    assert (out["status"] == OUTSIDE).all()
+    for p in range(40):
+        _assert_ends(x, y, out, p, 1)
+    np.testing.assert_allclose(x[:, -1], -22.5, rtol=0, atol=1e-9)
+
+
 # ---------------------------------------------------------------------------
 # refusals
 # ---------------------------------------------------------------------------

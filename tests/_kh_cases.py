@@ -15,7 +15,7 @@ import xarray as xr
 import yaml
 
 NODES = ("fesom2", "healpix", "fesom14")
-CELLS = ("nemo", "mitgcm", "roms", "oceananigans", "lonlat_centre")
+CELLS = ("nemo", "mitgcm", "roms", "oceananigans", "lonlat_centre", "mom6", "icon")
 READERS = NODES + CELLS
 #: the diffusivity (m2/s) of the first layers
 IN_LAYERS = (0.0, 100.0, 0.0)
@@ -137,6 +137,30 @@ def _roms(folder, layers, times):
     return raw, (float(lon[3, 3]), float(lat[3, 3])), tuple(np.sort(mid)[:3])
 
 
+def _mom6(folder, layers, times):
+    from tests._mom6_files import Case, write as files
+    c = Case(np.pad(np.full((4, 5), 60.0), 1), np.array([0.0, 10.0, 30.0, 60.0]))
+    nt, (ny, nx) = len(times), c.depth.shape
+    rows = profile(3)[:, None, None] * np.ones((ny, nx)) if layers else 1.0 + np.arange(ny * nx).reshape(ny, nx)
+    static, out = files(folder, c, np.zeros((nt, 3, ny, nx + 1)), np.zeros((nt, 3, ny + 1, nx)),
+                        times=np.arange(nt), scalars={"Kh": times.reshape((-1,) + (1,) * rows.ndim) * rows})
+    raw = _raw(folder, {"type": "mom6", "meshpath": str(static), "rho0": 1035.0}, {"ncinput": str(out)})
+    return raw, (5.7, 50.35), (5.0, 20.0, 45.0)
+
+
+def _icon(folder, layers, times):
+    from tests._icon_files import Patch, write as files
+    p = Patch(island=False)
+    p.levels[p.levels > 0] = 3
+    still = np.zeros((len(times), 3, p.size))
+    rows = profile(3)[:, None] * np.ones(p.size) if layers else 1.0 + np.arange(p.size)
+    grid, out = files(folder, p, still, still, times=np.arange(len(times)),
+                      scalars={"Kh": times.reshape((-1,) + (1,) * rows.ndim) * rows})
+    raw = _raw(folder, {"type": "icon", "meshpath": str(grid)}, {"ncinput": str(out)})
+    at = np.argmin(np.hypot(p.clon - p.clon.mean(), p.clat - p.clat.mean()))
+    return raw, (float(p.clon[at]), float(p.clat[at])), (5.0, 20.0, 45.0)
+
+
 def _centres(kind):
     def make(folder, layers, times):
         from tests.test_centre_and_oceananigans_runs import Z, _files
@@ -163,7 +187,8 @@ def _centres(kind):
 
 
 _MAKE = {"fesom2": _fesom2, "healpix": _healpix, "fesom14": _fesom14, "nemo": _nemo, "mitgcm": _mitgcm,
-         "roms": _roms, "oceananigans": _centres("oceananigans"), "lonlat_centre": _centres("lonlat_centre")}
+         "roms": _roms, "oceananigans": _centres("oceananigans"), "lonlat_centre": _centres("lonlat_centre"),
+         "mom6": _mom6, "icon": _icon}
 
 
 def write(folder: Path, reader: str, *, layers: bool = True, times=(1.0, 1.0), seeds=None, tag="run",

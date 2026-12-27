@@ -46,12 +46,13 @@ def test_one_value_for_a_column(tmp_path, reader):
     """Another number in every column; it is that of the node or cell itself.  Mutant: the first
     column taken for all."""
     path, _, _ = kc.write(tmp_path, reader, layers=False)
+    pieces = 3 if reader == "icon" else 1                   # the cells made of one triangle
     config, reader, mesh, ds = _opened(path)
     most = check_kh_source(config, reader, mesh, ds)
     values = kh_layers(reader.read_scalar_fields(ds, 0, mesh, ["Kh"], config.mode)["Kh"], "Kh", mesh)
     wet = kh_columns(mesh)[1] >= 0
     assert values.shape == (1, wet.size) and values[0, wet].max() == most
-    assert np.unique(values[0, wet]).size == wet.sum()
+    assert np.unique(values[0, wet]).size * pieces == wet.sum()
 
 
 def test_levels_are_no_layers(tmp_path):
@@ -68,7 +69,7 @@ def test_what_the_readers_declare():
     for name in kc.READERS:
         assert declaration(name).var_kh(options.get(name, {})) is None
     assert declaration("nemo").var_kh({"nemo_grid": "tpoint"}) is not None
-    assert declaration("fesomc").var_kh is None
+    assert declaration("fesomc").var_kh is None and declaration("fvcom").var_kh is None
 
 
 @pytest.mark.parametrize("time,numerics,mode,want", [

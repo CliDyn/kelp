@@ -17,4 +17,5 @@ DECLARATION = ReaderDeclaration(
                      " For these files that is 'instant'."),
     stamps_centred=True, always_instant=True,
     var_az=lambda options: ("mesh.type 'mom6' reads no field of the vertical diffusivity; use the "
-                            "constant az_const"))
+                            "constant az_const"),
+    var_kh=lambda options: None)
