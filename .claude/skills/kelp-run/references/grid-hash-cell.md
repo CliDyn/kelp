@@ -10,10 +10,9 @@ recipe is in the kelp-experiment skill (references/grid-hash-cell.md).
   (CORE2, the HEALPix twins) keep the automatic cell.
   The nearest-node search scans a 3×3 window of hash cells twice per RK2 step.
   Two failure modes, opposite directions: a cell too LARGE for the local node
-  spacing (the auto cell comes from the mesh-wide mean spacing, so a mesh
-  refined where the particles are — a regional refinement, a coastal focus — gets 100+
-  nodes per window and the scan takes 25–45 % of the tracking phase, with no
-  loader warning); a cell too SMALL leaves the TRUE nearest node outside the
+  spacing (the run measures the cost on the cells of the whole mesh and takes a smaller cell where the mesh
+  is strongly refined; a release in one refined corner can still get 100+ nodes per window, and the scan
+  then takes 25–45 % of the tracking phase, with no warning); a cell too SMALL leaves the TRUE nearest node outside the
   window for some positions ("approximate anchor": the interpolation stencil
   changes and those trajectories diverge — a window can be non-empty and still
   miss it, especially at high rotated latitude where a degree of longitude

@@ -146,7 +146,7 @@ when particles are released over time, or when they carry weights (a transport t
     (NaN without velocity; `z` only in 3-D); keep `kelp.statistics.FlowSampler(config)`
     open for many calls (`.velocity(...)`, `.bed_depth(lon, lat)`). It refuses a
     configuration without `numerics.dt` or `time.start_date`, or whose time axis cannot be
-    decoded into dates, and every configuration the run refuses before its first step.
+    decoded into dates, one with a module that moves particles (`windage`, `stokes`, `oil`, `iceberg`, `sea_ice`), and every configuration the run refuses before its first step.
 - **Particle pairs** for `pair_separation` (relative dispersion, FSLE) with
   `statistics.pairs` → a **6th seed column**, the cluster id: the same positive whole
   number on the 2 to `max_cluster` rows of one cluster (2 = pairs), 0 for an unpaired

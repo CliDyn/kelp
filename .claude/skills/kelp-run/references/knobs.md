@@ -9,7 +9,7 @@
 - **Integrator:** `rk2` is the sensible default (good accuracy/cost). Use
   `euler` only for a quick look or to match a reference; `rk4` when time
   accuracy matters and `dt` is well below the file step — by default together with
-  `temporal_reconstruction: pchip`, because under the linear time blend rk4
+  `temporal_reconstruction: pchip` (refused on C-grids), because under the linear time blend rk4
   collapses onto rk2 (an owner who wants rk4 with the linear blend gets it, with
   that note). Rule of thumb: on CORE2-class meshes the temporal error of `rk2 + linear`
   sits BELOW the grid error, so rk4+pchip buys nothing there and costs ×5.5
@@ -30,14 +30,15 @@
   auxiliary streams repeat with the ocean and must hold its whole period (docs/aux_streams/repeating.md).
   Decades and more on 5-day or monthly output are allowed; with `modules:` KELP then warns
   about what the long means lose (skill **kelp-modules**, step 2).
-- **Diffusion:** none → omit. Constant eddy diffusivity → `scheme: uniform`
+- **Diffusion:** none → omit. Constant eddy diffusivity → `enabled: true`, `scheme: uniform`
   with `kh_zonal`/`kh_meridional` (m²/s) and a `seed`. Spatially-varying `Kh`
   from the dataset → `scheme: em` (Euler–Maruyama, the safe general choice);
-  `m1` only for separable `Kh`. **3-D horizontal diffusion: only `uniform` works**
+  `m1` only for separable `Kh`; both in 2-D on FESOM2, FESOM-C and HEALPix alone. **3-D horizontal diffusion: only `uniform` works**
   (vertical Az mixing is separate: `diffusion.az_enabled`, `kelp-config`).
   **Under `mesh.rotation` use ISOTROPIC Kh** (equal scalars/fields; an
   unequal pair rides the rotated axes and the run warns — spatial
-  variation is fine as long as the two components are equal).
+  variation is fine as long as the two components are equal). On C-grids in 3-D the two must be equal
+  always, and NEMO with `nemo_partial_cells: porous` refuses diffusion there.
   `em`/`m1` with `rk2`/`rk4` needs `composition: split_rk`.
 
 - **Release or expected drift poleward of 60 °N/S (every mesh type but `fesomc` and NEMO `tpoint`):** by default add

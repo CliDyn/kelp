@@ -21,8 +21,8 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
 
 1. **Mesh file** (`mesh.meshpath`): a `mesh_mask.nc` or a `domain_cfg.nc`.
    Needed: `glamf`, `gphif`, `tmask` (a `domain_cfg` without `tmask`: the mask is
-   built from `bottom_level`), the T coordinates (`glamt/gphit` or
-   `nav_lon/nav_lat`), `e2u`, `e1v`. 3-D also: `e3t_1d`, `e1t`, `e2t`, and
+   built from `bottom_level`, and `top_level` and `e3t_1d` must be there), the T coordinates (`glamt/gphit` or
+   `nav_lon/nav_lat`), `e2u`, `e1v` (2-D runs do without). 3-D also: `e3t_1d`, `e1t`, `e2t`, and
    `e3t_0`, `e3u_0`, `e3v_0` (partial cells; without them full reference
    cells are assumed — wrong on zps output, check `VertCoord` / `ncdump -h`).
    A 2-D run uses the surface faces only: a 3-D `mesh_mask` / `domain_cfg`
@@ -152,7 +152,7 @@ NEMO-specific points to check before running:
   differs from its canonical point refuses the mesh or the record; it means a
   wrong grid file for the output, not a kelp problem.
 - **A `sample_vars` typo** is caught at the startup probe, not silently dropped.
-- **Refused combinations**: `rk45`, `temporal_reconstruction: pchip`, `em`/`m1`,
+- **Refused combinations**: `mode.w_source: file`, `data.eddy_velocity`, `rk45`, `temporal_reconstruction: pchip`, `em`/`m1`,
   unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
   `nemo_partial_cells: porous`, beaching without `on_failure` or with `depth` /
   `use_eta` / `dry_mask_var` / `zone_depth`,
