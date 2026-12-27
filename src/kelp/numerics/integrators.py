@@ -748,9 +748,10 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
                                 sigma_col=None) -> ParticleState:
     """Apply a Brownian kick after a deterministic integrator step.
 
-    This kick handles only ``scheme="uniform"`` (constant ``Kh``); ``em`` and
-    ``m1`` reach it only through a hand-built ``DiffusionStepArgs`` and raise
-    ``NotImplementedError`` below.
+    This kick handles ``scheme="uniform"`` (constant ``Kh``) and hands
+    ``hastings1970`` to :func:`.varying_kh.node_kick`, which ends no particle;
+    ``em`` and ``m1`` reach it only through a hand-built ``DiffusionStepArgs``
+    and raise ``NotImplementedError`` below.
 
     The kick is added to ``post_det`` for every particle that survived
     the deterministic step.  Re-validation runs ``find_nearest_nodes``
@@ -774,6 +775,16 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     diffusion-enabled run with ``Kh=0`` matches the diffusion-disabled
     run byte-for-byte.
     """
+    if diffusion.scheme == "hastings1970":
+        if not _is_3d(vel) or mesh.vertical_coord == "sigma":
+            raise NotImplementedError(
+                "diffusion.scheme='hastings1970' needs a 3-D run on z-levels or a C-grid")
+        from .varying_kh import node_kick
+
+        def bed_of(z, nodes):
+            held = _clamp_z(z, vel, mesh, nodes, np.ones(z.size, dtype=bool))
+            return held, z - held > _BED_ROUNDING_M
+        return node_kick(post_det, mesh, dt, diffusion, vel, bed_of)
     if diffusion.scheme != "uniform":
         # Variable-Kh schemes never run through the split kick.  On
         # Euler they take the combined dispatch; on RK2/RK4
@@ -951,6 +962,41 @@ def _restore_locked_kick(post_det: ParticleState, kicked: ParticleState,
     return kicked.replace(**out)
 
 
+def split_kicks(state: ParticleState, start: ParticleState, mesh: Mesh, dt: float,
+                vel: "VelocityField", *, time_dir: float, diffusion: DiffusionStepArgs,
+                terms=None, stretch_end=None) -> ParticleState:
+    """The horizontal and the vertical kick of a 3-D step, made outside the step function.
+
+    The step loop calls it where the rules of the coast or of an ice shelf come between the flow
+    and the kicks; the step function gets no diffusion arguments then.
+
+    Parameters
+    ----------
+    state : ParticleState
+        The end of the flow, after those rules.
+    start : ParticleState
+        The start of the step.
+    mesh, dt, vel, time_dir
+        As the step function had them.
+    diffusion : DiffusionStepArgs
+    terms : optional
+        The velocity terms of the step; a lock takes the horizontal kick back, on cell sides both.
+    stretch_end : ndarray (E,) or None
+        Moving layers: the stretch at the end of the step.
+    """
+    kh_scale = _lock_kh_scale(terms)
+    if _is_side_3d(vel):
+        from .side_velocity import apply_side_kicks, locate_cells
+        elem, found, _ = locate_cells(mesh, state.lon, state.lat, state.elem)
+        out = apply_side_kicks(start, state, mesh, vel, dt, time_dir, diffusion, elem, found,
+                               stretch_end)
+        return out if kh_scale is None else _restore_locked_kick(state, out, kh_scale)
+    out = _apply_split_diffusion_kick(start, state, mesh, dt, diffusion, vel)
+    if kh_scale is not None:
+        out = _restore_locked_kick(state, out, kh_scale)
+    return _apply_split_az_kick(start, out, mesh, dt, diffusion, vel, time_dir=time_dir)
+
+
 #: dummy (1, 1) field handed to the z-level Az loop when the run uses a
 #: constant Az — keeps the Numba signature stable (always a 2-D array).
 _AZ_DUMMY_FIELD = np.zeros((1, 1), dtype=np.float64)
@@ -968,7 +1014,7 @@ def _reject_em_m1_az(diffusion: Optional[DiffusionStepArgs]) -> None:
             and getattr(diffusion, "az_enabled", False)
             and diffusion.scheme in ("em", "m1")):
         raise ValueError(
-            "diffusion.az_enabled composes with scheme='uniform' only "
+            "diffusion.az_enabled composes with scheme='uniform' or 'hastings1970' only "
             f"(v1); got scheme={diffusion.scheme!r} — the em/m1 paths "
             "never apply the az kick"
         )

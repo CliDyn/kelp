@@ -20,4 +20,5 @@ DECLARATION = ReaderDeclaration(
                      "own time",
                      " For averages set data.time_averaging: mean."),
     var_az=lambda options: ("mesh.type 'oceananigans' runs support the constant az_const only (the "
-                            "model writes no diffusivity by itself)"))
+                            "model writes no diffusivity by itself)"),
+    var_kh=lambda options: None)

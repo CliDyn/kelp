@@ -152,6 +152,7 @@ def test_compat_record_unchanged(tmp_path):
         d.pop("ts_convention", None)           # a later key: never in the run section (statistics only)
         if name == "numerics":                 # a later key: only with the vertical kick
             d["diffusion"].pop("az_dt_sub_max", None)
+            d["diffusion"].pop("var_kh", None)     # a later key: only where it is set
         for key in _COMPAT_DROP_IF_NONE.get(name, ()):
             if d.get(key) is None:
                 d.pop(key, None)

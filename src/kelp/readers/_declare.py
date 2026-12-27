@@ -97,6 +97,12 @@ class ReaderDeclaration:
         The mesh options -> None when the reader reads a field of the vertical
         diffusivity (``diffusion.var_az``), else a sentence that says why not.  None:
         it reads no such field.
+    var_kh : callable, optional
+        The mesh options -> None when the reader reads a field of the horizontal diffusivity
+        (``diffusion.var_kh``), one value per node or cell, per column or per layer, else a
+        sentence that says why not.  None: it reads no such field.  ``read_scalar_fields``
+        delivers it: ``(columns,)``, or a row for each layer of the run; a field on the
+        interfaces is refused there or has one row more.
     scalar_files : callable
         The mesh options -> True when the reader takes its scalars from files of
         their own (``data.ncinput_scalars``).
@@ -117,6 +123,7 @@ class ReaderDeclaration:
     stamps_centred: bool = False
     always_instant: bool = False
     var_az: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
+    var_kh: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
     scalar_files: Callable[[Mapping[str, Any]], bool] = lambda options: False
     computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False
     eddy_velocity: Optional[EddyVelocityNames] = None

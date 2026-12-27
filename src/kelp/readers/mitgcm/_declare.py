@@ -14,4 +14,5 @@ DECLARATION = ReaderDeclaration(
                      "interval, state files and snapshots with their own time",
                      " For state files and snapshots set data.time_averaging: instant."),
     var_az=lambda options: ("mesh.type 'mitgcm' runs support the constant az_const only (the value "
-                            "of its diagnostics at the sea floor is not established)"))
+                            "of its diagnostics at the sea floor is not established)"),
+    var_kh=lambda options: None)

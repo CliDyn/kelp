@@ -58,6 +58,8 @@ import warnings
 
 import numpy as np
 
+from ..core.config import kh_field
+
 if TYPE_CHECKING:
     import xarray as xr
 
@@ -93,7 +95,8 @@ _KNOWN_READERS = {"fesomc": (".fesomc", "._fesomc_declare"),
                   "mom6": (".mom6.reader", ".mom6._declare"),
                   "fvcom": (".fvcom.reader", ".fvcom._declare"),
                   "icon": (".icon.reader", ".icon._declare"),
-                  "healpix": (".healpix", "._healpix_declare"), "fesom14": ".fesom14",
+                  "healpix": (".healpix", "._healpix_declare"),
+                  "fesom14": (".fesom14", "._fesom14_declare"),
                   "cf_latlon": ".cf_latlon"}
 
 
@@ -341,7 +344,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     ``()`` (every other run) nothing changes.
 
     ``passive_vars`` (``ResolvedModules.primary_scalars``: the scalars of the
-    run's own output its modules read once per step) are opened the way the
+    run's own output its modules read once per step; ``diffusion.var_kh`` joins
+    them) are opened the way the
     names of ``statistics.variables`` are: in the ``sample_vars`` of the open
     mode (:func:`_open_mode`) and among the HEALPix ``scalar_names``, never
     as ``extra_vars``, so the pure-ice layout rules do not apply to them.
@@ -422,10 +426,19 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     extra.update(_dry_mask_kwargs(config))
     in_mode = ((*extra_vars, *passive_vars) if extra_vars and mesh.sides is not None
                else passive_vars)
-    ds = reader.open_dataset(config.data.ncinput,
-                             v_path=config.data.ncinput_v or None,
-                             w_path=config.data.ncinput_w or None,
-                             mode_cfg=_open_mode(config, extra=in_mode), **extra)
+    var_kh = kh_field(diff)
+    if var_kh is not None:
+        in_mode = (*in_mode, var_kh)
+    try:
+        ds = reader.open_dataset(config.data.ncinput,
+                                 v_path=config.data.ncinput_v or None,
+                                 w_path=config.data.ncinput_w or None,
+                                 mode_cfg=_open_mode(config, extra=in_mode), **extra)
+    except (ValueError, NotImplementedError) as exc:
+        from ._kh import named_error
+        if (named := named_error(exc, var_kh)) is exc:
+            raise
+        raise named from exc
     try:
         ds = apply_time_options(ds, config.data, config.mesh.type)
     except Exception:
@@ -769,7 +782,8 @@ def _scalar_names(config, extra: Sequence[str] = (), *,
     the names of ``statistics.variables`` not among them (the read set of
     ``run_tracking``), then the names of ``passive`` not among them (the
     primary scalars the run's modules read once per step), then the names of
-    ``extra`` not among them (a pure-ice run's concentration).
+    ``extra`` not among them (a pure-ice run's concentration), then
+    ``diffusion.var_kh``.
 
     Parameters
     ----------
@@ -790,7 +804,8 @@ def _scalar_names(config, extra: Sequence[str] = (), *,
             and getattr(beach, "dry_mask_var", None)):
         names.append(str(beach.dry_mask_var))
     names.extend(str(n) for n in _added_read_vars(config))
-    for group in (passive, extra):
+    var_kh = kh_field(config.numerics.diffusion)
+    for group in (passive, extra, () if var_kh is None else (var_kh,)):
         names.extend(n for n in dict.fromkeys(str(n) for n in group) if n not in names)
     return names
 
@@ -1874,6 +1889,18 @@ def start_records(config, ds) -> List[int]:
                               else max(0, min(i, n_time - 1)) for i in every))
 
 
+def _levels_end(mesh) -> Optional[str]:
+    """The depth in words at which ``mode.max_levels`` ends the fields of ``mesh`` above the sea
+    floor, else None."""
+    full = mesh.metadata.get("sigma_full")
+    if full is not None and mesh.vertical_coord == "sigma":
+        if mesh.sigma[-1] > full[-1]:
+            return f"{1.0 - mesh.sigma[-1]:g} of the depth of the water"
+    elif full is not None and mesh.sigma[-1] < min(float(np.max(mesh.depth)), full[-1]):
+        return f"{mesh.sigma[-1]:g} m"
+    return None
+
+
 def check_az_source(config, reader, mesh, ds) -> None:
     """Refuse a run whose vertical kick (``numerics.diffusion.az_enabled``) has a source it
     cannot use.
@@ -1917,13 +1944,7 @@ def check_az_source(config, reader, mesh, ds) -> None:
     check = getattr(reader, "check_var_az", None)
     if check is not None:
         check(mesh, ds, var_az, start_records(config, ds))
-    full = mesh.metadata.get("sigma_full")
-    end = None
-    if full is not None and mesh.vertical_coord == "sigma":
-        if mesh.sigma[-1] > full[-1]:
-            end = f"{1.0 - mesh.sigma[-1]:g} of the depth of the water"
-    elif full is not None and mesh.sigma[-1] < min(float(np.max(mesh.depth)), full[-1]):
-        end = f"{mesh.sigma[-1]:g} m"
+    end = _levels_end(mesh)
     if end is not None:
         warnings.warn(
             f"mode.max_levels: {config.mode.max_levels} with diffusion.var_az: the field ends at "

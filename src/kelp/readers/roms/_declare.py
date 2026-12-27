@@ -20,4 +20,4 @@ DECLARATION = ReaderDeclaration(
                      "its own time, so both are right at their stamps",
                      " For these files that is 'instant'."),
     stamps_centred=True, always_instant=True,
-    var_az=lambda options: None)
+    var_az=lambda options: None, var_kh=lambda options: None)

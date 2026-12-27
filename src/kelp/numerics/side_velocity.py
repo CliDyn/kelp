@@ -582,8 +582,8 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     Raises
     ------
     NotImplementedError
-        ``kwargs`` carries PCHIP reconstruction, or diffusion other than the uniform
-        scheme with one ``Kh`` for both axes.
+        ``kwargs`` carries PCHIP reconstruction, or diffusion other than the schemes
+        ``uniform`` and ``hastings1970`` with one ``Kh`` for both axes.
     ValueError
         ``em`` / ``m1`` together with the ``A_z`` kick.
     """
@@ -594,10 +594,11 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     diffusion = kwargs.get("diffusion")
     if diffusion is not None:
         I._reject_em_m1_az(diffusion)
-        if diffusion.scheme != "uniform" or diffusion.kh_x != diffusion.kh_y:
+        if (diffusion.scheme not in ("uniform", "hastings1970")
+                or diffusion.kh_x != diffusion.kh_y):
             raise NotImplementedError(
-                "the 3-D step on cell sides supports diffusion of the scheme 'uniform' with "
-                f"kh_x == kh_y only; got {diffusion.scheme!r}, {diffusion.kh_x} and "
+                "the 3-D step on cell sides supports diffusion of the scheme 'uniform' or "
+                f"'hastings1970' with kh_x == kh_y only; got {diffusion.scheme!r}, {diffusion.kh_x} and "
                 f"{diffusion.kh_y}")
     alive = state.alive_mask
     if not alive.any():
@@ -764,7 +765,8 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
     not done: the particle keeps the end of the flow.  Land at the border of the raster has no
     cells: a kick out of the mesh whose line comes to a closed side first is one onto land.  Any
     other kick out of the mesh ends the particle at the start of the step, as the flow does.
-    The vertical ``A_z`` kick then folds at the surface and the bed of the cell the particle is
+    The kick of the scheme ``hastings1970`` is that of :func:`.varying_kh.cell_kick`, which ends no
+    particle.  The vertical ``A_z`` kick then folds at the surface and the bed of the cell the particle is
     in now; SURFACED particles get none.  On land nothing moves.
 
     Parameters
@@ -776,7 +778,7 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
     mesh, vel, dt, time_dir
         As for :func:`side_step_3d`.
     diffusion : DiffusionStepArgs
-        Scheme ``uniform``, ``kh_x == kh_y``.
+        Scheme ``uniform`` or ``hastings1970``, ``kh_x == kh_y``.
     e, ok : ndarray (P,)
         The cell of every particle at the end of the flow, and whether one was found.
     stretch_end : ndarray (E,) or None
@@ -789,8 +791,7 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
         ``post_det`` itself without a source (``Kh`` = 0 and no ``A_z``).
     """
     from . import integrators as I
-    kh = float(diffusion.kh_x)
-    if not kh > 0.0 and I._az_source(diffusion, vel) is None:
+    if not diffusion.has_horizontal_kick and I._az_source(diffusion, vel) is None:
         return post_det
     z_top = float(mesh.sides.vertical.nominal[0])
     stretch = _stretch_at_end(vel, stretch_end)
@@ -799,7 +800,10 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
     if diffusion.surfaced is not None:
         z = np.where(column.wet & diffusion.surfaced, z_top, z)
     out = post_det.replace(z=z)
-    if kh > 0.0:
+    if diffusion.scheme == "hastings1970":
+        from .varying_kh import cell_kick
+        out, column = cell_kick(out, mesh, dt, diffusion, vel, column, z_top, stretch)
+    elif diffusion.has_horizontal_kick:
         out, column = _horizontal_side_kick(start, out, mesh, dt, diffusion, column, z_top,
                                             stretch)
     return I._apply_split_az_kick(start, out, mesh, dt, diffusion, vel, time_dir=time_dir,

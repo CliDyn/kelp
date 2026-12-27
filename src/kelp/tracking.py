@@ -29,7 +29,7 @@ import numpy as np
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
     az_kick_runs, check_az_dt_sub_max, diffusion_3d_refusal, eddy_velocity_paths,
-    refuse_unread_streams, resolve_composition, resolve_n_steps, resolve_time_params,
+    kh_field, kh_kick_runs, refuse_unread_streams, resolve_composition, resolve_n_steps, resolve_time_params,
 )
 from . import seedcheck
 from .numerics.diffusion import DiffusionStepArgs
@@ -66,7 +66,8 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
                       _refuse_discrete_exact_cycle, _snapshot_band, fitting_dt, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
-from .side_checks import (check_layout, ice_shelf_line, long_step_text, particle_ceiling,
+from .readers._kh import check_kh_source, kh_check, kh_columns
+from .side_checks import (check_layout, ice_shelf_line, kick_size_line, long_step_text, particle_ceiling,
                           refuse_run, refuse_under_ice, sample_rule, unread_sampling_text)
 
 
@@ -846,6 +847,15 @@ def _background_reads_safe() -> bool:
     return _BACKGROUND_SAFE
 
 
+def _kh_check_of_records(diffusion, mesh, ds):
+    """The check of ``diffusion.var_kh`` in every record a run reads (``_VelCache``), or None."""
+    name = kh_field(diffusion)
+    if name is None:
+        return None
+    check = kh_check(name, mesh, ds)
+    return lambda vel, record: check(vel.scalars[name], record)
+
+
 class _VelCache:
     """Cache for adjacent velocity fields to avoid re-reading.
 
@@ -873,8 +883,10 @@ class _VelCache:
                  prefetch_size: int = 1, direction: int = 1,
                  n_time: Optional[int] = None, cycle: bool = False,
                  shared=None, background: int = 0, budget=None,
-                 stop_flag=None, read_kwargs=None, queue=None):
+                 stop_flag=None, read_kwargs=None, queue=None, check=None):
         self._cache = {}   # file_idx -> VelocityField
+        # check(vel, file_idx): raises on a record the run cannot use; None: no check
+        self._check = check
         # the run's single background reader when the run has auxiliary
         # streams (_ReadQueue); None: the reads chain among themselves
         self._queue = queue
@@ -958,8 +970,8 @@ class _VelCache:
 
     def _read_record(self, file_idx, reader, ds, mesh, mode, kw, *, cancel=None):
         """The records a read supplies, including per-record helper errors."""
-        # Every store site passes the field through _mark_depth_linear
-        # (mode.uv_vertical): the cached object is the marked, checked one.
+        # Every store site passes the field through _accept (mode.uv_vertical):
+        # the cached object is the marked, checked one.
         if self._shared is not None:
             try:
                 vel = self._shared_get(file_idx, reader, ds, mesh, mode, kw,
@@ -987,18 +999,22 @@ class _VelCache:
             else:
                 # outside the fail-open try: a refused record is an error of
                 # the data, not of the shared layer
-                return {file_idx: _mark_depth_linear(
-                    vel, _uv_vertical_option(mode), mesh,
-                    record=f"time index {file_idx}")}
+                return {file_idx: self._accept(vel, file_idx, mesh, mode)}
         if self._prefetch > 1:
             return self._load_window(file_idx, reader, ds, mesh, mode, kw,
                                      cancel=cancel)
         if cancel is not None and cancel.is_set():
             return {}
-        return {file_idx: _mark_depth_linear(
-            reader.read_velocities(ds, file_idx, mesh, mode, **kw),
-            _uv_vertical_option(mode), mesh,
-            record=f"time index {file_idx}")}
+        return {file_idx: self._accept(reader.read_velocities(ds, file_idx, mesh, mode, **kw),
+                                       file_idx, mesh, mode)}
+
+    def _accept(self, vel, file_idx, mesh, mode) -> VelocityField:
+        """The field as it enters the cache: marked, and refused where the run cannot use it."""
+        vel = _mark_depth_linear(vel, _uv_vertical_option(mode), mesh,
+                                 record=f"time index {file_idx}")
+        if self._check is not None:
+            self._check(vel, file_idx)
+        return vel
 
     # -- numerics.prefetch_background -------------------------------------
     def _pending(self) -> set:
@@ -1134,10 +1150,8 @@ class _VelCache:
             # ``start`` itself out of range (caller bug — every production caller
             # passes a clamped index): read it directly so the error, if any,
             # comes from the reader, not a 0-length window slice.
-            return {start: _mark_depth_linear(
-                reader.read_velocities(ds, start, mesh, mode, **kw),
-                _uv_vertical_option(mode), mesh,
-                record=f"time index {start}")}
+            return {start: self._accept(reader.read_velocities(ds, start, mesh, mode, **kw),
+                                        start, mesh, mode)}
         lo, hi = min(idxs), max(idxs) + 1
         if cancel is not None and cancel.is_set():
             return {}
@@ -1154,11 +1168,8 @@ class _VelCache:
                 break
             if i not in self._cache:
                 try:
-                    out[i] = _mark_depth_linear(
-                        reader.read_velocities(window, i - lo, mesh, mode,
-                                               **kw),
-                        _uv_vertical_option(mode), mesh,
-                        record=f"time index {i}")
+                    out[i] = self._accept(
+                        reader.read_velocities(window, i - lo, mesh, mode, **kw), i, mesh, mode)
                 except Exception as exc:
                     # A look-ahead record the run may never use (e.g. past
                     # the end of a partly covering W file) must not fail the
@@ -1749,6 +1760,8 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
             k: getattr(diff, k, None)
             for k in ("scheme", "var_kh_zonal", "var_kh_meridional",
                       "var_az", "az_enabled")}
+        if kh_field(diff) is not None:
+            ident["diffusion"]["var_kh"] = kh_field(diff)
     # beaching's dry mask rides the scalar payload (run_tracking appends
     # it to the read set) — it must namespace the cache too (review
     # review 2026-08: a shared snapshot without it would silently
@@ -3447,6 +3460,8 @@ def _run_single_realization(
             stats_only.discard(_primary_thick(modules))
     # the scalars the modules read once per step stay in the step's payload
     stats_only.difference_update(getattr(modules, "primary_scalars", ()))
+    # so does the field of the horizontal kick
+    stats_only.discard(kh_field(diff_cfg))
 
     # Temporal interpolation setup — file_dt is not required, file_times suffice.
     # Requested interpolation WITHOUT a physical axis is an error: the old
@@ -3562,7 +3577,8 @@ def _run_single_realization(
         cycle=(on_exhausted == "cycle"),
         shared=shared_cache,
         background=requested_ahead, budget=budget, stop_flag=stop_flag,
-        read_kwargs=ice_read_kwargs, queue=_stream_queue)
+        read_kwargs=ice_read_kwargs, queue=_stream_queue,
+        check=_kh_check_of_records(diff_cfg, mesh, ds))
     _resources.callback(vel_cache.close)
     # one cache per stream, beside the primary's; never in the shared-fields
     # cache (each process reads its streams)
@@ -3790,7 +3806,9 @@ def _run_single_realization(
     # pure ice and the horizontal kick (that of the 3-D step on cell sides looks itself); then
     # the line of every step is followed (engine.coast).  A run without them does not come there
     coast_line = None
-    walk_2d = diff_cfg.enabled and (
+    # (hastings1970 looks itself on every mesh, at the line of its own kick)
+    walk_looks = diff_cfg.scheme == "hastings1970" and kh_kick_runs(diff_cfg)
+    walk_2d = diff_cfg.enabled and not walk_looks and (
         diff_cfg.kh_zonal > 0.0 or diff_cfg.kh_meridional > 0.0
         or diff_cfg.scheme in ("em", "m1"))        # their fields may have the default names
     if (hold or terms_setup is not None or ice_args is not None
@@ -3802,6 +3820,12 @@ def _run_single_realization(
             _closed = np.zeros(mesh.n_elements, dtype=bool)
         coast_line = {"neighbors": coast.water_neighbors(mesh), "closed": _closed}
         coast_line["distance"] = coast.coast_distance(mesh, **coast_line)
+    kh_wet = kh_columns(mesh) if walk_looks and diff_cfg.var_kh is not None else None
+    # where the line of the flow is followed or the base of the ice looked at, that kick is made
+    # after these rules, which would judge the flow and the kick as one step, and A_z after it
+    kick_after = None
+    if walk_looks and (coast_line is not None or ceiling is not None):
+        from .numerics.integrators import split_kicks as kick_after
     kick_beside_ice = None
     if ceiling is not None and walk_2d:
         from .numerics.integrators import _apply_split_diffusion_kick, _lock_kh_scale
@@ -4449,6 +4473,8 @@ def _run_single_realization(
                 az_requires_field=bool(getattr(diff_cfg, "var_az", None)),
                 pid_offset=int(particle_offset),
                 az_n_sub=az_n_sub,
+                var_kh=kh_field(diff_cfg),
+                kh_columns=kh_wet,
             )
 
         # Snapshot of pre-step status for the on_failure remap (the
@@ -4658,7 +4684,7 @@ def _run_single_realization(
             edge_leastsq_bc=edge_lsq_bc_resolved,
             vel_next=vel_next, dt_to_next=dt_to_next,
             recon=recon,
-            diffusion=(None if kick_beside_ice is not None
+            diffusion=(None if kick_beside_ice is not None or kick_after is not None
                        else diff_args if column_hand_over is None
                        else column_hand_over(diff_args)),
             rk45_tol_m=getattr(numerics, "rk45_tol_m", 1.0),
@@ -4695,6 +4721,13 @@ def _run_single_realization(
             if ice_args is not None:
                 # the step left the water, as one that leaves the mesh does
                 ice_args.outside[state.status != _stepped] = 1
+        # the kicks of hastings1970 after the outcome of the flow (without A_z where the rule of the
+        # ice or the column step makes that one)
+        if kick_after is not None and ceiling is None:
+            state = _step_call(
+                kick_after, state, state_pre, mesh, step_len, vel, time_dir=time_dir,
+                diffusion=diff_args if column_hand_over is None else column_hand_over(diff_args),
+                terms=_sig_kw.get("terms"), stretch_end=stretch_end)
         if ceiling is not None:
             state, _tops, _what = ice_base.keep_below(state_pre, state, mesh, ceiling)
             _hits = [_what == ice_base.WALL, _what == ice_base.BASE]
@@ -4708,6 +4741,14 @@ def _run_single_realization(
                 # a kick over land ends as such a step does
                 state, _n = _end_on_land(state_pre, state, mesh, crossed=coast.crossed_land(
                     _flown, state, mesh, **coast_line))
+            if kick_after is not None:
+                state, _tops, _refused = ice_base.refuse_kicks(
+                    state, _step_call(
+                        kick_after, state, state_pre, mesh, step_len, vel, time_dir=time_dir,
+                        diffusion=diff_args._replace(az_enabled=False),
+                        terms=_sig_kw.get("terms")),
+                    mesh, ceiling, _tops)
+                _hits[0] |= _refused
             for _k, _hit in enumerate(_hits):
                 in_ice[1 + _k] += int(np.count_nonzero(_hit))
                 ever[_k] |= _hit
@@ -6958,6 +6999,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         az_config.numerics = copy.copy(config.numerics)
         az_config.numerics.temporal_interp = bool(temporal_interp)
     check_az_source(az_config, reader, mesh, ds)
+    kh_max = check_kh_source(az_config, reader, mesh, ds)
 
     # The start values of a property with initial_from: the weight column, read
     # before the positions (a file with the column on some rows only is refused
@@ -7277,6 +7319,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 f"composition={composition_resolved}, seed={d.seed}")
         if d.scheme == "uniform":
             line += f", Kh=({d.kh_zonal}, {d.kh_meridional}) m^2/s"
+        elif d.scheme == "hastings1970":
+            line += f", Kh=var {d.var_kh!r}" if d.var_kh else f", Kh={d.kh_zonal} m^2/s"
         else:
             dres_str = (f"{d.dres_m:.0f} m" if d.dres_m is not None
                         else "auto (mesh-derived)")
@@ -7294,6 +7338,11 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 from .numerics.az_substeps import sub_steps_text
                 line += f" in {sub_steps_text(dt, az_n)}"
         print(line)
+        if kh_max:
+            line, text = kick_size_line(mesh, kh_max, dt)
+            print(line)
+            if text is not None:
+                warnings.warn(text, RuntimeWarning, stacklevel=2)
 
     # -- Physics modules: the preflight (pure: no file), before any output;
     # its lines go where the diffusion summary went --
@@ -7440,7 +7489,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     read_vars.extend(n for n in primary_scalars if n not in read_vars)
     # the concentration of a pure-ice run joins the per-step reads (as the
     # dry mask does); never written unless mode.sample_vars lists it
-    for name in conc_vars:
+    # so does the field of the horizontal diffusivity
+    kh_vars = () if kh_field(config.numerics.diffusion) is None else (config.numerics.diffusion.var_kh,)
+    for name in (*conc_vars, *kh_vars):
         if name not in read_vars:
             read_vars.append(name)
 
@@ -7674,6 +7725,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                     "diffusion_realization_id": ire,
                     "diffusion_composition": composition_meta,
                 })
+                if d.var_kh:
+                    meta["diffusion_var_kh"] = d.var_kh
                 # Az attrs ONLY when the vertical kick has an actual
                 # source (dormant / zero-source files carry no new
                 # attrs — byte-identity guarantee).

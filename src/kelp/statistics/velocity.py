@@ -85,6 +85,7 @@ import numpy as np
 from ..core.mesh import (apply_grid_hash_cell_rule, find_containing_elements,
                          find_nearest_nodes, set_exact_nearest, set_grid_hash_cell)
 from ..core.particles import make_state
+from ..readers._kh import check_kh_source
 from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
                        _resolve_start_date, _shift_to_midpoints, _time_option_kwargs,
                        averaging_warnings, check_az_source, declared_window,
@@ -248,6 +249,7 @@ class FlowSampler:
         try:
             _prepare_dataset(reader, mesh, ds, mode)
             check_az_source(cfg, reader, mesh, ds)
+            check_kh_source(cfg, reader, mesh, ds)
             # 3. the record times
             for text, category in averaging_warnings(cfg, ds):
                 warnings.warn(text, category, stacklevel=2)

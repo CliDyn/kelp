@@ -9,11 +9,12 @@ record of the run and warns.
 """
 from __future__ import annotations
 
-from typing import Optional
+import math
+from typing import Optional, Tuple
 
 import numpy as np
 
-from .core.config import NumericsConfig
+from .core.config import NumericsConfig, hastings_refusal
 from .core.geometry import great_circle_distance
 from .core.mesh import build_elem_areas
 from .core.side_grid import _CORNERS, SideLayers
@@ -57,7 +58,8 @@ def refuse_run(config, reader, mesh) -> None:
     NotImplementedError
         Naming every option that is not supported; also by the reader.
     ValueError
-        :func:`~kelp.readers._w_source.refuse_w_source`; a 3-D run on a mesh whose ``sides``
+        :func:`~kelp.readers._w_source.refuse_w_source`;
+        :func:`~kelp.core.config.hastings_refusal`; a 3-D run on a mesh whose ``sides``
         have no ``vertical``; ice-shelf cavities in the levels of the nodes or of the
         elements only; also by the reader;
         :func:`~kelp.readers._eddy.refuse_eddy_velocity`.
@@ -65,6 +67,9 @@ def refuse_run(config, reader, mesh) -> None:
     from .readers._declare import declaration
     from .readers._w_source import refuse_w_source
     refuse_w_source(config, declaration(config.mesh.type).computes_w(config.mesh.options))
+    refusal = hastings_refusal(config, getattr(mesh, "vertical_coord", "zlevel"))
+    if refusal is not None:
+        raise ValueError(refusal)
     if config.data.eddy_velocity is not None:
         from .readers._eddy import refuse_eddy_velocity
         refuse_eddy_velocity(config)
@@ -194,8 +199,9 @@ def _refuse_side_options(config, mesh) -> None:
     allowed = {
         f"integrator {n.integrator}": n.integrator in ("euler", "rk2", "rk4"),
         "numerics.temporal_reconstruction": n.temporal_reconstruction == "linear",
-        f"numerics.diffusion.scheme {diff.scheme!r} (valid: 'uniform')": (
-            not diff.enabled or diff.scheme == "uniform"),
+        f"numerics.diffusion.scheme {diff.scheme!r} (valid: 'uniform'"
+        + (", 'hastings1970')" if three_d else ")"): (
+            not diff.enabled or diff.scheme in ("uniform", "hastings1970")),
         f"kh_zonal != kh_meridional in 3-D ({diff.kh_zonal:g} and {diff.kh_meridional:g} m2/s; "
         "give both the same value)": (not (diff.enabled and three_d and diff.scheme == "uniform")
                                       or diff.kh_zonal == diff.kh_meridional),
@@ -266,6 +272,48 @@ def check_layout(config, mesh, probed: Optional[str]) -> None:
     if not np.array_equal(mesh.sigma, mesh.sides.vertical.nominal):
         raise ValueError(f"mesh.type {config.mesh.type!r}: mesh.sigma differs from "
                          "sides.vertical.nominal; both hold the depths of the layer interfaces")
+
+
+def _median_width(mesh) -> float:
+    """The median width (m) of a wet column: the square root of the area of a cell, or of the part of
+    its elements that belongs to a node."""
+    area = np.asarray(build_elem_areas(mesh), dtype=np.float64)
+    if mesh.sides is not None:
+        area = area[np.asarray(mesh.sides.cell_levels) > 0]
+    else:
+        nodes = np.atleast_2d(mesh.elem_nodes)
+        known = nodes >= 0
+        share = np.broadcast_to((area / known.sum(axis=1))[:, None], nodes.shape)
+        area = np.bincount(nodes[known], weights=share[known], minlength=mesh.n_nodes)
+        area = area[(area > 0.0) & (np.asarray(mesh.depth) > 0.0)]
+    return float(np.sqrt(np.median(area))) if area.size else math.nan
+
+
+def kick_size_line(mesh, k_max: float, dt: float) -> Tuple[str, Optional[str]]:
+    """What a run of ``diffusion.scheme: hastings1970`` and ``kelp info`` say about the length of its
+    horizontal kicks, and the warning when they are long, else None.
+
+    A kick tests the bed and the diffusivity where it ends, not on the way: one that is long beside
+    the cells can pass over a narrow ridge.
+
+    Parameters
+    ----------
+    mesh : Mesh
+    k_max : float
+        The largest diffusivity (m2/s) of the first records (:func:`kelp.readers._kh.check_kh_source`).
+    dt : float
+        The step (s).
+    """
+    kick, width = math.sqrt(2.0 * k_max * abs(dt)), _median_width(mesh)
+    line = (f"  {'Horizontal kicks:':<19}up to {kick:.4g} m along each axis (standard deviation, Kh = "
+            f"{k_max:.4g} m2/s); median width of a column {width:.4g} m")
+    if not kick > 0.5 * width:
+        return line, None
+    return line, (f"numerics.diffusion: the horizontal kicks (up to {kick:.4g} m along each axis) are "
+                  f"longer than half the median width of a column ({width:.4g} m): the bed, an ice shelf "
+                  "and the diffusivity are tested only where a kick ends, so it can pass over a narrow "
+                  "ridge or a strip without mixing; a shorter numerics.dt makes the kicks shorter (a "
+                  "quarter of it halves them)")
 
 
 def long_step_text(mesh, vel, dt: float, temporal_interp: bool) -> Optional[str]:

@@ -94,7 +94,7 @@ CORE_ATTRIBUTES = frozenset({
     "beaching_enabled", "beaching_realization_id", "beaching_resuspension", "beaching_seed", "beaching_use_eta",
     "diffusion_az_const", "diffusion_az_enabled", "diffusion_az_n_sub", "diffusion_composition", "diffusion_enabled",
     "diffusion_kh_meridional", "diffusion_kh_zonal", "diffusion_realization_id",
-    "diffusion_scheme", "diffusion_seed", "diffusion_var_az", "dt", "eddy_velocity",
+    "diffusion_scheme", "diffusion_seed", "diffusion_var_az", "diffusion_var_kh", "dt", "eddy_velocity",
     "eddy_velocity_time", "edge_leastsq_bc",
     "elem_search", "exact_nearest", "featureType", "grid_hash_cell", "grid_hash_cell_rule",
     "history", "ice_clock", "ice_conc_floor", "ice_conc_interp", "ice_conc_min",

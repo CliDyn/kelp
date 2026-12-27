@@ -1052,6 +1052,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         # the source of the vertical A_z kick, refused as the run refuses it
         try:
             check_az_source(config, reader, mesh, ds)
+            from ..readers._kh import check_kh_source
+            kh_max = check_kh_source(config, reader, mesh, ds)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -1119,6 +1121,15 @@ def _cmd_info(args: argparse.Namespace) -> int:
                                          bool(config.numerics.temporal_interp))
             if text:
                 print(f"warning: {text}", file=sys.stderr)
+        if kh_max:
+            from ..side_checks import kick_size_line
+            from ..statistics.config import _info_steps
+            dt = _info_steps(config, ds)[1]
+            if dt:
+                line, text = kick_size_line(mesh, kh_max, float(dt))
+                print(line)
+                if text is not None:
+                    print(f"warning: {text}", file=sys.stderr)
         # the auxiliary streams of the run (only with data.aux_streams), before
         # the modules that read them
         try:

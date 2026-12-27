@@ -89,7 +89,7 @@ EM_TEXT = "numerics.diffusion.scheme 'em' (valid: 'uniform')"
     (False, _beach("on_failure", "stochastic", zone_depth=20.0), HEAD + DRY),
     (False, {"integrator": "euler", "diffusion": EM}, HEAD + EM_TEXT),
     (False, {"diffusion": EM}, HEAD + EM_TEXT),
-    (True, {"diffusion": EM}, HEAD + EM_TEXT),
+    (True, {"diffusion": EM}, HEAD + EM_TEXT[:-1] + ", 'hastings1970')"),
     (True, {"diffusion": {**UNIFORM, "kh_meridional": 2.5}},
      HEAD + "kh_zonal != kh_meridional in 3-D (1 and 2.5 m2/s; give both the same value)"),
     (True, {"diffusion": UNIFORM, "partial_cells": "porous"},

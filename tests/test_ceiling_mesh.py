@@ -256,6 +256,7 @@ def test_icebergs_alone_read_the_files_as_they_are(tmp_path):
     from below the ice for the sea before it.  With another module beside them the rules hold.
 
     Old source: filled, and refused.  Mutant: the layers filled for icebergs too."""
+    from kelp.core.config import DiffusionConfig
     from kelp.readers import load_run_mesh
     from kelp.side_checks import refuse_run, refuse_under_ice
     c = cavity.build(tmp_path, FRONT, u=1.0, scalars={"temp": 3.0})
@@ -270,7 +271,7 @@ def test_icebergs_alone_read_the_files_as_they_are(tmp_path):
             mesh=SimpleNamespace(meshpath=str(c.shelf.mesh), type="fesom2", options=None),
             modules=modules, mode=mode, data=SimpleNamespace(eddy_velocity=None), statistics=None,
             numerics=SimpleNamespace(w_interp="leastsq", uv_interp="leastsq",
-                                     sample_interp="leastsq"))
+                                     sample_interp="leastsq", diffusion=DiffusionConfig()))
         mesh = load_run_mesh(reader, config)
         vel = reader.read_velocities(ds, 0, mesh, mode, sample_vars=["temp"])
         np.testing.assert_array_equal(vel.u, np.where(ice & alone, 0.0, 1.0))
