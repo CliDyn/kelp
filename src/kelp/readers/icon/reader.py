@@ -55,7 +55,7 @@ def _open(path) -> xr.Dataset:
         if name in ds.variables:
             var = ds[name]
             values = np.reshape([seconds(x) for x in var.values.astype(np.float64).ravel()], var.shape)
-            ds[name] = (var.dims, values, {**var.attrs, **({"units": since} if name == "time" else {})})
+            ds[name] = (var.dims, values, {**var.attrs, **({"units": since, "calendar": calendar} if name == "time" else {})})
     return ds
 
 
@@ -95,18 +95,18 @@ def _numbers(rec) -> np.ndarray:
 
 
 def _wet_levels(u: xr.DataArray, v: xr.DataArray) -> np.ndarray:
-    """``(C,)`` int32: how many levels of each cell are water, from the first record."""
+    """``(C,)`` int32: how many levels of each cell are water, from the first record: those above the first
+    one without a number.  In files without missing values, which hold 0 on land, the water goes down to the
+    deepest level that moves."""
     u, v = u[0], v[0]
     layers = [(u[k], v[k]) for k in range(u.shape[0])] if u.ndim == 2 else [(u, v)]
-    levels, open_, gaps = np.zeros(u.shape[-1], np.int32), np.ones(u.shape[-1], bool), None
-    for a, b in layers:
+    given, moves = np.empty((2, len(layers), u.shape[-1]), bool)
+    for k, (a, b) in enumerate(layers):
         a, b = _numbers(a), _numbers(b)
-        given = np.isfinite(a) & np.isfinite(b)
-        if gaps is None:                        # files without missing values hold 0 on land
-            gaps = not given.all()
-        open_ &= given if gaps else (a != 0) | (b != 0)
-        levels += open_
-    return levels
+        given[k], moves[k] = np.isfinite(a) & np.isfinite(b), (a != 0) | (b != 0)
+    if not given.all():
+        return np.logical_and.accumulate(given).sum(0).astype(np.int32)
+    return (np.arange(1, len(layers) + 1)[:, None] * moves).max(0).astype(np.int32)
 
 
 @register("icon")
@@ -209,7 +209,7 @@ class IconReader:
         if u.shape != v.shape:
             raise ValueError(f"{HEAD}: {u_name} {u.shape} and {v_name} {v.shape} have not the same levels")
         if mesh is not None:
-            IconReader._refuse_other_grid(raws, paths, u, mesh, three_d)
+            IconReader._refuse_other_grid(raws, paths, u, mesh)
 
         def taken(da, raws_of_it=None):
             if da.ndim not in (2, 3) or da.shape[-1] != u.shape[-1]:
@@ -235,7 +235,7 @@ class IconReader:
         return out
 
     @staticmethod
-    def _refuse_other_grid(raws, paths, u, mesh, three_d: bool) -> None:
+    def _refuse_other_grid(raws, paths, u, mesh) -> None:
         """The records must be those of the cells of ``mesh.meshpath``, in their order."""
         for raw, path in zip(raws, paths):
             centre = cell_centres(raw, path) if u.name in raw.variables else None
@@ -245,9 +245,6 @@ class IconReader:
             if centre.shape != want.shape or np.abs(centre - want).max() > 1e-5:
                 raise ValueError(f"{HEAD}: the cells of {path} are not those of mesh.meshpath, or are in another "
                                  "order: files of another grid or cut")
-        if three_d and u.shape[1] != mesh.sides.vertical.n_layers:
-            raise ValueError(f"{HEAD}: {u.name} holds {u.shape[1]} of {mesh.sides.vertical.n_layers} levels; a 3-D "
-                             "run needs all of them")
 
     @staticmethod
     def variable_files(config, var) -> list:

@@ -41,8 +41,8 @@ The grid may be global or a region, with a refined part or without.
 | `clon`, `clat` with `clon_vertices`, `clat_vertices` (grid file), `clon_bnds`, `clat_bnds` (output), or `longitude`, `latitude` with `vertices_longitude`, `vertices_latitude` (CMIP6) | the triangles, in the file of `mesh.meshpath` |
 | `to`, `so`, other fields at the centres of the triangles | only when they are sampled or a module reads them |
 
-- Each variable may have files of its own. The cells must be the same and in the same order in all files; the reader compares their centres.
-- **Land.** The model keeps a ring of land cells beside the coast in its files. A cell counts as land where the first record of `u` or `v` has no number, or, in files without missing values, where both are 0.
+- Each variable may have files of its own. The cells must be the same and in the same order in all files; the reader compares the centres in the files of `u`.
+- **Land.** The model keeps a ring of land cells beside the coast in its files. A cell counts as land where the first record of `u` or `v` has no number. In files without missing values, which hold 0 there, the water of a cell reaches down to the deepest level that moves in the first record.
 - **Cutting a region:** `cdo sellonlatbox,lon1,lon2,lat1,lat2 in.nc out.nc`, for all files alike. The edges at the end of the cut are open.
 - **Never cut in depth from below.** The depth of the sea floor is the last level with water in the files. The reader cannot see that levels are missing at the bottom, and would take the last one for the floor.
 
@@ -110,7 +110,6 @@ All messages begin with `mesh.type icon:` unless the table shows another beginni
 | `the cells of ... are not those of mesh.meshpath, or are in another order` | cut all files alike |
 | `the levels ... are not the middles of layers that begin at the surface` | do not cut in depth |
 | `the files of data.ncinput hold no depths of the levels` | keep the vertical axis when variables are selected |
-| `... holds ... of ... levels; a 3-D run needs all of them` | take the same levels in all files |
 | `u, v have no number at ... edges between cells of water` | the record belongs to another run |
 | `... does not lie at the centres of the triangles` | only such variables can be sampled |
 | `the time of ... has the units ...; valid: a time since a date, or 'day as %Y%m%d.%f'` | `cdo -r copy in.nc out.nc` |

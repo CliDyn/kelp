@@ -103,6 +103,33 @@ def test_land_without_missing_values(tmp_path):
     assert np.array_equal(Reader.read_velocities(d1, 0, m1, mode).u, Reader.read_velocities(d2, 0, m2, mode).u)
 
 
+@pytest.mark.parametrize("land", [1.0e20, 0.0])
+def test_a_cut_of_the_open_ocean_with_a_sloping_bed(tmp_path, land):
+    """No land at the surface, missing values (or 0) below the sea floor; water that flows to the east alone and
+    rests at one level of the first record.  Mutants: missing values looked for at the first level only; a cell
+    with v = 0 taken as land; a level at rest taken as the floor."""
+    p = Patch(island=False)
+    p.levels = np.random.default_rng(4).integers(1, 4, p.size)
+    u, v = 0.2 * np.ones((2, 3, p.size)), np.zeros((2, 3, p.size))
+    u[0, 1, p.levels == 3] = 0.0
+    paths = write(tmp_path, p, u, v, land=land)
+    mesh, ds, mode = _open(*paths)
+    n = mesh.sides.n_wet
+    np.testing.assert_array_equal(mesh.sides.cell_levels[:n], p.levels[mesh.reader_data.cells[:n]])
+    assert n == 3 * p.size
+    np.testing.assert_allclose(np.unique(_open(*paths, three_d=False)[0].depth), [10.0, 30.0, 60.0])
+
+
+def test_a_later_record_without_a_number_at_an_edge(tmp_path):
+    """Mutant: the refusal."""
+    p = Patch(island=False)
+    u, v = _speeds(p, nt=2)
+    u[1, 0, np.flatnonzero(p.levels)[5]] = np.nan
+    mesh, ds, mode = _open(*write(tmp_path, p, u, v))
+    with pytest.raises(ValueError, match="no number at [123] edges between cells of water, level 0, in the record of 2020-01-03"):
+        Reader.read_velocities(ds, 1, mesh, mode)
+
+
 def test_the_edge_of_a_cut_is_open(tmp_path):
     """Where the file ends, the water goes on: with the speed of the one cell there.  The coast stays closed.
     Mutant: every edge with one cell closed."""
@@ -280,6 +307,24 @@ def test_dates_written_as_numbers(tmp_path):
     assert float(time[-1]) == 30 * 3600.0
 
 
+@pytest.mark.parametrize("calendar, axis, text", [
+    (None, [10101.0, 10102.0], "0001-01-01 00:00:00  →  0001-01-02 00:00:00"),
+    ("360_day", [20200230.0, 20200301.0], "2020-02-30 00:00:00  →  2020-03-01 00:00:00")])
+def test_dates_as_numbers_in_other_calendars(tmp_path, capsys, calendar, axis, text):
+    """The first years of a spin-up, and a calendar with 30 days in February.  Mutants: the calendar of the file not used;
+    the one that was used not handed on."""
+    p = Patch(island=False)
+    grid, out = write(tmp_path, p, *_speeds(p, nt=2), axis=(axis, "day as %Y%m%d.%f"))
+    with xr.open_dataset(out, decode_times=False) as ds:
+        ds = ds.load()
+    del ds["time"].attrs["calendar"]
+    if calendar:
+        ds["time"].attrs["calendar"] = calendar
+    ds.to_netcdf(tmp_path / "other.nc")
+    assert kelp(["info", str(_config(tmp_path, grid, tmp_path / "other.nc", seeds=[[11.0, 50.8, 5.0]]))]) in (0, None)
+    assert text in "".join(capsys.readouterr())
+
+
 def test_other_dates_as_numbers_are_refused(tmp_path):
     """Mutant: the refusal."""
     p = Patch(island=False)
@@ -310,7 +355,17 @@ def _on_edges(p, folder, kw):
     return grid, folder / "edges.nc"
 
 
+def _in_centimetres(p, folder, kw):
+    grid, out = write(folder, p, *_speeds(p))
+    with xr.open_dataset(out, decode_cf=False) as ds:
+        ds = ds.load()
+    ds["u"].attrs["units"] = "cm s-1"
+    ds.to_netcdf(folder / "cm.nc")
+    return grid, folder / "cm.nc"
+
+
 @pytest.mark.parametrize("make, kw, text", [
+    (_in_centimetres, {}, "u has the units 'cm s-1', not m s-1"),
     (_other_cells, {}, "are not those of mesh.meshpath, or are in another order"),
     (_without_the_first_level, {}, "not the middles of layers that begin at the surface"),
     (_on_edges, {}, "speeds on the edges"),
