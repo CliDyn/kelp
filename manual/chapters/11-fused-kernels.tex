@@ -20,8 +20,8 @@ on. Each of these passes is itself a parallel compiled loop --- the stage interp
 RK4 feed the stage positions to the vectorised interpolators --- so the unfused path also uses every
 core; it pays for the extra passes over memory and, on a time-dependent flow, for materialising the
 velocity field at each stage time. The fused path exists for speed; the unfused path exists for
-generality, covering every combination of options for which no fused kernel is provided. Without
-Numba every step is unfused.
+generality, covering every combination of options for which no fused kernel is provided. Without Numba every step is unfused; RK45 has
+one kernel only and runs it in plain Python.
 
 \begin{figure}[t]
 \centering
@@ -56,7 +56,7 @@ reconstructed linearly and without element tracking;
 three-dimensional runs are fused for Euler with least-squares velocities and for RK2 with node-layout
 barycentric velocities on a z-level mesh. Among the paths that stay unfused are three-dimensional
 RK4, every run with velocities on the cell sides, every three-dimensional sigma-mesh run, element-layout barycentric and edge least-squares
-interpolation, steady barycentric runs, and the \conf{idw} and \conf{leastsq} vertical combines of the
+interpolation, two-dimensional steady barycentric runs, and the \conf{idw} and \conf{leastsq} vertical combines of the
 three-dimensional RK2 kernel. The last one matters in practice: the default
 \conf{w\_interp: leastsq} keeps a node-layout three-dimensional RK2 run unfused, and setting
 \conf{w\_interp} to \conf{nearest} or \conf{barycentric} moves it onto the fused kernel.
@@ -88,7 +88,7 @@ placement of the field: the Euler twin for element-layout least squares and the 
 barycentric interpolation, steady, linear or PCHIP in time. They reproduce the unfused depth-linear path
 bit for bit (\cref{sec:vert-uvdepth}).
 
-The three-dimensional RK2 kernel evaluates per particle: the stage-one anchor and layer, the
+The three-dimensional RK2 kernel takes the stage-one anchor from the search before the step and evaluates per particle: the stage-one layer, the
 horizontal velocity by barycentric interpolation with the temporal blend applied at each vertex, and
 the vertical velocity $W_1$ --- computed before the horizontal verdict, so that a particle that dies
 on the horizontal interpolation reports the same vertical velocity on both paths; the midpoint
@@ -105,7 +105,8 @@ the mesh size.
 When configured physics modules attach \code{velocity\_add} or \code{velocity\_lock} kernels, the fixed-step
 integrators dispatch instead through the generic Runge--Kutta driver (\fn{generic\_step} in
 \srcfile{backends/numba/rk\_driver.py}), which mirrors ten fused twin families in contiguous particle blocks
-and falls back to unfused passes elsewhere (\cref{sec:surf-rk-twins}).
+and runs the unfused paths and the steps on cell sides through hooks of their own; it refuses PCHIP,
+velocities linear in depth and \conf{em}/\conf{m1} diffusion (\cref{sec:surf-rk-twins}).
 
 \section{Bit-identity}\label{sec:fused-identity}
 
@@ -123,7 +124,7 @@ that bracket, and $T$ is the stage \emph{target} snapshot the step moves toward 
 snapshot when integrating forward, the earlier one when integrating backward, which is why the target
 is passed separately from the bracket. \Cref{eq:fused-nested} performs the same floating-point
 operations as stepping on the materialised field of \cref{eq:temp-linear}; with $\alpha_0=0$ it
-collapses to a single blend, and the barycentric kernels short-circuit the end-point fractions exactly
+collapses to a single blend, and the kernels short-circuit the end-point fractions exactly
 as the unfused stage construction does, so the identity holds for non-finite values too.
 
 \paragraph{The anchors.} Every evaluation site of a fused kernel --- the start, each stage and the

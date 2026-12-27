@@ -96,8 +96,8 @@ the tracker was developed privately from 2026-06.
 - **`mode.w_source: zero`**: a 3-D run in water without vertical motion, for every reader; no w is needed in the files
   (`docs/vertical/w.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
   refusals of a missing w (FESOM2, FESOM-C, HEALPix, `lonlat_centre`) name the key.
-- **Horizontal velocity linear in depth on C-grids**: `mode.uv_vertical: linear` now runs in 3-D on every C-grid with levels (NEMO `cgrid`,
-  MITgcm, Oceananigans, currents at cell centres). The speed of every cell side follows straight lines between the centres of its
+- **Horizontal velocity linear in depth on C-grids**: `mode.uv_vertical: linear` now runs in 3-D on every C-grid (NEMO `cgrid`,
+  MITgcm, Oceananigans, ROMS, currents at cell centres). The speed of every cell side follows straight lines between the centres of its
   layers, with the thickness of its own partial lowest layer. `docs/vertical/uv_in_depth.md` §2.1 has a comparison with the particles of a model
   and says when to take which. The default `layer` gives the same tracks as before.
 - **MITgcm grids of several tiles** (`mesh.type: mitgcm`, a dimension `tile` or `face`): the llc grids, ECCO v4 among them, and the
@@ -153,10 +153,11 @@ the tracker was developed privately from 2026-06.
   They warn when u and v look exchanged by their `standard_name`, and when `numerics.sample_interp` is `barycentric` or `idw` on a C-grid, where nothing is interpolated between cells.
 - **Sampled variables on C-grids are linear in depth** in 3-D runs: `mode.sample_vars`, `statistics.variables` and the temperature, salinity
   and other variables that physics modules read. Until now the value of the layer was used, which changed in jumps from layer to
-  layer. Speeds of particles that sink or rise by the density of the water change accordingly. The output has the new attribute `sample_interp`.
+  layer. Speeds of particles that sink or rise by the density of the water change accordingly. With `mode.sample_vars` the output has the new
+  attribute `sample_interp`.
   The numbers therefore differ from version 1.5.0; `numerics.sample_interp: nearest` gives the earlier ones.
 - **3-D runs with the default `numerics.w_interp` on a FESOM2 mesh with ice-shelf cavities are now refused**, also when all particles are
-  far from the ice. Set `w_interp: barycentric` (or `nearest`). `idw` and currents on the elements are refused there too: take the
+  far from the ice. Set `w_interp: barycentric` (or `nearest`); runs with `mode.w_source: zero` need not. `idw` and currents on the elements are refused there too: take the
   currents on the nodes. So are `leastsq` (the default) and `idw` of `numerics.sample_interp` when a variable with a depth is
   sampled. They took values of neighbours that lie in the ice. 2-D runs and runs of icebergs alone are unchanged.
 - A sea level that is missing in the file counts as 0 in `beaching.use_eta` and in the physics modules, on every mesh
