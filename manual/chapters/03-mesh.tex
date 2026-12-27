@@ -289,9 +289,10 @@ removed, and each row is compacted, so a triangle stored as a quadrilateral with
 becomes $[a,b,c,-1]$.
 
 \paragraph{FVCOM.} The mesh comes from one output file of FVCOM \citep{chen2003fvcom}: longitude, latitude and depth of the
-nodes, and the triangles \code{nv}, whose indices count from one. The files hold the sigma levels at every node. A
-three-dimensional run takes one table for the whole mesh, so it is refused where the levels differ between nodes by more
-than $10^{-6}$ of the column; one layer in two dimensions still runs. Where the model ran on a plane, its \code{u} and
+nodes, and the triangles \code{nv}, whose indices count from one. The files hold the sigma levels at every node. Where all
+nodes agree within $10^{-6}$ of the column, a three-dimensional run takes one table for the whole mesh; where they differ
+between nodes by more than $10^{-6}$ of the column, a three-dimensional run keeps the levels of every node
+(\code{Mesh.sigma\_nodes}) and blends them inside the containing triangle. Where the model ran on a plane, its \code{u} and
 \code{v} lie along the axes of the projection. The reader turns them at each element centre with the formula of the model,
 from the \code{x}, \code{y}, longitude and latitude of its three nodes, unless the files hold the turned pair
 \code{u\_EAST}, \code{v\_NORTH}.

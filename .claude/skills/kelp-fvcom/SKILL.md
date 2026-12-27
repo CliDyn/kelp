@@ -48,18 +48,18 @@ A complete file with vertical mixing and samples: `examples/config_fvcom.yaml`.
 
 ## Traps
 
-- **Depth counts from the moving surface**, and a drifting particle keeps its share of the water column: its `z` changes with the tide and over a slope.
+- **Depth counts from the moving surface**, and a drifting particle keeps its place among the levels: its `z` changes with the tide and over a slope.
 - **Thin water.** A warning about `numerics.Dmin` means that wet nodes are shallower than 0.5 m: set `numerics.Dmin` to `MIN_DEPTH` and `numerics.z0b_min` below it.
 - **Beaching on flats** needs `use_eta: true`. Without it the depth is the one below the zero level, and a flat above that level stays dry at high water.
 - **The mask is `dry_nodes`**, which the reader makes. `wet_nodes` has the opposite sense and is refused.
 - **Vertical mixing**: `var_az: kh`, not `km`. The constant background of the model (`UMOL`) is not in the files.
-- **`differ from node to node`**: the levels depend on the depth in this run of the model. Only 2-D works, of one layer or of `ua`, `va`.
+- **Levels that depend on the depth** (`GENERALIZED`) run in 3-D; `kelp info` prints `each node with levels of its own`. Keep `w_interp: barycentric`; cutting the column with `mode.max_levels` and `mode.sigma_mean` are refused.
 - **Wind of the files** lies on the triangles and cannot be sampled; give wind as a stream (`data.aux_streams`) where a module takes it.
 - **Modules**: 3-D `buoyancy` (with a settling law and lift-off) and `dvm`; 2-D also `bgc_traits`. Others are refused.
 - **Refused keys**: `mesh.rotation`, `mesh.crop_bbox`, `mode.Vpuls`, `data.ncinput_v`, `data.ncinput_w`, `diffusion.scheme: hastings1970` (sigma layers), `var_kh_zonal`, `var_kh_meridional`.
 - **`outside` at the end** in a closed lake or bay means lost at the shore (12 of 3000 in two days on Lake Erie). `criteria: [on_failure]` holds or strands them (`docs/beaching.md`).
   The number of strandings from a release beside the shore is mostly numerical: three times that of the speeds of the model in one test (`docs/fvcom.md` §8). Never hand it over as transport to the coast.
-- Tell the user what was not tried on real files: tidal flats, projections, files of averages (`docs/fvcom.md` §8). With such files compare depths and `temp` along the first tracks with the files.
+- Tell the user what has not run on real files yet: levels that differ from node to node, tidal flats, projections, files of averages (`docs/fvcom.md` §8). With such files compare depths and `temp` along the first tracks with the files.
 
 ## Before the run
 

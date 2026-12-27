@@ -12,8 +12,7 @@ The rules below name the file of the FVCOM source they come from.
 - The mesh file is read with netCDF4, not xarray: `siglev(siglev, node)` is an array over a dimension of its own name, which older versions of
   xarray refuse to open. For the same reason `open_raw_file(path, drop=LEVELS)` leaves `siglev` and `siglay` out of the data files.
 - `nv(three, nele)` counts from 1; the build for UCF writes the same array as `grid1`, with a `start_index` that is wrong.
-- `mesh.sigma = 1 + siglev` of one column, 1 at the surface, 0 at the bed. `FvcomGrid.one_table` says whether all nodes agree within `SAME_TABLE` (1e-6);
-  3-D and `sigma_mean` need it.
+- `mesh.sigma = 1 + siglev` of one column, 1 at the surface, 0 at the bed. `FvcomGrid.one_table` says whether all nodes agree within `SAME_TABLE` (1e-6). When `one_table` is false, a 3-D run (or `load(..., mode_cfg=None)`) checks every node in `_levels_of_nodes` (ends within `ENDS` = 1e-5 of 0 and -1, strictly descending, ends then pinned to 1 and 0), stores the `(K, N)` C-ordered table in `mesh.sigma_nodes`, and sets `mesh.sigma` to `sigma_nodes.nominal_table(K)`; a 2-D run keeps `mesh.sigma_nodes = None`. `mode.sigma_mean` needs `one_table`, and `readers._apply_max_levels` refuses cutting a mesh with `sigma_nodes`.
 - `mesh.reader_data` is the `FvcomGrid`: number of layers, `one_table`, `turn`, `moving_bed` (`h_morpho` in the file), `thinnest` (least water at the wet nodes of the
   first record, for the warning about `numerics.Dmin`).
 
@@ -48,4 +47,5 @@ Files whose title says `Average output file!` get `cell_methods: time: mean` on 
 ## Tests
 
 `tests/test_fvcom_reader.py`, files from `tests/_fvcom_files.py` (`write`: the layout of `mod_ncdio.F`; `write_fesomc`: the same flow as a FESOM-C file). The
-main check compares the tracks of the two.
+main check compares the tracks of the two. Per-node sigma levels: `tests/test_fvcom_node_levels.py` (whole runs, files from `tests/_node_levels.py`) and
+`tests/test_sigma_nodes.py` (kernels and steps).

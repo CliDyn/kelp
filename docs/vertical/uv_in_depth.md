@@ -66,7 +66,7 @@ the output file exists, and so it does on a mesh with ice-shelf cavities
 `linear` runs ([ice_shelves.md](ice_shelves.md) §6.3). A `max_levels` cut caps `last_e`
 at the last kept point; the bed stays.
 
-**Sigma columns** (FESOM-C, `vertical_coord == "sigma"`). A sigma column has
+**Sigma columns** (FESOM-C and FVCOM, `vertical_coord == "sigma"`). A sigma column with one level table has
 the same layers everywhere, stretched to its own height, so the coordinate of
 the rule is the **sigma fraction** `s = z / H_p` of the particle's column (0 at
 the surface, 1 at the bed; `H_p = max(d + η, D_min)` interpolated at the
@@ -93,7 +93,11 @@ last kept centre (the layer path stays in the last kept layer there). A NaN `s`
 is read as `+inf`: the bottom centre. "Exact" on a sigma mesh means **exact for
 a field linear in `s`**; on a flat bed that is also linear in `z`, but **on a
 sloping bed a field linear in `z` is not claimed**: sigma data cannot represent
-it exactly in either mode.
+it exactly in either mode. Where the sigma levels differ from node to node
+(FVCOM), each stage maps `clip(z_stage / H_p, 0, 1)` into the nominal equal-layer
+coordinate so that linear interpolation between the nominal layer centres matches
+linear interpolation between the blended layer centres at the particle
+(`integrators._sigma_uv_coord`, `sigma_nodes.nominal(..., centres=True)`).
 
 **Cell sides** (C-grids: NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, currents at cell centres). No table is built;
 `mode.uv_vertical: linear` works on every side of a cell by itself. The speed follows straight lines between the centres of

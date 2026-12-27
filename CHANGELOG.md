@@ -19,7 +19,7 @@ Finish a chain of jobs with the version that began it.
   flow comes from the transports `umo`, `vmo`, so the eddy transports of the model are in it, or from the speeds; the vertical velocity follows from them. Layers move with `ssh`.
   New key: `mesh.rho0`. Example: `examples/config_mom6.yaml`; skill: `kelp-mom6`.
 - **FVCOM output (`mesh.type: fvcom`)** (`docs/fvcom.md`): tracks on the triangles of the model, in 2-D and in 3-D with its
-  sigma layers and its vertical velocity `omega`, forward and backward, with its vertical diffusivity `kh`, with fields along the tracks, and with settling, lift off
+  sigma layers (also where the levels differ from node to node) and its vertical velocity `omega`, forward and backward, with its vertical diffusivity `kh`, with fields along the tracks, and with settling, lift off
   the bed and diel vertical migration. Speeds along the axes of a projection are turned to east and north. The mask
   `dry_nodes` holds particles on tidal flats while these are dry. Example: `examples/config_fvcom.yaml`; skill:
   `kelp-fvcom`.

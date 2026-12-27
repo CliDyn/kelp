@@ -10,7 +10,7 @@ Developer notes, level 2 — index: [README.md](README.md).
 | What | Page |
 |---|---|
 | Interpolation of u and v: the least-squares plane and its fallback, barycentric and edge schemes, u and v linear in depth | [numerics/interpolation.md](numerics/interpolation.md) |
-| Levels, sigma, averages over a depth: `vertical.py`, `vertical_sigma.py`, `column_mean.py` | [numerics/vertical.md](numerics/vertical.md) |
+| Levels, sigma, averages over a depth: `vertical.py`, `vertical_sigma.py`, `sigma_nodes.py`, `column_mean.py` | [numerics/vertical.md](numerics/vertical.md) |
 | Offline reconstruction of w: `w_reconstruct.py` for FESOM2 and `w_reconstruct_healpix.py` | [numerics/w_reconstruction.md](numerics/w_reconstruction.md) |
 | Random walk and beaching: the counter-based random numbers, horizontal schemes, the vertical kick and its sub-steps, stranding criteria | [numerics/diffusion_and_beaching.md](numerics/diffusion_and_beaching.md) |
 | Sampling of scalars, streams, and static maps: `sampling.py`, `stream_sampling.py`, `bilinear.py`, `map_sampling.py`, vector frames | [numerics/sampling.md](numerics/sampling.md) |

@@ -44,7 +44,7 @@ calibration and its limits are described in \srcfile{docs/w\_reconstruction.md},
 \paragraph{Water without vertical motion.} Many archives hold no vertical velocity. \conf{mode.w\_source: zero} runs them in three
 dimensions with every reader: no vertical velocity is looked for or computed, and the water does not move relative to the layers. On
 z-levels with velocities at nodes or elements a particle without own motion keeps its depth, on a side-velocity mesh its fractional
-level, and on sigma levels its share of the water column. Settling, swimming and vertical mixing act as before. The setting fits particles that
+level, and on sigma levels its place among the levels (with one table for all nodes, its share of the water column). Settling, swimming and vertical mixing act as before. The setting fits particles that
 sink or rise much faster than the water, and short runs near the surface; it does not fit upwelling, fronts or the deep circulation.
 \conf{file} states the opposite, that the velocity comes from the files, and is refused where the reader computes it. Unset, every
 reader works as described above. The output carries the attribute \code{w\_source} when the key is set.
@@ -594,7 +594,9 @@ particle's fraction of its column
 \begin{equation}\label{eq:vert-sigma-frac}
   \xi = \min\bigl(\max(\depx/H_p,\,0),\,1\bigr),
 \end{equation}
-neighbour $j$ is evaluated at $\depx_j=\xi\,H_j$, $H_j=\max(d_j+\eta_j,D_{\min})$. The particle column
+neighbour $j$ is evaluated at $\depx_j=\xi\,H_j$, $H_j=\max(d_j+\eta_j,D_{\min})$ (where the levels
+differ from node to node, the kernels receive the nominal depth on equal layers so each neighbour is
+evaluated at the particle's layer number). The particle column
 $H_p$ is interpolated by the same method --- a least-squares plane (floored at $D_{\min}$), the
 barycentric weights of the containing element, or inverse-distance weights --- which makes it exact for
 a linearly sloping bottom under \conf{leastsq} and \conf{barycentric}; \conf{nearest} uses the nearest
@@ -640,13 +642,18 @@ per-method helpers \fn{\_H\_leastsq\_single}, \fn{\_H\_bary\_single} and \fn{\_H
 
 \section{The step on a sigma mesh}\label{sec:vert-sigma-step}
 
-FESOM-C's vertical velocity is a flux through the sigma interfaces, not the rate of the particle's
+On FESOM-C and FVCOM the vertical velocity is a flux through the sigma interfaces, not the rate of the particle's
 depth: with the surface rising and falling and the floor sloping, a particle at rest on its sigma
 surface still changes depth. The step therefore integrates the particle's fraction of the water column,
 \begin{equation}\label{eq:vert-sigma-ode}
   \xi = \frac{\depx}{H_p}, \qquad \frac{d\xi}{dt}=\frac{\Wvel}{H_p},
 \end{equation}
-with $\Wvel$ the negated file value of \cref{tab:vert-wsign} (including the direction factor). With
+with $\Wvel$ the negated file value of \cref{tab:vert-wsign} (including the direction factor). Where the
+levels differ from node to node (\code{Mesh.sigma\_nodes}), $\xi$ is the share of the column in which
+the step began, and the rate at each stage is multiplied by $\Delta p_{0,k}/\Delta p_k$, the ratio of
+the thickness (as a share of the water column) that the stage's layer $k$ has in the starting column to
+its thickness at the stage; at each stage and at the end of the step $\xi$ is mapped to the same layer
+and fraction in the local column (\srcfile{numerics/sigma\_nodes.py}). With
 $\xi_0=\depx_n/H_p(\mathbf{x}_0,t_0)$ and $f_k=\Wvel_k/H_{p,k}$ evaluated at stage $k$,
 \begin{align}
   \text{Euler:}\quad & \xi_{n+1}=\xi_0+\dt\,f_1, \label{eq:vert-sigma-euler}\\
@@ -666,8 +673,9 @@ the same column $H_p$. The recorded vertical velocity on a sigma mesh is $\Wvel$
 flux, not the rate of the particle's depth.
 
 \codeanchor{The sigma branches of \fn{\_euler\_step\_unfused}, \fn{\_rk2\_step\_unfused} and
-\fn{\_rk4\_step\_unfused} with the helpers \fn{\_sigma\_col\_H} and \fn{\_sigma\_end\_eta}
-(\srcfile{numerics/integrators.py}); the surface at the step boundaries is \fn{\_eta\_at\_time}
+\fn{\_rk4\_step\_unfused} with the helpers \fn{\_sigma\_col\_H}, \fn{\_sigma\_columns}, \fn{\_sigma\_carry}
+and \fn{\_sigma\_end\_eta} (\srcfile{numerics/integrators.py}), and per-node sigma levels in
+\srcfile{numerics/sigma\_nodes.py}; the surface at the step boundaries is \fn{\_eta\_at\_time}
 (\srcfile{tracking.py}). Sigma meshes always take the unfused path (\cref{ch:fused}).}
 
 \section{Layers that move with the sea surface}\label{sec:vert-moving}

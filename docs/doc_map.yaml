@@ -852,6 +852,10 @@ dev_numerics_vertical:
   code:
   - src/kelp/numerics/vertical.py:interp_w_spatial
   - src/kelp/numerics/vertical_sigma.py:sigma_column_height
+  - src/kelp/numerics/sigma_nodes.py:columns_at
+  - src/kelp/numerics/sigma_nodes.py:nominal
+  - src/kelp/numerics/sigma_nodes.py:carry
+  - src/kelp/numerics/sigma_nodes.py:layer
   - src/kelp/numerics/column_mean.py:ColumnTable
   - src/kelp/numerics/column_mean.py:column_table
   - src/kelp/numerics/column_mean.py:column_uv
@@ -2087,6 +2091,8 @@ vertical_layers:
   - src/kelp/numerics/vertical_sigma.py:sigma_interfaces_to_z
   - src/kelp/numerics/vertical_sigma.py:find_layer_sigma
   - src/kelp/numerics/vertical_sigma.py:find_layers_sigma
+  - src/kelp/numerics/sigma_nodes.py:columns_at
+  - src/kelp/numerics/sigma_nodes.py:nominal
   doc: docs/vertical/layers.md
   verified_at: 74182bbf
 vertical_uv_in_depth:
@@ -2101,6 +2107,7 @@ vertical_w:
   - src/kelp/numerics/vertical.py:interp_w_spatial
   - src/kelp/numerics/vertical_sigma.py:interp_w_sigma_spatial
   - src/kelp/numerics/vertical_sigma.py:sigma_column_height
+  - src/kelp/numerics/sigma_nodes.py:carry
   - src/kelp/readers/__init__.py:resolve_w_sign
   - src/kelp/readers/_w_source.py
   doc: docs/vertical/w.md

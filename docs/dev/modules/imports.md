@@ -48,14 +48,15 @@ numerics/healpix_sampling.py ← numerics.stream_sampling
 numerics/ice_drift.py ← core.{geometry,mesh,particles}, numerics.integrators; lazy: numerics.side_ice
 numerics/integrators.py ← core.{geometry,io,mesh,particles},
     numerics.{az_substeps,diffusion,interpolate,vertical,vertical_uv}; lazy: backends.numba.rk_driver,
-    numerics.{ice_drift,side_velocity,temporal_reconstruct,vertical_sigma}
+    numerics.{ice_drift,side_velocity,sigma_nodes,temporal_reconstruct,vertical_sigma}
 numerics/interpolate.py ← core.{geometry,io,mesh,particles}, numerics.{side_velocity,temporal_reconstruct,vertical_uv}
 numerics/map_sampling.py ← core.geometry, numerics.bilinear
 numerics/rng.py ← nothing of KELP
-numerics/sampling.py ← core.mesh, numerics.{side_velocity,vertical,vertical_sigma}
+numerics/sampling.py ← core.mesh, numerics.{diffusion,side_velocity,vertical,vertical_sigma}; lazy: numerics.sigma_nodes
 numerics/side_ice.py ← core.{io,mesh,particles}, numerics.{ice_drift,integrators,side_velocity}
 numerics/side_velocity.py ← core.{geometry,mesh,particles,side_grid}; lazy: engine.coast,
     numerics.{diffusion,integrators}
+numerics/sigma_nodes.py ← numerics.vertical_sigma
 numerics/stream_sampling.py ← core.rotation; lazy: core.{io,mesh,particles}, numerics.{sampling,side_velocity}
 numerics/temporal_reconstruct.py ← core.io
 numerics/vertical.py ← core.mesh, numerics.temporal_reconstruct
@@ -66,7 +67,7 @@ engine/ceiling.py ← core.{mesh,particles}, engine.coast, numerics.{ceiling,int
 engine/coast.py ← core.{geometry,mesh,particles,side_grid}
 engine/column.py ← api, core.particles, engine.{preflight,status}, numerics.az_substeps; lazy:
     backends.numba.{driver_gen,hook_drivers}, core.{mesh,rotation}, engine.solar_time,
-    numerics.{ice_drift,integrators,side_velocity,vertical_sigma}
+    numerics.{ice_drift,integrators,side_velocity,sigma_nodes,vertical_sigma}
 engine/maps.py ← core.geometry, readers.maps; lazy: core.rotation, numerics.map_sampling
 engine/preflight.py ← api, side_checks, core.{config,particles}, engine.registry, numerics.az_substeps; lazy:
     backends.numba.{driver_gen,fingerprint,hook_drivers}, core.{mesh,release},

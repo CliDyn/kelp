@@ -54,6 +54,12 @@
   layers, and W sampled along the particle's sigma level. Notes:
   [numerics.md](../numerics.md); the sigma step itself in [readers.md](../readers.md)
   (the `fesomc.py` 3-D W bullet).
+- **`numerics/sigma_nodes.py`** — sigma levels that differ from node to node
+  (`Mesh.sigma_nodes`, FVCOM): two-ring triangle lookup (`columns_at`), nominal
+  equal-layer table (`nominal_table`, `nominal` with `s / n` and `centres=True`
+  for depth-linear u/v), step-carry share and layer-thickness ratio (`carry`),
+  and layer lookup (`layer`). Notes: [numerics/vertical.md](../numerics/vertical.md),
+  [readers/fvcom.md](../readers/fvcom.md).
 - **`numerics/temporal_reconstruct.py`** — 4-snapshot PCHIP (Fritsch–Carlson) blend
   in time, opt-in via `numerics.temporal_reconstruction: pchip`. Notes: inside the
   integrators section, [integrators.md](../integrators.md).

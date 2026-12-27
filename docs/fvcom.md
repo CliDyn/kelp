@@ -19,7 +19,7 @@
 | A run is refused or warns | §7 |
 | What was tested, what is not there | §8 |
 
-The layers are sigma layers: fixed shares of the water column. KELP treats them as those of FESOM-C, so what the other guides say about
+The layers are sigma layers: shares of the water column that stay fixed in time. They may differ from node to node. KELP treats them as those of FESOM-C, so what the other guides say about
 sigma layers holds here too.
 
 ## 1. Files
@@ -54,13 +54,12 @@ NetCDF files as the model writes them. One file holds everything, the mesh as we
 
 ## 3. Depth and vertical velocity
 
-- **Depth** `z` of a particle is in metres below the moving surface. A particle that only drifts keeps its share of the water column, so its `z` changes with the tide and over a slope.
+- **Depth** `z` of a particle is in metres below the moving surface. A particle that only drifts keeps its place among the levels, so its `z` changes with the tide and over a slope. With one table for all nodes that is its share of the water column. With levels that differ from node to node it follows those levels: near the surface, where the layers have the same thickness everywhere, it keeps its depth while the bed falls.
 - **Vertical velocity** is `omega`, the flow through the sigma levels. It is positive up and in m/s; the unit `s-1` in the files is wrong (the model's own tracker
   divides it by the depth). KELP does the same. How it is integrated: [vertical/w.md](vertical/w.md).
 - **`ww` is refused.** It is the vertical velocity in space and holds the motion along the sloping layers, which the step already makes.
 - **Files without `omega`**: `mode.w_source: zero` lets particles keep their layer.
-- **One table of levels.** A 3-D run needs the same `siglev` at all nodes. Some runs of the model have levels that depend on the depth (`GENERALIZED`): there
-  2-D runs work, of one layer or of `ua`, `va`.
+- **Levels that depend on the depth** (`GENERALIZED`) are read at every node in 3-D; between the nodes they are blended inside the containing triangle. Set `numerics.w_interp: barycentric`: the depth of the water then comes from the same triangle, while `nearest` and `idw` let a level jump between two nodes. Cutting the column with `mode.max_levels` and taking the mean with `mode.sigma_mean` do not work on such files. Vertical mixing (`var_az: kh`) reads the profile and the levels of the nearest node at the particle's share of the water: over a steep slope the mixed layer can sit too deep or too shallow, while evenly filled water stays even.
 - **A bed that moves** (`h_morpho` in the files) is refused in 3-D.
 
 ## 4. Times
@@ -108,7 +107,9 @@ numerics:
 
 | Message | What to do |
 |---|---|
-| `the sigma levels of this run of the model differ from node to node` | a 2-D run, §3 |
+| `the sigma levels of this run of the model differ from node to node, and there mode.max_levels: ...` | remove `mode.max_levels`, §3 |
+| `mode.sigma_mean needs the same sigma levels at all nodes` | `mode.var_u: ua`, `mode.var_v: va`, §2 |
+| `siglev of ... does not go from 0 at the surface down to -1 at the bed at node ...` | the mesh file is damaged or of another kind |
 | `omega is not in the files` | take files with `omega`, or `mode.w_source: zero` |
 | `km is a viscosity, the mixing of momentum` (warning) | `var_az: kh`, §6 |
 | `... days lie between the stamps ... Where a record is missing` (warning) | a file of the period is missing: add it, §4 |
@@ -139,10 +140,10 @@ numerics:
     ([velocity_interpolation.md](velocity_interpolation.md)). So do not read a number of strandings as transport to the coast; compare runs with the same setting, or count the
     particles that come within a distance of the shore that is larger than a cell.
   - *Directions:* `u` and `v` of these files point to the east and to the north: the coefficients of the model's own gradients in the file show it.
-- **Not yet on real files:** tidal flats (all of this lake is wet), runs in a projection, files of means. These cases ran on synthetic files only.
-- **Not there:** 3-D runs with levels that differ between nodes; wind and ice of the files as input of modules.
+- **Not yet on real files:** levels that differ from node to node, tidal flats (all of this lake is wet), runs in a projection, files of means. These cases ran on synthetic files only.
+- **Not there:** wind and ice of the files as input of modules.
 
-Tests: `tests/test_fvcom_reader.py`.
+Tests: `tests/test_fvcom_reader.py`, `tests/test_fvcom_node_levels.py`, `tests/test_sigma_nodes.py`.
 
 ## References
 

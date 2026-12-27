@@ -157,9 +157,9 @@ modules:
     bed cuts that layer) at the place of the grain and at the start of the step.
   - *Stress on layers that follow the bottom (`fesomc`, `fvcom`, `roms`):* with `roughness`, `tau = 1025 · (0.4 · U / ln(1 + z_b/roughness))²`
     (Soulsby 1997), with lowest-layer speed `U` at step start. On sigma meshes,
-    `z_b = 0.5 · |Δσ| · H` (`H = max(depth + eta, Dmin)` at step end); grains rest at `H - z0b_min`, and where `H = Dmin` no
+    `z_b = 0.5 · Δp_bed · H` (`H = max(depth + eta, Dmin)` at step end; `Δp_bed` is the lowest layer's share at the grain, blended in the triangle where levels vary by node); grains rest at `H - z0b_min`, and where `H = Dmin` no
     grain is lifted, with `drag_coefficient` too. On `roms`, `z_b` is half the cell's lowest wet layer at step end. `kelp info` prints the threshold at the median wet depth
-    (on `roms`: in the median cell, with the mesh range where thicknesses differ) and warns if `z_b > 5 m`.
+    (`roms`: median cell; `fvcom` per-node levels: median node, with the mesh range) and warns if `z_b > 5 m`.
   - *Probability:* `P = 1 - exp(-|dt| · r)` with `r = rate · max(tau / critical_stress - 1, 0)`, the excess stress of
     Partheniades (1965, J. Hydraul. Div. ASCE 91, 105–139), read as the chance that one grain leaves the bed. Below
     the critical stress nothing moves. Under a steady stress the share of grains that has not left the bed even once
@@ -342,8 +342,9 @@ modules:
     with empty `data.inicloud`) —
     `"modules.buoyancy: |w_sink| > 0.1 m/s (the constant value <v> m/s); w_sink is in m/s, positive down"`.
   - *Layer-crossing guards:* whenever `max|w_sink| > 0` and the mesh-wide
-    minimum full layer thickness `Δz_min` is finite (on sigma meshes, smallest
-    positive `|Δσ|` times median wet depth), preflight forms the bound
+    minimum full layer thickness `Δz_min` is finite (sigma: smallest positive
+    `|Δσ|` times median wet depth, or median over wet nodes of each node's
+    thinnest layer for per-node levels), preflight forms the bound
     `c_w · Δz_min / max|w_sink|` (keeping `n_sub = 1`; the module never raises
     `N_sub` on its own):
     - an outer-step guard warns whenever `|dt|` exceeds the bound, naming a
