@@ -11,6 +11,7 @@ import re
 from functools import partial
 from typing import Optional, Tuple
 
+import cftime
 import numpy as np
 import xarray as xr
 
@@ -24,6 +25,38 @@ from ._grid import HEAD, build_mesh, cell_centres, interfaces, load_triangles
 TIME_DIMS = ("time",)
 #: u and v at the cell centres: of the model, of CMIP6
 PAIRS = (("u", "v"), ("uo", "vo"))
+
+
+def _open(path) -> xr.Dataset:
+    """One file as it is, but with times that count from a date.
+
+    In its usual mode the model writes a date as a number, 20100116.5 for noon on the 16th of January
+    2010 (units ``day as %Y%m%d.%f``).
+    """
+    ds = open_raw_file(path)
+    if "time" not in ds.variables:
+        return ds
+    attrs = ds["time"].attrs
+    units = str(attrs.get("units", ""))
+    if " as %" not in units:
+        return ds
+    if units != "day as %Y%m%d.%f":
+        ds.close()
+        raise ValueError(f"{HEAD}: the time of {path} has the units {units!r}; valid: a time since a date, or "
+                         "'day as %Y%m%d.%f'. Convert the file with cdo -r copy")
+    calendar, since = str(attrs.get("calendar", "proleptic_gregorian")), "seconds since 1850-01-01 00:00:00"
+
+    def seconds(number: float) -> float:
+        day = int(number)
+        date = cftime.datetime(day // 10000, day // 100 % 100, day % 100, calendar=calendar)
+        return float(cftime.date2num(date, since)) + round((number - day) * 86400.0)
+
+    for name in ("time", attrs.get("bounds")):
+        if name in ds.variables:
+            var = ds[name]
+            values = np.reshape([seconds(x) for x in var.values.astype(np.float64).ravel()], var.shape)
+            ds[name] = (var.dims, values, {**var.attrs, **({"units": since} if name == "time" else {})})
+    return ds
 
 
 def _names(raws: list, v_raws: list, mode_cfg) -> Tuple[str, str]:
@@ -91,9 +124,9 @@ class IconReader:
             raise ValueError(f"{HEAD}: the mesh needs data.ncinput, which says where water is")
         three_d = bool(getattr(mode_cfg, "Fdrift3D", False))
         tri = load_triangles(path)
-        raws = [open_raw_file(p) for p in files(data_cfg.ncinput, "ncinput", HEAD)]
+        raws = [_open(p) for p in files(data_cfg.ncinput, "ncinput", HEAD)]
         v_spec = getattr(data_cfg, "ncinput_v", None)
-        v_raws = [open_raw_file(p) for p in files(v_spec, "ncinput_v", HEAD)] if v_spec else raws
+        v_raws = [_open(p) for p in files(v_spec, "ncinput_v", HEAD)] if v_spec else raws
         try:
             names = _names(raws, v_raws, mode_cfg)
             u, v = (_velocity(rs, n, len(tri.corners), three_d) for rs, n in zip((raws, v_raws), names))
@@ -164,10 +197,10 @@ class IconReader:
             raise ValueError("data.ncinput_w is not used by mesh.type icon: W comes from the transports "
                              "through the sides; remove it")
         paths = files(path, "ncinput", HEAD)
-        raws = [open_raw_file(p) for p in paths]
-        v_raws = [open_raw_file(p) for p in files(v_path, "ncinput_v", HEAD)] if v_path else raws
+        raws = [_open(p) for p in paths]
+        v_raws = [_open(p) for p in files(v_path, "ncinput_v", HEAD)] if v_path else raws
         s_paths = files(scalar_paths, "ncinput_scalars", HEAD) if scalar_paths else []
-        s_raws = [open_raw_file(p) for p in s_paths]
+        s_raws = [_open(p) for p in s_paths]
         three_d = bool(getattr(mode_cfg, "Fdrift3D", False))
         n_cells = None if mesh is None else mesh.reader_data.n_cells
         u_name, v_name = _names(raws, v_raws, mode_cfg)
@@ -222,7 +255,7 @@ class IconReader:
         in the order of their times, with openers that keep the bounds of the time: they tell
         the stamps of the model from those of CMIP6."""
         def opener(path, name):
-            opened = open_raw_file(path)
+            opened = _open(path)
             ds = decode(opened, name, HEAD, TIME_DIMS)
             bounds = ds["time"].attrs.get("bounds") or ds["time"].encoding.get("bounds")
             if bounds in opened.variables:
@@ -235,7 +268,7 @@ class IconReader:
             if not spec:
                 continue
             paths = files(spec, key, HEAD)
-            raws, name = [open_raw_file(p) for p in paths], var
+            raws, name = [_open(p) for p in paths], var
             if var == "u" and key == "ncinput":
                 name = config.mode.var_u or next((u for u, _ in PAIRS if any(u in r.variables for r in raws)), var)
             found = sorted(((decode(r, name, HEAD, TIME_DIMS)["time"].values[0], p)

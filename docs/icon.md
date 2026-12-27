@@ -81,6 +81,7 @@ vertical coordinates of the model (z and z-star). The movement of the sea surfac
 
 - **Means of the model** are stamped at the **end** of their interval: `data.time_averaging: mean`. This is also the default, with a warning.
 - **Snapshots:** `data.time_averaging: instant`.
+- **Dates as numbers.** In its usual mode the model writes a time as a number: 20100116.5 is noon on 16 January 2010 (units `day as %Y%m%d.%f`). The reader turns these numbers into dates.
 - **Files of CMIP6** are stamped at the **centre** and have time bounds: `data.time_stamp: centre` with `data.time_window: calendar_month`. The default is refused for them.
 - Monthly means show the mean circulation. Eddies and tides are not in them, and particles spread too slowly. Take daily means or shorter ones for tracks.
 
@@ -112,6 +113,7 @@ All messages begin with `mesh.type icon:` unless the table shows another beginni
 | `... holds ... of ... levels; a 3-D run needs all of them` | take the same levels in all files |
 | `u, v have no number at ... edges between cells of water` | the record belongs to another run |
 | `... does not lie at the centres of the triangles` | only such variables can be sampled |
+| `the time of ... has the units ...; valid: a time since a date, or 'day as %Y%m%d.%f'` | `cdo -r copy in.nc out.nc` |
 | `Set data.time_stamp: centre and data.time_window` | files of CMIP6 (§5) |
 | a cell at or around a pole | `mesh.rotation: fesom2` |
 
@@ -120,7 +122,7 @@ All messages begin with `mesh.type icon:` unless the table shows another beginni
 ## 8. Tests and limits
 
 **Synthetic files** (`tests/test_icon_reader.py`), written as the model and as CMIP6 write them: the transports through all edges and the vertical velocity equal those worked out apart from the
-reader, one edge at a time; an even flow moves particles as it should; an even mixture of particles stays even.
+reader, one edge at a time; an even flow moves particles as it should; an even mixture of particles stays even; dates written as numbers are read right.
 
 **Output of the model.** One monthly mean (January 2010) of ICON-ESM-LR, CMIP6 experiment `historical`, member `r1i1p1f1` (Max Planck Institute for Meteorology, CC BY-SA 4.0): 235403 triangles, 230124 of them
 wet, 64 levels.

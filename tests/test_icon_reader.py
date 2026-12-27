@@ -264,6 +264,30 @@ def test_the_centred_stamps_of_cmip6_are_not_shifted(tmp_path, capsys):
     assert "stamps a mean at the END of its interval" in "".join(capsys.readouterr())
 
 
+def test_dates_written_as_numbers(tmp_path):
+    """In its usual mode the model writes the 2nd of January 2020, 6 h, as 20200102.25.  Mutants: the numbers taken
+    as they are; the part of the day left out; another calendar than that of the file."""
+    p = Patch(island=False)
+    u, v = _speeds(p, nt=3)
+    want = ["2020-02-28T00:00:00", "2020-02-29T06:00:00", "2020-03-01T23:59:00"]
+    axis = [20200228.0, 20200229.25, 20200301.0 + 1439 / 1440]
+    paths = write(tmp_path, p, u, v, axis=(axis, "day as %Y%m%d.%f"))
+    _, ds, _ = _open(*paths)
+    assert (ds["time"].values == np.array(want, "datetime64[ns]")).all()
+    cfg = _config(tmp_path, *paths, seeds=[[11.0, 50.8, 5.0]], dt=3600.0, steps=30)
+    assert kelp(["run", str(cfg)]) in (0, None)
+    time = load_trajectories(str(tmp_path / "run.nc"))["time"]
+    assert float(time[-1]) == 30 * 3600.0
+
+
+def test_other_dates_as_numbers_are_refused(tmp_path):
+    """Mutant: the refusal."""
+    p = Patch(island=False)
+    paths = write(tmp_path, p, *_speeds(p, nt=2), axis=([202001.5, 202002.5], "month as %Y%m.%f"))
+    with pytest.raises(ValueError, match="units 'month as %Y%m.%f'.*cdo -r copy"):
+        _open(*paths)
+
+
 def _other_cells(p, folder, kw):
     grid, out = write(folder, p, *_speeds(p), style="cmip6")
     with xr.open_dataset(out[0], decode_cf=False) as ds:

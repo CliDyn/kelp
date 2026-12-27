@@ -15,5 +15,6 @@ User page: [../../icon.md](../../icon.md). The mesh, the records and the shared 
 - *Levels:* `interfaces` from the centres, `z_(k+1) = 2 c_k - z_k`. `lev_bnds` of the CMIP6 files are not the layers and are not read. Levels cut off at the bottom cannot be seen.
 - *Layers at rest*, also for z-star: the files do not say which coordinate ran. The speeds of the run are those of the water, not transport over the thickness at rest; what is left is a small w at the surface.
 - *Time:* `variable_files` hands on the time bounds, by which the shared check tells the centred stamps of CMIP6 from those of the model.
+- *Dates as numbers:* `_open` turns `day as %Y%m%d.%f`, the axis of the default `mode = 2` of `output_nml`, into seconds since a date, bounds included. xarray does not refuse such units, it returns the numbers, and a run would take them for seconds: every file of this reader must be opened by `_open`.
 - *Pole:* five wet cells of the published grid meet at the pole, so a global run needs `mesh.rotation`.
 - Tests: `tests/test_icon_reader.py`, files from `tests/_icon_files.py`.

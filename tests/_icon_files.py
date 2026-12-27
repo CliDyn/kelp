@@ -105,11 +105,12 @@ class Patch:
         return (out - math.pi) * R ** 2
 
 
-def write(folder, patch, u, v, *, style="model", times=None, land=FILL, scalars=None, turn=True):
+def write(folder, patch, u, v, *, style="model", times=None, land=FILL, scalars=None, turn=True, axis=None):
     """Write ``u``, ``v`` ``(time, level, cell)``; returns ``(mesh.meshpath, data.ncinput)``.
 
     ``style``: ``model`` (a grid file in radians; the output holds no coordinates of the cells) or ``cmip6``
     (every variable in a file with corners in degrees and time bounds).  ``land``: what stands there.
+    ``axis``: values and units of the time in place of days since 2020-01-01.
     ``turn``: every second cell names its corners clockwise, as the grid of the model does.
     """
     nt, K, C = u.shape
@@ -131,6 +132,8 @@ def write(folder, patch, u, v, *, style="model", times=None, land=FILL, scalars=
                              {"units": "m s-1" if n in "uv" else "degC"}) for n, a in fields.items()},
                         coords={"depth": ("depth", centres, {"units": "m"}),
                                 "time": ("time", t, {"units": "days since 2020-01-01", "calendar": "proleptic_gregorian"})})
+        if axis is not None:
+            ds["time"] = ("time", np.asarray(axis[0], float), {**ds["time"].attrs, "units": axis[1]})
         ds.to_netcdf(folder / "oce.nc", encoding={n: enc for n in fields})
         return folder / "grid.nc", folder / "oce.nc"
     for n, a in fields.items():
