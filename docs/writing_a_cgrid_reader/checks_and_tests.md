@@ -71,3 +71,25 @@ Run both the contract suite and the import boundary test (which checks that no m
 ```bash
 python -m pytest tests/test_side_reader_contract.py tests/test_import_boundaries.py
 ```
+
+## 16. Files to test a reader with
+
+The contract test knows the flow and hands it to the core. The files of a model add mistakes of their own, and one tidy test file does not show them. Write these small files too, each with
+the answer known in advance:
+
+| File | Mistake it shows |
+|---|---|
+| Water everywhere, no land at the surface | a land mask taken from the first field that has missing values, or an edge of the box taken for a coast |
+| Water that flows to the east alone, `v` = 0 everywhere; the same to the north | a zero speed taken for land or for "no value" |
+| `0` on land and below the sea floor in place of missing values; missing values | a sea floor in the wrong place, or land with water in it |
+| Water at rest in one column or one layer of the first record, that moves in a later one | a mask made from the speeds of one record |
+| A value missing in a later record where the first one has a number | a hole that enters the speeds without a word. Refuse it, with the name of the variable and the record |
+| Longitudes of 0 to 360, a box over 180 degrees, latitudes from north to south | cells at the wrong place, or turned over |
+| Records in several files, one of them twice, one missing | a record used twice, or a gap that is bridged |
+| Calendars without leap days and with 360 days, a time axis without the attribute `calendar` | dates that drift away from those of the model |
+| Speeds in `cm s-1`, or without `units` | tracks 100 times too long |
+| Speeds that are packed (`scale_factor`) or stored as float32 | rounded or unscaled speeds |
+| A cell with a missing corner, a grid without its last row | a side without a partner that nobody notices |
+
+Then read one real file of the model, and compare: the speeds at the start of the tracks (`vel_u`, `vel_v`) with those of the file, the sampled temperature with the value of the cell, the
+places of the coast with a map, and a run forward and back with its start. A test that passes at once proves little: put the mistake into the reader and see the test fail.
