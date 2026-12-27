@@ -100,7 +100,7 @@ modules:
 
 - **Scope, combinations, beaching, and statistics:**
   - Runs on `fesom2`, `healpix` (`dual` geometry), and C-grid side-velocity
-    meshes (`nemo` with `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `roms` and `lonlat_centre`; capability rows
+    meshes (`nemo` with `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre`; capability rows
     `oil_side_2d` in 2-D, `side_3d_oil` and, for `roms`, `side_terrain` in 3-D, `docs/oil/setup.md` §6.5) in
     2-D (`vertical: false`, `mode.sigma_layer` null or `0`, `mode.sigma_mean:
     false`) and 3-D z-levels (`mode.uv_vertical: layer`), with

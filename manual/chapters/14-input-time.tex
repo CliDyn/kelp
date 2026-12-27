@@ -11,7 +11,7 @@ node can share one copy of each snapshot. The in-memory read-ahead that serves t
 \section{The reader layer}\label{sec:input-reader}
 
 A reader is selected by \conf{mesh.type}: \conf{fesom2}, \conf{fesom14}, \conf{fesomc}, \conf{fvcom}, \conf{nemo},
-\conf{mitgcm}, \conf{oceananigans}, \conf{mom6}, \conf{roms}, \conf{lonlat\_centre} or \conf{healpix}. Each
+\conf{mitgcm}, \conf{oceananigans}, \conf{mom6}, \conf{icon}, \conf{roms}, \conf{lonlat\_centre} or \conf{healpix}. Each
 provides the mesh, opens the forcing, and reads one snapshot at a time; on its T-point path the NEMO reader
 builds its mesh with the engine's generic builder for structured grids, which turns the wet cell centres of a
 logically rectangular grid into nodes and every four adjacent wet centres into a quadrilateral element, and on
@@ -112,6 +112,9 @@ without loading the field arrays, and a snapshot is materialized only when a ste
   \item[MOM6] (\conf{mom6}) \conf{mesh.meshpath} is the static file of the run, \conf{data.ncinput} the files of \code{umo}, \code{vmo} and
     \code{ssh}, for a 2-D run of \code{ssu} and \code{ssv}, in any order. The model stamps a mean at the centre of its window: set
     \conf{data.time\_stamp: centre} and \conf{data.time\_window}. \conf{data.ncinput\_w} is refused.
+  \item[ICON-O] (\conf{icon}) \conf{mesh.meshpath} is the grid file of the ocean or an output file with the corners of the triangles, \conf{data.ncinput} the files
+    of \code{u} and \code{v}, in any order. The model stamps a mean at the end of its interval (\conf{time\_averaging: mean}); files published for CMIP6 are stamped at
+    the centre and need \conf{data.time\_stamp: centre} and \conf{data.time\_window}. \conf{data.ncinput\_w} is refused.
   \item[FVCOM] (\conf{fvcom}) \conf{mesh.meshpath} is one output file, \conf{data.ncinput} a file, a pattern or a list. A
     record that two files share is taken once. The times come from the whole days and milliseconds of \code{Itime} and
     \code{Itime2} where the files hold them, because \code{time} in days is wrong by minutes in single precision. The records are
@@ -261,7 +264,7 @@ fields are used unshifted. We recommend setting this key explicitly: when it is 
 \code{time\_stamp\_hint} when present, or a general message otherwise) and uses the reader's declared
 \code{time\_averaging\_default} (MITgcm declares \conf{mean} with a hint, because MITgcm diagnostics
 averages are stamped at the end of the averaging interval, whereas state files and snapshots require
-\conf{instant}; without a declaration the engine guesses \conf{mean} for FESOM2 and HEALPix and
+\conf{instant}; ICON-O declares \conf{mean} too; without a declaration the engine guesses \conf{mean} for FESOM2 and HEALPix and
 \conf{instant} for the rest, Oceananigans snapshots and all files of ROMS and MOM6 included), and the guess, though usually correct, is not guaranteed. On MITgcm
 axes with bare \code{s} or \code{seconds} units the clock runs without a calendar, and an \code{xmitgcm}
 export opened without \code{delta\_t} (time values equal to \code{iter}) draws a warning. A start date is matched against the \emph{unshifted} file times. In the interpolated mode

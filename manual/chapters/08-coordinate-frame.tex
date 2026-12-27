@@ -8,7 +8,7 @@ the coordinate singularity. This chapter describes how the engine supports such 
 rotation itself, the distinction between rotating points and rotating vectors, what is and is not
 affected, the contract that keeps the rotation invisible to the user, and the accuracy it achieves. The
 facility is available on FESOM2, FESOM~1.4 and HEALPix meshes and on all paths with velocities on the cell sides (NEMO C-grid,
-MITgcm, Oceananigans, MOM6, ROMS, \code{lonlat\_centre}), which need no vector rotation (their velocities are built from the cell geometry in the rotated frame);
+MITgcm, Oceananigans, MOM6, ICON-O, ROMS, \code{lonlat\_centre}), which need no vector rotation (their velocities are built from the cell geometry in the rotated frame);
 FESOM-C and FVCOM meshes and the NEMO T-point path reject a non-null \conf{mesh.rotation} with a configuration
 error.
 

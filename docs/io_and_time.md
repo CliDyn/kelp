@@ -29,7 +29,7 @@ Different ocean models store their meshes and velocities differently, so the
 tracker keeps a small **registry** of model-specific readers. `get_reader(name)`
 looks a reader up by model name — `"fesom2"`, `"fesom14"`
 (FESOM 1.4), `"fesomc"`, `"fvcom"`, `"nemo"`, `"mitgcm"`,
-`"oceananigans"`, `"mom6"`, `"roms"`, `"lonlat_centre"`, and `"healpix"` — and
+`"oceananigans"`, `"mom6"`, `"icon"`, `"roms"`, `"lonlat_centre"`, and `"healpix"` — and
 auto-imports the matching module the first time it is asked for. An unknown name
 raises a clear error listing the readers that are available.
 

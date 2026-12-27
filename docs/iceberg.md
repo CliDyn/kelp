@@ -286,7 +286,7 @@ refused.
 
 **Where it runs.** FESOM2 meshes with node or element velocities, HEALPix meshes with
 `mesh.healpix_geometry: dual`, and C-grid meshes with velocities on the cell sides
-(`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `lonlat_centre`, and `roms` in
+(`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `lonlat_centre`, and `roms` in
 2-D only), in 2-D or 3-D z-levels, forward in time. The last three readers read no sea ice, so
 such a run needs `lock: false` and has the erosion of open water. `numerics.integrator` is `euler`, `rk2`
 or `rk4`, `numerics.temporal_reconstruction` `linear`, `mode.uv_vertical` `layer`,

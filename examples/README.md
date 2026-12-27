@@ -16,6 +16,7 @@ in [docs/configuration.md](../docs/configuration.md).
 | `config_ecco_v4r4.yaml` | MITgcm: ECCO v4r4 | 13 tiles, layers that stretch with the sea surface, monthly means; the way from the published files: [docs/mitgcm/ecco_v4r4.md](../docs/mitgcm/ecco_v4r4.md) |
 | `config_oceananigans.yaml` | Oceananigans | 3-D tracks, layers that move with the sea surface |
 | `config_mom6.yaml` | MOM6, a region, monthly means | 3-D tracks from the transports of the model, the reference density, stamps at the centre of the month |
+| `config_icon.yaml` | ICON-O on its triangles, global, daily means | 3-D tracks from the speeds at the centres of the triangles, the rotated frame for the pole |
 | `config_roms.yaml` | ROMS (CROCO: same keys), layers that follow the bottom and the tide | 3-D tracks with the vertical mixing of the model, on published files of Hood Canal |
 | `config_fvcom.yaml` | FVCOM (triangles, sigma layers), hourly | 3-D tracks with the vertical mixing of the model, temperature along the track |
 | `config_lonlat_centre.yaml` | currents at cell centres, for example Copernicus Marine | 3-D tracks, sea floor from the static file, the two keys of the time stamps |

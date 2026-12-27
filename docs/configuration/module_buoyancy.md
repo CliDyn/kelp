@@ -301,7 +301,7 @@ modules:
     refused before any output.
   - Supported on FESOM2, FESOM 1.4, and HEALPix 3-D z-level meshes (capability
     row `default`), on 3-D side-velocity meshes (`mesh.nemo_grid: cgrid` and
-    `mesh.type: mitgcm`, `oceananigans`, `mom6`, `lonlat_centre`, capability rows `side_3d_buoyancy` and
+    `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `lonlat_centre`, capability rows `side_3d_buoyancy` and
     `side_3d_buoyancy_v3`; `roms`, row `side_terrain`; [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4b, [cgrid_modules.md](../cgrid_modules.md);
     with isotropic `uniform` horizontal diffusion and vertical `A_z` mixing),
     and on FESOM-C 3-D sigma meshes (capability row `buoyancy_sigma`: `"the

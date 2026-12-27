@@ -444,8 +444,8 @@ the two answers differ by design.
 ## 8. Exact C-grid interpolation (`side`)
 
 `uv_interp: side` (used for meshes with `Mesh.sides`, such as NEMO with
-`mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, `oceananigans`, `mom6`, `roms` and `lonlat_centre`, see `nemo.md`,
-`mitgcm.md`, `oceananigans.md`, `mom6.md`, `roms.md`, `lonlat_centre.md`, and `writing_a_cgrid_reader.md`) does not
+`mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre`, see `nemo.md`,
+`mitgcm.md`, `oceananigans.md`, `mom6.md`, `icon.md`, `roms.md`, `lonlat_centre.md`, and `writing_a_cgrid_reader.md`) does not
 interpolate a point velocity from nodes: it moves the particle with the model's
 side fluxes (Delandmeter and van Sebille 2019). The mesh elements are the
 quadrilateral cells (corners in order SW, SE, NE, NW); `SideGrid` maps each

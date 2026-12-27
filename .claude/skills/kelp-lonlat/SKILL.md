@@ -9,7 +9,7 @@ The page is **`docs/lonlat_centre.md`**: download (§2), time stamps (§3), land
 do (§6), limits (§7). The run setup follows **kelp-run**, the YAML mechanics **kelp-config**. `numerics.uv_interp` becomes `side` by itself.
 
 **Is it this kind of data?** `ncdump -h FILE`: u and v have the same coordinates, and longitude and latitude are axes (1-D). Output of the
-model itself on a C-grid has its own reader: `kelp-nemo`, `kelp-mitgcm`, `kelp-oceananigans`, `kelp-mom6`, `kelp-roms`.
+model itself on a C-grid has its own reader: `kelp-nemo`, `kelp-mitgcm`, `kelp-oceananigans`, `kelp-mom6`, `kelp-icon`, `kelp-roms`.
 
 ## Input checklist
 

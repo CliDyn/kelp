@@ -407,7 +407,7 @@ directions.
 ### Constant `A_z` (`az_const`)
 
 With a constant diffusivity `az_const` (m^2/s, available on every reader and the
-only source on HEALPix, FESOM 1.4, MITgcm, Oceananigans, MOM6 and `lonlat_centre`), each sub-step adds a plain Brownian
+only source on HEALPix, FESOM 1.4, MITgcm, Oceananigans, MOM6, ICON-O and `lonlat_centre`), each sub-step adds a Brownian
 kick and folds the depth back into the local column by specular reflection
 (`diffusion_az_step_meters`, `reflect_depth`):
 

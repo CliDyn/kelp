@@ -121,7 +121,7 @@ the same flag.
 ## 10. Quick checklist for writing a config
 
 1. Pick `mesh.type` (`fesom2`, `fesom14`, `fesomc`, `fvcom`, `healpix`, `nemo`, `mitgcm`,
-   `oceananigans`, `mom6`, `roms` or `lonlat_centre`) — this fixes the
+   `oceananigans`, `mom6`, `icon`, `roms` or `lonlat_centre`) — this fixes the
    vertical coordinate, the default variable names, and the file-discovery rules.
 2. Point `mesh.meshpath` at the mesh; prefer NetCDF mesh-diag or Zarr for
    large FESOM2 meshes.

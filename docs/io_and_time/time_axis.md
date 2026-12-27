@@ -86,7 +86,8 @@ a sensible default for the model family; `lonlat_centre` guesses nothing and req
 `data.time_stamp` and `data.time_window`. In files of averages of Oceananigans the
 first record, a snapshot of the start, is left out ([oceananigans.md](../oceananigans.md) §5).
 ROMS, CROCO and MOM6 stamp an average at the centre of its window. The averages of ROMS and CROCO take `"instant"`, like their history files
-([roms/files.md](../roms/files.md) §2); those of MOM6 take `data.time_stamp: centre` with `data.time_window` ([mom6.md](../mom6.md) §5). The config keys are in
+([roms/files.md](../roms/files.md) §2); those of MOM6 take `data.time_stamp: centre` with `data.time_window` ([mom6.md](../mom6.md) §5). ICON-O stamps an average at the end of its window (`"mean"`), but its files
+published for CMIP6 are stamped at the centre ([icon.md](../icon.md) §5). The config keys are in
 [configuration/time.md](../configuration/time.md) §6.
 
 The shift moves the time *values*, not the origin they are measured from: the

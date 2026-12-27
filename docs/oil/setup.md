@@ -149,7 +149,7 @@ output records the value for wind and waves.
 - `mesh.type: healpix` with `mesh.healpix_geometry: dual` (`oil_healpix_2d`,
   `oil_healpix_z`), and
 - meshes with velocities on the cell sides: `mesh.type: nemo` with
-  `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `roms` and `lonlat_centre` (`oil_side_2d` in 2-D,
+  `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre` (`oil_side_2d` in 2-D,
   `side_3d_oil` in 3-D, with `roms` `side_terrain`),
 
 with `euler`, `rk2`, or `rk4`, `numerics.temporal_reconstruction: linear`, and
@@ -212,7 +212,7 @@ The following are refused before any output and in `kelp info`:
 ### 6.5 C-grid meshes
 
 On meshes with velocities on the cell sides (`mesh.type: nemo` with
-`mesh.nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `roms`, `lonlat_centre`),
+`mesh.nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre`),
 `numerics.uv_interp` is set to `side` automatically and `oil` reads each field as follows:
 
 - **Temperature and salinity (`temp_var`, `salt_var`):** the value of the

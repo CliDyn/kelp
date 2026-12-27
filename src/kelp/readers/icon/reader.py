@@ -194,6 +194,8 @@ class IconReader:
             (paths, raws), (s_paths, s_raws), u, (u.shape[-1],), taken,
             head=HEAD, time_dims=TIME_DIMS, three_d=True)
         out = xr.Dataset({"u": taken(u), "v": taken(v), **scalars}, coords={"time": u["time"].variable})
+        for role, name in (("u", u_name), ("v", v_name)):
+            out[role].attrs["name_in_files"] = name
         if sources:
             out.attrs["scalar_sources"] = json.dumps(sources)
         out.set_close(lambda: [r.close() for r in {id(r): r for r in (*raws, *v_raws, *s_raws)}.values()])

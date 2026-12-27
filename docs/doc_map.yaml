@@ -904,6 +904,16 @@ dev_readers_fesom:
   - src/kelp/readers/fesom2.py:read_eddy_record
   doc: docs/dev/readers/fesom.md
   verified_at: a85431d
+dev_readers_icon:
+  code:
+  - src/kelp/readers/icon/reader.py:IconReader
+  - src/kelp/readers/icon/_grid.py:load_triangles
+  - src/kelp/readers/icon/_grid.py:Transfer
+  - src/kelp/readers/icon/_grid.py:interfaces
+  - src/kelp/readers/icon/_grid.py:build_mesh
+  - src/kelp/readers/icon/_declare.py
+  doc: docs/dev/readers/icon.md
+  verified_at: 7fdd670d
 dev_readers_mom6:
   code:
   - src/kelp/readers/mom6/reader.py:Mom6Reader
@@ -1440,6 +1450,16 @@ mitgcm_vertical_and_sampling:
   - src/kelp/numerics/side_velocity.py:apply_side_kicks
   doc: docs/mitgcm/vertical_and_sampling.md
   verified_at: a85431d
+icon:
+  code:
+  - src/kelp/readers/icon/reader.py:IconReader
+  - src/kelp/readers/icon/_grid.py:load_triangles
+  - src/kelp/readers/icon/_grid.py:Transfer
+  - src/kelp/readers/icon/_grid.py:interfaces
+  - src/kelp/readers/icon/_grid.py:build_mesh
+  - src/kelp/readers/icon/_declare.py
+  doc: docs/icon.md
+  verified_at: 7fdd670d
 mom6:
   code:
   - src/kelp/readers/mom6/reader.py:Mom6Reader

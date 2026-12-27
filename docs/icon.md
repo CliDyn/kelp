@@ -1,0 +1,142 @@
+# ICON-O output
+
+> **Covers:** `mesh.type: icon`: what the model must write, the keys, how triangles become cells of the run, depths, times, messages, limits, what was tested.
+> **Does not cover:** ICON data on a HEALPix grid ([healpix.md](healpix.md)), every key of the configuration ([configuration.md](configuration.md)), physics modules on such a mesh ([cgrid_modules.md](cgrid_modules.md)), the interpolation formulas ([velocity_interpolation.md](velocity_interpolation.md) §8).
+> **Code:** `src/kelp/readers/icon/reader.py:IconReader`, `src/kelp/readers/icon/_grid.py:load_triangles`, `src/kelp/readers/icon/_grid.py:build_mesh`, `src/kelp/readers/icon/_grid.py:Transfer`, `src/kelp/readers/icon/_grid.py:interfaces`, `src/kelp/readers/icon/_declare.py`.
+> **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
+
+**To set up a run:** copy `examples/config_icon.yaml`. Set `mesh.meshpath` to the ocean grid file or to one output file, and `data.ncinput` to the files with `u` and `v`.
+Then read the lines `mesh layout:` and `Time range:` of `kelp info config.yaml`.
+
+| Question | Section |
+|---|---|
+| Can my output be used? | §1 |
+| What must the files hold? | §2 |
+| Which keys do I set? | §3 |
+| How do triangles become a mesh? What do depths mean? | §4 |
+| Times of means and snapshots | §5 |
+| Modules, mixing, sampled fields | §6 |
+| A run is refused or warns | §7 |
+| What was tested, what is not there | §8 |
+
+## 1. What the reader takes
+
+| Output | 2-D run | 3-D run |
+|---|---|---|
+| `u`, `v` at the centres of the triangles, all levels | yes, the top level | yes |
+| `uo`, `vo` as published for CMIP6 on the native grid (`gn`) | yes, the top level | yes |
+| `u`, `v` of the top level only | yes | no |
+| speeds or fluxes on the edges (`normal_velocity`, `mass_flux`) | not read | not read |
+| remapped to a longitude-latitude grid | with `mesh.type: lonlat_centre` ([lonlat_centre.md](lonlat_centre.md)) | the same |
+| remapped to HEALPix | with `mesh.type: healpix` ([healpix.md](healpix.md)) | the same |
+
+The grid may be global or a region, with a refined part or without.
+
+## 2. What the files must hold
+
+| Variable | Why |
+|---|---|
+| `u`, `v` (or `uo`, `vo`) in m/s, to the east and north | the flow |
+| the depths of the levels, on the axis of `u` | the layers of a 3-D run; all levels of the model are needed |
+| `clon`, `clat` with `clon_vertices`, `clat_vertices` (grid file), `clon_bnds`, `clat_bnds` (output), or `longitude`, `latitude` with `vertices_longitude`, `vertices_latitude` (CMIP6) | the triangles, in the file of `mesh.meshpath` |
+| `to`, `so`, other fields at the centres of the triangles | only when they are sampled or a module reads them |
+
+- Each variable may have files of its own. The cells must be the same and in the same order in all files; the reader compares their centres.
+- **Land.** The model keeps a ring of land cells beside the coast in its files. A cell counts as land where the first record of `u` or `v` has no number, or, in files without missing values, where both are 0.
+- **Cutting a region:** `cdo sellonlatbox,lon1,lon2,lat1,lat2 in.nc out.nc`, for all files alike. The edges at the end of the cut are open.
+- **Never cut in depth from below.** The depth of the sea floor is the last level with water in the files. The reader cannot see that levels are missing at the bottom, and would take the last one for the floor.
+
+## 3. Keys
+
+| Key | Value |
+|---|---|
+| `mesh.meshpath` | the grid file of the ocean, or any output file that holds the corners of the triangles |
+| `mesh.rotation` | `fesom2` for a global grid, and for particles north of about 60 degrees ([coordinate_frame.md](coordinate_frame.md)) |
+| `data.ncinput` | file, glob or list: all files with `u` and `v`, in any order. Needed for the mesh as well, because it says where water is |
+| `data.ncinput_v` | only when `v` shall come from other files |
+| `data.ncinput_scalars` | sampled fields in other files, at the same times and levels |
+| `data.time_averaging` | `mean` for the means of the model, `instant` for its snapshots (§5) |
+| `data.time_stamp`, `data.time_window` | in place of it for files of CMIP6: `centre` and `calendar_month` or `calendar_day` |
+| `mode.var_u`, `mode.var_v` | other names than `u`/`v` and `uo`/`vo` |
+| `mode.uv_vertical` | `layer` (default) or `linear` ([vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1) |
+
+## 4. Triangles, transports and depths
+
+**The mesh.** The model keeps the speed normal to each edge of a triangle (Korn, 2017). KELP follows particles in quadrilaterals. So every triangle is cut into three of them, from its centre of
+gravity to the middles of its edges. A mesh has thus three times as many cells as the model, each with a third of the area.
+
+**From `u`, `v` back to the edges.** The files hold vectors at the centres of the triangles. The model carries its water with the speeds at the edges that follow from these vectors: the mean of the two
+triangles beside the edge, each weighted with its distance from the edge. The reader does the same, so the water that crosses an edge is that of the model. Inside a triangle the flow is the
+simplest one that fits its three edges (Raviart and Thomas, 1977).
+
+**Vertical velocity.** It is computed from these transports, so that no water is lost or made in a cell. It agrees with the `wo` of the model (§8). A file for it is not needed, and is refused.
+
+**Coast.** No water crosses the edge between a wet and a dry triangle. An edge that has only one triangle in the file is the end of a cut: particles leave there and end as `OUTSIDE`.
+
+**Depths.** The interfaces of the levels follow from their centres, which lie in the middle. The levels are at rest: depths in the seeds and in the output count from the mean sea level, for both
+vertical coordinates of the model (z and z-star). The movement of the sea surface is not taken into account, which changes depths by no more than its height. Partial cells at the sea floor
+(`l_partial_cells`, off by default) do not show in the files, and the lowest cell counts as full.
+
+## 5. Times
+
+- **Means of the model** are stamped at the **end** of their interval: `data.time_averaging: mean`. This is also the default, with a warning.
+- **Snapshots:** `data.time_averaging: instant`.
+- **Files of CMIP6** are stamped at the **centre** and have time bounds: `data.time_stamp: centre` with `data.time_window: calendar_month`. The default is refused for them.
+- Monthly means show the mean circulation. Eddies and tides are not in them, and particles spread too slowly. Take daily means or shorter ones for tracks.
+
+## 6. Modules, mixing, sampled fields
+
+- **Modules** run as on the C-grid meshes with z-levels ([cgrid_modules.md](cgrid_modules.md)); what they read of this model are fields at the centres of the triangles.
+- **Water for settling laws:** `temp_var: to`, `salt_var: so` (CMIP6: `thetao`, `so`), with `data.ts_convention: eos80` for potential temperature and practical salinity.
+- **Vertical mixing:** the constant `numerics.diffusion.az_const` only.
+- **Sampled fields** (`mode.sample_vars`): the value of the triangle, on the levels of the velocity or without levels.
+- **Eddy transports** of a coarse run (the parameterization of Gent and McWilliams) are not in `u`, `v` and thus not in the tracks.
+- **Sea ice** of the model is not read. Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
+- **Time step:** a third of a triangle is a small cell. Keep `numerics.dt` so short that a particle does not cross more than one of them in a step at the strongest current.
+
+## 7. Messages
+
+All messages begin with `mesh.type icon:` unless the table shows another beginning.
+
+| Message | What to do |
+|---|---|
+| `... holds no centres and corners of the cells` | give the ocean grid file, or an output file with `clon_bnds`, `clat_bnds` |
+| `... triangles need ...` | the file is of another grid: remapped, or on edges or corners |
+| `the mesh needs data.ncinput, which says where water is` | set `data.ncinput`, in 2-D too |
+| `... are not in the files, which hold ...` | set `mode.var_u` and `mode.var_v` |
+| `... a speed at the centres of the ... triangles of mesh.meshpath is needed` | speeds on edges, or files of another grid |
+| `... has the units ..., not m s-1` | give speeds in m/s |
+| `the cells of ... are not those of mesh.meshpath, or are in another order` | cut all files alike |
+| `the levels ... are not the middles of layers that begin at the surface` | do not cut in depth |
+| `the files of data.ncinput hold no depths of the levels` | keep the vertical axis when variables are selected |
+| `... holds ... of ... levels; a 3-D run needs all of them` | take the same levels in all files |
+| `u, v have no number at ... edges between cells of water` | the record belongs to another run |
+| `... does not lie at the centres of the triangles` | only such variables can be sampled |
+| `Set data.time_stamp: centre and data.time_window` | files of CMIP6 (§5) |
+| a cell at or around a pole | `mesh.rotation: fesom2` |
+
+`mesh.crop_bbox`, `mode.var_w`, `mode.var_eta`, `mode.w_positive`, `mode.sigma_layer`, `mode.sigma_mean` and `data.ncinput_w` are refused.
+
+## 8. Tests and limits
+
+**Synthetic files** (`tests/test_icon_reader.py`), written as the model and as CMIP6 write them: the transports through all edges and the vertical velocity equal those worked out apart from the
+reader, one edge at a time; an even flow moves particles as it should; an even mixture of particles stays even.
+
+**Output of the model.** One monthly mean (January 2010) of ICON-ESM-LR, CMIP6 experiment `historical`, member `r1i1p1f1` (Max Planck Institute for Meteorology, CC BY-SA 4.0): 235403 triangles, 230124 of them
+wet, 64 levels.
+
+| Check | Result |
+|---|---|
+| vertical velocity against `wo` of the model, all wet cells, interfaces 1 to 55 | rms difference 1e-8 to 3e-8 m/s, where `wo` has an rms of 4e-6 to 2e-5 m/s; correlation 1.00000 |
+| vertical velocity left at the sea surface | 1.6e-7 m/s |
+| time to build the mesh; to read one record with one sampled field (two threads) | 15 s; 6 s |
+
+**Not tried on output of the model:** tracks of particles, the files as the model itself writes them, snapshots, daily means, cuts, grids with a refined part.
+
+**Not there:** `mass_flux` and other variables on the edges; layers that move with the sea surface; the mixing coefficients of the model; its eddy transports; sea ice.
+
+## References
+
+- Korn, P. (2017): Formulation of an unstructured grid model for global ocean dynamics. *Journal of Computational Physics*, 339, 525–552. https://doi.org/10.1016/j.jcp.2017.03.009
+- Korn, P., et al. (2022): ICON-O: The Ocean Component of the ICON Earth System Model – Global Simulation Characteristics and Local Telescoping Capability. *Journal of Advances in Modeling Earth Systems*, 14, e2021MS002952. https://doi.org/10.1029/2021MS002952
+- Raviart, P. A., and Thomas, J. M. (1977): A mixed finite element method for 2-nd order elliptic problems. In: *Mathematical Aspects of Finite Element Methods*, 292–315. https://doi.org/10.1007/BFb0064470

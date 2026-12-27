@@ -2,7 +2,7 @@
 
 This chapter describes the static geometry on which the engine operates: the
 unstructured mesh, the quantities a model stores on it, and the conventions under which each source ---
-FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix products and the structured grids of NEMO, MITgcm, Oceananigans, MOM6, ROMS and cell-centre products --- is read into the \fn{Mesh} structure of
+FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix products, the triangles of ICON-O and the structured grids of NEMO, MITgcm, Oceananigans, MOM6, ROMS and cell-centre products --- is read into the \fn{Mesh} structure of
 \cref{sec:arch-data}. We use the triangular FESOM2 \emph{core2} mesh as the worked example and describe
 the other sources where they differ. The localization search of \cref{ch:localization} and every
 interpolation stencil of \crefrange{ch:hvel}{ch:sampling} are expressed in terms of
@@ -134,7 +134,7 @@ terrain-following \emph{sigma} coordinate in which the interface depths are a
 fixed fraction of the local water-column thickness and therefore vary in space and
 with the sea-surface height. The two families differ only in how an interface depth
 is computed; we defer the sigma geometry to \cref{ch:vertical}. FESOM~1.4, HEALPix products, NEMO,
-MITgcm, Oceananigans and MOM6 grids and currents at cell centres use z-levels. ROMS and CROCO have layers that follow the bottom, with
+MITgcm, Oceananigans, MOM6 and ICON-O grids and currents at cell centres use z-levels. ROMS and CROCO have layers that follow the bottom, with
 their own interfaces in every cell (\cref{sec:vert-moving}).
 
 \section{Reading a mesh file}\label{sec:mesh-conventions}
@@ -272,6 +272,7 @@ NEMO, C-grid & F-points & wet T-cells (quadrilaterals) & side & z-level & \num{6
 MITgcm & cell corners (\code{XG}, \code{YG}) & wet cells (quadrilaterals) & side & z-level & \num{6371000} \\
 Oceananigans & cell corners (the faces of both axes) & wet cells (quadrilaterals) & side & z-level & from the side lengths \\
 MOM6 & cell corners (q points) & wet cells (quadrilaterals) & side & z-level & 111\,120~m per degree \\
+ICON-O & corners, edge middles and centres of the triangles & thirds of the wet triangles (quadrilaterals) & side, rebuilt from the centres & z-level & 111\,120~m per degree \\
 ROMS, CROCO & cell corners (psi points) & wet interior rho points (quadrilaterals) & side & bottom-following & 111\,120~m per degree \\
 Currents at cell centres & points half way between the centres & wet cells (quadrilaterals) & side, averaged from the centres & z-level & 111\,120~m per degree \\
 \bottomrule
@@ -387,6 +388,14 @@ thickness of its two cells, while a side of the mesh ends at the higher bed. The
 layer as thick as the water it came from, so the transport of the column is that of the model. The vertical velocity follows from continuity. Global grids and output
 on the layers of the model or on density are refused (\srcfile{docs/mom6.md}).
 
+\paragraph{ICON-O output.} With \conf{mesh.type: icon} the output of ICON-O \citep{korn2022icono} on its own triangles, global or for a region, becomes a side-velocity
+mesh in two and three dimensions. Every triangle is cut from its barycentre to the middles of its edges into three quadrilaterals. The files hold vectors at the centres of the
+triangles; the model carries its water with the normal speeds at the edges that follow from them \citep{korn2017icono}: the mean of the two triangles beside the edge, each
+weighted with its distance from the edge. The reader takes the same speeds. With $F_k$ the transport out of a triangle through edge $k$, the transport from its part $k$ to part
+$k+1$ is $(F_{k+1}-F_{k+2})/6$, the field of \citet{raviart1977mixed} of lowest order. Each part then has a third of the divergence and a third of the area, so the vertical velocity
+from continuity is one number per triangle. An edge between a wet and a dry triangle is closed, an edge at the end of a cut is open. The layers are at rest. Speeds stored on the edges are not
+read (\srcfile{docs/icon.md}).
+
 \paragraph{ROMS and CROCO output.} With \conf{mesh.type: roms} the NetCDF history or average files of ROMS and CROCO become a side-velocity
 mesh in two and three dimensions. The cells are those around the interior rho points; the outer rows and columns are the boundary of the model.
 The lengths of the sides come from \code{pm} and \code{pn}. A side at the edge of the grid with water behind it is open. A river that enters through a side
@@ -454,7 +463,7 @@ quadrilaterals whose four T-points are wet; one land point removes the quadrilat
 (\srcfile{reader.py}, \srcfile{\_declare.py}; the raster layouts in \srcfile{\_layout.py},
 \fn{build\_nemo\_cgrid\_mesh} in \srcfile{\_mesh.py}, vertical checks and partial levels in
 \srcfile{\_vertical.py}); the MITgcm reader in \srcfile{readers/mitgcm/} (\srcfile{reader.py},
-\srcfile{\_declare.py}, \srcfile{\_grid.py}), and with the same three files the readers in \srcfile{readers/oceananigans/}, \srcfile{readers/mom6/}, \srcfile{readers/roms/} and
+\srcfile{\_declare.py}, \srcfile{\_grid.py}), and with the same three files the readers in \srcfile{readers/oceananigans/}, \srcfile{readers/mom6/}, \srcfile{readers/icon/}, \srcfile{readers/roms/} and
 \srcfile{readers/lonlat\_centre/}; the mesh of one raster is built by \fn{build\_raster\_mesh} (\srcfile{readers/\_raster.py}); the side-grid data structure and numerics in \srcfile{core/side\_grid.py},
 \srcfile{readers/\_sides.py} and \srcfile{numerics/side\_velocity.py}.}
 

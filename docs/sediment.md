@@ -13,7 +13,7 @@ It answers questions about the paths of grains: where the sand, silt or mud of a
 
 It does not answer how much the sea bed grows or is worn away. A particle stands for a grain, not for a layer of the bed, and the bed itself never changes (§8).
 
-The run must be 3-D and forward, with `bed_outcome: to_settled`. It needs the ocean velocity down to the bed and, in nearly every case, vertical mixing (`numerics.diffusion.az_enabled: true`). Without mixing a lifted grain sinks straight back, and KELP warns. The mixing coefficient of the ocean model (`var_az`) can be read on FESOM2, FESOM-C and NEMO; on HEALPix, MITgcm, Oceananigans, MOM6 and `lonlat_centre` set a constant (`az_const`).
+The run must be 3-D and forward, with `bed_outcome: to_settled`. It needs the ocean velocity down to the bed and, in nearly every case, vertical mixing (`numerics.diffusion.az_enabled: true`). Without mixing a lifted grain sinks straight back, and KELP warns. The mixing coefficient of the ocean model (`var_az`) can be read on FESOM2, FESOM-C and NEMO; on HEALPix, MITgcm, Oceananigans, MOM6, ICON-O and `lonlat_centre` set a constant (`az_const`).
 
 ## 2. Settling speed
 
@@ -138,7 +138,7 @@ A grain can settle many times, so `alive_to_settled` counts arrivals, not grains
 - The stock of the bed has no limit, and grains neither bury each other nor protect each other.
 - The sea bed does not change, neither its height nor its roughness. The depth of the water above it changes with the tide only on output with moving layers (NEMO, [nemo/moving_layers.md](nemo/moving_layers.md), MITgcm, [mitgcm/moving_layers.md](mitgcm/moving_layers.md), Oceananigans, [oceananigans.md](oceananigans.md), and MOM6, [mom6.md](mom6.md)) and on FESOM-C; elsewhere the waves act on the depth at rest, which matters where the tide is a large part of the depth.
 - Next to cells that fall dry the stress is too small, because their zero speed enters the average (§3).
-- Meshes with z-levels (FESOM2, HEALPix with `healpix_geometry: dual`), meshes with the velocity on the cell sides (NEMO with `nemo_grid: cgrid`, MITgcm, Oceananigans, MOM6, `lonlat_centre`) and sigma layers (FESOM-C) only. FESOM 1.4, ROMS, 2-D and backward runs are refused, and so are `integrator: rk45`, `temporal_reconstruction: pchip` and a `mode.max_levels` that leaves out the lowest layer of a wet column. Waves are refused with `mesh.nemo_partial_cells: porous`: the depth in a partial cell is then counted on the whole layer and is not the depth of the water.
+- Meshes with z-levels (FESOM2, HEALPix with `healpix_geometry: dual`), meshes with the velocity on the cell sides (NEMO with `nemo_grid: cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, `lonlat_centre`) and sigma layers (FESOM-C) only. FESOM 1.4, ROMS, 2-D and backward runs are refused, and so are `integrator: rk45`, `temporal_reconstruction: pchip` and a `mode.max_levels` that leaves out the lowest layer of a wet column. Waves are refused with `mesh.nemo_partial_cells: porous`: the depth in a partial cell is then counted on the whole layer and is not the depth of the water.
 
 ## 9. References
 

@@ -9,6 +9,9 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **ICON-O output (`mesh.type: icon`)** (`docs/icon.md`): tracks on the triangles of the model, global or a region, in 2-D and in 3-D, forward and backward, also on the files
+  published for CMIP6. The transports through the edges are those of the model, and the vertical velocity follows from them. Example: `examples/config_icon.yaml`; skill: `kelp-icon`.
+
 - **MOM6 output (`mesh.type: mom6`)** (`docs/mom6.md`): tracks through regional output on levels in metres, in 2-D and in 3-D, forward and backward. The
   flow comes from the transports `umo`, `vmo`, so the eddy transports of the model are in it, or from the speeds; the vertical velocity follows from them. Layers move with `ssh`.
   New key: `mesh.rho0`. Example: `examples/config_mom6.yaml`; skill: `kelp-mom6`.

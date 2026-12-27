@@ -208,6 +208,18 @@ def test_what_the_mom6_reader_declares():
     assert "constant az_const" in var_az_refusal("mom6", cfg.mesh.options)
 
 
+def test_what_the_icon_reader_declares():
+    """No options; a mean is stamped at the end of its interval."""
+    from kelp.core.config import var_az_refusal
+    from kelp.readers import default_time_averaging
+    from kelp.readers._declare import declaration, record_mesh_section, vertical_form
+    cfg = AppConfig(mesh=MeshConfig(type="icon"))
+    assert cfg.numerics.uv_interp == "side" and vertical_form(cfg.mesh) == "z_level"
+    assert cfg.mesh.options == {} and record_mesh_section(cfg.mesh) == {"type": "icon", **_SECTION}
+    assert default_time_averaging("icon") == "mean" and not declaration("icon").stamps_centred
+    assert "constant az_const" in var_az_refusal("icon", cfg.mesh.options)
+
+
 @pytest.mark.parametrize("options", [{"moving_layers": "rstar"}, {"nemo_grid": "cgrid"}])
 def test_an_unknown_type_is_named_before_its_options(options):
     with pytest.raises(ValueError, match="unknown mesh type 'ecco': No reader registered for 'ecco'. "

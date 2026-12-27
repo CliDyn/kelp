@@ -135,7 +135,7 @@ fluxes): [mitgcm/inputs.md](../mitgcm/inputs.md) §2 and [configuration/input_fi
 (`mesh.type: oceananigans`) and currents at cell centres (`mesh.type: lonlat_centre`)
 take paths, globs, or lists in the same keys; `lonlat_centre` also in
 `data.ncinput_w`: [oceananigans.md](../oceananigans.md) §3, [lonlat_centre.md](../lonlat_centre.md) §2. MOM6 (`mesh.type: mom6`)
-takes the same keys as Oceananigans; its variables may lie in files of their own: [mom6.md](../mom6.md) §2. ROMS (`mesh.type: roms`) takes the same
+takes the same keys as Oceananigans; its variables may lie in files of their own: [mom6.md](../mom6.md) §2; so does ICON-O (`mesh.type: icon`): [icon.md](../icon.md) §2. ROMS (`mesh.type: roms`) takes the same
 keys without `data.ncinput_w`, and leaves out a first record that repeats the last one of the file before:
 [roms/files.md](../roms/files.md) §2. HEALPix
 (`mesh.type: healpix`) takes one store per key: `ncinput` is u's store, and v,

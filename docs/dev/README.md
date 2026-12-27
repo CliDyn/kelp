@@ -160,6 +160,7 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/mitgcm/` | MITgcm | [readers/cgrid](readers/cgrid.md) |
 | `readers/oceananigans/` | Oceananigans | [readers/cgrid](readers/cgrid.md) |
 | `readers/mom6/` | MOM6 | [readers/mom6](readers/mom6.md) |
+| `readers/icon/` | ICON-O | [readers/icon](readers/icon.md) |
 | `readers/roms/` | ROMS and CROCO | [readers/roms](readers/roms.md) |
 | `readers/lonlat_centre/` | currents at the cell centres of a lon-lat grid | [readers/cgrid](readers/cgrid.md) |
 | `readers/_w_source.py` | `mode.w_source`: water without vertical motion | [readers/interface](readers/interface.md) |

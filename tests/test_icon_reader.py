@@ -246,7 +246,8 @@ def test_an_even_mixture_stays_even(tmp_path):
 
 def test_the_centred_stamps_of_cmip6_are_not_shifted(tmp_path, capsys):
     """The model stamps a mean at the end of its interval, CMIP6 at the centre and says so by bounds: a run
-    that names nothing is refused there.  Mutants: the bounds not handed on; ``instant`` declared for every file."""
+    that names nothing is refused there.  Mutants: the bounds not handed on; ``instant`` declared for every file; the names
+    in the files (``uo``, ``vo``) not said."""
     p = Patch(island=False)
     u, v = _speeds(p, nt=3)
     seeds = [[11.0, 50.8, 5.0]]
@@ -254,6 +255,10 @@ def test_the_centred_stamps_of_cmip6_are_not_shifted(tmp_path, capsys):
     cmip = _config(tmp_path / "a", *write(tmp_path / "a", p, u, v, style="cmip6"), seeds=seeds, averaging=None)
     assert kelp(["info", str(cmip)]) not in (0, None)
     assert "Set data.time_stamp: centre and data.time_window" in "".join(capsys.readouterr())
+    said = _config(tmp_path / "a", *write(tmp_path / "a", p, u, v, style="cmip6"), seeds=seeds, averaging="instant")
+    assert kelp(["info", str(said)]) in (0, None)
+    text = "".join(capsys.readouterr())
+    assert "u = uo" in text and "v = vo" in text and "w from the flow through the sides of the cells" in text
     own = _config(tmp_path / "b", *write(tmp_path / "b", p, u, v), seeds=seeds, averaging=None)
     assert kelp(["info", str(own)]) in (0, None)
     assert "stamps a mean at the END of its interval" in "".join(capsys.readouterr())

@@ -72,7 +72,7 @@ families). Attributes: `measure = "signed face crossings"`, `sign_convention`, `
   fate, comes from a second pass with `by: group` (kelp-experiment, two-pass campaigns).
 - **The faces are geographic, not the model's:** the transport is that of KELP's trajectories,
   exact as bookkeeping and as free of divergence as the trajectories conserve volume
-  (interpolated node velocities do not exactly; paths from velocities on the cell sides (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ROMS) do by their flux scheme).
+  (interpolated node velocities do not exactly; paths from velocities on the cell sides (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS) do by their flux scheme).
 
 Helpers (`weighted=None` by default: weighted when the item has weight twins; `True` decodes
 the exact integer sums once by `weight_quantum`; `False` gives signed particle counts; the

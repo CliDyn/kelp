@@ -8,7 +8,7 @@
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 The mesh kind `side` in the table stands for every reader with velocities on the cell sides: `nemo` with
-`nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `roms` and `lonlat_centre`.
+`nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre`.
 
 A physics module written against `kelp.api.Module` and configured under the
 optional `modules:` section (`configuration/modules.md` §8) declares its per-particle

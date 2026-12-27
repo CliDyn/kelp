@@ -129,6 +129,10 @@ readers/lonlat_centre/_grid.py ← core.{geometry,mesh}, readers, readers.{_lonl
 readers/lonlat_centre/reader.py ← core.{io,mesh}, readers, readers.{_records,_sides,_w_source},
     readers.lonlat_centre._grid
 readers/maps.py ← core.{config,geometry}, engine.units, readers._lonlat
+readers/icon/_declare.py ← readers._declare
+readers/icon/_grid.py ← core.mesh, readers.{_raster,_records,_tiles}
+readers/icon/reader.py ← core.{io,mesh}, readers, readers.{_records,_sides}, readers.icon._grid; lazy:
+    core.rotation, readers.fesom2
 readers/mitgcm/_declare.py ← readers._declare
 readers/mitgcm/_grid.py ← core.mesh, readers, readers.{_raster,_records,_sides,_tiles}
 readers/mitgcm/reader.py ← core.{io,mesh}, readers, readers.{_records,_sides,_tiles}, readers.mitgcm._grid; lazy:

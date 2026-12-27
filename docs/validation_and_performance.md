@@ -214,6 +214,12 @@ Atlantic with 1/12 degree (Ross et al., 2023; [data](https://doi.org/10.5281/zen
 
 It was not compared with another tracker. The other checks and what was tried on synthetic files only: [mom6.md](mom6.md) §8.
 
+### Reader for ICON-O
+
+`mesh.type: icon` was tested on synthetic files with a known answer (`tests/test_icon_reader.py`) and on one monthly mean of ICON-ESM-LR (CMIP6, `historical`, `r1i1p1f1`;
+235403 triangles, 64 levels). The vertical velocity that KELP computes from `uo`, `vo` agrees with the `wo` of the model: the rms difference over all wet cells is 1e-8 to 3e-8 m/s,
+where `wo` itself has 4e-6 to 2e-5 m/s, on the interfaces 1 to 55. Tracks on output of the model were not made. More: [icon.md](icon.md) §8.
+
 ### MITgcm on several tiles: ECCO v4r4
 
 The published monthly fluxes of the ECCO Version 4 Release 4 ocean state estimate (llc90, 13 tiles, layers that stretch with the sea surface;

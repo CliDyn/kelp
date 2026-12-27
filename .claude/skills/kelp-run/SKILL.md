@@ -6,7 +6,7 @@ description: Use when the user describes a KELP tracking experiment to set up or
 # Setting up and launching a KELP run from a task
 
 From a described experiment to **seeds → config → run command**. The YAML itself is written with the skill
-**kelp-config**; model input is prepared with **kelp-nemo**, **kelp-mitgcm**, **kelp-oceananigans**, **kelp-mom6**, **kelp-roms**, **kelp-fvcom**, and currents at the cell
+**kelp-config**; model input is prepared with **kelp-nemo**, **kelp-mitgcm**, **kelp-oceananigans**, **kelp-mom6**, **kelp-icon**, **kelp-roms**, **kelp-fvcom**, and currents at the cell
 centres of a lon-lat grid (Copernicus Marine) with **kelp-lonlat**; what a key means stands in
 `docs/configuration.md`, what a run costs in `docs/performance.md`.
 
@@ -106,7 +106,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
      attrition on the target mesh (land, shelf, coast) before blaming the tracker;
      coastal loss is physics, step-size independent, and a regional crop's open
      boundary kills like a coastline.
-   - **Velocities on the cell sides** (NEMO `cgrid`, MITgcm, ROMS, Oceananigans, MOM6, `lonlat_centre`): `mesh.depth` is there the
+   - **Velocities on the cell sides** (NEMO `cgrid`, MITgcm, ROMS, Oceananigans, MOM6, ICON-O, `lonlat_centre`): `mesh.depth` is there the
      deepest cell around a corner, so in 3-D drop the depth term above and ask for the bed of the cell at the release:
      `from kelp.statistics import FlowSampler`; `with FlowSampler("config.yaml") as fs: bed = fs.bed_depth(lon, lat)`
      (geographic; 0 on land, NaN outside; needs `numerics.dt` and `time.start_date`). At a fixed depth keep `bed > DEPTH_M`;
@@ -123,7 +123,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
 
 4. **Verify before the real run** (cheap):
    ```bash
-   python <clone>/.claude/skills/kelp-run/scripts/w_sign.py path/to/config.yaml    # 3-D, new dataset: the SIGN of the file's w — write the number in PLAN.md; not for mesh.type mitgcm, oceananigans, mom6, roms and nemo with nemo_grid: cgrid, which compute w (the script says so)
+   python <clone>/.claude/skills/kelp-run/scripts/w_sign.py path/to/config.yaml    # 3-D, new dataset: the SIGN of the file's w — write the number in PLAN.md; not for mesh.type mitgcm, oceananigans, mom6, icon, roms and nemo with nemo_grid: cgrid, which compute w (the script says so)
    python <clone>/.claude/skills/kelp-run/scripts/record0.py path/to/config.yaml   # a dataset not used before: ssh zero fraction at records 0 / mid / end; all-zero at 0 = cold start → start after spin-up (skipping one record is not spin-up); without ssh it prints the speeds
    kelp info config.yaml                 # mesh loads, data opens, time range
    python <clone>/utils/check_grid_hash_cell.py path/to/config.yaml   # OPTIONAL: the run picks the cell itself (mesh.grid_hash_cell_rule: occupancy, printed as `grid hash: cell ...`); use it for explicit candidates or to probe the SEED positions
