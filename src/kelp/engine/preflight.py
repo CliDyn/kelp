@@ -258,13 +258,17 @@ def dz_min(mesh_kind: str, z_levels, depth, z_lo: float, z_hi: float, *, sigma=N
     ``max(depth)``); a layer cut by the range or by the bed counts with its
     full spacing.  ``inf`` when no layer qualifies.  Sigma meshes: the
     smallest ``|Δσ|`` of the sigma interfaces ``sigma`` times the median wet
-    column depth (``median(depth[depth > 0])``); the range is not read.
+    column depth (``median(depth[depth > 0])``); the range is not read.  ``sigma`` ``(K, N)``, the
+    levels of every node: the median over the wet nodes of the thinnest layer of each.
     """
     depth = np.asarray(depth, dtype=np.float64)
     if mesh_kind == "sigma":
         if sigma is None or np.asarray(sigma).size < 2:
             raise ValueError("dz_min: a sigma mesh needs its sigma interfaces (mesh.sigma)")
-        steps = np.abs(np.diff(np.asarray(sigma, dtype=np.float64)))
+        steps = np.abs(np.diff(np.asarray(sigma, dtype=np.float64), axis=0))
+        if steps.ndim == 2:
+            thinnest = (steps.min(axis=0) * depth)[depth > 0.0]
+            return float(np.median(thinnest)) if thinnest.size else math.inf
         steps = steps[steps > 0.0]
         wet = depth[depth > 0.0]
         if steps.size == 0 or wet.size == 0:
@@ -445,6 +449,9 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         depth = cell_floor(mesh, wet, np.ones(wet.size, dtype=bool))
         bed_layer = cell_thickness(mesh, wet, np.ones(wet.size, dtype=bool),
                                    mesh.sides.cell_levels[wet] - 1)[1]
+    elif sigma_mesh and mesh.sigma_nodes is not None:
+        bed_layer = ((mesh.sigma_nodes[-2] - mesh.sigma_nodes[-1])
+                     * np.maximum(depth, float(numerics.Dmin)))[depth > 0.0]
 
     def seed_column(k: int) -> np.ndarray:
         if not has_seeds:
@@ -478,7 +485,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     def layer(z_lo: float, z_hi: float) -> float:
         if on_sides:
             return _dz_min_sides(mesh, z_lo, z_hi)
-        return dz_min(kind, z_levels, depth, z_lo, z_hi, sigma=sigma)
+        return dz_min(kind, z_levels, depth, z_lo, z_hi,
+                      sigma=sigma if mesh.sigma_nodes is None else mesh.sigma_nodes)
 
     return PreflightContext(
         mesh_type=str(config.mesh.type), backend=facts.backend, vertical=facts.vertical,

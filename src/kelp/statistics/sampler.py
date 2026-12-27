@@ -60,8 +60,8 @@ import numpy as np
 from ..core.io import _blend
 from ..core.mesh import find_containing_elements, find_nearest_nodes
 from ..numerics.integrators import (UV_INTERP_USES_ELEMS, _compute_layers, _compute_w,
-                                    _interp_uv_at, _scatter, _sigma_col_H, _sigma_frac_for_uv,
-                                    get_interpolator)
+                                    _interp_uv_at, _scatter, _sigma_col_H, _sigma_columns,
+                                    _sigma_uv_coord, get_interpolator)
 from ..numerics.sampling import sample_field, sample_scalars_bracketed_compact
 from ..numerics.side_velocity import (_stretch_of, cell_thickness, interp_side_velocity_3d,
                                       level_coord)
@@ -227,15 +227,16 @@ class EndpointSampler:
         layer: Any = 0
         zs = None
         if self.three_d:
-            H0 = None
+            H0, z_w = None, z
             if self.sigma:
                 H0 = _sigma_col_H(mesh, lon, lat, nn_full, snap.eta, mask, num.w_interp,
                                   num.Dmin)
+                columns, z_w = _sigma_columns(mesh, lon, lat, nn_full, mask, z, H0)
             if getattr(snap, "uv_vertical", "layer") == "layer":
-                layer = _compute_layers(mesh, snap, z, nn_full, mask, Dmin=num.Dmin,
+                layer = _compute_layers(mesh, snap, z_w, nn_full, mask, Dmin=num.Dmin,
                                         z0b_min=num.z0b_min, H_col=H0)
             else:
-                zs = _sigma_frac_for_uv(z, H0) if self.sigma else z
+                zs = _sigma_uv_coord(mesh, columns, z, H0) if self.sigma else z
         U, V, ok = _interp_uv_at(self._interp, st, mesh, snap, lon, lat, mask, nn_full, 1.0,
                                  layer, elems=elems, zs=zs)
         good = mask & np.asarray(ok, dtype=bool)

@@ -81,12 +81,14 @@ def test_a_file_without_the_mesh(tmp_path, skip, message):
 
 
 def test_levels_that_differ_between_nodes(tmp_path):
-    """3-D and the mean are refused, one layer runs.  Mutant: the table of the first node taken -> red."""
+    """3-D takes those of every node, the mean is refused, one layer runs.  Mutant: the table of the first node
+    taken -> red."""
     case = Case(u=lambda x, y, s, t: 0.02 + 0.2 * s + 0 * x)
     case.siglev[2, 5:] -= 0.02
     path = write(tmp_path / "a.nc", case)
-    with pytest.raises(ValueError, match="differ from node to node .*0.02 .*mode.sigma_layer"):
-        load_run_mesh(FVCOM, _config(path, tmp_path))
+    mesh = load_run_mesh(FVCOM, _config(path, tmp_path))
+    np.testing.assert_allclose(mesh.sigma_nodes, 1.0 + case.siglev, atol=1e-7)
+    np.testing.assert_array_equal(mesh.sigma, [1.0, 0.75, 0.5, 0.25, 0.0])
     with pytest.raises(ValueError, match="mode.sigma_mean needs the same"):
         load_run_mesh(FVCOM, _config(path, tmp_path, three_d=False, mode={"sigma_mean": True}))
     out = _run(_config(path, tmp_path, three_d=False, mode={"sigma_layer": 3}))

@@ -289,6 +289,8 @@ class PreflightContext:
     sigma : ndarray or None
         The sigma interfaces the run reads, 1 at the surface and 0 at the bed (above 0 at the
         last one where ``mode.max_levels`` cuts the lowest layers off); None on other meshes.
+        Where the levels differ from node to node equal layers, to be read for their number and the
+        ends only: :meth:`dz_min` and ``bed_layer`` know the true ones.
     w_interp : str
         ``numerics.w_interp``: on a sigma mesh also the way the depth of the water at a particle is
         taken from the nodes.
@@ -360,7 +362,8 @@ class PreflightContext:
         the ``z`` of a particle in that cell are deeper than the water.
     bed_layer : ndarray or None
         The thickness of the lowest layer at rest, m, of the cells of ``depth``, with velocities on
-        the cell sides and levels; None on other meshes.
+        the cell sides and levels; of the wet nodes on a sigma mesh whose levels differ from node to
+        node; None on other meshes.
 
     :meth:`statistics_weights` gives the settings of ``statistics.weights``.
     Seven methods call what the engine supplied: :meth:`seed_column`

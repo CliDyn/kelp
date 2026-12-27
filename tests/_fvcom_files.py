@@ -11,7 +11,8 @@ DT = 3600.0
 
 class Case:
     """A grid of ``nx`` x ``ny`` nodes, ``step`` degrees apart, each square cut into two triangles, and a
-    flow given by functions of (lon, lat, sigma from 0 to -1, seconds)."""
+    flow given by functions of (lon, lat, sigma from 0 to -1, seconds).  ``siglev``: one table, or a
+    function of the depths of the nodes that gives the levels ``(K, N)``."""
 
     def __init__(self, nx=9, ny=7, step=0.01, lon0=0.0, lat0=0.0, bed=lambda x, y: 20.0 + 0 * x,
                  zeta=lambda x, y, t: 0 * x, u=lambda x, y, s, t: 0.1 + 0 * x, v=lambda x, y, s, t: 0 * x,
@@ -23,12 +24,17 @@ class Case:
         self.tri = tri if clockwise else tri[:, ::-1]
         self.h = np.asarray(bed(self.lon, self.lat), float)
         self.t = DT * np.arange(n_times)
-        self.siglev = np.repeat(np.asarray(siglev, float)[:, None], self.lon.size, 1)
-        lay = 0.5 * (self.siglev[:-1, 0] + self.siglev[1:, 0])
+        if callable(siglev):
+            self.siglev = np.asarray(siglev(self.h), float)
+            lay = (0.5 * (self.siglev[:-1] + self.siglev[1:]))[:, self.tri].mean(2)
+        else:
+            self.siglev = np.repeat(np.asarray(siglev, float)[:, None], self.lon.size, 1)
+            lay = 0.5 * (self.siglev[:-1, 0] + self.siglev[1:, 0])
         lonc, latc = self.lon[self.tri].mean(1), self.lat[self.tri].mean(1)
         self.zeta = np.array([zeta(self.lon, self.lat, t) for t in self.t], float)
         self.u, self.v = (np.array([[f(lonc, latc, s, t) for s in lay] for t in self.t], float) for f in (u, v))
-        self.omega = np.array([[omega(self.lon, self.lat, s, t) for s in self.siglev[:, 0]] for t in self.t], float)
+        lev = self.siglev if callable(siglev) else self.siglev[:, 0]
+        self.omega = np.array([[omega(self.lon, self.lat, s, t) for s in lev] for t in self.t], float)
         self.extra = {}             # name -> (dimensions, values)
 
 

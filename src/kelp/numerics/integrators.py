@@ -1584,6 +1584,10 @@ def _clamp_z(z, vel, mesh, nn_full, alive, *, Dmin=0.5, z0b_min=0.1,
 # steps).  A depth-linear u/v field is read in s itself: each stage hands its
 # interpolator clip(z / H_p, 0, 1) of its own depth and column
 # (_sigma_frac_for_uv); W and the layer lookups keep metres.
+#
+# Where the levels differ from node to node (mesh.sigma_nodes), s is the share
+# of the column where the step began, ds/dt gets a factor, and W and the layer
+# lookups take a nominal depth (_sigma_columns, _sigma_carry).
 
 def _sigma_col_H(mesh, lons, lats, nn_full, eta, mask, w_interp, Dmin):
     """Column height ``max(depth + eta, Dmin)`` at the particles (sigma
@@ -1619,6 +1623,44 @@ def _sigma_frac_for_uv(z, H) -> np.ndarray:
     f = np.asarray(z, dtype=np.float64) / np.asarray(H, dtype=np.float64)
     f = np.where(f < 0.0, 0.0, f)
     return np.where(f > 1.0, 1.0, f)
+
+
+def _sigma_uv_coord(mesh, columns, z, H) -> np.ndarray:
+    """The coordinate a depth-linear u/v field is read in on a sigma mesh: ``z / H``, or with
+    ``columns`` (levels that differ from node to node) its place among the middles of the layers."""
+    s = _sigma_frac_for_uv(z, H)
+    if columns is None:
+        return s
+    from .sigma_nodes import nominal
+    return nominal(mesh, columns, s, centres=True)
+
+
+def _sigma_columns(mesh, lons, lats, nn_full, mask, z, H):
+    """``(columns, z_w)``: the levels at the particles and the nominal depth by which the vertical
+    kernels find the layer of ``z`` (:mod:`.sigma_nodes`); None and ``z`` where one table holds for
+    all nodes."""
+    if mesh.sigma_nodes is None:
+        return None, z
+    from .sigma_nodes import columns_at, nominal
+    columns = columns_at(mesh, lons, lats, nn_full, mask)
+    return columns, nominal(mesh, columns, z / H) * H
+
+
+def _sigma_carry(mesh, start, s, lons, lats, nn_full, mask, H):
+    """The share ``s`` of the column where the step began, at a later point of the step.
+
+    Returns
+    -------
+    columns, s, z_w, ratio
+        The levels there, the same level as a share of the water there, its nominal depth and the
+        factor of ``ds/dt = W / H`` (:func:`.sigma_nodes.carry`); None, ``s``, its depth and 1.0
+        where one table holds for all nodes (``start`` None)."""
+    if start is None:
+        return None, s, s * H, 1.0
+    from .sigma_nodes import carry, columns_at
+    columns = columns_at(mesh, lons, lats, nn_full, mask)
+    s, share, ratio = carry(mesh, start, s, columns)
+    return columns, s, share * H, ratio
 
 
 def _eta_blend(eta0, eta1, c):
@@ -5343,16 +5385,18 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
 
     sig3d = is3d and mesh.vertical_coord == "sigma"
     H0 = None
-    vel_w = vel
+    vel_w, z_w = vel, state.z
     if sig3d:
         eta0 = _sigma_given(sigma_eta_start, vel.eta)
         vel_w = _sigma_stage_field(vel, eta0)
         H0 = _sigma_col_H(mesh, state.lon, state.lat, nn_full, eta0, alive,
                           w_interp, Dmin)
+        col0, z_w = _sigma_columns(mesh, state.lon, state.lat, nn_full, alive,
+                                   state.z, H0)
     uv_state = state
     if is3d and getattr(vel, "uv_vertical", "layer") == "layer":
         interp_layer = _compute_layers(
-            mesh, vel_w, state.z, nn_full, alive,
+            mesh, vel_w, z_w, nn_full, alive,
             Dmin=Dmin, z0b_min=z0b_min, H_col=H0,
         )
     elif is3d:
@@ -5360,7 +5404,7 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         # on a sigma mesh its sigma fraction s = z / H_p
         interp_layer = 0
         if sig3d:
-            uv_state = state.replace(z=_sigma_frac_for_uv(state.z, H0))
+            uv_state = state.replace(z=_sigma_uv_coord(mesh, col0, state.z, H0))
     else:
         interp_layer = layer
 
@@ -5386,7 +5430,7 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     z_new = state.z.copy()
     W = None
     if is3d:
-        W = _compute_w(vel_w, mesh, state.z, nn_full, alive, time_dir,
+        W = _compute_w(vel_w, mesh, z_w, nn_full, alive, time_dir,
                        w_interp=w_interp, lons=state.lon, lats=state.lat,
                        Dmin=Dmin, z0b_min=z0b_min)
         if w_hold is not None:
@@ -5453,6 +5497,8 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
             ok_mv = ok_mv & ~hold
         H_end = _sigma_col_H(mesh, lon_new, lat_new, nn_new_full, eta_end,
                              ok_mv, w_interp, Dmin)
+        _, s_new, _, _ = _sigma_carry(mesh, col0, s_new, lon_new, lat_new,
+                                      nn_new_full, ok_mv, H_end)
         z_new = np.where(ok_mv, s_new * H_end, z_new)
         z_new = _clamp_z(z_new, vel, mesh, nn_new_full, ok_mv,
                          Dmin=Dmin, z0b_min=z0b_min, H_col=H_end)
@@ -5932,6 +5978,7 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     steady = recon is None and (vel_next is None or dt_to_next is None
                                 or dt_to_next <= 0)
     H1 = None
+    z_w = state.z
     if sig3d:
         eta0 = _sigma_given(sigma_eta_start, vel_k1.eta)
         eta_end = _sigma_end_eta(vel, vel_next, dt_to_next, dt, recon,
@@ -5941,10 +5988,12 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         vel_k1 = _sigma_stage_field(vel_k1, eta0)
         H1 = _sigma_col_H(mesh, state.lon, state.lat, nn1, eta0, alive,
                           w_interp, Dmin)
+        col1, z_w = _sigma_columns(mesh, state.lon, state.lat, nn1, alive,
+                                   state.z, H1)
     uv_state = state
     if is3d and getattr(vel_k1, "uv_vertical", "layer") == "layer":
         interp_layer1 = _compute_layers(
-            mesh, vel_k1, state.z, nn1, alive,
+            mesh, vel_k1, z_w, nn1, alive,
             Dmin=Dmin, z0b_min=z0b_min, H_col=H1,
         )
     elif is3d:
@@ -5952,7 +6001,7 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         # on a sigma mesh its sigma fraction s = z / H_p
         interp_layer1 = 0
         if sig3d:
-            uv_state = state.replace(z=_sigma_frac_for_uv(state.z, H1))
+            uv_state = state.replace(z=_sigma_uv_coord(mesh, col1, state.z, H1))
     else:
         interp_layer1 = layer
 
@@ -5977,7 +6026,7 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     z_mid = state.z.copy()
     W1 = None
     if is3d:
-        W1 = _compute_w(vel_k1, mesh, state.z, nn1, alive, time_dir,
+        W1 = _compute_w(vel_k1, mesh, z_w, nn1, alive, time_dir,
                         w_interp=w_interp, lons=state.lon, lats=state.lat,
                         Dmin=Dmin, z0b_min=z0b_min)
         if w_hold is not None:
@@ -5993,6 +6042,7 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     ok2 = np.zeros(P, dtype=bool)
     W2 = np.zeros(P, dtype=np.float64)
     H2 = np.ones(P, dtype=np.float64)
+    ratio2 = 1.0
 
     last_elems = cur_elems
     if moves1_idx.size > 0:
@@ -6000,16 +6050,18 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         nn_mid_full = nn1.copy()
         nn_mid_full[moves1_idx] = m_nn
 
-        vel_k2_w = vel_k2
+        vel_k2_w, z_w = vel_k2, z_mid
         if sig3d:
             H2 = _sigma_col_H(mesh, lon_mid, lat_mid, nn_mid_full, eta_mid,
                               moves1, w_interp, Dmin)
+            col2, s_mid, z_w, ratio2 = _sigma_carry(
+                mesh, col1, s_mid, lon_mid, lat_mid, nn_mid_full, moves1, H2)
             z_mid = np.where(moves1, s_mid * H2, state.z)
             vel_k2_w = _sigma_stage_field(vel_k2, eta_mid)
         zs_uv = z_mid
         if is3d and getattr(vel_k2, "uv_vertical", "layer") == "layer":
             layers_mid = _compute_layers(
-                mesh, vel_k2_w, z_mid, nn_mid_full, moves1,
+                mesh, vel_k2_w, z_w, nn_mid_full, moves1,
                 Dmin=Dmin, z0b_min=z0b_min, H_col=H2 if sig3d else None,
             )
             layer_arg = layers_mid
@@ -6018,7 +6070,7 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
             # on a sigma mesh its sigma fraction in the stage column
             layer_arg = 0
             if sig3d:
-                zs_uv = _sigma_frac_for_uv(z_mid, H2)
+                zs_uv = _sigma_uv_coord(mesh, col2, z_mid, H2)
         else:
             layer_arg = layer
 
@@ -6037,7 +6089,7 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         )
 
         if is3d:
-            W2 = _compute_w(vel_k2_w, mesh, z_mid, nn_mid_full, moves1, time_dir,
+            W2 = _compute_w(vel_k2_w, mesh, z_w, nn_mid_full, moves1, time_dir,
                             w_interp=w_interp, lons=lon_mid, lats=lat_mid,
                             Dmin=Dmin, z0b_min=z0b_min)
             if w_hold is not None:
@@ -6057,7 +6109,7 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
 
     z_new = state.z.copy()
     if sig3d:
-        s_new = state.z / H1 + dt * W2 / H2
+        s_new = state.z / H1 + dt * W2 / H2 * ratio2
     elif is3d:
         z_new = np.where(moves, state.z + W2 * dt, state.z)
 
@@ -6114,6 +6166,8 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
             ok_mv = ok_mv & ~hold
         H_end = _sigma_col_H(mesh, lon_new, lat_new, nn_new, eta_end, ok_mv,
                              w_interp, Dmin)
+        _, s_new, _, _ = _sigma_carry(mesh, col1, s_new, lon_new, lat_new,
+                                      nn_new, ok_mv, H_end)
         z_new = np.where(ok_mv, s_new * H_end, z_new)
         z_new = _clamp_z(z_new, vel_end, mesh, nn_new, ok_mv,
                          Dmin=Dmin, z0b_min=z0b_min, H_col=H_end)
@@ -6406,7 +6460,7 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
             stage_etas = [eta0] + [sv.eta for sv in stage_vels[1:]]
 
     def _vel_at(lon, lat, z, mask, vel_at_stage, prev_elems, s=None,
-                eta_stage=None):
+                eta_stage=None, start=None):
         idx = np.where(mask)[0]
         W_out = np.zeros(P, dtype=np.float64)
         H_out = np.ones(P, dtype=np.float64)
@@ -6414,22 +6468,29 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
             U_out = np.zeros(P, dtype=np.float64)
             V_out = np.zeros(P, dtype=np.float64)
             ok_out = np.zeros(P, dtype=bool)
-            return U_out, V_out, W_out, ok_out, prev_elems, H_out
+            return U_out, V_out, W_out, ok_out, prev_elems, H_out, 1.0, None
         nn = find_nearest_nodes(mesh, lon[idx], lat[idx])
         nn_full_local = np.zeros(P, dtype=np.int32)
         nn_full_local[idx] = nn
-        H_col = None
+        H_col = columns = None
+        ratio = 1.0
+        z_w = z
         if sig3d:
             H_out = _sigma_col_H(mesh, lon, lat, nn_full_local, eta_stage,
                                  mask, w_interp, Dmin)
             H_col = H_out
-            if s is not None:
+            if s is None:
+                columns, z_w = _sigma_columns(mesh, lon, lat, nn_full_local,
+                                              mask, z, H_out)
+            else:
+                columns, s, z_w, ratio = _sigma_carry(
+                    mesh, start, s, lon, lat, nn_full_local, mask, H_out)
                 z = np.where(mask, s * H_out, z)
             vel_at_stage = _sigma_stage_field(vel_at_stage, eta_stage)
         zs_uv = z
         if is3d and getattr(vel_at_stage, "uv_vertical", "layer") == "layer":
             layers_local = _compute_layers(
-                mesh, vel_at_stage, z, nn_full_local, mask,
+                mesh, vel_at_stage, z_w, nn_full_local, mask,
                 Dmin=Dmin, z0b_min=z0b_min, H_col=H_col,
             )
             layer_arg = layers_local
@@ -6438,7 +6499,7 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
             # sigma mesh its sigma fraction in the stage column
             layer_arg = 0
             if sig3d:
-                zs_uv = _sigma_frac_for_uv(z, H_out)
+                zs_uv = _sigma_uv_coord(mesh, columns, z, H_out)
         else:
             layer_arg = layer
         stage_elems = prev_elems
@@ -6453,17 +6514,17 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
             elems=stage_elems if walk_interp else None, zs=zs_uv,
         )
         if is3d:
-            W_out = _compute_w(vel_at_stage, mesh, z, nn_full_local, mask, time_dir,
+            W_out = _compute_w(vel_at_stage, mesh, z_w, nn_full_local, mask, time_dir,
                               w_interp=w_interp, lons=lon, lats=lat,
                               Dmin=Dmin, z0b_min=z0b_min)
             if w_hold is not None:
                 W_out = np.where(w_hold, 0.0, W_out)
-        return U_out, V_out, W_out, ok_out, stage_elems, H_out
+        return U_out, V_out, W_out, ok_out, stage_elems, H_out, ratio, columns
 
     et = stage_etas if sig3d else [None] * 4
-    U1, V1, W1, ok1, el1, H1 = _vel_at(state.lon, state.lat, state.z, alive,
-                                       stage_vels[0], state.elem,
-                                       eta_stage=et[0])
+    U1, V1, W1, ok1, el1, H1, _, col1 = _vel_at(
+        state.lon, state.lat, state.z, alive, stage_vels[0], state.elem,
+        eta_stage=et[0])
     if stage_hook is not None:
         U1, V1, ok1 = stage_hook(0, state.lon, state.lat, state.z, U1, V1,
                                  ok1, alive)
@@ -6479,9 +6540,10 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     lon2 = wrap_lon(state.lon + 0.5 * dlon1)
     lat2 = clamp_lat(state.lat + 0.5 * dlat1)
     z2 = state.z + 0.5 * dz1
-    U2, V2, W2, ok2, el2, H2 = _vel_at(
+    U2, V2, W2, ok2, el2, H2, r2, _ = _vel_at(
         lon2, lat2, z2, mask2, stage_vels[1], el1,
-        s=(s0 + 0.5 * dt * f1) if sig3d else None, eta_stage=et[1])
+        s=(s0 + 0.5 * dt * f1) if sig3d else None, eta_stage=et[1],
+        start=col1)
     if stage_hook is not None:
         U2, V2, ok2 = stage_hook(1, lon2, lat2, z2, U2, V2, ok2, mask2)
     z0_2 = _z0(lat2)
@@ -6489,15 +6551,16 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     dlat2 = dt * V2 / METERS_PER_DEG_LAT
     dz2 = dt * W2
     if sig3d:
-        f2 = W2 / H2
+        f2 = W2 / H2 * r2
 
     mask3 = mask2 & ok2
     lon3 = wrap_lon(state.lon + 0.5 * dlon2)
     lat3 = clamp_lat(state.lat + 0.5 * dlat2)
     z3 = state.z + 0.5 * dz2
-    U3, V3, W3, ok3, el3, H3 = _vel_at(
+    U3, V3, W3, ok3, el3, H3, r3, _ = _vel_at(
         lon3, lat3, z3, mask3, stage_vels[2], el2,
-        s=(s0 + 0.5 * dt * f2) if sig3d else None, eta_stage=et[2])
+        s=(s0 + 0.5 * dt * f2) if sig3d else None, eta_stage=et[2],
+        start=col1)
     if stage_hook is not None:
         U3, V3, ok3 = stage_hook(2, lon3, lat3, z3, U3, V3, ok3, mask3)
     z0_3 = _z0(lat3)
@@ -6505,15 +6568,16 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     dlat3 = dt * V3 / METERS_PER_DEG_LAT
     dz3 = dt * W3
     if sig3d:
-        f3 = W3 / H3
+        f3 = W3 / H3 * r3
 
     mask4 = mask3 & ok3
     lon4 = wrap_lon(state.lon + dlon3)
     lat4 = clamp_lat(state.lat + dlat3)
     z4 = state.z + dz3
-    U4, V4, W4, ok4, el4, H4 = _vel_at(
+    U4, V4, W4, ok4, el4, H4, r4, _ = _vel_at(
         lon4, lat4, z4, mask4, stage_vels[3], el3,
-        s=(s0 + dt * f3) if sig3d else None, eta_stage=et[3])
+        s=(s0 + dt * f3) if sig3d else None, eta_stage=et[3],
+        start=col1)
     if stage_hook is not None:
         U4, V4, ok4 = stage_hook(3, lon4, lat4, z4, U4, V4, ok4, mask4)
     z0_4 = _z0(lat4)
@@ -6521,7 +6585,7 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     dlat4 = dt * V4 / METERS_PER_DEG_LAT
     dz4 = dt * W4
     if sig3d:
-        f4 = W4 / H4
+        f4 = W4 / H4 * r4
 
     ok = ok1 & ok2 & ok3 & ok4
     moves = alive & ok
@@ -6611,6 +6675,8 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
             ok_mv = ok_mv & ~hold
         H_end = _sigma_col_H(mesh, lon_new, lat_new, nn_full, eta_end,
                              ok_mv, w_interp, Dmin)
+        _, s_new, _, _ = _sigma_carry(mesh, col1, s_new, lon_new, lat_new,
+                                      nn_full, ok_mv, H_end)
         z_new = np.where(ok_mv, s_new * H_end, z_new)
         z_new = _clamp_z(z_new, stage_vels[3], mesh, nn_full, ok_mv,
                          Dmin=Dmin, z0b_min=z0b_min, H_col=H_end)

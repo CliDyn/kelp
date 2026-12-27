@@ -54,6 +54,7 @@ except ImportError:  # pragma: no cover
 
 
 from ..core.mesh import Mesh, find_nearest_nodes, _polygon_weights, _seam_safe_lon0
+from .diffusion import _interface
 from .side_velocity import sample_side_cells
 from .vertical import (
     _MAX_NEIGHBOURS,
@@ -61,7 +62,7 @@ from .vertical import (
     _collect_neighbour_nodes_into,
     interp_w_spatial,
 )
-from .vertical_sigma import interp_w_sigma_spatial
+from .vertical_sigma import interp_w_sigma_spatial, sigma_column_height
 
 
 # ---------------------------------------------------------------------------
@@ -962,7 +963,8 @@ def _loop_sample_mid_sigma_jit(
     out: np.ndarray,
     n_threads: int,
 ) -> None:
-    """Parallel 3D sigma mid-layer sampling kernel with per-thread scratch."""
+    """Parallel 3D sigma mid-layer sampling kernel with per-thread scratch; ``sigma_lev``
+    ``(K,)``, or ``(K, N)`` with the levels of every node."""
     K1 = field.shape[0]  # K-1 mid-layers
     P = lons.shape[0]
     nt = n_threads if n_threads > 0 else 1
@@ -1002,7 +1004,7 @@ def _loop_sample_mid_sigma_jit(
             z_eval = z_p if z_p < H else H
 
             for m in range(K1):
-                sig_mid = 0.5 * (sigma_lev[m] + sigma_lev[m + 1])
+                sig_mid = 0.5 * (_interface(sigma_lev, m, nd) + _interface(sigma_lev, m + 1, nd))
                 z_mids_col[m] = (1.0 - sig_mid) * H
 
             node_vals[k] = _interp_mid_linear_single(
@@ -2027,7 +2029,8 @@ def _sample_sigma_3d(
     Interface fields ``(K, N)`` delegate to ``interp_w_sigma_spatial`` with
     ``time_dir=+1.0`` (direction-free rule).  Mid-layer fields ``(K-1, N)``
     use ``_loop_sample_mid_sigma`` which computes per-neighbour-column sigma
-    interface depths inline: ``z_mid[m] = (1 - 0.5*(σ[m]+σ[m+1])) * H_col``.
+    interface depths inline: ``z_mid[m] = (1 - 0.5*(σ[m]+σ[m+1])) * H_col``, with the
+    neighbour's own levels where they differ from node to node.
 
     Parameters
     ----------
@@ -2061,6 +2064,12 @@ def _sample_sigma_3d(
     if values.shape[0] == K:
         # Interface field (K, N) — delegate to sigma W machinery with
         # time_dir=+1.0 (direction-free rule)
+        if mesh.sigma_nodes is not None:
+            # the kernels know equal layers: they get the nominal depth
+            from .sigma_nodes import columns_at, nominal
+            alive = alive & (nearest >= 0)
+            H = sigma_column_height(mesh, lons, lats, nearest, eta, alive, method, Dmin)
+            zs = nominal(mesh, columns_at(mesh, lons, lats, nearest, alive), zs / H) * H
         out = interp_w_sigma_spatial(
             values,
             mesh.sigma,
@@ -2087,7 +2096,7 @@ def _sample_sigma_3d(
         out = np.empty(P, dtype=np.float64)
         _loop_sample_mid_sigma(
             values,
-            mesh.sigma,
+            mesh.sigma if mesh.sigma_nodes is None else mesh.sigma_nodes,
             zs,
             lons,
             lats,

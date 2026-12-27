@@ -257,7 +257,8 @@ def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
     Raises
     ------
     ValueError
-        ``max_levels < 2`` in 3-D mode; ``sigma_mean`` over a cut column on sigma layers.
+        ``max_levels < 2`` in 3-D mode; ``sigma_mean`` over a cut column on sigma layers; a cut of
+        levels that differ from node to node.
     """
     max_levels = getattr(mode, "max_levels", None)
     md = getattr(mesh, "metadata", None)
@@ -292,6 +293,11 @@ def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
         raise ValueError(
             f"mode.sigma_mean is the mean over all {full.size - 1} layers, and mode.max_levels: {max_levels} would "
             f"keep {max(keep - 1, 0)} of them; remove mode.max_levels")
+    if keep < full.size and getattr(mesh, "sigma_nodes", None) is not None:
+        raise ValueError(
+            "the sigma levels of this run of the model differ from node to node, and there "
+            f"mode.max_levels: {max_levels} (of {full.size}) would end the fields at another depth at every "
+            "node. Valid: remove mode.max_levels")
     if sig.size != keep:
         mesh.sigma = full[:keep]
     if verbose:

@@ -957,8 +957,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
     print(f"  Mesh stats:")
     print(f"    nodes:    {mesh.n_nodes}")
     print(f"    elements: {mesh.n_elements}")
+    own = "" if mesh.sigma_nodes is None else ", each node with levels of its own"
     print(f"    sigma:    {mesh.sigma.shape[0]} interfaces"
-          f" ({mesh.vertical_coord})")
+          f" ({mesh.vertical_coord}{own})")
     layout = reader.mesh_layout(mesh) if hasattr(reader, "mesh_layout") else None
     if layout is not None:
         print(f"    mesh layout: {layout}")

@@ -30,7 +30,8 @@ A ``post_step`` kernel also runs in 2-D runs (where it reads no column bound),
 and may read the geographic position, ``depth_nn`` (the depth of each
 particle's nearest node; on a mesh with velocities on the cell sides and
 levels, in 2-D too, the floor of its cell), ``bed_layer_dz`` (there, in 3-D: the
-thickness of the lowest layer of that cell at the end of the step), the pure-ice arrays of the step (the ``ice``
+thickness of the lowest layer of that cell at the end of the step), ``bed_layer_share`` (on
+sigma layers: its share of the water at the particle), the pure-ice arrays of the step (the ``ice``
 mapping of :meth:`PostStep.step`) and the calendar inputs ``cal_md0``,
 ``cal_md``, ``cal_dyear`` (:func:`kelp.engine.solar_time.calendar_md` of the
 step's start and end on the epoch and calendar of the forcing time axis);
@@ -530,6 +531,16 @@ def _bed_layer(mesh, state: ParticleState, mask: np.ndarray, stretch=None) -> np
                             stretch)
 
 
+def _bed_share(mesh, state: ParticleState, mask: np.ndarray) -> np.ndarray:
+    """The share of the water that the lowest layer of a sigma mesh has at each particle of
+    ``mask``."""
+    if mesh.sigma_nodes is None:
+        return np.full(state.n_particles, abs(float(mesh.sigma[-2]) - float(mesh.sigma[-1])))
+    from ..numerics.sigma_nodes import columns_at, layer
+    columns = columns_at(mesh, state.lon, state.lat, state.nearest_node, mask)
+    return layer(mesh, columns, np.ones(state.n_particles))[1]
+
+
 def _water_at_rest(mesh, state: ParticleState, on: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """The containing cell of the particles ``on`` (indices; 0 outside every cell) and the depth of
     its water at rest (m; 0 on land and outside every cell).  The true depth, also where the floor
@@ -627,10 +638,7 @@ class ColumnStep:
         #: the interfaces of a field of A_z, on a sigma mesh on the axis ``1 - sigma``; None where
         #: the run can have none
         self._z_levels = None
-        if self._sigma:
-            if plan.kick_stretch:
-                self._z_levels = az_columns(mesh)[0]
-        else:
+        if plan.kick_stretch or not self._sigma:
             self._z_levels = np.ascontiguousarray(az_columns(mesh)[0], dtype=np.float64)
         self._z_top = _surface_depth(mesh)
         self._dt = abs(float(numerics.dt))
@@ -931,6 +939,7 @@ class PostStep:
         self._step = tuple(name for name in layout.particle if name in _STEP)
         self._reads_depth = "depth_nn" in layout.particle or "depth_map_ok" in layout.particle
         self._reads_bed_layer = "bed_layer_dz" in layout.particle
+        self._reads_bed_share = "bed_layer_share" in layout.particle
         self._bed = bed
         self._bed_rotation = _rotation_of(mesh, bed is not None)
         self._mesh = mesh
@@ -1013,9 +1022,10 @@ class PostStep:
                ice: Optional[Mapping[str, np.ndarray]],
                step_inputs: Optional[Mapping[str, np.ndarray]] = None, stretch_end=None
                ) -> Optional[Dict[str, np.ndarray]]:
-        """``depth_nn``, ``bed_layer_dz``, the pure-ice arrays and the step inputs the layout
-        reads (None when it reads none)."""
-        if not (self._ice or self._reads_depth or self._reads_bed_layer or self._step):
+        """``depth_nn``, ``bed_layer_dz``, ``bed_layer_share``, the pure-ice arrays and the
+        step inputs the layout reads (None when it reads none)."""
+        if not (self._ice or self._reads_depth or self._reads_bed_layer or self._reads_bed_share
+                or self._step):
             return None
         extra: Dict[str, np.ndarray] = {}
         if self._ice:
@@ -1041,6 +1051,8 @@ class PostStep:
             extra["depth_nn"], extra["depth_map_ok"] = self._bed_depth(state, mask)
         if self._reads_bed_layer:
             extra["bed_layer_dz"] = _bed_layer(self._mesh, state, mask, stretch_end)
+        if self._reads_bed_share:
+            extra["bed_layer_share"] = _bed_share(self._mesh, state, mask)
         return extra
 
     def _mesh_depth(self, state: ParticleState, mask: np.ndarray) -> np.ndarray:
@@ -1312,6 +1324,12 @@ class UpdateStep:
             sigma = np.asarray(self._mesh.sigma, dtype=np.float64)
             H = _sigma_col_H(self._mesh, state.lon, state.lat, nn, eta, mask,
                              self._numerics.w_interp, Dmin)
+            if self._mesh.sigma_nodes is not None:
+                from ..numerics.sigma_nodes import columns_at, layer as layer_at
+                columns = columns_at(self._mesh, state.lon, state.lat, nn, mask)
+                layer, share = layer_at(self._mesh, columns, np.asarray(state.z) / H)
+                return {"layer": np.ascontiguousarray(layer, dtype=np.float64),
+                        "layer_dz": share * H}
             layer = find_layers_sigma(sigma, np.ascontiguousarray(state.z, np.float64), nn,
                                       self._mesh.depth, eta, mask, Dmin, H_particle=H)
             return {"layer": np.ascontiguousarray(layer, dtype=np.float64),

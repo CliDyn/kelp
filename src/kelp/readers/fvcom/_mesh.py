@@ -10,6 +10,7 @@ import netCDF4
 import numpy as np
 
 from ...core.mesh import Mesh, build_node_to_elems, build_search
+from ...numerics.sigma_nodes import nominal_table
 
 HEAD = "FVCOM reader"
 #: radius of the earth in the model (``mod_main.F``, REARTH), metres
@@ -17,6 +18,8 @@ REARTH = 6_371_000.0
 #: the largest difference of one sigma level between nodes that is still one table for all of them
 #: (the files hold it in single precision)
 SAME_TABLE = 1.0e-6
+#: how far the ends of the levels of a node may miss 0 and -1: they are sums in single precision
+ENDS = 1.0e-5
 #: the lon/lat step loses its accuracy beyond this latitude
 POLE_WARN_LAT = 88.0
 
@@ -109,14 +112,21 @@ def _refuse_layers(grid: FvcomGrid, table, mode_cfg, path) -> None:
                         or np.any(np.diff(table[:, 0]) >= 0)):
             raise ValueError(f"{HEAD}: siglev of {path} does not go from 0 at the surface down to -1 at the bed")
         return
-    if three_d:
-        raise ValueError(f"{HEAD}: the sigma levels of this run of the model differ from node to node (by up to "
-                         f"{np.ptp(table, axis=1).max():.3g} of the depth); a 3-D run needs the same levels "
-                         "everywhere. Valid: a 2-D run, of one layer with mode.sigma_layer, or of the mean "
-                         "over the depth with mode.var_u: ua and mode.var_v: va")
     if getattr(mode_cfg, "sigma_mean", False):
         raise ValueError(f"{HEAD}: mode.sigma_mean needs the same sigma levels at all nodes, and here they differ. "
                          "Valid: mode.var_u: ua and mode.var_v: va, the mean over the depth that the model writes")
+
+
+def _levels_of_nodes(table, path) -> np.ndarray:
+    """``Mesh.sigma_nodes`` from ``siglev``; refuses a node whose levels do not go from 0 down to -1."""
+    wrong = ((np.abs(table[0]) > ENDS) | (np.abs(table[-1] + 1.0) > ENDS)
+             | np.any(np.diff(table, axis=0) >= 0, axis=0))
+    if wrong.any():
+        raise ValueError(f"{HEAD}: siglev of {path} does not go from 0 at the surface down to -1 at the bed at "
+                         f"node {int(np.argmax(wrong)) + 1}")
+    levels = np.ascontiguousarray(1.0 + table)
+    levels[0], levels[-1] = 1.0, 0.0
+    return levels
 
 
 def load(path, mode_cfg=None, r_earth: Optional[float] = None) -> Mesh:
@@ -159,10 +169,15 @@ def load(path, mode_cfg=None, r_earth: Optional[float] = None) -> Mesh:
     sigma = 1.0 + table[:, 0] if n_layers and grid.one_table else np.zeros(1)
     if sigma.size > 1 and abs(sigma[-1]) <= SAME_TABLE:
         sigma[-1] = 0.0
+    nodes = None
+    # a 2-D run takes one layer by its number and needs no table
+    if not grid.one_table and (mode_cfg is None or getattr(mode_cfg, "Fdrift3D", False)):
+        nodes = _levels_of_nodes(table, path)
+        sigma = nominal_table(n_layers + 1)
     n2e, n2e_count = build_node_to_elems(lon.size, tri)
     mesh = Mesh(name="fvcom", nodes_lon=lon, nodes_lat=lat, depth=h, elem_nodes=tri,
                 elem_center_lon=_wrapped(lonc), elem_center_lat=latc, node_to_elems=n2e,
-                node_to_elems_count=n2e_count, sigma=sigma, vertical_coord="sigma",
+                node_to_elems_count=n2e_count, sigma=sigma, sigma_nodes=nodes, vertical_coord="sigma",
                 r_earth=r_earth or REARTH, metadata={"path": str(path)}, reader_data=grid)
     build_search(mesh)
     return mesh

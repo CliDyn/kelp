@@ -379,41 +379,42 @@ def resuspend_waves(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, 
                           pid, g, module_id)
 
 
-def _sigma_drag(z_bot, cd_rho, roughness, bed_share, z0b_min, z_dry):
+def _sigma_drag(z_bot, cd_rho, roughness, bed_layer_share, z0b_min, z_dry):
     """``(wet, cd_rho, depth)`` of a column of a sigma mesh whose grains rest at ``z_bot``.
 
     The ``depth`` of the water is ``z_bot + z0b_min``; the column is wet where ``z_bot`` lies
     below ``z_dry``, the bed of one that is ``Dmin`` deep.  With a ``roughness`` above 0 (m) the
-    stress per squared speed is ``rho (kappa / ln(1 + z_b/roughness))^2`` at the height ``z_b =
-    bed_share * depth``, the middle of the lowest layer (Soulsby 1997), else the given one.
+    stress per squared speed is ``rho (kappa / ln(1 + z_b/roughness))^2`` at the height ``z_b`` of
+    the middle of the lowest layer, which has the share ``bed_layer_share`` of the water (Soulsby
+    1997), else the given one.
     """
     depth = z_bot + z0b_min
     wet = (z_bot > z_dry) & (depth > 0.0)
     rough = roughness > 0.0
-    log = ops.log(1.0 + ops.select(wet, bed_share * depth, 1.0)
+    log = ops.log(1.0 + ops.select(wet, 0.5 * bed_layer_share * depth, 1.0)
                   / ops.select(rough, roughness, 1.0))
     return wet, ops.select(rough, RHO_WATER * (KAPPA / log) * (KAPPA / log), cd_rho), depth
 
 
 def resuspend_sigma(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok, tau_c,
-                    lift_rate, lift_height, cd_rho, roughness, bed_share, z0b_min, z_dry, w_sink,
-                    n_lifts, seed, real_id, pid, g, module_id):
+                    lift_rate, lift_height, cd_rho, roughness, bed_layer_share, z0b_min, z_dry,
+                    w_sink, n_lifts, seed, real_id, pid, g, module_id):
     """:func:`resuspend` in a column of a sigma mesh: the drag is that of :func:`_sigma_drag`, and
     in a dry column no grain is lifted."""
-    wet, drag, _depth = _sigma_drag(z_bot, cd_rho, roughness, bed_share, z0b_min, z_dry)
+    wet, drag, _depth = _sigma_drag(z_bot, cd_rho, roughness, bed_layer_share, z0b_min, z_dry)
     return resuspend(status0, reason0, z_top, z_bot, dt, u_bed, v_bed,
                      ops.select(wet, u_bed_ok, 0.0), v_bed_ok, tau_c, lift_rate, lift_height, drag,
                      w_sink, n_lifts, seed, real_id, pid, g, module_id)
 
 
 def resuspend_waves_sigma(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok,
-                          tau_c, lift_rate, lift_height, cd_rho, roughness, bed_share, z0b_min,
-                          z_dry, w_sink, n_lifts, hs, hs_ok, period, period_ok, period_ratio,
-                          grain, n_no_waves, seed, real_id, pid, g, module_id):
+                          tau_c, lift_rate, lift_height, cd_rho, roughness, bed_layer_share,
+                          z0b_min, z_dry, w_sink, n_lifts, hs, hs_ok, period, period_ok,
+                          period_ratio, grain, n_no_waves, seed, real_id, pid, g, module_id):
     """:func:`resuspend_waves` in a column of a sigma mesh: the drag of the current is that of
     :func:`_sigma_drag`, the waves see the whole depth of the water, and in a dry column no grain
     is lifted."""
-    wet, drag, depth = _sigma_drag(z_bot, cd_rho, roughness, bed_share, z0b_min, z_dry)
+    wet, drag, depth = _sigma_drag(z_bot, cd_rho, roughness, bed_layer_share, z0b_min, z_dry)
     return _lift_in_waves(status0, reason0, z_top, z_bot, depth, dt, u_bed, v_bed,
                           ops.select(wet, u_bed_ok, 0.0), v_bed_ok, tau_c, lift_rate, lift_height,
                           drag, w_sink, n_lifts, hs, hs_ok, period, period_ok, period_ratio, grain,
@@ -1583,7 +1584,7 @@ class Buoyancy:
             inputs += ("const.cd_rho",)
         if self._sigma:
             lift, in_waves = resuspend_sigma, resuspend_waves_sigma
-            inputs += ("const.roughness", "const.bed_share", "const.z0b_min", "const.z_dry")
+            inputs += ("const.roughness", "bed_layer_share", "const.z0b_min", "const.z_dry")
         inputs += ("w_sink", _N_LIFTS)
         keys = ("seed", "real_id", "pid", "g", "module_id")
         outputs = ("status", "reason", "z", _N_LIFTS)
@@ -1671,8 +1672,8 @@ class Buoyancy:
         if self._sigma:
             # the depth of a column of Dmin comes out of an interpolation with round-off
             dry = max(float(context.Dmin) - float(context.z0b_min), 0.0) * (1.0 + 1.0e-9)
-            out.update(roughness=lift.roughness or 0.0, bed_share=self._bed_share(context),
-                       z0b_min=float(context.z0b_min), z_dry=dry)
+            self._bed_share(context)
+            out.update(roughness=lift.roughness or 0.0, z0b_min=float(context.z0b_min), z_dry=dry)
         return out
 
     def w_sink_values(self, context) -> np.ndarray:
@@ -1806,18 +1807,19 @@ class Buoyancy:
 
     def _rough_drag(self, context) -> Tuple[float, str]:
         """The stress per squared speed that ``roughness`` gives in a column of the median depth
-        of the wet nodes (where every cell has a thickness of its own, in the cell with the median
-        one, with the range over the cells), and its text; warns where the middle of the lowest
+        of the wet nodes (where the lowest layer of every cell, or node, has a thickness of its own,
+        in that with the median one, with the range over them), and its text; warns where the middle of the lowest
         layer there is higher above the bed than the logarithmic profile reaches."""
         rough = self.resuspend.roughness
         if rough > _ROUGH_MAX:
             warnings.warn(f"modules.buoyancy: resuspend.roughness {rough:g} m is more than that of "
                           "any sand or mud (rippled sand 6e-3 m, flat sand 4e-4 m); it is in "
                           "metres, not millimetres", UserWarning, stacklevel=4)
-        if self._terrain:
+        each = "cell" if self._terrain else None if context.bed_layer is None else "node"
+        if each:
             half = 0.5 * np.asarray(context.bed_layer, dtype=np.float64)
             z_b, low, high = (float(f(half)) for f in (np.median, np.min, np.max))
-            place = "in the median cell"
+            place = f"in the median {each}"
         else:
             depth = np.asarray(context.depth, dtype=np.float64)
             wet = depth[depth > 0.0]
@@ -1834,12 +1836,12 @@ class Buoyancy:
             return (KAPPA / math.log(1.0 + height / rough)) ** 2
 
         cd = drag(z_b)
-        if self._terrain:
+        if each:
             spread = "" if f"{low:.3g}" == f"{high:.3g}" else (
-                f"; {drag(high):.3g} to {drag(low):.3g} over the cells of the mesh, "
+                f"; {drag(high):.3g} to {drag(low):.3g} over the {each}s of the mesh, "
                 f"{high:.3g} to {low:.3g} m above it")
             return RHO_WATER * cd, (
-                f"roughness {rough:g} m: drag coefficient {cd:.3g} in the median cell, where the "
+                f"roughness {rough:g} m: drag coefficient {cd:.3g} in the median {each}, where the "
                 f"middle of that layer is {z_b:.3g} m above the bed{spread}")
         return RHO_WATER * cd, (f"roughness {rough:g} m: drag coefficient {cd:.3g} at the median "
                                 f"depth {depth:.3g} m, where the middle of that layer is {z_b:.3g} "

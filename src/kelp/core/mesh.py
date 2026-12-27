@@ -70,6 +70,7 @@ class Mesh:
         For sigma meshes (FESOM-C), these are native sigma interfaces.
         Where the layers follow the bottom (``"terrain"``) a nominal axis, to be read for its
         size and its first value only: the depths are those of ``sides.vertical``.
+        The same with ``sigma_nodes``: ``n`` equal layers, ``1 - k / n``.
         Empty (shape (0,)) for 2D.
     vertical_coord : str
         Vertical coordinate family: ``"zlevel"``, ``"sigma"`` or
@@ -86,6 +87,10 @@ class Mesh:
     sides : SideGrid or None
         The cell sides of a mesh whose normal velocity sits on them
         (:mod:`kelp.core.side_grid`); None = velocity on elements or nodes.
+    sigma_nodes : np.ndarray or None
+        ``(K, N)``, C-ordered: the sigma levels of every node, 1 at the surface, falling to 0 at
+        the bed, where they differ from node to node (:mod:`kelp.numerics.sigma_nodes`); None
+        where ``sigma`` holds for all.
     reader_data : object
         What the reader keeps with the mesh for its later calls; only code
         under ``readers/`` reads it.
@@ -108,6 +113,7 @@ class Mesh:
     metadata: Dict[str, Any] = field(default_factory=dict)
     sides: Optional["SideGrid"] = field(default=None, repr=False, compare=False)
     reader_data: Any = field(default=None, repr=False, compare=False)
+    sigma_nodes: Optional[np.ndarray] = field(default=None, repr=False, compare=False)
 
     # Internal: populated by build_search()
     _node_tree: Optional[cKDTree] = field(default=None, repr=False)
