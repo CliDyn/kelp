@@ -271,6 +271,22 @@ def test_an_even_mixture_stays_even(tmp_path):
     assert np.abs(z - seeds[:, 2]).max() > 5.0
 
 
+def test_a_grain_is_lifted_off_the_bed(tmp_path):
+    """It settles in the slack water of the first two records and is in the water again in the current.
+    Mutant: the stress taken from the current of another layer."""
+    p = Patch(nx=16, ny=16, island=False)
+    p.levels[p.levels > 0] = 3
+    u = np.zeros((3, 3, p.size))
+    u[2, 2] = 0.8                                           # the lowest layer alone
+    paths = write(tmp_path, p, u, 0.0 * u, times=[0.0, 0.25, 0.5])
+    seeds = np.atleast_2d([11.8, 51.3, 58.0])
+    assert kelp(["run", str(_config(tmp_path, *paths, seeds=seeds, steps=60, modules={"buoyancy": {
+        "w_sink": {"source": "constant", "value": 1.0e-3}, "surface_outcome": "clamp_alive", "bed_outcome": "to_settled",
+        "resuspend": {"rate": 1.0, "height": 1.0, "critical_stress": 0.1, "drag_coefficient": 2.5e-3}}}))]) in (0, None)
+    status = list(np.asarray(load_trajectories(str(tmp_path / "run.nc"))["status"])[0])      # every sixth step
+    assert 7 in status and 1 in status[status.index(7):] and 1 not in status[status.index(7):5]
+
+
 def test_the_centred_stamps_of_cmip6_are_not_shifted(tmp_path, capsys):
     """The model stamps a mean at the end of its interval, CMIP6 at the centre and says so by bounds: a run
     that names nothing is refused there.  Mutants: the bounds not handed on; ``instant`` declared for every file; the names

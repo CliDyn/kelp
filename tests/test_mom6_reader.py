@@ -331,6 +331,21 @@ def test_a_run_follows_the_flow(tmp_path):
     np.testing.assert_allclose(np.asarray(d["thetao"])[0], 9.0, atol=1e-6)
 
 
+def test_a_grain_is_lifted_off_the_bed(tmp_path):
+    """It settles in the slack water of the first two records and is in the water again in the current.
+    Mutant: the stress taken from the current of another layer."""
+    c = Case(np.pad(np.full((3, 8), 60.0), 1), ZW, open_edges=[("u", j, i) for j in (1, 2, 3) for i in (1, 9)])
+    ny, nx = c.depth.shape
+    u, v = np.zeros((3, 3, ny, nx + 1)), np.zeros((3, 3, ny + 1, nx))
+    u[2, 2] = 0.8                                           # the lowest layer alone
+    static, out = write(tmp_path, c, u, v, times=[0.0, 0.25, 0.5])
+    d = _run(tmp_path, static, out, [5.7, 50.25, 58.0], dt=600.0, n_steps=60, modules={"buoyancy": {
+        "w_sink": {"source": "constant", "value": 1.0e-3}, "surface_outcome": "clamp_alive", "bed_outcome": "to_settled",
+        "resuspend": {"rate": 1.0, "height": 1.0, "critical_stress": 0.1, "drag_coefficient": 2.5e-3}}})
+    status = list(np.asarray(d["status"])[0])
+    assert 7 in status and 1 in status[status.index(7):] and 1 not in status[status.index(7):30]
+
+
 def test_the_layouts_give_the_same_tracks(tmp_path):
     """One basin written in three layouts, over a rough bed with a moving surface.  Mutant: u and v of the
     layout with north-east corners read a row or a column off."""
