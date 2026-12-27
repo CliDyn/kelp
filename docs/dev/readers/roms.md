@@ -72,7 +72,7 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
 Wetting and drying (`wetdry_mask_rho`, `WET_DRY`), an ice shelf (`zice` not 0), a moving bed (`bath`, `SED_MORPH`, an `h` with a time),
 `NBQ_MASS`, no `zeta`, icebergs ([../../capabilities.md](../../capabilities.md)). The reader has no `SideStreams` yet, so `sea_ice` finds no stream. The options come from the attributes
 `CPP_options` and `CPP-options`; one with a `!` before it was off. In every run: no longitudes and latitudes, `mesh.crop_bbox`,
-`data.ncinput_w`, `mode.var_w`.
+`data.ncinput_w`, `mode.var_w`, `mode.w_positive`, `mode.w_source: file`, `mode.sigma_layer` (also `0`), `mode.sigma_mean`.
 
 A calendar the decoder does not know (`proleptic_julian` of runs with `time_ref = -2`) stops the opening with the message of xarray.
 

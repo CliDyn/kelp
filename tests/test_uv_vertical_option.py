@@ -783,7 +783,7 @@ class TestRefusalsAtEachSite:
         # sigma mesh is accepted: test_sigma_mesh_accepted_after_load_mesh)
         from types import SimpleNamespace
         with pytest.raises(ValueError,
-                           match="needs a z-level or sigma mesh, this mesh "
+                           match="needs a z-level or sigma mesh or layers that follow the bottom, this mesh "
                                  "has vertical_coord 'hybrid'"):
             tracking._check_uv_vertical_option(
                 "linear", fdrift3d=True,

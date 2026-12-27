@@ -647,7 +647,7 @@ order using the step-start state $(s_0, r_0)$ and post-hook state $(s, r)$:
     \code{landfast\_streak}, \code{release\_streak}) reset to $0$. Letting
     $f_{\mathrm{win}} = \mathbb{I}(z \le z_{\mathrm{entrain}})$ in 3-D ($1$ in 2-D) and
     $f_{\mathrm{near}} = \mathbb{I}(\text{no } H_{\mathrm{entrain}} \text{ or } H_p \le H_{\mathrm{entrain}})$
-    (nearest-node bed depth $H_p = \text{depth}[\text{nn}_i]$),
+    (bed depth $H_p = \text{depth}[\text{nn}_i]$ of the nearest node; on a C-grid with levels the floor of the cell),
     \begin{equation}\label{eq:ice-two-entry}
       s_{\mathrm{in}}^{(g+1)} = \begin{cases}
         s_{\mathrm{in}}^{(g)} + 1 & \text{if } f_{\mathrm{win}} = 1 \;\land\; f_{\mathrm{near}} = 1
@@ -943,8 +943,8 @@ auxiliary stream enforces three sea-ice-specific checks:
 \begin{enumerate}[leftmargin=1.5em]
   \item \emph{Concentration units from values (\fn{stream\_units}).} The value-based scan of
     \cref{sec:ice-units} runs across each file segment of the \code{conc} role over the union of all
-    realizations' read records. The first source file read by the run \emph{must} contain ice (deciding
-    fraction or percent); an ice-free or ambiguous first file is refused. The decision is stored in
+    realizations' read records. The first source file read by the run decides between fraction and percent. A first file
+    without ice is accepted when the role \code{conc} declares \code{units: "1"} or \code{units: "\%"}, else refused, and so is an ambiguous one. The decision is stored in
     \code{ice\_conc\_units\_decision} (with basename path) and, where present, \code{ice\_conc\_units\_attribute}.
   \item \emph{Record interval and step-end coverage.} Unshifted source stamps more than
     $\SI{86400}{\second} + \SI{60}{\second}$ apart give a warning (\cref{sec:ice-clocks}), and the run goes on. The
@@ -1281,9 +1281,8 @@ automatically into the trajectory \code{flag\_values} and \code{flag\_meanings} 
     slicks under \code{surfaced} and \code{LANDFAST} with coastal strandings under \code{beached}.
   \item \emph{Refused horizontal-velocity statistics.} Because the statistics endpoint sampler interpolates the
     \emph{unmasked} primary ocean/ice field rather than the masked or locked particle velocity, every
-    horizontal-velocity consumer --- \code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy} (and their
-    \code{delta\_}/\code{change\_} forms) in \code{sums}, \code{log\_properties}, and
-    \code{along\_path.extrema}; \code{age\_moments} with \code{velocity} or \code{davis};
+    horizontal-velocity consumer --- \code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy} in \code{sums};
+    \code{u} and \code{v} in \code{log\_properties}, \code{along\_path.extrema} and \code{change\_sums}; \code{age\_moments} with \code{velocity} or \code{davis};
     \conf{statistics.references}; and \fn{kelp.statistics.FlowSampler} / \fn{sample\_velocity} --- is refused
     at configuration load, \code{kelp info}, and run start in both pure and two-state modes.
 \end{itemize}

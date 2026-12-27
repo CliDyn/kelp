@@ -49,7 +49,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
 | "follow each particle for N days" / a fixed follow-up per pulse in a long pulsed run | `time.max_age_days` — every particle stops N days after its own release (status 5 `expired`), a whole number of steps of `dt`; by default set it when a pulsed run lasts much longer than the follow-up it needs |
 | where water goes over years, on a coarse FESOM2 mesh | ask whether the model wrote `bolus_u`, `bolus_v`, `bolus_w`, and on which axes; then `data.eddy_velocity`, run with and without it ([references/model-and-fields.md](references/model-and-fields.md)) |
 | a duration + cadence | `dt` (how to choose: [references/knobs.md](references/knobs.md)), `n_steps`, `temporal_interp`, `on_exhausted` |
-| a run longer than one job's wall clock | the same command in repeated jobs: `kelp run config.yaml --resume --max-wall <budget>` (exit 75 = stopped with a checkpoint, run again; 0 = done); several shards in one job add `--stop-every N` (step 3, "Run longer than one job's wall clock") |
+| a run longer than one job's wall clock | the same command in repeated jobs: `kelp run config.yaml --resume --max-wall <budget>` (exit 75 = stopped with a checkpoint, run again; 0 = done); several shards in one job add `--stop-every N` ([references/launch.md](references/launch.md)) |
 | "how deep do they get" / subduction / any depth statistic | `mode.max_levels: null` (full column) — `max_levels` is a RAM lever that inserts an artificial bottom and CLAMPS exactly the quantity measured; never trim it "to save time" (it saves none) |
 | "vertical mixing" / "how deep" with turbulence | `diffusion.az_enabled: true` + `az_const` (3-D only, composes with `uniform`/split; `var_az` field on FESOM2 z-levels, FESOM-C sigma (`snu`, on nodes), NEMO `cgrid` W points via `data.ncinput_scalars` and ROMS `AKs`, constant `az_const` on MITgcm and others) -- a second experiment after the deterministic one, never in a dt comparison |
 | sinking, rising, swimming, fouled, oily, frozen-in, melting or dying particles, wind and waves | `modules:` — skill **kelp-modules** |
@@ -109,7 +109,9 @@ gate (ask, then wait for an explicit yes) holds for every run.
    - **Velocities on the cell sides** (NEMO `cgrid`, MITgcm, ROMS, Oceananigans, `lonlat_centre`): `mesh.depth` is there the
      deepest cell around a corner, so in 3-D drop the depth term above and ask for the bed of the cell at the release:
      `from kelp.statistics import FlowSampler`; `with FlowSampler("config.yaml") as fs: bed = fs.bed_depth(lon, lat)`
-     (geographic; 0 on land, NaN outside; needs `numerics.dt` and `time.start_date`). At a fixed depth keep `bed > DEPTH_M`;
+     (geographic; 0 on land, NaN outside; needs a 3-D run, `numerics.dt` and `time.start_date`, and refuses `windage`, `stokes`, `oil`,
+     `iceberg` and `sea_ice`: give it a copy of the configuration without them). `find_containing_elements` calls the dry cells along
+     the coast inside: for a box also keep only `mesh.sides.cell_levels[np.where(inside, elem, 0)] > 0`. At a fixed depth keep `bed > DEPTH_M`;
      1 m above the bed keep `bed > 1` and write `bed - 1`. `kelp info` must count 0 seeds below the floor.
    - **Other seed shapes** (a cloud around a point, seeds at depth, a regular grid), **spatial
      sorting** for large or 3-D runs and **release over time** (pulses, release dates, a per-seed

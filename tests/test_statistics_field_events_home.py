@@ -571,6 +571,7 @@ def _assert_home_twins(store: Path) -> int:
     return int(raw["returned"].sum())
 
 
+@pytest.mark.chain
 def test_home_hold_merges_over_shards_legs_and_jobs(tmp_path, monkeypatch):
     """A configured run with home holds equals its shards merged, its legs
     merged (the home state carried by the restart files) and its pulsed jobs

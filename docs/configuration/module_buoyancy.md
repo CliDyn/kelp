@@ -179,7 +179,8 @@ modules:
     the sum and the number of particles never lifted.
   - *Warnings:* no vertical mixing (`az_enabled: false`); grains that fall further in one step than half of `height`
     (not with `law`), with a step that is short enough; at the end of the run, with `law` too, when more than 30 % of the
-    lifts came in the first step at rest, with the largest error this makes in the time in the water.
+    lifts came in the first step at rest, with the largest error this makes in the time in the water; a `roughness` above 0.03 m (millimetres?); a `var_az` too
+    weak to hold the grains in the water; on a sigma mesh `w_interp` other than `barycentric`.
   - *Age:* with `time.max_age_days` a grain at rest expires at its age as one in the water does (`failure_reason`
     then 0). Without `resuspend` a settled particle stays `SETTLED`.
   - *Statistics:* `failures` has the transition `settled_to_alive` and, with a maximum age, `settled_to_expired`;
@@ -269,7 +270,7 @@ modules:
 | `fixed_water` | `null` | `{temp: <°C>, salt: <number>}` with finite real `temp` and finite `salt >= 0`, evaluated with `data.ts_convention` and depth `p [dbar] = z [m]` instead of sampling primary fields. Mutually exclusive with `temp_var`/`salt_var`. |
 | `particle.<p>` | *(per law, required with `law`)* | `{source: constant, value: <float>}` or `{source: seed_column, column: <int >= 7>}`. Every law requires `a`, `b`, `c` (m, `a >= b >= c > 0`; a sphere is `a = b = c`) and `rho_p` (`kg m-3`, `> 0`); `dietrich1982` adds `powers` (`0 <= powers <= 6`, with `CSF = c/sqrt(a*b) > 0.2`); `maggi2013` adds `l_p` (`0 < l_p <= (a*b*c)^(1/3)`), `delta_f` (`1 <= delta_f <= 3`), `gamma_f` (`-0.2 <= gamma_f <= 0`), and checks `1 <= delta_f * ((a*b*c)^(1/3)/l_p)^gamma_f <= 3` (with `1e-12` relative round-off allowance on the `l_p` upper bound and fractal dimension bounds); `waldschlager2019_*` adds `is_fibre` (`0` or `1`) and `powers` (`0 < powers <= 6` where `is_fibre = 0`; optional when `is_fibre` is constant `1`). `francalanci2021` warns at preflight when `CSF < 0.068`. |
 
-  With `law` and sampled water (`temp_var`/`salt_var`), two 1-D `(trajectory,)` `int32` counters are declared (`buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`, persisted in restarts, continuing across resumed legs, concatenated by `utils/concat_trajectories.py`, and totalled per leg in the run log as the running total so far); neither counter is declared with `fixed_water`. No static preflight guard limits the step in settling-law mode: `buoyancy_layer_cross_steps` reports the steps where `|w_sink| * |dt| > guard.layer_fraction * layer_dz`. Seed-column parameters are stored as `float64` `buoyancy_<p>` properties (`to_write=False`, `restart=True`); on `--resume`, already-released particles take their values from the restart while seed columns are still read and checked on every leg and used for delayed particles released in that leg. Settling laws require a 3-D run (refused in 2-D, capability row `buoyancy_2d`; on FESOM-C sigma meshes row `buoyancy_v3_sigma`, with `layer_dz` the thickness of the layer in the column at the start of the step; sampled water refuses `temporal_reconstruction: pchip` and HEALPix pixel geometry; supported on C-grid 3-D meshes via row `side_3d_buoyancy_v3`, [cgrid_modules.md](../cgrid_modules.md)). Changing `data.ts_convention` is refused on resume and in both trajectory and statistics merges with a settling law, whereas in prescribed-speed (`w_sink`) runs without `statistics.derived` it changes nothing. Global attributes replace `buoyancy_w_sink_source`/`_params` with `buoyancy_law`, optional `buoyancy_variant`, `buoyancy_particle_sources`, `buoyancy_temp_offset`, `buoyancy_pressure`, optional `buoyancy_fixed_water`, and optional `buoyancy_ts_convention` (`teos10` only); see [buoyancy.md](../buoyancy.md) §8.
+  With `law` and sampled water (`temp_var`/`salt_var`), two 1-D `(trajectory,)` `int32` counters are declared (`buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`, persisted in restarts, continuing across resumed legs, concatenated by `utils/concat_trajectories.py`, and totalled per leg in the run log as the running total so far); neither counter is declared with `fixed_water`. No static preflight guard limits the step in settling-law mode: `buoyancy_layer_cross_steps` reports the steps where `|w_sink| * |dt| > guard.layer_fraction * layer_dz`. Seed-column parameters are stored as `float64` `buoyancy_<p>` properties (`to_write=False`, `restart=True`); on `--resume`, already-released particles take their values from the restart while seed columns are still read and checked on every leg and used for delayed particles released in that leg. Settling laws require a 3-D run (refused in 2-D, capability row `buoyancy_v3_2d`; on FESOM-C sigma meshes row `buoyancy_v3_sigma`, with `layer_dz` the thickness of the layer in the column at the start of the step; sampled water refuses `temporal_reconstruction: pchip` and HEALPix pixel geometry; supported on C-grid 3-D meshes via row `side_3d_buoyancy_v3`, ROMS `side_terrain`, [cgrid_modules.md](../cgrid_modules.md)). Changing `data.ts_convention` is refused on resume and in both trajectory and statistics merges with a settling law, whereas in prescribed-speed (`w_sink`) runs without `statistics.derived` it changes nothing. Global attributes replace `buoyancy_w_sink_source`/`_params` with `buoyancy_law`, optional `buoyancy_variant`, `buoyancy_particle_sources`, `buoyancy_temp_offset`, `buoyancy_pressure`, optional `buoyancy_fixed_water`, and optional `buoyancy_ts_convention` (`teos10` only); see [buoyancy.md](../buoyancy.md) §8.
 
 - **Parse-time refusals** (all raised as `ValueError` prefixed with
   `modules.buoyancy: ` before any output and in `kelp info`):
@@ -313,8 +314,8 @@ modules:
   - With `resuspend`: z-level meshes, 3-D side-velocity meshes and FESOM-C sigma meshes (rows
     `default`, `side_3d_buoyancy_resuspend` and `buoyancy_resuspend_sigma`); refused on layers that follow the
     bottom (`mesh.type: roms`, row `side_terrain_other`), in 2-D (`buoyancy_resuspend_2d`), with
-    `data.eddy_velocity`, with `temporal_reconstruction: pchip`, with
-    `uv_interp` other than `barycentric` or `leastsq`, and with the HEALPix pixel geometry.
+    `data.eddy_velocity`, with `temporal_reconstruction: pchip`, on
+    node and element meshes with `uv_interp` other than `barycentric` or `leastsq`, and with the HEALPix pixel geometry.
   - **Backward 3-D runs (`mode.time_dir < 0`)** are allowed only when both
     `surface_outcome` and `bed_outcome` are `clamp_alive` (and therefore without
     `reentrain`). Any absorbing outcome — including `to_surfaced` when paired
@@ -370,7 +371,8 @@ modules:
     `buoyancy_resuspend_critical_stress_n_m2` (or `buoyancy_resuspend_critical_stress_column`),
     `buoyancy_resuspend_rate_s1`, `buoyancy_resuspend_height_m`,
     `buoyancy_resuspend_drag_coefficient` (with `roughness`: `buoyancy_resuspend_roughness_m`) and `buoyancy_resuspend_rho_water_kgm3` (also with
-    `law`), `buoyancy_n_sub` (the run's `N_sub`),
+    `law`), with `waves` also `buoyancy_resuspend_waves_stream`, `buoyancy_resuspend_waves_period_kind` and
+    `buoyancy_resuspend_waves_grain_diameter_m` (or `buoyancy_resuspend_waves_grain_diameter_column`), `buoyancy_n_sub` (the run's `N_sub`),
     `buoyancy_dt_sub_s` (the run's nominal `dt_sub`),
     `buoyancy_guard_layer_fraction`, and `buoyancy_dz_min_m` (mesh-wide
     `Δz_min`).

@@ -56,9 +56,9 @@ too when `resuspension` is not `never`, or when its reason is `LANDFAST`
 (code 9, set by `modules.sea_ice` with `landfast: true` — clearing its reason
 to `0` so the reason reflects the current status); under `never` any other
 stranded particle stays BEACHED, so the beached count keeps every coastal
-stranding. A `SETTLED` particle with reason `GROUNDED` (code 10,
-`modules.iceberg`) likewise expires at its maximum age (clearing its reason to
-`0`). A particle that strands in its last step of motion is
+stranding. A `SETTLED` particle likewise expires at its maximum age (clearing its
+reason to `0`) when its reason is `GROUNDED` (code 10, `modules.iceberg`) or when a module
+of the run can lift it off the bed again (`modules.buoyancy` with `resuspend`). A particle that strands in its last step of motion is
 recorded as stranded in that step and expires at the start of the following
 one. The beaching hook leaves EXPIRED particles alone, so expiry cannot be
 undone (`configuration/time.md` §6).
@@ -541,6 +541,9 @@ never `BEACHED`, even if the step ended over land.
   performed, so the particle keeps its projected end-of-flow position and
   column; a kick over an open edge reverts to the step start as `OUTSIDE`
   (`OUT_OF_BOUNDS`) ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) section 4b).
+- **3-D horizontal diffusion kicks on node and element meshes:** a kick over a strip of
+  land that would end above a bed shallower than the particle is refused as a kick below
+  the bed; the particle stays `ALIVE` at its place ([diffusion.md](diffusion.md) section 3).
 - **All other particles:** the particle reverts to its step-start position and
   depth (and step-start element) and ends as at the coast -- `BEACHED` (reason
   `NONE`) when beaching is enabled (directly on C-grid meshes, or via the

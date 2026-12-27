@@ -15,6 +15,20 @@ the tracker was developed privately from 2026-06.
   `dry_nodes` holds particles on tidal flats while these are dry. Example: `examples/config_fvcom.yaml`; skill:
   `kelp-fvcom`.
 
+### Changed
+
+- **Temperature in `degrees_C`**, the spelling of FVCOM, is accepted as Celsius wherever a unit is read (settling laws,
+  biofouling, oil, icebergs, mortality, `sigma2`).
+
+### Fixed
+
+- **FESOM-C: `mode.sigma_mean: true` with a `mode.max_levels` that cuts the column** stopped a 2-D run after the output file was
+  made, with an unclear message. It is now refused before, also by `kelp info`: the mean is taken over all layers.
+
+## [1.6.0] - 2026-12-27
+
+### Added
+
 - **Particles stay below ice shelves** in 3-D runs on FESOM2 meshes with cavities (`docs/vertical/ice_shelves.md`). The front of a
   shelf is a wall along which the current carries particles on, and a horizontal kick of the random walk that would end in the ice is not
   made. The base of the ice is the upper limit of the water, for the current, the random walks and the physics modules. Rising particles stay alive on the base, there is no wind, no wave and no light under the ice, and
@@ -102,8 +116,8 @@ the tracker was developed privately from 2026-06.
 - **`mode.w_source: zero`**: a 3-D run in water without vertical motion, for every reader; no w is needed in the files
   (`docs/vertical/w.md` §3.1). `file` says that w comes from the files. The output has the attribute `w_source` when the key is set. The
   refusals of a missing w (FESOM2, FESOM-C, HEALPix, `lonlat_centre`) name the key.
-- **Horizontal velocity linear in depth on C-grids**: `mode.uv_vertical: linear` now runs in 3-D on every C-grid with levels (NEMO `cgrid`,
-  MITgcm, Oceananigans, currents at cell centres). The speed of every cell side follows straight lines between the centres of its
+- **Horizontal velocity linear in depth on C-grids**: `mode.uv_vertical: linear` now runs in 3-D on every C-grid (NEMO `cgrid`,
+  MITgcm, Oceananigans, ROMS, currents at cell centres). The speed of every cell side follows straight lines between the centres of its
   layers, with the thickness of its own partial lowest layer. `docs/vertical/uv_in_depth.md` §2.1 has a comparison with the particles of a model
   and says when to take which. The default `layer` gives the same tracks as before.
 - **MITgcm grids of several tiles** (`mesh.type: mitgcm`, a dimension `tile` or `face`): the llc grids, ECCO v4 among them, and the
@@ -134,8 +148,6 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
-- **Temperature in `degrees_C`**, the spelling of FVCOM, is accepted as Celsius wherever a unit is read (settling laws,
-  biofouling, oil, icebergs, mortality, `sigma2`).
 - **Background reads with auxiliary streams no longer hold up the next step** (`docs/aux_streams.md` §8): with
   `numerics.prefetch_background: 1` the records of a stream for the next step waited behind the next ocean record, so
   the wait for the ocean record only moved by one step. The streams are now read one step further ahead. Results are
@@ -161,10 +173,11 @@ the tracker was developed privately from 2026-06.
   They warn when u and v look exchanged by their `standard_name`, and when `numerics.sample_interp` is `barycentric` or `idw` on a C-grid, where nothing is interpolated between cells.
 - **Sampled variables on C-grids are linear in depth** in 3-D runs: `mode.sample_vars`, `statistics.variables` and the temperature, salinity
   and other variables that physics modules read. Until now the value of the layer was used, which changed in jumps from layer to
-  layer. Speeds of particles that sink or rise by the density of the water change accordingly. The output has the new attribute `sample_interp`.
+  layer. Speeds of particles that sink or rise by the density of the water change accordingly. With `mode.sample_vars` the output has the new
+  attribute `sample_interp`.
   The numbers therefore differ from version 1.5.0; `numerics.sample_interp: nearest` gives the earlier ones.
 - **3-D runs with the default `numerics.w_interp` on a FESOM2 mesh with ice-shelf cavities are now refused**, also when all particles are
-  far from the ice. Set `w_interp: barycentric` (or `nearest`). `idw` and currents on the elements are refused there too: take the
+  far from the ice. Set `w_interp: barycentric` (or `nearest`); runs with `mode.w_source: zero` need not. `idw` and currents on the elements are refused there too: take the
   currents on the nodes. So are `leastsq` (the default) and `idw` of `numerics.sample_interp` when a variable with a depth is
   sampled. They took values of neighbours that lie in the ice. 2-D runs and runs of icebergs alone are unchanged.
 - A sea level that is missing in the file counts as 0 in `beaching.use_eta` and in the physics modules, on every mesh
@@ -198,8 +211,20 @@ the tracker was developed privately from 2026-06.
 
 ### Fixed
 
-- **FESOM-C: `mode.sigma_mean: true` with a `mode.max_levels` that cuts the column** stopped a 2-D run after the output file was
-  made, with an unclear message. It is now refused before, also by `kelp info`: the mean is taken over all layers.
+- **Horizontal random walk beside a slope in 3-D runs** on FESOM2, FESOM 1.4, HEALPix and FESOM-C
+  (`numerics.diffusion`, `scheme: uniform`, `kh_zonal` or `kh_meridional` above 0). A random kick that ended over a
+  shallower bed put the particle up onto that bed, and on sigma layers a kick kept the particle's fraction of the water
+  column instead of its depth. The kick back did not undo this, so particles were moved upwards, out of the deep water
+  beside slopes. In a test basin without currents, with a slope of 2 % and 100 m2/s, the water between 2500 and 3000 m
+  lost 38 % of its particles in 20 days; with a slope of 0.5 % it lost 4 %. Now the kick is made at constant depth, and
+  one that would end below the bed is not made: evenly filled water stays even. Affected are the depths, and with them
+  the later paths, of particles that came near the bed, and on sigma layers of all particles; with currents and vertical
+  mixing the size of the error is other than in the test. Repeat such a run where the depth of the particles or the
+  exchange over slopes matters. Unchanged: 2-D runs, runs with vertical mixing only, runs on C-grids, and on z-levels
+  every run in which no kick came to the bed.
+- **2-D runs with `scheme: em` or `m1` whose diffusivities have the default names in the files** (neither `var_kh_zonal`
+  nor `var_kh_meridional` set) could step over a strip of land. They now follow the line of a step at the coast as every
+  other run does (`docs/beaching.md` section 7).
 - FESOM2 output of versions from 2026: the model writes a fill value in place of every number below 1e-30, also for a
   vertical velocity that is exactly zero at the sea surface. A 3-D run stopped at the first such node with
   "velocity 'w' has no value inside the water"; it now reads zero there. A value missing deeper in the water still

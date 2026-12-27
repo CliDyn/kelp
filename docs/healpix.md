@@ -238,7 +238,7 @@ Each record read is then:
   store) naming the store and the record: "treated as open water (a store
   written for part of the period looks the same)". The startup probes of
   `mode.sample_vars` and `statistics.variables` take the same rule for the
-  concentration; every other variable keeps the refusal.
+  concentration and for the thickness or volume of the ice; every other variable keeps the refusal.
 - *No zeroing.* Non-finite u and v are left as they are, so the masked
   interpolation drops such nodes (zeroed, an ice node without a velocity would
   count as ice at rest).
@@ -343,13 +343,12 @@ depths) would pair each w level with the depth of another interface.
 Velocities on the interfaces (u and v with data in their K-th level) are
 not supported: the rule refuses them.
 
-**Fail-fasts:** the pixel geometry (§1b) refuses 3-D, sampled scalars
-(`mode.sample_vars`, `statistics.variables`) and
-`em`/`m1` spatial Kh (`NotImplementedError`; the dual mesh supports all
-three), the separate-store refusals above, zoom mismatch
+**Fail-fasts:** the pixel geometry (§1b) refuses 3-D, scalars
+(`mode.sample_vars`, `statistics.variables`, `beaching.dry_mask_var`), `em`/`m1` spatial Kh and the modules that
+add to or replace the velocity (`windage`, `stokes`, `oil`, `iceberg`, `sea_ice`); the dual mesh supports all of them, the separate-store refusals above, zoom mismatch
 between mesh and data store → `ValueError`,
 3-D without `mesh.levels` → `ValueError`, missing w in 3-D → `KeyError` (the
-message points to `data.ncinput_w` and `utils/reconstruct_w_healpix.py`),
+message points to `data.ncinput_w`, `utils/reconstruct_w_healpix.py` and `mode.w_source: zero`),
 more than 5 % of the wet nodes with non-finite u/v at a record →
 `ValueError` (the wrong store, variable or level, not mask drift).
 `mesh.rotation` is supported (§3).
@@ -515,7 +514,7 @@ Extracts are the memory lever for zoom ≥ 10 3-D and PCHIP (4 snapshots).
 
 **Auxiliary streams** (`data.aux_streams.<name>` with `reader: healpix`) are
 read at any nside and ordering, full sphere or a regional extract
-([aux_streams/healpix.md](aux_streams/healpix.md)). A stream at the run's own
+([aux_streams/healpix.md](aux_streams/healpix.md)). On the dual mesh a stream at the run's own
 nside and ordering is read on the nodes of the mesh and must **keep every pixel
 of them** (a store cut to a smaller region is refused, naming the number of
 missing pixels and the first one). Cut such stores with the same `region` (bbox

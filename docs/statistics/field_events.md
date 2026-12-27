@@ -96,7 +96,7 @@ and label layers is refused at start and in `kelp info`.
 **Dense arrays.** With `holds` configured, the item writes int64 arrays `count`
 (confirmed), `failed`, `unresolved` (trailing dim `cause` = `["gap", "beached",
 "outside"]`, with `"expired"` appended in a run with `time.max_age_days`) and `from_start` over the `by` dims (`hold`, `field`, `level`,
-`direction`, `depth`, `label`, `window`, `cohort`, `age`), plus one outside array
+`direction`, `depth`, `label`, `window`, `cohort`, `age`, `class`, `group`), plus one outside array
 per outcome (`count_outside`, `failed_outside`, `unresolved_outside`,
 `from_start_outside`) so each outcome balances on its own. With `weighted: true`,
 the weighted twins are `weight`, `failed_weight`, `unresolved_weight`,

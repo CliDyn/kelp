@@ -3379,10 +3379,10 @@ class HealpixReader:
         from .streams import HealpixGrid, MeshGrid
         prefix = _stream_prefix(spec)
         nside, order, ncells, sub, store = ds.attrs[_STREAM_CELLS_ATTR]
+        if sub is not None and np.any(np.diff(sub) <= 0):
+            raise ValueError(f"{prefix}{store}: healpix_index must be strictly increasing "
+                             "NEST ids")
         if (nside, order) != _node_grid(mesh):
-            if sub is not None and np.any(np.diff(sub) <= 0):
-                raise ValueError(f"{prefix}{store}: healpix_index must be strictly increasing "
-                                 "NEST ids")
             dims = {str(n): _vertical_dim(ds[n], n) for n in ds.data_vars}
             return HealpixGrid(nside=nside, order=order, ncells=ncells, index=sub,
                                verticals={n: (str(d), int(ds.sizes[d])) for n, d in dims.items()

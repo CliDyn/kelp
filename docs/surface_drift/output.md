@@ -11,7 +11,7 @@
 - **Velocities:** the trajectory store's `vel_u` and `vel_v` record stage 1's
   effective physical velocity `U_eff` (ocean plus added surface-drift terms), not the
   current; their `long_name` names the terms (`eastward velocity of the particle
-  (geographic): ocean current plus windage plus Stokes drift`; `io_and_time/output_details.md` §5.4).
+  (geographic): ocean current plus Stokes drift plus windage`; `io_and_time/output_details.md` §5.4).
 - **`stokes_missing_steps`:** present when `source: waves` and `on_missing:
   zero` as a 1-D `(trajectory,)` `int32` variable (`units = "1"`,
   `long_name = "steps without a surface Stokes drift sample (drift set to

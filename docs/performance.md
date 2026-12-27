@@ -450,7 +450,7 @@ other meshes, and real forcing archives.
     background read or when `prefetch_background` is off). The clock starts when `kelp run` starts
     (mesh loading and JIT are inside the budget). Size the gap between the scheduler's wall-time
     limit and `--max-wall` from your own measured pre-command startup and checkpoint times so the
-    gap covers everything outside the budget clock (`running.md`).
+    gap covers everything outside the budget clock (`running/resume.md`).
   - **Checkpoint cost.** Each resume-mode checkpoint flushes buffered trajectory records, commits a
     statistics generation (when configured), and writes + fsyncs + renames the standalone NetCDF
     restart file (all `P` particles plus any statistics state). Setting a periodic `checkpoint_freq`

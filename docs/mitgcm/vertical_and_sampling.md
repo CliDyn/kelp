@@ -18,7 +18,7 @@
   sea floor steps down by 72 m; at its sinking speed it would have been 25 m
   ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4).
 - **Vertical velocity W.** W is never read from the files (`data.ncinput_w`,
-  `mode.var_w`, and `mode.w_positive` other than `auto` are refused). At every 3-D record, the reader computes W from discrete continuity
+  `mode.w_source: file`, `mode.var_w`, and `mode.w_positive` other than `auto` are refused). With `mode.w_source: zero` it is 0; otherwise the reader computes W at every 3-D record from discrete continuity
   of the open-side fluxes `U * dyG * drF * hFacW` and `V * dxG * drF * hFacS`
   integrated upward from `W = 0` at each column's floor and divided by `rA`,
   negated to KELP's positive-down convention.
@@ -53,11 +53,11 @@ and `release_lon` as it stands in the seed file. Wrap a difference of the two:
 after the release; the release position is in `release_lon`, `release_lat` and
 `release_z` ([io_and_time/output.md](../io_and_time/output.md) §5.3).
 
-`mode.sample_vars` (as well as `statistics.variables` and primary scalars read
-by physics modules) returns the value of the containing cell at the depth of the
+`mode.sample_vars` (as well as `statistics.variables`) returns the value of the containing cell at the depth of the
 particle, linear between the centres of its layers
 (`numerics.sample_interp: nearest`: the value of the layer; 2-D: the top layer),
-with no horizontal interpolation between cells, and `NaN` on land, below the column floor, and outside the mesh ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §5,
+with no horizontal interpolation between cells, and `NaN` on land, at or below the column floor, and outside the mesh. A physics module
+that reads a scalar gets the value of the lowest wet layer at the floor and below it ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §5,
 [field_sampling.md](../field_sampling.md)).
 
 - Sampled variables must sit at **cell centres** (not sharing the x dimension

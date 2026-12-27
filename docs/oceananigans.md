@@ -217,7 +217,7 @@ periodic in longitude; `rk45`, `pchip`, and the other options that no C-grid run
 
 **Sea ice.** The reader gives no stream of sea ice, and an ice drift must lie on the mesh of the run. So `modules.sea_ice`, the ice options of
 `modules.oil` and `modules.iceberg` with `ice_stream` do not run on this mesh. Wind, waves and light come from
-`reader: cf_latlon` streams as on every mesh ([aux_streams.md](aux_streams.md)); they need dates (§5).
+`reader: cf_latlon` or `reader: healpix` streams as on every mesh ([aux_streams.md](aux_streams.md)); they need dates (§5).
 
 **The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)).
 

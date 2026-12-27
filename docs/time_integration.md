@@ -469,7 +469,8 @@ the integrator, whether the run is 3-D, the vertical coordinate, and
   certificate-denied meshes with the guard off -- takes the unfused multi-stage path through `_make_stage_vels` /
   `make_stage_vels_recon` and the interpolator registry.
 
-Before any of this, every step function runs `_check_depth_linear_entry`: a
+Speeds on the cell sides of a C-grid go to `side_step_3d` at once, which does the linear rule side by side
+(`velocity_interpolation.md` §8). For every other field each step function first runs `_check_depth_linear_entry`: a
 depth-linear field is refused for `rk45`, a mesh neither z-level nor sigma, a
 field without `w`, and a layout and `uv_interp` outside the table of the
 interpolators that evaluate it (node layout: `barycentric`; element layout: `leastsq`, `edge_leastsq`,

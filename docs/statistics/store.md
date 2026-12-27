@@ -21,7 +21,7 @@ The store is a Zarr v3 directory of parts that are never written over:
                                      per-particle crossing summaries; pending passes;
                                      region open stays and optional per-particle region table;
                                      along_path tables; positions at ages;
-                                     the first line reached)
+                                     the first line reached; the open state of pairs)
   gen_<N>/record/zarr.json           the record of generation N
 ```
 
@@ -53,7 +53,8 @@ given order: boxes, lines, items and cohort keys are order-sensitive, and their
 order is part of the configuration a merge compares. Keys that are not set
 (`variables`, `quantities`, `beyond_max`, `fields`, `references`, `groups`,
 `classes`, `end_record`, `seed_grid`, `log_properties`, `horizon_crossings` `log`,
-`per_particle` on `snapshots`) are omitted from `statistics_config`, so format-1
+`per_particle` on `snapshots`, `pairs`, `derived`, `first_of_set` on `crossings`, `log_instants` and
+`change_sums` on `field_events`) are omitted from `statistics_config`, so format-1
 stores stay byte for byte unchanged.
 
 Each part of event rows is sorted in canonical order:
@@ -62,7 +63,7 @@ Each part of event rows is sorted in canonical order:
 streams in format 2 store their subkey as a list of zero or more columns (empty
 for `horizon_crossings`, `["layer", "region"]` for `regions`, `["field",
 "level", "hold"]` for `field_events` `holds`, `["field"]` for `values` and
-`status`). A `pending` table carries its own row dimension `pending` (rather
+`status`, `["partner"]` for `pair_separation`). A `pending` table carries its own row dimension `pending` (rather
 than `particle`) with global `particle` indices sorted by `(particle, field,
 level, hold)`; a `regions` table carries `(particle, layer)` open-stay arrays
 and, with `per_particle: true`, `(particle, region)` summary columns. An item
@@ -126,14 +127,12 @@ driver of the `kelp-experiment` skill does this). A resume without the
   `data.inicloud`, `data.particle_offset`, `data.ts_convention` (except as
   `"teos10"` when a configured physics module reads it, e.g. `modules.buoyancy`
   with a settling `law`) and the output, flush, checkpoint,
-  prefetch (including `prefetch_background`), shared-field and resume settings
-  (`resume`, `max_wall_minutes`, `stop_every`); `time.max_age_days` and
-  `time.release_dates` enter it only when set, so a run without them keeps the
-  record it had before they existed, and a resume that adds, removes or changes
-  either is refused), `resolved` (what the run resolved: the
+  prefetch (including `prefetch_background`), shared-field, `output_float32` and resume settings (`resume`, `max_wall_minutes`, `stop_every`); `time.max_age_days`, `time.release_dates`, `mode.w_source`,
+  `mesh.wet_mask_vars`, `data.aux_streams`, `data.maps` and `data.eddy_velocity` enter it only when set, and a
+  resume that adds, removes or changes one is refused), `resolved` (what the run resolved: the
   integrator, the interpolation, the time averaging, the rotation, the kelp version
   and so on), `data_stat` (name, size and modification time of the mesh and of every
-  input file), `statistics` (the section without `output_path`, `max_memory_gb`,
+  input file, those of auxiliary streams, maps and the eddy velocity included), `statistics` (the section without `output_path`, `max_memory_gb`,
   `trajectories`, `job` and any `field_events` `pending_capacity` — so a resumed
   leg may raise `pending_capacity` after a capacity stop, [§6.5](field_events.md); when
   `data.ts_convention: teos10` and `statistics.derived` is configured, each entry
@@ -149,7 +148,8 @@ driver of the `kelp-experiment` skill does this). A resume without the
   `data.inicloud` itself is not compared); for dynamic weights
   (`statistics.weights.property`), the static fields `property`, `quantum`,
   `max`, `units` and `particles` only (no live sum or digest, so a resumed leg
-  with decayed weights stays compatible, [§6.2](weights.md));
+  with decayed weights stays compatible, [§6.2](weights.md)); with `statistics.pairs` a section `pairs` (the digest of
+  the pair list), and with physics modules a section `modules`;
 - `job`, `realization`, the particle range and the planned steps must be equal —
   the planned length of the run (`time.n_steps`) may not change;
 - so the input files must be the same, unchanged files, and the kelp version the
@@ -165,7 +165,7 @@ driver of the `kelp-experiment` skill does this). A resume without the
   an `age_moments` restart missing `turns` (with `displacement: true`) or
   `u_release` / `v_release` (with `velocity: true`), an `along_path` restart
   missing one of its columns, a `snapshots` item with `per_particle: true`
-  missing `pos_lon`, `pos_lat`, `pos_z` (3-D) or `pos_state`, or an end record
+  missing `pos_lon`, `pos_lat`, `pos_z` (3-D) or `pos_state`, the state of a `pair_separation` or `field_excursions` item, or an end record
   missing one of its columns (`restart_stats___set__<column>`) is refused by name
   before the leg's store is created.
 
@@ -173,7 +173,7 @@ What is recomputed at every start and never checkpointed or compared: the hash
 classes and the trajectory selection (both pure functions of the global particle
 index, the job and the seed), the release columns of the `_set` table (formed from
 the release positions the particle state carries), the particle weights and the
-group index (compared through their digests). `classes` is part of the statistics
+group index and the pair list (compared through their digests). `classes` is part of the statistics
 configuration, so a resume with other classes is refused; `trajectories` is not
 compared, so a resumed leg may write another selection.
 

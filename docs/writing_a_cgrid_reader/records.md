@@ -15,7 +15,7 @@
 - **`v`**: an empty 1-D array of the same dtype as `u`, `np.empty(0, u.dtype)` (not `None`: temporal interpolation, the shared cache, and prefetch inspect `v.shape` and `v.dtype`).
 - **`w`**: `None` in 2-D; in 3-D, `(K + 1, E)` in m/s **positive downward** (same dtype as `u`), `0.0` at and below each cell's floor and in dry cells.
 - **`eta`**: `np.zeros(mesh.n_nodes, dtype=np.float64)`.
-- **`az`**: `None` unless the reader supports `diffusion.var_az` and the vertical kick is active (`kelp.numerics.diffusion.az_kick_runs(diffusion)` with `diffusion.var_az` set); when populated, an `(M, E)` `float64` array (always `float64`, even with `velocity_float32=True`) built with `kelp.readers._sides.az_at_interfaces` (§8).
+- **`az`**: `None` unless the reader supports `diffusion.var_az` and the vertical kick is active (`kelp.core.config.az_kick_runs(diffusion)` with `diffusion.var_az` set); when populated, an `(M, E)` `float64` array (always `float64`, even with `velocity_float32=True`) built with `kelp.readers._sides.az_at_interfaces` (§8).
 - **`stretch`**: `None` with layers at rest; otherwise the stretch of every cell (§8, "Layers that move with the sea surface").
 - **`scalars`**: `None` unless `sample_vars` is non-empty, in which case `read_scalar_fields` returns `{name: array}` of shape `(E,)` in 2-D or `(K, E)` in 3-D (matching the cell order of `elem_nodes`), with `NaN` in dry cells and at or below each column's floor (`k >= cell_levels`). A 2-D surface scalar read in a 3-D run can be returned with shape `(1, E)` or `(E,)`.
 
@@ -25,7 +25,7 @@ Note that `mesh.sides.vertical` describes the mesh, not the run. When a 2-D run 
 
 ## 8. Vertical velocity `w` from continuity
 
-For 3-D z-level meshes, `kelp.readers._sides.w_from_side_fluxes(u, mesh.sides)` computes `w` of shape `(K + 1, E)` (`float64`, positive downward) from the side speeds `u (K, S)`:
+For 3-D meshes, with z-levels or with layers that follow the bottom, `kelp.readers._sides.w_from_side_fluxes(u, mesh.sides)` computes `w` of shape `(K + 1, E)` (`float64`, positive downward) from the side speeds `u (K, S)`:
 
 ```python
 w = w_from_side_fluxes(u, mesh.sides).astype(u.dtype, copy=False)

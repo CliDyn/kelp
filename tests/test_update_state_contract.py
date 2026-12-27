@@ -163,7 +163,7 @@ _REFUSALS = {
         dict(fields=(_CHL,), props=(_P,),
              kernels=(_update(inputs=("field.chl", "field_ok.chl", "layer")),)), (OCEAN,),
         "modules.f: kernel kern: reads layer; layer and layer_dz need a 3-D run, on_bed a "
-        "3-D z-level run"),
+        "3-D run on z-levels or on layers that follow the bottom"),
     "statuses_on_post_step": (
         dict(writes=("status.proposal",), kernels=(_post(statuses=("BEACHED",)),)), (),
         "modules.f: kernel kern: statuses are driven for update_state and field-kind "
@@ -324,7 +324,7 @@ def test_layer_inputs_in_3d(sandbox, monkeypatch):
     monkeypatch.setattr(capabilities, "check_capabilities", lambda *a, **k: {})
     registry.register_module(_module("f", 50, fields=(_CHL,), props=(_P,), kernels=(
         _update(inputs=("field.chl", "field_ok.chl", "on_bed")),)))
-    with pytest.raises(ValueError, match="reads on_bed; .* on_bed a 3-D z-level run"):
+    with pytest.raises(ValueError, match="reads on_bed; .* on_bed a 3-D run on z-levels or on layers"):
         _resolve({"f": {}}, _facts(streams=(OCEAN,), vertical="sigma", mesh="fesomc"))
 
 

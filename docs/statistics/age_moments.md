@@ -21,7 +21,7 @@ ages); every age must resolve to a distinct whole number of steps of `dt`
 an age bin into the variance and makes `step_bound = 1`, so integer headroom
 does not grow with the run length. Periodic fold windows are refused.
 
-**Eligibility and denominator identity.** With `by` drawn from `cohort`,
+**Eligibility and denominator identity.** With `by` drawn from `cohort`, `class`,
 `group` and `field_index` (optional; default `[]`), every particle reaching age
 `k` is classified in strict order:
 

@@ -60,8 +60,8 @@ continuous across steps even where consecutive steps interpolate `η`
 differently (a steady-fallback step, `dt` not fitting the file step, between
 PCHIP steps blends the surface linearly between its start and end), and a
 resumed run reproduces the continuous one. The layer of the horizontal velocity, the depth clamp and the
-diffusion kicks use the same `H_p` (the horizontal kick keeps `s`, the Az kick
-reflects in the end-of-step column); with `mode.uv_vertical: linear` the
+diffusion kicks use the same `H_p` (the horizontal kick keeps the depth `z` and is refused where it would end below
+`H_p - z0b_min`, the Az kick reflects in the end-of-step column); with `mode.uv_vertical: linear` the
 horizontal velocity is read at each stage's `s = clip(z / H_p, 0, 1)` instead
 of a layer ([uv_in_depth.md](uv_in_depth.md) §2.1). With a linear time interpolant, a linear
 bottom and a uniform `σ̇` the discrete solution is exact
@@ -156,7 +156,7 @@ What a particle without own motion then does depends on the mesh:
   or thicker, its depth changes with it: metres on a shelf, 100 m and more in thick deep layers. With layers that move, it rises and falls with the sea surface.
 - On sigma levels (FESOM-C) it keeps its share of the water column, so it follows the bottom.
 
-Everything else still acts: the speeds of the physics modules (settling, swimming), vertical mixing (`diffusion.az_const`) and the rules at
+Everything else still acts: the speeds of the physics modules (settling, swimming), vertical mixing (`diffusion.az_const` or `var_az`) and the rules at
 the surface and the floor. The statistic `w` is then 0.
 
 **When it fits:** particles that sink, rise or swim much faster than the water moves up and down; short runs near the surface; a

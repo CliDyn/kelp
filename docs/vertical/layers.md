@@ -64,7 +64,7 @@ leaks into the particle state.
 
 ## 2. Finding the layer
 
-Before `W` can be read, the model needs to know which pair of interfaces a
+Before `u` and `v` of a layer can be read, the model needs to know which pair of interfaces a
 particle's depth sits between — its **mid-layer** index. With `K` interfaces
 there are `K-1` mid-layers; mid-layer `k` spans the depth range from interface
 `k` down to interface `k+1`.

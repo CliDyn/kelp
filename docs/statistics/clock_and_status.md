@@ -249,7 +249,8 @@ built-in `iceberg` module (`modules.iceberg`) emits `surfaced` (reason
 `ICEBERG`, code 12), `settled` (reason `GROUNDED`, code 10), and `retired`
 (reason `MELTED`, code 6), appending `settled_to_surfaced`,
 `settled_to_retired`, and (with `time.max_age_days`) `settled_to_expired` to
-`failures`. In a
+`failures`; the built-in `oil` module emits `surfaced` (reason `SURFACE_HIT`, code 3), and
+`bgc_traits` with `retire_below` emits `retired` (reason `MORTALITY`, code 7). In a
 pure sea-ice run (any module masking the primary velocity), unmasked
 primary-velocity quantities (`u`, `v`, `u_eddy`, `v_eddy` and their
 `delta_`/`change_` forms in `sums`, `log_properties` or `along_path` `extrema`,

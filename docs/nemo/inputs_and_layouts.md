@@ -62,7 +62,7 @@ use the 3-D tables of a mesh file (levels, partial cells): a standard 3-D
 The model output is `data.ncinput` (the grid_T file(s)), with the grid_U /
 grid_V siblings derived by swapping the `grid_T` token in the file
 name. Files without that token take `ncinput_u`, `ncinput_v` explicitly
-(`ncinput_w` is refused: W velocity is always computed from continuity, [vertical_and_mixing.md](vertical_and_mixing.md) §4).
+(`ncinput_w` is refused: W is computed from continuity, or 0 with `mode.w_source: zero`, [vertical_and_mixing.md](vertical_and_mixing.md) §4).
 Variables that live outside `data.ncinput` (such as temperature, salinity,
 biogeochemical tracers, or a vertical diffusivity field `diffusion.var_az` in a
 `grid_W` file) can be supplied through `data.ncinput_scalars`. Each of these
