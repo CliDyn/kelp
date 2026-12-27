@@ -33,7 +33,13 @@ axis is called `z_l`, its interfaces `z_i`, and the files usually have `_z` in t
 | turned to east and north, brought to the cell centres, or thinned out (`_d2`) | refused | refused |
 
 The grid must be a **region**. A grid that closes around the Earth is refused; cut a region out of the static file and of the output, with the same rows and columns.
-Curved grids are fine.
+Curved grids are fine. Output that is cut already, with a static file that is not: the axes say which rows belong together.
+
+```python
+import xarray as xr
+static, u, v = (xr.open_dataset(f) for f in ("ocean_static.nc", "umo.nc", "vmo.nc"))
+static.sel(xh=v.xh, yh=u.yh, xq=u.xq, yq=v.yq, method="nearest").to_netcdf("static_cut.nc")
+```
 
 - **Cells.** The cells of the run are the cells of the model, and the velocities stay on the sides of the cells (`numerics.uv_interp: side` is set by itself).
 - **Two layouts.** With `SYMMETRIC_MEMORY_` the files hold one corner more than cells in each direction, else as many. The reader finds out from the places of the
@@ -59,7 +65,8 @@ Curved grids are fine.
 ```
 
 - **Why transports and not speeds.** `umo`, `vmo` hold all the water that crossed the side, also what the eddy parameterizations moved. The speeds `uo`, `vo` hold only the
-  resolved flow. KELP takes `uo`, `vo` when the files have no transports, and warns.
+  resolved flow. KELP takes `uo`, `vo` when the files have no transports, and warns. With them the vertical velocity is poor as well: the flow through the sides does not close at
+  the sea surface (§8). Take the transports for every question about depth.
 - `umo` and `vmo` are in kg/s; the model multiplied them by its reference density `RHO_0`. The files do not hold this number: see `mesh.rho0` below. `uh`, `vh` in m³/s are read as well.
 - Parts of the transports (`uhml`, `uhGM`, ...) and transports summed up over time (`uhtr`) are refused.
 - Each variable may have files of its own.
@@ -127,7 +134,7 @@ All messages begin with `MOM6 reader:` unless the table shows another beginning.
 | Message | What to do |
 |---|---|
 | `... holds no wet_u; mesh.meshpath is the static file of the run` | give `ocean_static.nc`, complete |
-| `... cells and ... corners; there must be one corner more than cells in each direction, or as many` | cut `xh` and `xq`, `yh` and `yq` alike |
+| `... cells and ... corners; there must be one corner more than cells in each direction, or as many` | cut `xh` and `xq`, `yh` and `yq` alike (§1) |
 | `the corners ... lie neither south-west nor north-east of the cells of the same index` | the corners were cut at another place than the cells |
 | `the columns ... close around the Earth` | cut out a region (§1) |
 | `... wet cells have a corner without a place` | the static file was written without the processors that hold land only; fill `geolon_c` and `geolat_c` from `ocean_hgrid.nc` |
@@ -165,6 +172,11 @@ Half of them moved more than 150 km; 901 left over the open edges of the cut.
 | step of 1 hour with RK2 against 10 minutes with RK4 | 90 m after 60 days (median), 0.8 km (90 %) |
 | transports `umo` against speeds `uo` | 1.4 km after 60 days (median), 11 km (90 %) |
 | highest speed at a side | 1.67 m/s, in `uo` 1.66 m/s |
+| vertical speed left over at the sea surface above the slope (rms; it should be the motion of the surface alone) | 0.01 m/day with `umo`, `vmo`; 3 to 4 m/day with `uo`, `vo`, as much as the vertical speeds of the ocean at 20 m (1 to 5 m/day) |
+
+**How far back.** The way back over 60 days is that good only for particles spread over the region. For a release at the front above the shelf break the distance after the way there and back was 0.5 km for 60 days
+and 41 km for 180 days (median), and one in six left the region on the way back: there two neighbours part by a factor e in 8 to 9 days. Beyond about two months take the origins of
+many particles as a distribution, and do not read a single track.
 
 One of the particles came to rest below a step of the bed: a long step can jump over the edge of a closed level. The end of the run counts such particles
 (`below the floor of their cell`). A shorter `numerics.dt` makes them rarer.

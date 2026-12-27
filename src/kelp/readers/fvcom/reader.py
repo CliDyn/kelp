@@ -218,6 +218,9 @@ class FvcomReader:
         var_az = diffusion.var_az if three_d and az_kick_runs(diffusion) else None
         if var_az:
             data[var_az] = _field(raws, var_az, "diffusion.var_az", "node", ("siglev",))
+            if var_az == "km" or "momentum" in str(data[var_az].attrs.get("long_name", "")).lower():
+                warnings.warn(f"numerics.diffusion.var_az: {var_az} is a viscosity, the mixing of momentum. "
+                              "Particles are mixed like salt and heat: take kh", RuntimeWarning, stacklevel=2)
         for name in dict.fromkeys([*(getattr(mode_cfg, "sample_vars", None) or ()),
                                    *([dry_mask_var] if dry_mask_var else [])]):
             if name in data:

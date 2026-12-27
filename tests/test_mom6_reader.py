@@ -259,6 +259,17 @@ def test_means_stamped_at_the_end_need_no_warning(tmp_path):
     assert not any("CENTRE" in text for text in texts)
 
 
+def test_without_a_time_key_the_advice_names_the_stamp(tmp_path):
+    """The advice to set ``instant`` led to the next warning, that means are taken as snapshots."""
+    c = Case(FLOOR, ZW)
+    static, out = write(tmp_path, c, *_speeds(c, 3), times=[10.0, 20.0, 30.0])
+    config = AppConfig(mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+                       mesh=MeshConfig(type="mom6", meshpath=str(static)), data=DataConfig(ncinput=str(out)))
+    mesh = load_run_mesh(Reader, config)
+    first = averaging_warnings(config, _open_run_dataset(Reader, mesh, config))[0][0]
+    assert "time_averaging is not set" in first and "data.time_stamp: centre and data.time_window" in first
+
+
 def test_the_files_of_the_velocity_that_is_read(tmp_path):
     """``umo`` without ``vmo`` beside ``uo`` and ``vo``: the run reads ``uo``, and its files are those of ``uo``.
     Mutant: the first name that is there."""

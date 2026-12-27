@@ -355,7 +355,10 @@ class FesomCReader:
         if not path.exists():
             raise FileNotFoundError(f"FESOM-C mesh file not found: {path}")
 
-        with xr.open_dataset(path, engine=_detect_engine(path)) as ds:
+        with xr.open_dataset(path, engine=_detect_engine(path), decode_times=False) as ds:
+            if "nv" in ds and ds["nv"].dims == ("three", "nele"):
+                raise ValueError(f"FESOM-C mesh file {path}: this is a file of FVCOM (nv has the dimensions "
+                                 f"{ds['nv'].dims}); set mesh.type: fvcom")
             lon = np.asarray(ds["lon"].values, dtype=np.float64)
             lat = np.asarray(ds["lat"].values, dtype=np.float64)
 

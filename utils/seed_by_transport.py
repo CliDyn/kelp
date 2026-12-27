@@ -9,7 +9,9 @@ the volume transport (m3 s-1) each seed carries.  A run that reads the file
 with ``statistics.weights`` (and weighted items) sums those weights where the
 particles cross lines or faces: the crossing's sense gives each transport its
 sign, so the weighted crossings of the release section add up to the section
-transport.
+transport.  For that each seed is written 1 cm before the section, on the side
+the particle comes from: one that starts exactly on a line crosses it only when
+it leaves to the west (or south).
 
 **The quadrature** (``kelp.statistics.seeding``): the section is cut into
 pieces of at most ``max_piece_km`` as a ``crossings`` item cuts it; every
@@ -89,6 +91,9 @@ REQUIRED_KEYS = ("config", "section", "release_sec", "max_transport", "output")
 #: A release offset is a whole step of numerics.dt when it lies within this
 #: many steps of one (the tolerance of the run's rounding warning).
 STEP_TOLERANCE = 1e-6
+#: How far before the section a seed is written (m): far above the rounding of its position
+#: (also on a rotated mesh), far below any distance that matters.
+AHEAD_M = 0.01
 
 _VALID = {
     "config": "the path of the run configuration (YAML), relative to the job file",
@@ -389,7 +394,8 @@ def compute_rows(job: Job) -> Dict[str, np.ndarray]:
             sampler_velocity(sampler), lon_a=job.lon_a, lat_a=job.lat_a, lon_b=job.lon_b,
             lat_b=job.lat_b, depth_edges=job.depth_edges, thickness=job.thickness,
             release_sec=job.release_sec, max_transport=job.max_transport,
-            direction=job.direction, bed=sampler_bed(sampler))
+            direction=job.direction, bed=sampler_bed(sampler),
+            ahead_m=math.copysign(AHEAD_M, job.config.mode.time_dir))
     if rows["weight"].size == 0:
         cells = int(rows["instant_cells"].sum())
         nan = int(rows["instant_nan"].sum())

@@ -421,7 +421,8 @@ def test_tool_weights_equal_the_library_on_the_sampled_velocity(tmp_path):
         lib = seeds_by_transport(tool.sampler_velocity(fs), lon_a=j.lon_a, lat_a=j.lat_a,
                                  lon_b=j.lon_b, lat_b=j.lat_b, depth_edges=[0.0, 20.0, 60.0],
                                  thickness=None, release_sec=[0.0, 3600.0],
-                                 max_transport=1.0e4, bed=tool.sampler_bed(fs))
+                                 max_transport=1.0e4, bed=tool.sampler_bed(fs),
+                                 ahead_m=tool.AHEAD_M)
     for name, col in (("lon", lon), ("lat", lat), ("depth", z), ("release_sec", rs),
                       ("weight", w)):
         np.testing.assert_array_equal(col, lib[name], err_msg=name)
@@ -557,7 +558,8 @@ def test_tool_on_a_two_d_case(tmp_path):
     lon, lat, z, rs = read_seeds_with_release(str(tmp_path / "transport_seeds.dat"))
     assert (z == 0.0).all() and lon.size > 0
     assert set(rs.tolist()) == {0.0, 3600.0}
-    np.testing.assert_allclose(lon, 5.0, rtol=0, atol=1e-12)
+    # the flow goes to the west: every seed stands 1 cm to the east of the section
+    np.testing.assert_allclose((lon - 5.0) * MPD * np.cos(np.radians(lat)), tool.AHEAD_M, rtol=1e-3)
 
 
 def test_header_does_not_disturb_the_seed_header_parser(tmp_path):
@@ -689,6 +691,51 @@ def test_backward_run_takes_the_velocity_of_its_release_steps(tmp_path):
         assert got.size == 1 and abs(got[0] - expected) <= 1e-9 * expected, (r, got, expected)
 
 
+@pytest.mark.parametrize("time_dir", [1.0, -1.0])
+@pytest.mark.parametrize("rotation", [None, [30.0, 40.0, 20.0]])
+def test_the_release_section_counts_every_seed(tmp_path, rotation, time_dir):
+    """The weighted crossings of the section the seeds stand on are its transport, in each of the two
+    directions, forward and backward: the flow turns from the east to the west along it.  A seed
+    exactly on the line would count only when it leaves to the west, and on a rotated mesh the
+    rounding of its position would decide.  Mutants: seeds on the line; behind it."""
+    import xarray as xr
+    from kelp.core.config import load_config
+    from kelp.core.release import read_seeds_with_release
+    from kelp.statistics import open_statistics
+    from kelp.tracking import run_tracking
+    stats = {"weights": {"quantum": 1.0, "units": "m3 s-1"},
+             "items": [{"name": "x", "type": "crossings", "by": ["direction"], "weighted": True,
+                        "lines": {"inline": GATE}}]}
+    kw = {} if rotation is None else {"rotation": rotation}
+    yml = _case2d(tmp_path, statistics=stats, n_time=6, **kw)
+    data = load_config(str(yml)).data.ncinput
+    with xr.open_dataset(data, decode_times=False) as src:
+        ds = src.load()
+    lat = np.meshgrid(synth.GRID_AXIS, synth.GRID_AXIS)[1].ravel()
+    ds["unod"] = ds["unod"] * 0.0 - 0.3 * (lat - 5.0)
+    ds["vnod"] = ds["vnod"] * 0.0
+    ds.to_netcdf(data)
+    doc = yaml.safe_load(Path(yml).read_text())
+    if time_dir < 0:
+        doc["mode"]["time_dir"] = -1.0
+        doc["time"]["start_date"] = str(np.datetime64(str(T0)) + np.timedelta64(5, "h"))
+    doc["data"]["inicloud"] = str(tmp_path / "transport_seeds.dat")
+    run = tmp_path / "run.yaml"
+    run.write_text(yaml.safe_dump(doc))
+    tool = _tool()
+    job = _job(tmp_path, run, release_sec=[0.0])
+    assert tool.main([str(job)]) == 0
+    rows = tool.compute_rows(tool.load_job(job, force=True))
+    want = [float(rows["weight"][rows["sign"] == s].sum()) for s in (1, -1)]
+    assert min(want) > 1e5
+    run_tracking(load_config(str(run)))
+    out = Path(load_config(str(run)).data.output_path)
+    got = open_statistics(str(out.with_name(out.stem + "_stats.zarr"))).items["x"]["weight"].values
+    np.testing.assert_allclose(got.ravel(), want, atol=rows["weight"].size)
+    lon = read_seeds_with_release(str(tmp_path / "transport_seeds.dat"))[0]
+    assert 0 < np.abs(lon - 5.0).max() * MPD < 0.02
+
+
 def test_section_of_two_lines(tmp_path):
     """Two lines of one section: each gives the rows of its own pieces, in
     the order of the lines, and the sums add up."""
@@ -704,7 +751,8 @@ def test_section_of_two_lines(tmp_path):
     w = read_seed_weights(str(tmp_path / "transport_seeds.dat"))
     j = tool.load_job(job, force=True)
     assert [line["name"] for line in j.lines] == ["south", "north"]
-    assert lon.tolist() == [5.0, 6.0] and lat.tolist() == [4.5, 5.5]
+    np.testing.assert_allclose(lon, [5.0, 6.0], rtol=0, atol=2e-7)      # 1 cm beside the section
+    np.testing.assert_allclose(lat, [4.5, 5.5], rtol=0, atol=1e-12)
     # u = -0.2 - 0.05 (lat - 5) + 0.01 (lon - 5) at t = 0, v = 0.05, dx = 0
     for k, (lo, la) in enumerate(((5.0, 4.5), (6.0, 5.5))):
         u = -0.2 - 0.05 * (la - 5.0) + 0.01 * (lo - 5.0)

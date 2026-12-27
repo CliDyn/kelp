@@ -48,6 +48,13 @@ column; what remains is the midpoint error of a non-uniform flow and the
 piece-length quadrature of a bed that changes along the piece (each column
 takes the bed at its centre).
 
+**Beside the section** (``ahead_m``): a particle that starts exactly on a line
+of a ``crossings`` item crosses it only when it leaves to the west (or south),
+so seeds on the section itself would count in one of the two directions.  Each
+seed is moved ``ahead_m`` metres along the normal of its piece to the side it
+comes from (``ahead_m`` below 0: the other side, for a backward run); the
+velocity, the bed and the weight are those on the section.
+
 The weights are a quadrature of the velocity the caller hands in (for the
 tool: the run's own interpolated velocity), not the model's face transports:
 their signed sum converges to the transport of that velocity field through
@@ -192,6 +199,7 @@ def seeds_by_transport(
         max_transport: float,
         direction: str = "both",
         bed: Optional[Callable[[np.ndarray, np.ndarray, float], np.ndarray]] = None,
+        ahead_m: float = 0.0,
         ) -> Dict[str, np.ndarray]:
     """Seeds along a section with weights equal to their share of the transport.
 
@@ -233,6 +241,9 @@ def seeds_by_transport(
         means no bed known there (the whole cell).  Called twice per release
         instant: at mid-piece of every piece and depth cell, and at every
         sub-cell column.
+    ahead_m : float
+        How far before the section, against the flow, each seed is written
+        (m; below 0 behind it; 0 on it).
 
     Returns
     -------
@@ -372,8 +383,10 @@ def seeds_by_transport(
             keep = nonzero
         w = np.abs(t[keep])
         sign = np.where(t[keep] > 0.0, 1, -1).astype(np.int8)
-        cols["lon"].append(lon[keep])
-        cols["lat"].append(lat[keep])
+        q_p = p[keep]
+        back = -ahead_m * sign / np.hypot(dx[q_p], dy[q_p])     # along the normal (-dy, dx)
+        cols["lon"].append(_norm_lon(lon[keep] - back * dy[q_p] / (c[q_p] * METERS_PER_DEG_LAT)))
+        cols["lat"].append(lat[keep] + back * dx[q_p] / METERS_PER_DEG_LAT)
         cols["depth"].append(z[keep] if three_d else np.zeros(int(keep.sum())))
         cols["release_sec"].append(np.full(int(keep.sum()), rs))
         cols["weight"].append(w)

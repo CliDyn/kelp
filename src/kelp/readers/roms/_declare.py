@@ -18,6 +18,7 @@ DECLARATION = ReaderDeclaration(
     time_averaging_default="instant",
     time_stamp_hint=("ROMS and CROCO stamp an average at the CENTRE of its window and a snapshot with "
                      "its own time, so both are right at their stamps",
-                     " For these files that is 'instant'."),
+                     " For averages set data.time_stamp: centre and data.time_window in its place, for "
+                     "snapshots instant."),
     stamps_centred=True, always_instant=True,
     var_az=lambda options: None, var_kh=lambda options: None)

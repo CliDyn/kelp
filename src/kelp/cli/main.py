@@ -1277,6 +1277,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_info.set_defaults(func=_cmd_info)
 
     args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):      # a log file grows line by line, also when the job is killed
+        sys.stdout.reconfigure(line_buffering=True)
     return args.func(args)
 
 

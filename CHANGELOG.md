@@ -34,8 +34,17 @@ Finish a chain of jobs with the version that began it.
 - **Temperature in `degrees_C`**, the spelling of FVCOM, is accepted as Celsius wherever a unit is read (settling laws,
   biofouling, oil, icebergs, mortality, `sigma2`).
 
+- **`kelp run` and `kelp info` warn about a missing record among snapshots** too (`time_averaging: instant`), as they did for means: a forgotten file of an hourly
+  forecast left only the word "irregular" in the log.
+- The output of `kelp run` in a log file grows line by line, also without `python -u`.
+- An FVCOM file with `mesh.type: fesomc` is refused by name.
+
 ### Fixed
 
+- **`utils/seed_by_transport.py`: the weighted crossings of the release section are its transport** (`docs/statistics/velocity_and_seeds.md` §6.19). The seeds stood exactly on
+  the section, and a particle that starts on a line crosses it only when it leaves to the west or south. So `crossings` on the release section missed the water that went to the
+  east or north; with `mesh.rotation` the rounding decided. Each seed now stands 1 cm before the section, on the side it comes from. Crossings of other lines were right, and
+  the weights are the same. Write the seed file again when you count on the release section itself.
 - **FESOM-C: `mode.sigma_mean: true` with a `mode.max_levels` that cuts the column** stopped a 2-D run after the output file was
   made, with an unclear message. It is now refused before, also by `kelp info`: the mean is taken over all layers.
 - **Random walk with wind, waves, oil or sea ice in 3-D on C-grid meshes** (`scheme: uniform` with `modules.windage`, `stokes`, `oil`,

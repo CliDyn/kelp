@@ -146,6 +146,44 @@ def test_a_file_of_means_says_so(tmp_path):
     ds.close()
 
 
+@pytest.mark.parametrize("records, days", [([0, 1, 2, 5, 6], 3), ([0, 1, 2, 3, 4], 0)])
+def test_a_missing_file_among_snapshots_is_told(tmp_path, records, days):
+    """The current between the two records is a straight line in time.  Mutant: only means looked at."""
+    from kelp.readers import averaging_warnings
+    config = _config(write(tmp_path / "a.nc", _tide(n_times=7), records=records), tmp_path)
+    ds = FVCOM.open_dataset(config.data.ncinput, mode_cfg=config.mode, mesh=load_run_mesh(FVCOM, config))
+    texts = [text for text, _ in averaging_warnings(config, ds) if "Where a record is missing" in text]
+    ds.close()
+    assert len(texts) == bool(days)
+    if days:
+        assert f"{days * DT / 86400:.6g} days lie between the stamps" in texts[0]
+        assert "straight line" in texts[0] and "too early" not in texts[0]
+
+
+def test_the_mixing_of_momentum_is_told(tmp_path):
+    """``km`` mixes momentum, ``kh`` salt and heat."""
+    from kelp.core.config import DiffusionConfig
+    case = _tide()
+    field = np.full((4, len(case.siglev), case.lon.size), 1e-3)
+    case.extra = {n: (("time", "siglev", "node"), field) for n in ("km", "kh")}
+    path = str(write(tmp_path / "a.nc", case))
+    said = {}
+    for name in ("km", "kh"):
+        config = _config(path, tmp_path, diffusion=DiffusionConfig(enabled=True, az_enabled=True, var_az=name))
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            FVCOM.open_dataset(path, mode_cfg=config.mode, mesh=load_run_mesh(FVCOM, config),
+                               diffusion=config.numerics.diffusion).close()
+        said[name] = [str(x.message) for x in w if "viscosity" in str(x.message)]
+    assert len(said["km"]) == 1 and "take kh" in said["km"][0] and not said["kh"]
+
+
+def test_a_file_of_fvcom_read_as_fesomc_is_named(tmp_path):
+    path = write(tmp_path / "a.nc", Case())
+    with pytest.raises(ValueError, match="FVCOM.*mesh.type: fvcom"):
+        load_run_mesh(get_reader("fesomc"), _config(path, tmp_path, kind="fesomc"))
+
+
 # --- runs -----------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("time_dir, integrator", [(1.0, "rk2"), (-1.0, "rk4")])

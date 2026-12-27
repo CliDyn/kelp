@@ -267,7 +267,8 @@ python utils/seed_by_transport.py job.yaml [--force]
 
 Cuts a section into pieces and depth cells, splits each cell into `N × N` sub-cells
 (along the piece only in 2-D) so that no seed carries more than `max_transport`,
-and writes one seed per sub-cell centre with the weight `|T|`, the magnitude of
+and writes one seed per sub-cell centre (1 cm before the section, so that the run counts it
+when it crosses) with the weight `|T|`, the magnitude of
 the transport through the sub-cell computed from the velocity the run of `config`
 reads there at each release instant (`kelp.statistics.sample_velocity`). The sign
 of the transport is never in the weight: a run that reads the file with

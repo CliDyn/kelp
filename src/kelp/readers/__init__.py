@@ -1508,11 +1508,11 @@ def _stamps_centred(config, ds) -> Optional[bool]:
         return None
 
 
-def missing_mean_text(ds) -> Optional[str]:
-    """The warning of the run's clock with ``time_averaging: mean``, which takes the interval to
-    the record before as the averaging window, on an interval more than 1.5 times the usual one (a
-    missing record; months and years differ by less); None without one, or where the files declare
-    the window."""
+def missing_record_text(ds, averaging: str) -> Optional[str]:
+    """The warning on an interval between records more than 1.5 times the usual one (a missing record;
+    months and years differ by less); None without one, or where the files declare the window.
+    ``averaging``: ``mean`` takes the interval to the record before as the averaging window,
+    ``instant`` a straight line in time between the two."""
     if declared_window(ds) is not None:
         return None
     times = extract_time_info(ds)[0]
@@ -1525,18 +1525,22 @@ def missing_mean_text(ds) -> Optional[str]:
         return None
     k, epoch = int(wide[0]), time_axis_epoch(ds)
     more = f" ({wide.size} such intervals, this is the first)" if wide.size > 1 else ""
+    gap = (f"{gaps[k] / 86400.0:.6g} days lie between the stamps "
+           f"{_instant_text(float(times[k]), epoch)} and {_instant_text(float(times[k + 1]), epoch)}"
+           f"{more}, usually {usual / 86400.0:.6g}. Where a record is missing, ")
+    advice = ": complete the files, or run the parts before and after separately"
+    if averaging == "instant":
+        return (f"{gap}the current of the run is a straight line in time between the two (one record per "
+                f"step without numerics.temporal_interp){advice}")
     return (f"data.time_averaging is 'mean', which places each record half the interval to the "
-            f"record before it back, but {gaps[k] / 86400.0:.6g} days lie between the stamps "
-            f"{_instant_text(float(times[k]), epoch)} and {_instant_text(float(times[k + 1]), epoch)}"
-            f"{more}, usually {usual / 86400.0:.6g}. Where a record is missing, the one after it is "
-            "placed too early: complete the files, or run the parts before and after separately")
+            f"record before it back, but {gap}the one after it is placed too early{advice}")
 
 
 def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     """What ``kelp run`` and ``kelp info`` warn about ``data.time_averaging``, each text with
     its category: the key is not set, the ``cell_methods`` of U say the opposite, the stamps of
-    the means lie at the centre of their windows (:func:`centred_mean_text`), or a mean is missing
-    (:func:`missing_mean_text`).  Empty when the reader or the stamp options resolved the record
+    the means lie at the centre of their windows (:func:`centred_mean_text`), or a record is missing
+    (:func:`missing_record_text`).  Empty when the reader or the stamp options resolved the record
     times.
 
     Raises
@@ -1599,13 +1603,17 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
                     "data.time_stamp: centre and data.time_window (calendar_year, calendar_month, calendar_day or a "
                     "length such as '5 d')")
         for text in (centred_mean_text("data.", config.mesh.type, centred),
-                     missing_mean_text(ds)):
+                     missing_record_text(ds, averaging)):
             if text is not None:
                 out.append((text, RuntimeWarning))
     elif averaging == "mean" and declared.always_instant:
         out.append((f"data.time_averaging is 'mean', but {declared.time_stamp_hint[0]}. The one record "
                     "of these files stays at its stamp; several records would be placed half a window "
                     "early. Set data.time_averaging: instant", RuntimeWarning))
+    if averaging == "instant":
+        text = missing_record_text(ds, averaging)
+        if text is not None:
+            out.append((text, RuntimeWarning))
     return out
 
 

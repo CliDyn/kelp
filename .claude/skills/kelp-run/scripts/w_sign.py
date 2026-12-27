@@ -12,6 +12,9 @@ if cfg.mode.w_source == "zero":
 if declaration(cfg.mesh.type).computes_w(cfg.mesh.options):
     print(f"no sign to check: mesh.type {cfg.mesh.type} computes w from the flow through the sides of the cells; leave mode.w_positive unset")
     sys.exit(0)
+if cfg.mesh.type == "fvcom":
+    print("no sign to check: omega of FVCOM is positive up, and the reader takes it so; leave mode.w_positive unset")
+    sys.exit(0)
 cfg.mode.w_positive = "up"                                 # read AS IF positive up: file w = −(KELP's positive-down w)
 rd = get_reader(cfg.mesh.type)
 mesh = load_run_mesh(rd, cfg)

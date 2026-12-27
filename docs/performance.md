@@ -18,6 +18,10 @@ is general.
 Two facts (in the source) explain the whole cost structure:
 - **Interpolation is local** (containing element / nearest-node ring; O(1) grid-hash localization)
   → **kernel cost ∝ number of ALIVE tracers**, independent of mesh size or where the tracers are.
+  *Exception:* the steps without a fused kernel (all 3-D runs on C-grid meshes, 3-D RK4, sigma layers) with `temporal_interp: true` blend the two
+  records over the **whole field** in every step. With few particles on a large mesh this is the whole cost: on the global ICON-O mesh of
+  235,000 triangles and 64 levels, 16 threads, RK2, a step took 0.33 s with 500 particles and 0.37 s with 4500. So there use many particles and a step no shorter than
+  the current needs, or cut out the region.
 - **The snapshot read is full-field** (`ds[var].isel(time=t).values` loads all nodes) → **I/O ∝
   mesh/field size and number of days, NOT tracer count or location**.
 

@@ -14,7 +14,7 @@ Look at the headers (`ncdump -h FILE`):
 
 1. **The static file** (`ocean_static.nc`): `geolon`, `geolat`, `geolon_c`, `geolat_c`, `deptho`, `areacello`, `dyCu`, `dxCv`, `wet_u`, `wet_v`.
 2. **3-D: `umo`, `vmo` on `z_l`, with `z_i`, and `ssh`.** On `zl` (layers of the model) or `rho2_l` a 3-D run is not possible: ask for output of the module `ocean_model_z`.
-   Only `uo`, `vo`: works, but the eddy transports are missing; tell the user.
+   Only `uo`, `vo`: works, but the eddy transports are missing and the vertical velocity is poor (3 to 4 m/day left over at the surface, `docs/mom6.md` §8); tell the user, and draw no conclusions on depth.
 3. **2-D: `ssu`, `ssv`**, else the top level of `uo`, `vo` (on `z_l` or `zl`, not on density).
 4. **`mesh.rho0`**: `RHO_0` in `MOM_parameter_doc.all` of the run. Not at hand: 1035.0, with the files of `uo` and `vo` in `data.ncinput` as well; the run then compares and warns.
 5. **Region.** A global grid is refused. Cut the static file and the output with the same rows and columns. When `xq` has one point more than `xh`, keep one more in the cut:

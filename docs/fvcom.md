@@ -110,6 +110,8 @@ numerics:
 |---|---|
 | `the sigma levels of this run of the model differ from node to node` | a 2-D run, §3 |
 | `omega is not in the files` | take files with `omega`, or `mode.w_source: zero` |
+| `km is a viscosity, the mixing of momentum` (warning) | `var_az: kh`, §6 |
+| `... days lie between the stamps ... Where a record is missing` (warning) | a file of the period is missing: add it, §4 |
 | `ww is the vertical velocity in space` | remove `mode.var_w` |
 | `must hold x and y` | the run was made in a projection: give a mesh file with `x` and `y` of the nodes, §1 |
 | `the files do not say in which coordinates the model ran` (warning) | ask the owner of the run; if it was a projection, the tracks are turned by its angle |
@@ -131,6 +133,11 @@ numerics:
   - *Time step:* 300 s with RK2 against 60 s with RK4 differs after 47 hours by 0.2 m (median) and 1.6 m (90 %), at most 75 m.
   - *Temperature:* the lake lost 0.36 K, the water along the tracks 0.35 K.
   - *Coast:* 12 of 3000 particles left the mesh at the shore of this closed lake. See [beaching.md](beaching.md) for the ways to hold them.
+  - *Strandings are not a result.* 4000 particles were released in the triangles at the shore, at the surface, without a random walk: 1169 of 3997 stranded within 42 hours
+    (`criteria: [on_failure]`), with a step of 60 s 1186, with `uv_interp: edge_leastsq` 1042. When every particle simply moves with the speed the model gives for its triangle, 394 do. The model lets no
+    water through the shore, but a speed interpolated between triangles is not parallel to the shore in the last half cell
+    ([velocity_interpolation.md](velocity_interpolation.md)). So do not read a number of strandings as transport to the coast; compare runs with the same setting, or count the
+    particles that come within a distance of the shore that is larger than a cell.
   - *Directions:* `u` and `v` of these files point to the east and to the north: the coefficients of the model's own gradients in the file show it.
 - **Not yet on real files:** tidal flats (all of this lake is wet), runs in a projection, files of means. These cases ran on synthetic files only.
 - **Not there:** 3-D runs with levels that differ between nodes; wind and ice of the files as input of modules.

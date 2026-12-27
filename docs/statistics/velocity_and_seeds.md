@@ -145,6 +145,13 @@ piece only: `N` the smallest integer with `|T| / N ≤ max_transport`, weights
 `|T_i| / N` with `T` computed with `thickness`. This is the seeding of Blanke and
 Raynaud (1997), on the run's interpolated velocity.
 
+Each seed is written 1 cm before the section, on the side its particle comes from (in
+a backward run on the other side). A particle that starts exactly on a line crosses
+it only when it leaves to the west or south ([§5.4](places.md), exact hits), so seeds on the
+section itself would be counted in one of the two directions only. The velocity and
+the weight are those on the section. A line of a `crossings` item that repeats the
+section must have the same vertices.
+
 A sub-cell gives no seed when its velocity is NaN (dry, outside the mesh), when its
 transport is exactly 0, or when its sign is not asked for (`direction`); the
 direction is read from the physical flow, also for a backward run. A cell whose
@@ -209,5 +216,5 @@ cell: a very small `max_transport` against a large transport writes many rows.
 The library behind the tool is `kelp.statistics.seeding`: `n_split(transport,
 max_transport, power=2)` (the smallest `N`), `seeds_by_transport(velocity, *,
 lon_a, lat_a, lon_b, lat_b, depth_edges, thickness, release_sec, max_transport,
-direction="both", bed=None)` (the rows for any velocity function) and
+direction="both", bed=None, ahead_m=0.0)` (the rows for any velocity function) and
 `write_seed_file(path, rows, header)`.

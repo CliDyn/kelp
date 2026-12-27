@@ -125,7 +125,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
 
 4. **Verify before the real run** (cheap):
    ```bash
-   python <clone>/.claude/skills/kelp-run/scripts/w_sign.py path/to/config.yaml    # 3-D, new dataset: the SIGN of the file's w — write the number in PLAN.md; not for mesh.type mitgcm, oceananigans, mom6, icon, roms and nemo with nemo_grid: cgrid, which compute w (the script says so)
+   python <clone>/.claude/skills/kelp-run/scripts/w_sign.py path/to/config.yaml    # 3-D, new dataset: the SIGN of the file's w — write the number in PLAN.md; not for mesh.type mitgcm, oceananigans, mom6, icon, roms and nemo with nemo_grid: cgrid, which compute w, nor for fvcom, whose omega is positive up (the script says so)
    python <clone>/.claude/skills/kelp-run/scripts/record0.py path/to/config.yaml   # a dataset not used before: ssh zero fraction at records 0 / mid / end; all-zero at 0 = cold start → start after spin-up (skipping one record is not spin-up); without ssh it prints the speeds
    kelp info config.yaml                 # mesh loads, data opens, time range
    python <clone>/utils/check_grid_hash_cell.py path/to/config.yaml   # OPTIONAL: the run picks the cell itself (mesh.grid_hash_cell_rule: occupancy, printed as `grid hash: cell ...`); use it for explicit candidates or to probe the SEED positions
@@ -151,7 +151,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
    the owner's yes and the handback says why each check was skipped:
    ```bash
    # only the lines whose condition holds
-   grep -Eq '^ *w_positive: *(up|down)' config.yaml || { echo "decide mode.w_positive with w_sign.py first"; exit 1; }   # 3-D, a vertical velocity not used before, read from the files (never where w is computed: the key stays unset)
+   grep -Eq '^ *w_positive: *(up|down)' config.yaml || { echo "decide mode.w_positive with w_sign.py first"; exit 1; }   # 3-D, a vertical velocity not used before, read from the files (never where w is computed, nor for fvcom: the key stays unset)
    grep -Eq '^ *w_interp: *(barycentric|nearest)' config.yaml || { echo "3-D node layout + rk2: set numerics.w_interp"; exit 1; }   # 3-D node layout with rk2
    START_IDX=____                                                                                                        # a dataset not used before: from record0.py
    if [[ "$START_IDX" == "____" ]]; then echo "run the record-0 check first"; exit 1; fi

@@ -2999,6 +2999,9 @@ $\bigl((i+\tfrac12)/N,(j+\tfrac12)/N\bigr)$, where the velocity is taken again, 
 \begin{equation}\label{eq:stats-seed-w}
   w_{ij}=\bigl|T\bigl(\tfrac{i+1/2}{N},\tfrac{j+1/2}{N}\bigr)\bigr|/N^2 .
 \end{equation}
+The seed is written \SI{1}{cm} before this point, along the normal of the piece, on the side its particle comes from (in a
+backward run on the other side): a particle that starts exactly on a line is counted only when it leaves to the west or
+south (\cref{sec:stats-lines}), and the crossings of the section would then miss one of the two directions.
 The weight is a magnitude, never negative: the volume flux the seed carries; the sense in which a particle crosses
 a line or a face gives its transport there a sign. \conf{direction} keeps the sub-cells whose transport goes toward
 the $+$ side (\code{positive}), away from it (\code{negative}) or both (\code{both}, the default), read from the
