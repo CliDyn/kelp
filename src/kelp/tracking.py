@@ -540,7 +540,8 @@ def _check_uv_vertical_option(option: str, *, fdrift3d: bool, mesh, uv_interp,
     coord = getattr(mesh, "vertical_coord", "zlevel")
     if coord not in ("zlevel", "sigma", "terrain"):
         raise ValueError(
-            "mode.uv_vertical: 'linear' needs a z-level or sigma mesh, this "
+            "mode.uv_vertical: 'linear' needs a z-level or sigma mesh or layers that "
+            "follow the bottom, this "
             f"mesh has vertical_coord {coord!r}")
     if not any(uv_interp in names for names in _LINEAR_UV_INTERP.values()):
         raise ValueError(
@@ -3786,7 +3787,7 @@ def _run_single_realization(
     coast_line = None
     walk_2d = diff_cfg.enabled and (
         diff_cfg.kh_zonal > 0.0 or diff_cfg.kh_meridional > 0.0
-        or bool(diff_cfg.var_kh_zonal or diff_cfg.var_kh_meridional))
+        or diff_cfg.scheme in ("em", "m1"))        # their fields may have the default names
     if ((hold or terms_setup is not None or ice_args is not None
             or (walk_2d and not (mesh.sides is not None and mode.Fdrift3D)))
             and (mesh.sides is None or coast_rule)):

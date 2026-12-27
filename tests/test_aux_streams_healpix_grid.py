@@ -855,3 +855,12 @@ def test_unordered_extract_refused(tmp_path):
     path = _store(tmp_path / "w.nc", 8, {"u10": 1.0}, sd.hourly(2), cells=[5, 4, 9])
     with pytest.raises(ValueError, match="healpix_index must be strictly increasing"):
         _opened(path, None)
+
+
+@pytest.mark.filterwarnings("ignore:healpix pixel mesh:RuntimeWarning")
+def test_unordered_extract_at_the_nside_of_the_run_refused(tmp_path):
+    """The same for a stream on the pixels of the run's own mesh.  Mutant: the order looked at for
+    another nside only -> red (it says that pixels are missing)."""
+    path = _store(tmp_path / "w.nc", 16, {"u10": 1.0}, sd.hourly(2), cells=[5, 4, 9])
+    with pytest.raises(ValueError, match="healpix_index must be strictly increasing"):
+        _opened(path, _healpix_mesh(tmp_path / "d"))
