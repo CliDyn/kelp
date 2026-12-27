@@ -1,14 +1,14 @@
 # KELP vertical motion: coordinate systems and layers
 
-> **Covers:** the two vertical coordinate systems (fixed z-levels and terrain-following sigma) and finding which vertical layer a particle sits in.
+> **Covers:** the vertical coordinate systems (fixed z-levels, sigma, layers of a C-grid) and finding which vertical layer a particle sits in.
 > **Index of the guide:** [vertical.md](../vertical.md); the sections keep their numbers over all its pages.
 > **Code:** `src/kelp/numerics/vertical.py:find_layer`, `src/kelp/numerics/vertical.py:find_layers`, `src/kelp/numerics/vertical_sigma.py:column_depth`, `src/kelp/numerics/vertical_sigma.py:sigma_interfaces_to_z`, `src/kelp/numerics/vertical_sigma.py:find_layer_sigma`, `src/kelp/numerics/vertical_sigma.py:find_layers_sigma`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
-## 1. Two vertical coordinate systems
+## 1. Vertical coordinate systems
 
 The ocean models KELP tracks in store their fields on vertical layers, but
-the two model families describe those layers differently. The mesh records which
+they describe those layers differently. The mesh records which
 description applies in `mesh.vertical_coord`, and the integrators dispatch on
 that string to choose the right backend.
 
@@ -18,16 +18,20 @@ interface depths are stored directly in `mesh.sigma` as metres
 (positive-down), for example `[0, 10, 20, 50, ...]`. The local bottom is a
 separate per-node depth in `mesh.depth`, so two columns can use different numbers
 of the shared levels but the level depths themselves never move. This is the
-arrangement used by the FESOM2 z-level model. One exception: in 3-D NEMO,
+arrangement of FESOM2, FESOM 1.4, HEALPix, `lonlat_centre` and the C-grids with z-levels. One exception: in 3-D NEMO,
 Oceananigans and MITgcm runs whose layers move with the sea surface, every column stretches its levels by a
 factor of its own, and the depth counts from the moving surface
-([nemo/moving_layers.md](../nemo/moving_layers.md)). ROMS: [roms.md](../roms.md).
+([nemo/moving_layers.md](../nemo/moving_layers.md)).
+
+**layers that follow the bottom on a C-grid (`vertical_coord == "terrain"`).** In 3-D ROMS and CROCO runs every cell has the depths of
+its own interfaces, and the layers move with the sea surface: [roms/layers.md](../roms/layers.md). `mesh.sigma` then holds nominal
+depths only. The step on the cell sides finds the layer of a particle itself; §2 does not apply to it.
 
 **sigma (`vertical_coord == "sigma"`).** Here the layers are
 **terrain-following**: each water column is split into the same number of layers,
 but their physical depths stretch and shrink with the local water depth and the
-moving free surface. `mesh.sigma` no longer holds metres — it holds the
-dimensionless sigma values of the interfaces (for this model family, `1` at the
+moving free surface. `mesh.sigma` holds no metres but the
+dimensionless sigma values of the interfaces (`1` at the
 surface descending to `0` at the bottom). The physical depth of an interface in a
 given column is recovered on the fly from the column thickness. With node depth
 `d`, free-surface elevation (sea-surface height) `\eta`, and a minimum thickness
@@ -50,10 +54,10 @@ so layer finding and clamping in the sigma backend always take the live
 free-surface elevation, whereas the z-level backend needs only the fixed levels
 and the per-node bottom.
 
-In both systems the vertical velocity field `W` is **node-based and stored at the
+With z-levels and sigma on nodes or elements the vertical velocity field `W` is **node-based and stored at the
 `K` interfaces**: `VelocityField.w` has shape `(K, N)` for `K` interfaces and `N`
-nodes (it is `None` in 2-D runs). The particle's depth, by contrast, is always a
-physical depth in metres regardless of which coordinate system the mesh uses —
+nodes (it is `None` in 2-D runs; on a C-grid it belongs to the cells). The particle's depth, by contrast, is always a
+depth in metres regardless of which coordinate system the mesh uses —
 the sigma transform is applied locally, inside the vertical kernels, and never
 leaks into the particle state.
 

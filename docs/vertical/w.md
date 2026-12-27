@@ -20,16 +20,14 @@ converts once, at read time (`src/kelp/readers/__init__.py:resolve_w_sign`):
 | FESOM 1.4 (`fesom14`) | `wo` on the levels | positive up (published: `standard_name = upward_sea_water_velocity`; raw output: no attribute, the family default) | negated |
 | ng5 IFS-FESOM (`healpix`) | `avg_wo` | positive up ("Time-mean upward sea water velocity"; +2·10⁻⁵ m/s at 50 m in the equatorial Pacific) | negated |
 | FESOM-C (`fesomc`) | `w` (= `Wvel`) on `sigma` | positive **up**; the flux through the **sigma interfaces** per unit area, zero at the surface and the bottom (`fv_3D_vel.F90:vert_vel_sigma`) | negated; the step integrates the sigma fraction with it (below); `w_cart` is refused |
+| C-grids (`nemo` `cgrid`, `mitgcm`, `oceananigans`, `roms`) | none is read | — | computed from the flow through the sides of the cells ([velocity_interpolation.md](../velocity_interpolation.md) §8), positive down from the start |
 | `utils/reconstruct_w.py` output | `w` | positive **down** (KELP internal), stamped `positive = "down"` | none |
 | `utils/reconstruct_w_healpix.py` output (`healpix`, `data.ncinput_w`) | `avg_wo` on `level_w` | positive up, stamped `positive = "up"` and `standard_name = upward_sea_water_velocity` (`w_reconstruction.md` §6) | negated |
 
 The file's convention is resolved as `mode.w_positive` (`up`/`down`) >
 the variable's CF `positive` attribute > its CF `standard_name`
-(`upward_…`/`downward_…`) > the reader's producer default. A W
-file written by `utils/reconstruct_w.py` before 2026-09-23 carries no
-attribute; read it with `mode.w_positive: down`. Until 2026-09-23 no reader
-converted: every FESOM2/HEALPix 3-D run moved particles vertically in the
-wrong direction (`tests/test_w_sign_contract.py` now checks the sign on real output).
+(`upward_…`/`downward_…`) > the reader's producer default. A file that is positive down
+and does not say so needs `mode.w_positive: down`. `tests/test_w_sign_contract.py` checks the sign on real output.
 
 *Coastal FESOM (sigma).* FESOM-C writes the sigma-coordinate vertical
 velocity `w` (`Wvel`): the flux through the sigma interfaces per unit area,
@@ -89,8 +87,7 @@ the flow through them. The particle's zstar coordinate obeys
 `ds/dt = w·H/(H+η)`; KELP integrates `w` itself on the fixed reference levels
 (where the horizontal velocities also live), i.e. it drops the factor
 `H/(H+η)` — a relative error `η/H` in the vertical RATE (about 10⁻⁴ in the deep
-ocean, 1–2 % on a 50–100 m shelf; the regional crops carry no `ssh`, so the
-factor cannot be applied there). Integrated over a trajectory this is at most
+ocean, 1–2 % on a 50–100 m shelf). Integrated over a trajectory this is at most
 `η/H` times the particle's total vertical excursion, and it can accumulate
 when `w` and `η` are correlated. Separately, the recorded depth is the zstar
 (reference) depth, which differs from the physical depth by `η·(1 − z/H)` at
@@ -141,8 +138,8 @@ near the sea floor could pull a below-bottom `W` from a shallower neighbour into
 the horizontal blend. Clamping each neighbour to its own column keeps the
 contribution physical. Every method also degrades gracefully — if its stencil is
 unusable (too few neighbours, a singular fit matrix, or no containing element),
-it falls back to the nearest-node bottom-aware profile value, so the result is
-always a finite `W` and never NaN.
+it falls back to the nearest-node bottom-aware profile value, so finite data
+always give a finite `W`.
 
 ### 3.1 No vertical motion of the water: `mode.w_source: zero`
 

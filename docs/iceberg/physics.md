@@ -57,7 +57,7 @@ The mean is taken again at every stage of the time integration. In a current tha
 does not change with depth, and without wind and ice, an iceberg follows exactly
 the path of a passive particle in the surface current.
 
-**On C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`).** The one column is the
+**On C-grid meshes** ([iceberg.md](../iceberg.md) §13 lists them). The one column is the
 containing cell `c` itself, whose layers end at the cell floor `B` (partial bottom cells
 included). At the iceberg's position `(x, y)` in cell `c`, the velocity `U_k` of each wet
 layer `k` is computed from the normal speeds on the four sides of the cell with the flux
@@ -331,7 +331,7 @@ What the bed and elevation are depends on the mesh:
 
 - **FESOM2 and HEALPix.** The water depth is the bed at the nearest node plus the
   sea-surface elevation there.
-- **C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`).** In 3-D, and in 2-D
+- **C-grid meshes.** In 3-D, and in 2-D
   whenever the mesh file carries vertical levels (MITgcm grids always have levels; a 3-D
   NEMO `mesh_mask` or `domain_cfg` used in 2-D also has levels), the bed is the floor of
   the containing cell, partial bottom cells included, with either value of

@@ -74,7 +74,7 @@ the valid values. A key set to `null` counts as not given.
 | `temp_var` | — | required with `decay` | The temperature variable of the run's own output. Its `units` must be kelvin or degrees Celsius. |
 | `salt_var` | — | required with `decay` and `basal_gate: freezing`, `basal_law: three_equation` or `side_melt: rackow2017` | The salinity variable of the run's own output. |
 | `atmos_stream` | — | required | The entry of `data.aux_streams` with the 10-m wind, roles `u10` and `v10` in m s-1. |
-| `ice_stream` | — | required with `lock` | The entry of `data.aux_streams` with the sea ice, roles `conc`, `u`, `v`, and `volume` or `thickness` (`reader: fesom2`, `healpix`, `nemo`, or `mitgcm` matching the run's mesh; [§7](iceberg/inputs.md)). |
+| `ice_stream` | — | required with `lock` | The entry of `data.aux_streams` with the sea ice, roles `conc`, `u`, `v`, and `volume` or `thickness` (`reader: fesom2`, `healpix`, `nemo`, or `mitgcm` matching the run's mesh; the other C-grid readers read no sea ice; [§7](iceberg/inputs.md)). |
 | `current` | — | `draft_mean` | `draft_mean` (3-D runs) or `surface`. |
 | `lock` | — | `true` | The iceberg moves with dense sea ice. |
 | `lock_strength` | — | `true` | The strength of the ice counts too; `false`: the concentration alone. |
@@ -101,7 +101,7 @@ the valid values. A key set to `null` counts as not given.
 | `seed` | — | `numerics.diffusion.seed` (default `0`) | Random seed for the Poisson breakup draw; integer in `[0, 2^64)`. Only with `breakup: england2020`; refused otherwise. |
 | `grounding` | — | `true` | Icebergs may run aground. |
 | `bed_map` | — | none | `{map: <name>, under: footprint \| centre}` (`under` defaults to `footprint`). Takes the sea bed for grounding from `data.maps.<name>` ([configuration/data.md](configuration/data.md) §5.3), falling back to the mesh bed where the map has no value ([iceberg/bed_map.md](iceberg/bed_map.md) §15). Refused with `grounding: false`. |
-| `boundaries_as_coast` | — | `false` | Must be `true` on a regional FESOM2 or HEALPix mesh, where every edge then acts as a coast, also the open ones. Refused on C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`), which distinguish coasts from open edges ([§7](iceberg/inputs.md)). |
+| `boundaries_as_coast` | — | `false` | Must be `true` on a regional FESOM2 or HEALPix mesh, where every edge then acts as a coast, also the open ones. Refused on C-grid meshes ([§13](#13-scope-and-limits)), which distinguish coasts from open edges ([§7](iceberg/inputs.md)). |
 | `rho_berg` | kg m-3 | `850.0` | Density of the iceberg; between 800 and 920. |
 | `rho_water` | kg m-3 | `1025.0` | Density of the water; between 1000 and 1040. |
 | `c_air`, `c_water` | 1 | `1.3`, `0.9` | Drag coefficients of the wind drift; above 0. |
@@ -249,11 +249,10 @@ these numbers. A run that is resumed with another value is refused.
 | Regional FESOM2 or HEALPix mesh | `the mesh covers 4.1 % of the globe, so some of its edges are open water and not coast, and the mesh does not say which; valid: a global mesh, or boundaries_as_coast: true to hold bergs at every edge` |
 | `boundaries_as_coast: true` on a C-grid mesh | `boundaries_as_coast: true, and this mesh knows its open edges: bergs leave there and slide along the coast; valid: no boundaries_as_coast` |
 | Unsupported mesh (FESOM-C, NEMO `tpoint`, FESOM 1.4) | `icebergs run on fesom2, on healpix or on meshes with velocities on the cell sides (z-levels in 3-D) in this version` |
+| 3-D run on ROMS output | `on layers that follow the bottom a 3-D run takes ...; an iceberg needs means over the water column, which are not there on such layers` |
 | Mesh without a bed depth | `grounding needs the bed depth and the mesh has none (zbar_n_bottom of the FESOM2 mesh file; a depth variable or 3-D output on HEALPix; a bathymetry or a mesh file with levels on a C-grid); valid: a mesh with depths, or grounding: false` |
 | NEMO `zps` mesh file without `e3t_0`, `e3u_0`, `e3v_0` in 3-D | `mesh file '<path>': the vertical grid has partial steps (zps) but the file lacks e3t_0 / e3u_0 / e3v_0; full reference cells would misplace the floor and the fluxes (use a mesh_mask / domain_cfg that carries them)` |
 | C-grid sea-ice speeds not on U and V points | `data.aux_streams.ice: sea ice: <n> closed cell sides have a speed: these are not the normal speeds at the U and V points of the grid (<u_var>, <v_var>)` ([sea_ice/cgrid.md](sea_ice/cgrid.md) §14.1) |
-| Regional mesh | `the mesh covers 4.1 % of the globe, so some of its edges are open water and not coast, and the mesh does not say which; valid: a global mesh, or boundaries_as_coast: true to hold bergs at every edge` |
-| Mesh without a bed depth | `grounding needs the bed depth and the mesh has none ...; valid: a mesh with depths, or grounding: false` |
 | `bed_map` with `grounding: false` | `bed_map: the map <name> is read by the test of the grounding, and this run has grounding: false; valid: no bed_map, or grounding: true` |
 | `bed_map` naming a map not in `data.maps` | `modules.iceberg: bed_map: data.maps has no map '<name>'; valid: ...` |
 | A map in `data.maps` no module reads | `data.maps.<name> is read by no module; remove it` |
@@ -287,7 +286,9 @@ refused.
 
 **Where it runs.** FESOM2 meshes with node or element velocities, HEALPix meshes with
 `mesh.healpix_geometry: dual`, and C-grid meshes with velocities on the cell sides
-(`mesh.nemo_grid: cgrid` and `mesh.type: mitgcm`), in 2-D or 3-D z-levels, forward in time. `numerics.integrator` is `euler`, `rk2`
+(`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `lonlat_centre`, and `roms` in
+2-D only), in 2-D or 3-D z-levels, forward in time. The last three readers read no sea ice, so
+such a run needs `lock: false` and has the erosion of open water. `numerics.integrator` is `euler`, `rk2`
 or `rk4`, `numerics.temporal_reconstruction` `linear`, `mode.uv_vertical` `layer`,
 `numerics.elem_search` `local` or `walk` ([localization.md](localization.md) section 7), and `time.on_exhausted` `stop` or `cycle` (wind and ice repeat with the ocean, for runs
 over many years: [aux_streams/repeating.md](aux_streams/repeating.md)). On FESOM2 and HEALPix,
@@ -306,7 +307,8 @@ every run.
 
 **Refused:** diffusion of the run, backward runs,
 `numerics.integrator: rk45`, `numerics.temporal_reconstruction: pchip`, every other
-physics module beside `iceberg`, FESOM-C, NEMO `tpoint`, FESOM 1.4, sea ice from
+physics module beside `iceberg`, FESOM-C, NEMO `tpoint`, FESOM 1.4, ROMS in 3-D, the
+eddy-induced velocity ([eddy_velocity.md](eddy_velocity.md)), sea ice from
 `cf_latlon`, C-grid sea-ice speeds that are not on U and V points,
 `boundaries_as_coast: true` on C-grid meshes, in 3-D on C-grid meshes cutting
 `mode.max_levels`, and `mode.uv_vertical: linear` on every mesh.
@@ -342,8 +344,8 @@ physics module beside `iceberg`, FESOM-C, NEMO `tpoint`, FESOM 1.4, sea ice from
    `utils/iceberg_seeds.py` to chain the parent run, the fragment run, and the meltwater
    run ([§11](iceberg/meltwater.md)).
 4. **Forward runs only**, because melt and grounding cannot be undone.
-5. **A 3-D run needs the vertical velocity `w` on FESOM2 and HEALPix**, although icebergs do not use it. For a HEALPix
-   store without `w`, see `w_reconstruction.md` §6. On C-grid meshes, the reader computes `w` from side fluxes, so no W file is needed.
+5. **A 3-D run looks for the vertical velocity `w` on FESOM2 and HEALPix**, although icebergs do not use it. For
+   output without `w` set `mode.w_source: zero`. On C-grid meshes, the reader computes `w` from side fluxes, so no W file is needed.
 6. **`numerics.sample_interp` must be `barycentric` or `nearest` on FESOM2 and HEALPix** when temperature or salinity is
    averaged over the draft (`side_melt: merino2016` or `rackow2017`). On C-grid meshes, the averages need no setting; `sample_interp` only chooses how the temperature at the keel is read (linear in depth, or `nearest` = the value of the layer).
 7. **`berg_dmelt` in the trajectories is the melt of one step.** With `numerics.output_freq` above

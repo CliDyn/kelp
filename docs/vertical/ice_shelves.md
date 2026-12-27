@@ -255,7 +255,7 @@ A particle in the open sea above no ice, but inside the box, counts as inside: k
 - **`mode.max_levels`** must keep water below the deepest base of interest. Where it keeps no layer of water, the ice is closed at every
   depth (6.4).
 - **The ice does not melt and gives no melt water**, and its base does not move.
-- **Other models:** NEMO, MITgcm, Oceananigans and FESOM 1.4 meshes with cavities are refused.
+- **Other models:** NEMO, MITgcm, Oceananigans and FESOM 1.4 meshes with cavities are refused, and so is ROMS in 3-D.
 - **Cost:** with `numerics.elem_search: local` the rule adds one search of the element per step; with `walk` the
   element is known already. A horizontal random walk adds one more search, with `local` only.
 

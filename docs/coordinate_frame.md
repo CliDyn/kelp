@@ -1,7 +1,7 @@
 # KELP coordinate frame
 
 > **Covers:** the optional Euler-rotated tracking frame — why it is needed near the pole, which readers have it, what rotates (mesh points and velocity vectors) and what does not (scalar fields), and the contract that seeds go in as geographic coordinates and trajectories come out as geographic coordinates.
-> **Does not cover:** the `mesh.rotation` config key and its accepted values (see `configuration/mesh.md` §4); horizontal velocity interpolation (see `velocity_interpolation.md`); the full prose walk-through of the design trade-offs (see `interpolation.md` "Coordinate frame (rotated-pole tracking)").
+> **Does not cover:** the `mesh.rotation` config key and its accepted values (see `configuration/mesh.md` §4); horizontal velocity interpolation (see `velocity_interpolation.md`).
 > **Code:** `src/kelp/core/rotation.py:euler_matrix`, `src/kelp/readers/fesom2.py:_apply_mesh_rotation`, `src/kelp/tracking.py:_geo_view_for_record`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -289,3 +289,35 @@ When `Mesh.rotation_angles` is `None`, every one of these hooks is dormant: each
 returns the same object it was given, the search structures are built on the
 unmodified geographic coordinates, and the run is byte-for-byte identical to one
 with no rotation code present at all.
+
+
+## 6. Accuracy (measured)
+
+With rotation **ON**, a mid-latitude run differs from the geographic run by a tiny
+amount — **~1.2 × 10⁻⁶ degrees** at lat 5°N (3 steps, dt = 3600 s, RK2, element
+layout). This is a **legitimate discrete chart difference**, not a bug:
+
+- The dominant mechanism is the **non-rotation-equivariant circular-mean centroid
+  carrier** (§3): the reader evaluates element velocities at the
+  geographic centroid and rotates that point, but the rotated triangle's centroid
+  lies elsewhere — an O(1), resolution-independent carrier shift. The analytic
+  chart-metric term (~3 × 10⁻¹⁰) and the leastsq fit error (~1.7 × 10⁻⁷) are
+  sub-dominant.
+- It **converges with `dt`**: the carrier-shifted velocity is interpolated and
+  integrated, so the position difference carries the RK time-truncation factor.
+  The **element** layout converges roughly **quadratically** (measured ratio ~3.5
+  halving `dt`); the **node** layout (`unod`/`vnod`, which requires
+  `uv_interp: barycentric`) converges only **first order** (ratio ~2.0), because
+  barycentric weights are themselves not rotation-equivariant.
+- A genuine **frame bug** — a missing, doubled, or wrong un-rotation — would be
+  **O(tens of degrees)** (measured 41.9° for a missing un-rotate) and
+  **`dt`-independent** (a constant rotation offset, convergence ratio exactly 1.0).
+  The order-of-magnitude gap is how the test suite separates the two.
+
+Near the pole the trade is decisive: the geographic tracker **fails entirely**,
+while the rotated tracker follows great circles to **sub-metre accuracy**. The
+transpolar test seeds a pure rotated-meridional flow through a mesh that genuinely
+covers the geographic North Pole (a node lands on `|lat| = 90`); the geographic
+longitude flips ~180° across the crossing, and the maximum 3-D chord error to the
+analytic great circle is **6.8 × 10⁻⁸ m** (68 nanometres — a spatially constant
+rotated field makes the rotated-frame motion exact under RK2).

@@ -22,11 +22,11 @@ polygon weights — link out to `interpolation.md` rather than expecting them
 here.
 
 
-Both methods start from the particle's **nearest node** delivered by the grid hash
+The methods for elements and nodes start from the particle's **nearest node** delivered by the grid hash
 (`localization.md`). That anchor is exact only where the window provably contains the true
 nearest node; where it does not (high latitude of a rotated frame, a small explicit cell) the
 least-squares ring and the containment start differ from the exact-anchor run — a stencil
-perturbation, not a failure — unless `mesh.exact_nearest` is on (2026-09-12).
+perturbation, not a failure — unless `mesh.exact_nearest` is on, which is the default.
 
 ## 1. Three methods, one registry
 
@@ -58,9 +58,8 @@ by `get_interpolator_single(name)`
 (`src/kelp/numerics/interpolate.py:get_interpolator_single` →
 `interp_leastsq_single` / `interp_barycentric_single` /
 `interp_edge_leastsq_single`); these are kept as the single-point API (tests
-and direct callers) — the 3-D Runge-Kutta stage loops nowadays evaluate their
-stages through the vectorised `_interp_uv_at` shim instead of a per-particle
-loop. The registry contract is simply: a name resolves to a
+and direct callers); the Runge-Kutta stages go
+through the vectorised `_interp_uv_at`. The registry contract is simply: a name resolves to a
 function with a fixed signature, and the rest of the code never needs to know
 which method is active.
 
@@ -249,8 +248,8 @@ again reverts the particle to OUTSIDE.
 
 ## 4. Node vs element velocity layout
 
-FESOM-family models can store horizontal velocity in two places on the mesh, and
-`VelocityField.uv_layout` records which one a given run uses:
+Meshes of triangles and quadrilaterals have horizontal velocity in one of two places, and
+`VelocityField.uv_layout` records which one a given run uses (`"side"`, the third value, is §8):
 
 - **element layout** (the FESOM default) — `u` and `v` live at element centres,
   one value per element. This is the natural input for the least-squares fit,
@@ -307,7 +306,7 @@ substep, per alive particle (dead particles are skipped — see `localization.md
   monotone-cubic PCHIP blend; see `time_integration.md` §4). The leastsq kernel
   math *is* the least-squares fit, so those kernels are only eligible when
   `uv_interp == "leastsq"` on element-layout velocity.
-  **Exception (2026-08): node-layout `barycentric` with a next snapshot supplied**
+  **Node-layout `barycentric` with a next snapshot supplied**
   takes its own fused RK2/RK4 kernels (`_fused_rk{2,4}_step_2d_bary_tinterp` →
   `_interp_barycentric_core_tinterp`, the same nested time blend applied per
   VERTEX on the untouched barycentric geometry); with `mesh.exact_nearest:
@@ -326,16 +325,14 @@ substep, per alive particle (dead particles are skipped — see `localization.md
   paths.
 - **3-D Runge-Kutta stages** after the first evaluate at per-particle sample
   points fed through `_interp_uv_at` to the same vectorised (parallel) registry
-  kernels via a shallow stage state — multi-pass, but not per-particle serial
-  (the historical one-particle-at-a-time stage loop was parallelized in 2026-08;
-  the single-particle twins from `get_interpolator_single` remain for the
-  diffusion-kick revalidation and direct callers).
+  kernels via a shallow stage state. The single-particle twins from
+  `get_interpolator_single` serve the diffusion-kick revalidation and direct callers.
 
 In every case the interpolator returns `(u, v, ok)` per particle; `ok = False`
 sends that particle OUTSIDE as described in §2 and §3, and the integrator
 advances only the particles that interpolated successfully.
 
-## 6. 3-D layer-indexed barycentric cores (2026-08)
+## 6. 3-D layer-indexed barycentric cores
 
 The fused 3-D RK2 kernel interpolates node-layout u/v with layer-indexed
 twins of the barycentric time-blend cores:
@@ -344,13 +341,12 @@ vertex, endpoint shortcuts identical to `_make_stage_vels`) and
 `_interp_barycentric_core_pchip4_3d` (per-vertex 4-snapshot
 Fritsch–Carlson cubic via `_pchip_value_scalar`).  Geometry — containment
 search, compacted vertex ring, centroid-anchored dateline-safe metric
-projection, `_polygon_weights` — is byte-for-byte the untouched 2-D
-core's; the only difference is that every vertex read happens at the
+projection, `_polygon_weights` — is that of the 2-D core; the only difference is that every vertex read happens at the
 particle's mid-layer (`u[layer, node]`), because u/v are layer-piecewise
 in the vertical. A depth-linear field (§7) is read linearly in depth instead,
 by the `_dl` twins of these cores.
 
-## 7. Depth-linear horizontal velocity (`uv_vertical`, 2026-10)
+## 7. Depth-linear horizontal velocity (`uv_vertical`)
 
 With `mode.uv_vertical: linear` the layer-centred u/v are linear in depth
 between the layer centres (a reader with level data, `uv_vertical =

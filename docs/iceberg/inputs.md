@@ -221,8 +221,7 @@ faces the push. `berg_n_held` counts these steps. A held iceberg goes on melting
 iceberg at rest, and drifts away when wind and current allow it.
 
 The coast is that of the mesh, a line of straight pieces, on HEALPix and C-grid meshes a
-staircase of cell edges. On C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`),
-icebergs cannot enter dry cells and slide along closed cell sides (`SideGrid.closed_sides`,
+staircase of cell edges. On C-grid meshes, icebergs cannot enter dry cells and slide along closed cell sides (`SideGrid.closed_sides`,
 including closed faces between wet cells and closed walls at the border of the raster). An
 iceberg on its way along a staircase coast is slower than the current, because it follows
 every step of the staircase, and a pocket between two cells can hold it when the push
@@ -237,10 +236,11 @@ An iceberg that is released on land or outside the mesh becomes `OUTSIDE`.
 **Ice shelves.** A FESOM2 mesh with cavities goes on under the ice shelves. The front of a
 shelf acts on an iceberg as a coast does. An iceberg released under a shelf becomes `OUTSIDE`
 in its first step. A run of icebergs alone needs none of the settings that other particles need on such a
-mesh ([../vertical/ice_shelves.md](../vertical/ice_shelves.md) §6.3), and takes currents on elements too. On C-grid meshes, both readers refuse grids that carry ice-shelf cavities:
+mesh ([../vertical/ice_shelves.md](../vertical/ice_shelves.md) §6.3), and takes currents on elements too. On C-grid meshes the readers refuse grids with ice-shelf cavities, ROMS in 3-D:
 the NEMO reader refuses with `has ice-shelf cavities (IsfCav / misf > 1 / top_level > 1 /
-isfdraft > 0 at wet columns); they are not supported (levels must start at the surface)`, and
-the MITgcm reader refuses with `has partial cells above the lowest level: ice shelves are not
+isfdraft > 0 at wet columns); they are not supported (levels must start at the surface)`,
+the MITgcm reader with `has partial cells above the lowest level: ice shelves are not
+supported`, and the Oceananigans reader with `<n> columns have land above water (an ice shelf): not
 supported`. Where a C-grid model represents ice shelves as land, their front is a closed
 coast like any other.
 
@@ -255,8 +255,7 @@ mesh counts as regional when it was cut by one of KELP's extraction tools or by
 `mesh.crop_bbox`, or when it covers less than 55 % of the globe (the world ocean covers about
 71 %).
 
-On C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`), the mesh distinguishes
-closed sides from open edges (`SideGrid.closed_sides`). Icebergs slide along closed sides and
+On C-grid meshes, the mesh distinguishes closed sides from open edges (`SideGrid.closed_sides`). Icebergs slide along closed sides and
 leave through open edges with status `OUTSIDE` (`OUT_OF_BOUNDS`), keeping their step-start
 position and step velocity and counted in neither `berg_n_held` nor `berg_n_slid`. A regional
 box or crop therefore needs no `boundaries_as_coast` key, and setting
@@ -281,6 +280,9 @@ fluxes). The 10-m wind comes from a `reader: cf_latlon` stream; sea ice comes fr
 cell-centre ice speeds are refused; [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1). Sea-surface
 elevation is 0 m (in a 3-D run whose layers move with the surface, that of the containing cell), and the bed is the floor of the containing cell on any mesh with levels
 ([§2.7](physics.md)).
+
+`oceananigans`, `lonlat_centre` and `roms` (2-D only) take icebergs with the same settings, but these
+readers read no sea ice: leave `ice_stream` out and set `lock: false`.
 
 **NEMO (`mesh.nemo_grid: cgrid`)**, 3-D with sea ice from `siu`, `siv`, `siconc`, `sithick`
 (for ice volume per area such as `sivol` or `sivolu`, map role `volume` and leave
