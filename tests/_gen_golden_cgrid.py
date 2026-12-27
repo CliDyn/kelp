@@ -659,7 +659,8 @@ def coverage(name: str, res: Dict[str, np.ndarray], tmp_path: Path) -> Dict[str,
     The positions are placed in the cells of the generator's own rasters, so
     the counts do not rest on the tracker.  ``fold``, ``seam``: crossed it;
     ``shore``: spent a step in a cell with land beside it; ``thin``: spent a
-    step in a column of one level; ``dry``: ended in a dry cell; ``left``: ended OUTSIDE; ``cells``: changed the cell; ``depths``:
+    step in a column of one level; ``dry``: released in a dry
+    cell; ``left``: ended OUTSIDE (those of ``dry`` too); ``cells``: changed the cell; ``depths``:
     changed to a column of another depth; ``layers``: changed the layer;
     ``bottom``: entered the bottom layer of a column during the run;
     ``floor``: at or below the floor of its column."""
@@ -686,7 +687,7 @@ def coverage(name: str, res: Dict[str, np.ndarray], tmp_path: Path) -> Dict[str,
     out = {"cells": count(moved),
            "shore": count(alive & (nl > 0) & _neighbour_dry(r)[jc, ic][cell]),
            "thin": count(alive & (nl == 1)),
-           "dry": int(np.count_nonzero(nl[:, -1] == 0)),
+           "dry": int(np.count_nonzero(nl[:, 0] == 0)),
            "left": int(np.count_nonzero(res["status"][:, -1] == 3))}
     if r.fold:
         x = wrap(lon - (180.0 if np.abs(r.flon).min() > 90.0 else 0.0))

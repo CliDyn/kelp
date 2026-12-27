@@ -251,7 +251,7 @@ def test_nemo_run_with_both_kicks(basin, whole):
 
 def test_seeds_without_water_under_mixing(basin):
     """The message on such seeds does not promise that they never move: the one below the floor
-    comes to the bed and is mixed from there, the one on land rests."""
+    comes to the bed and is mixed from there, the one on land ends where it is."""
     lon, lat = 2.4 * D, 1.6 * D
     floor = _floor(basin, lon, lat)
     seeds = np.array([[lon, lat, floor + 4.0], [8.5 * D, lat, 3.0]])
@@ -261,6 +261,7 @@ def test_seeds_without_water_under_mixing(basin):
     assert len(said) == 1 and "2 of 2 seeds" in said[0]
     assert "without a physics module and without diffusion they never move" in said[0]
     out = _output(path)[0]
+    assert (out["status"][0] == 1).all() and (out["status"][1] == 3).all()
     assert (out["z"][0] <= floor - BED_GAP).all() and np.ptp(out["z"][0]) > 0.1
     for name, at in zip(("lon", "lat", "z"), seeds[1]):
         np.testing.assert_allclose(out[name][1], at, rtol=1e-13)

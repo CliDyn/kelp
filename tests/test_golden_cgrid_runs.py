@@ -48,7 +48,7 @@ _FOLD = {"fold": 2, "seam": 1}
 _DEEP = {"depths": 15, "layers": 15, "bottom": 9}
 NEEDS = {
     "2d_open_crop": {"left": 15}, "3d_open_crop": {"left": 15, **_DEEP},
-    "2d_diffusion_uniform": {"dry": 8}, "2d_on_3d_mesh": {"thin": 15},
+    "2d_diffusion_uniform": {"left": 15}, "2d_on_3d_mesh": {"thin": 15},
     "3d_full_rk4": {"floor": 3, **_DEEP}, "3d_zps_shrunk_rk4": {"floor": 3, **_DEEP},
     "3d_zps_porous_rk2": {"floor": 3, **_DEEP}, "3d_zps_euler_back": _DEEP,
     "3d_float32": _DEEP, "3d_prefetch": _DEEP, "3d_shared": _DEEP,

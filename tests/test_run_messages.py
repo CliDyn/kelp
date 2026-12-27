@@ -155,7 +155,7 @@ def test_sigma_bed_is_the_still_water_depth(sloping):
 
 
 def test_nemo_cells_without_water():
-    """NEMO C-grid: a seed on land or below the floor of its cell never moves."""
+    """NEMO C-grid: a seed on land ends as outside, one below the floor of its cell never moves."""
     from tests.test_nemo_cgrid3d import DZ, NX, NY, _box, _elem
     nlev = np.full((NY, NX), 2)
     nlev[3, 3] = 0
@@ -166,7 +166,8 @@ def test_nemo_cells_without_water():
     check = seedcheck.check_seeds(mesh, lon, lat, z, three_d=True)
     assert (check.outside, check.below, check.first_below) == (0, 2, 1)
     text, = seedcheck.seed_warnings(check, lon, lat, z)
-    assert "2 of 3 seeds lie on land or below the floor" in text and "never move" in text
+    assert "2 of 3 seeds lie on land or below the floor" in text
+    assert "Those on land end as outside in their first step" in text and "never move" in text
     flat2d = seedcheck.check_seeds(mesh, lon, lat, 0.0 * z, three_d=False)
     assert (flat2d.below, flat2d.first_below) == (1, 2)
     assert seedcheck.seeds_line(flat2d).endswith("3, of them 0 outside the mesh, 1 on land")
