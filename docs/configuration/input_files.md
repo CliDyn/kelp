@@ -22,7 +22,7 @@ it ends in `.zarr` or is a directory containing a `.zattrs` (Zarr v2) or
   time dimension and cover every record of `ncinput` (extra records are
   dropped; compared as instants, so another epoch or unit, or a coarser
   cadence, is refused — a merge by label would pad the unmatched records with
-  NaN; since 2026-10-04).
+  NaN).
 - Variables are then resolved by name inside the merged dataset (see
   `mode.var_*` in [§2](mode.md)).
 
@@ -86,7 +86,7 @@ detected from the path:
 - If `ncinput` lacks an ssh variable: `ncinput_eta` is opened when set, else
   a `3D`→`2D` filename sibling is tried, else eta = 0 (one warning). The two
   stores must share the exact time axis.
-- **Separate stores** (2026-11; [healpix.md](../healpix.md) §2): `ncinput` is u's store;
+- **Separate stores** ([healpix.md](../healpix.md) §2): `ncinput` is u's store;
   `ncinput_v` and `ncinput_w` each name the one store that holds v or w (a list
   is refused), and `ncinput_scalars` one or more stores searched for the
   sampled variables and the beaching dry mask. Each separate store must have
@@ -98,8 +98,7 @@ detected from the path:
   any other. A joined variable that has no data at a record the run reaches is
   refused at that record, not zeroed. `kelp info` names the store of every
   variable the run reads. `mesh.meshpath` may be u's store without v (the wet
-  mask is then finite u alone). Until 2026-11 `ncinput_v` and `ncinput_w` were
-  refused for HEALPix.
+  mask is then finite u alone).
 - **Regional extracts** made by `utils/extract_healpix_region.py` are
   consumed transparently (the reader finds `healpix_index` inside): point
   both `meshpath` and `ncinput` at the extract; no `ncinput_eta` (ssh was
@@ -176,10 +175,6 @@ never by their names:
   margin. The NaN fill of the uncovered records is lazy (no extra memory).
   In a 2-D run (mode `Fdrift3D: false`) an `ncinput_w` that does not fit is
   skipped with a warning, since W is never read.
-  Before 2026-10-04 xarray attached these files by label without a check, so a
-  file on other stamps — a W written by `utils/reconstruct_w.py`, which then
-  carried relative seconds — came out all-NaN; such W files must be
-  regenerated (the tool now writes its source's own time coordinate).
 
 **FESOM2, missing values** — zeros and fill values (NaN) below the bed are both
 fine and give the same run, and so is a `w` missing at the sea surface and an ice concentration missing in open water; a value of `u`, `v` or `w` missing inside the water
@@ -194,9 +189,7 @@ element in the message (`io_and_time/finding_files.md` §2).
    (resp. `v`) is taken if present, else the first data variable.
 2. Optionally `w*` and `ssh*`, same "first sorted match, named variable or
    first variable" rule. Each is matched to the chosen `u` file record by
-   record (same rules as for `ncinput_v`/`ncinput_w` above; since 2026-10-04 —
-   the assembly aligns by label and used to stretch the axis with NaN
-   records): `v` must cover every `u` record; `w` may cover a contiguous
+   record (same rules as for `ncinput_v`/`ncinput_w` above): `v` must cover every `u` record; `w` may cover a contiguous
    block of them, and a `w*` file that does not fit is refused in 3-D (and
    when the reader gets no `mode` to tell) and skipped with a warning in 2-D
    (the prefix glob also catches files such as `wind_stress.nc`); an `ssh*`

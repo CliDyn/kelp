@@ -43,7 +43,7 @@ the tracker was developed privately from 2026-06.
   module or a derived density reads a temperature.
 - **Wind, waves and light on HEALPix pixels of any resolution, for any ocean mesh**
   (`docs/aux_streams/healpix.md`): a stream with `reader: healpix` no longer has to match the `nside`
-  and ordering of a HEALPix run. FESOM2, NEMO, MITgcm and HEALPix runs read it directly, without a
+  and ordering of a HEALPix run. Runs on every ocean mesh read it directly, without a
   remap to a latitude-longitude grid. The value comes from the four pixel centres around the particle,
   and vectors keep their direction across the poles. Regional extracts are accepted; `kelp info` and
   the run name the area they leave uncovered. Sea ice must still be on the run's own mesh. There is no new

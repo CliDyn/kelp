@@ -263,8 +263,9 @@ Because both modules declare `velocity_add` kernels, they inherit the
 
 - **Supported:** `mesh.type: fesom2` or `healpix` (`dual`) in 2-D or 3-D
   z-level with `mode.uv_vertical: layer`, and side-velocity C-grid meshes
-  (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` or `lonlat_centre`, [cgrid_modules.md](../cgrid_modules.md))
-  in 2-D and 3-D z-level (with diffusion off or `uniform` horizontal diffusion
+  (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` or
+  `lonlat_centre`, [cgrid_modules.md](../cgrid_modules.md)) in 2-D and 3-D, also on
+  the layers of `roms` that follow the bottom (with diffusion off or `uniform` horizontal diffusion
   -- isotropic `kh_zonal == kh_meridional` in 3-D -- and vertical `A_z` mixing
   in 3-D); integrators `euler`, `rk2`, or `rk4`, `temporal_reconstruction: linear`,
   diffusion off or `split`/`split_rk` (`fesom2` and `healpix`), vertical `A_z`
@@ -327,3 +328,5 @@ without vertical mixing, which gives practically the 2-D tracks;
 - **`oil`:** `windage` + `oil` is refused (rule `oil_windage`: `oil` carries its
   own wind drag on the slick, `oil.windage`). `stokes` with `source: waves` is
   allowed with `oil`; `source: wind_fraction` is refused (`oil/setup.md` §6.3).
+- **`iceberg`:** refused with both modules. The drift of a berg already contains the drag
+  of the wind, and it has no term for the Stokes drift ([iceberg.md](../iceberg.md)).

@@ -53,7 +53,7 @@ moving = MovingLayers(side_thickness="layer", least=least, most=most) if moves e
 mesh.sides = dataclasses.replace(mesh.sides, moving=moving)
 ```
 
-`side_thickness` is written into the output and the run record; `least` and `most` are the smallest and largest `J` in the records looked at (the sub-steps of the modules follow from `least`). Declare the option that switches this off with `MeshOption(..., record_default=False)`, so that records of runs without it stay as they were.
+`side_thickness` is written into the output and the run record; `least` and `most` are the smallest and largest `J` in the records looked at (the sub-steps of the modules follow from `least`). Set `in_scalar_files=True` when `J` is read from the files of `data.ncinput_scalars`: they then move the particles and belong to the record of the run. Declare the option that switches this off with `MeshOption(..., record_default=False)`, so that records of runs without it stay as they were.
 
 **In `read_velocities`**, when `mesh.sides.moving` is not `None`:
 

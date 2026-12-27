@@ -690,8 +690,3 @@ names the boundaries; the depth lives there.
   interpolation method, keyed by config option.
 - **`configuration.md`** — the full YAML configuration reference:
   every option, the file-discovery rules, and the common pitfalls.
-
-## 5. References
-
-- De Dominicis, M., Pinardi, N., Zodiatis, G., & Lardner, R. (2013). MEDSLIK-II, a Lagrangian marine surface oil spill model for short-term forecasting – Part 1: Theory. *Geoscientific Model Development*, 6(6), 1851-1869. https://doi.org/10.5194/gmd-6-1851-2013
-- Fingas, M. F. (2004). Modeling evaporation using models that are not boundary-layer regulated. *Journal of Hazardous Materials*, 107(1-2), 27-36. https://doi.org/10.1016/j.jhazmat.2003.11.007

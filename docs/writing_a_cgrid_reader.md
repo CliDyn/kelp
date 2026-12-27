@@ -9,6 +9,13 @@ A structured C-grid ocean model becomes an ordinary unstructured quadrilateral m
 
 **Shortest path to a working reader:** copy `tests/_side_reader.py`, declare `ReaderDeclaration(velocity_layout=lambda options: "side")`, build `Mesh` and `SideGrid` so `validate_quad_convexity` and `check_side_grid` pass, store your index maps in `mesh.reader_data`, and mirror `tests/test_side_reader_contract.py` plus `tests/test_import_boundaries.py`.
 
+**Ask the model first.** Find the answers in the source code or the manual of the model, never by a guess from the numbers:
+
+- On which side of a cell do U and V with the index `i`, `j` lie, and what does the model write on land: 0, a fill value or `NaN`? What does it write in the water where a value is zero? Some models leave out such values, and the file then holds a fill value in open water.
+- Is a speed or a transport stored, a snapshot or a mean, and does the time stamp give the start, the centre or the end of the mean?
+- How thick is a layer at a cell and at a side, at rest and when the sea surface moves?
+- Is a vertical velocity stored, at which interfaces, and is it positive up or down?
+
 | Question | Page |
 |---|---|
 | Step-by-step `load_mesh`, `SideGrid` and `ZLevelSides` fields, sign conventions, seams/folds/tile joints, shore vs open edges and dry ring | [writing_a_cgrid_reader/mesh.md](writing_a_cgrid_reader/mesh.md): §1 to §3, §5, §6 |

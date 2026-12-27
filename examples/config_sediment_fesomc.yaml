@@ -31,6 +31,7 @@ numerics:
   uv_interp: leastsq            # u and v on the elements
   w_interp: barycentric         # grains rest on the bed of the mesh, not on a plane through its nodes
   temporal_interp: true
+  prefetch_background: 1       # the next record is read while the steps run; one record more in memory, same results
   temporal_reconstruction: linear
   Dmin: 0.5                     # m: Dmin of the ocean model's namelist; water no deeper counts as dry
   z0b_min: 0.01                 # m: z0b_min of the same namelist; the gap between the bed and the grain

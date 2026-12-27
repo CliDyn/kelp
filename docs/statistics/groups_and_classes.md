@@ -24,7 +24,8 @@ only their own `[particle_offset, particle_offset + n_particles)` slice.
 **`by: group` on every dense item.** When `statistics.groups` is set, `group`
 is accepted in `by` on every dense item type (`counts`, `failures`, `crossings`,
 `horizon_crossings`, `snapshots`, `sums`, `field_events`, `regions`,
-`age_moments`, `budget`, `pair_separation`); using `by: group` without `statistics.groups` is refused at
+`age_moments`, `budget`, `pair_separation`, `face_transports`, `field_excursions`);
+using `by: group` without `statistics.groups` is refused at
 load. The `group` coordinate of every item is the sorted distinct group values
 of the **whole** groups file (not only the values present in one shard), so
 shards and jobs align cleanly on merge. On `snapshots`, `group` is also carried

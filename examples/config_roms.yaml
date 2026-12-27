@@ -20,6 +20,7 @@ numerics:
   integrator: rk4
   output_freq: 60              # one record an hour
   temporal_interp: true
+  prefetch_background: 1       # the next record is read while the steps run; one record more in memory, same results
   diffusion:                   # vertical mixing of the model; remove the section for tracks without it
     enabled: true
     scheme: uniform

@@ -18,6 +18,7 @@ numerics:
   integrator: rk4
   output_freq: 6
   temporal_interp: true        # blend between records
+  prefetch_background: 1       # the next record is read while the steps run; one record more in memory, same results
 
 mesh:
   type: oceananigans           # numerics.uv_interp: side is set automatically

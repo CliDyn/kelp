@@ -187,10 +187,9 @@ resumed or continued run equals the uncut run.
    KELP's trajectories: exact as bookkeeping, and non-divergent only as far as the
    trajectories conserve volume. Velocities interpolated from nodes or elements
    do not conserve volume exactly, so closed paths are rare in long runs and the
-   divergence of a cell holds the trajectories' own convergence; on the NEMO
-   C-grid path the trajectories follow the model's flux field, which conserves
-   volume up to the time stepping. Faces of the model's own grid are not available
-   in this version.
+   divergence of a cell holds the trajectories' own convergence; with velocities on
+   the cell sides (a C-grid) the trajectories follow the model's flux field, which conserves
+   volume up to the time stepping. Faces of the model's own grid are not available.
 3. **A scalar axis needs a scalar the data hold or derive.** `vertical: {variable:
    ...}` samples a variable of the dataset or a derived scalar: a density axis takes
    a density variable of the data or the derived sigma2 of `statistics.derived`

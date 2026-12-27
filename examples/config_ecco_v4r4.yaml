@@ -19,6 +19,7 @@ numerics:
   integrator: rk4
   output_freq: 24              # one record a day
   temporal_interp: true
+  prefetch_background: 1       # the next record is read while the steps run; one record more in memory, same results
 
 mesh:
   type: mitgcm

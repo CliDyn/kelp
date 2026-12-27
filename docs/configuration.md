@@ -83,10 +83,10 @@ Rules enforced by `load_config` (verified against the code):
    `data.ncinput_scalars`, `data.eddy_velocity.path`, `data.inicloud`, `data.output_path`, the `path` of every
    auxiliary stream and map, and the path settings of the modules. `numerics.shared_fields_dir` is NOT resolved: a
    relative value is taken from the current working directory (`~` is
-   expanded, since 2026-11).
+   expanded).
 5. Validation of values (allowed enum strings, ranges) happens at load time in
    each section's `__post_init__`; invalid values raise `ValueError`
-   immediately, before any data is opened. Since 2026-10-04 this also covers
+   immediately, before any data is opened. This also covers
    `mode.time_dir`, `numerics.integrator`, `numerics.w_interp`,
    `data.time_averaging`, `data.ts_convention`, `time.on_exhausted`, `time.duration_days` without
    `start_date`, `mode.sigma_layer` together with `mode.sigma_mean`, quoted

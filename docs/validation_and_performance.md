@@ -55,8 +55,8 @@ at (5°, 5°) with constant or analytically prescribed velocity — so the suite
 runs anywhere with no external files to download. The real-mesh smoke test
 (`tests/test_real_mesh.py`) exercises the readers against small committed
 fixtures cut from genuine model meshes (it skips only if those files are
-missing); the suites that need external model data — the HEALPix twin and
-W-sign suites — read their location from `KELP_TEST_DATA` and skip without it.
+missing); the tests that need external model data read its place from environment
+variables ([dev/testing.md](dev/testing.md)) and skip without them.
 
 
 ## 2. Analytical benchmarks
@@ -72,7 +72,7 @@ prescribes a constant velocity. With constant flow the displacement per step is
 exactly `Δlon ≈ U·dt / (cos(lat)·METERS_PER_DEG_LAT)` in the horizontal and
 `W·dt` in the vertical, so the particle's position after any number of steps is
 a closed form. Running this at several latitudes catches metric-term mistakes
-(the `cos(lat)` longitude scaling) and confirms all three integrators reproduce
+(the `cos(lat)` longitude scaling) and confirms that Euler, RK2 and RK4 reproduce
 a straight line exactly, which they must, since a first-order scheme is already
 exact on a constant field.
 
@@ -141,7 +141,8 @@ low-diffusivity regions — a well-known spurious accumulation. The
 variable-diffusivity schemes carry a deterministic drift-correction term
 precisely to prevent this, and the tests verify that the resulting particle
 distribution has the predicted shape with no false accumulation. Several of
-these distribution-shape and moment test cases were adapted from Parcels to
+these distribution-shape and moment test cases were adapted from Parcels
+(Delandmeter and van Sebille, 2019) to
 cross-check the results against an independent implementation of the same
 stochastic model. Those cross-checks are marked slow (they need a sibling
 reference setup), so they are deselected from the default run.
@@ -245,8 +246,8 @@ safe to optimise: any rewrite that alters a trajectory by even one bit fails
 loudly.
 
 **Fused vs unfused bit-identity.**
-Every integrator exists as a readable, dispatcher-style "unfused" path and an
-optimised, single-kernel "fused" path (see `time_integration.md`). The fused
+Euler, RK2 and RK4 exist as a readable "unfused" path and, for the most used
+options, as an optimised "fused" path in one kernel (see `time_integration.md`). The fused
 path is only justified if it is numerically indistinguishable from the
 reference. Regression tests run both on the same inputs and assert the
 trajectories are **bit-identical**, which also nails down summation order — a
@@ -268,8 +269,10 @@ component)` rather than a running stream (see `diffusion.md`). The tests in
 inputs give identical draws; and changing any one key changes the draw. From
 that follows, by construction, the most important property: the result is
 **independent of thread count and execution order**, because each draw depends
-only on its key. No test varies the thread count; the property was measured on
-the HEALPix twin (bit-identical across 1–64 Numba threads, `healpix.md`). This
+only on its key. Tests run the draws, the column step of the modules and the
+random walk in depth on cell sides with different numbers of threads and compare
+the bits;
+on a HEALPix store runs with 1 to 64 threads were identical (`healpix.md`). This
 is what lets diffusion run on many threads and still reproduce the
 single-threaded answer exactly. The same property is what makes restart reproducibility above possible:
 resuming at `step_index = N` regenerates the identical continuation.
@@ -416,4 +419,6 @@ guidance, and sizing recipes are in `performance.md`.
 
 ## 7. References
 
+- Blanke, B., & Raynaud, S. (1997). Kinematics of the Pacific Equatorial Undercurrent: an Eulerian and Lagrangian approach from GCM results. *Journal of Physical Oceanography*, 27(6), 1038-1053. https://doi.org/10.1175/1520-0485(1997)027<1038:KOTPEU>2.0.CO;2
 - Delandmeter, P., & van Sebille, E. (2019). The Parcels v2.0 Lagrangian framework: new field interpolation schemes. *Geoscientific Model Development*, 12(8), 3571-3584. https://doi.org/10.5194/gmd-12-3571-2019
+- Döös, K., Kjellsson, J., & Jönsson, B. (2013). TRACMASS - a Lagrangian trajectory model. In *Preventive Methods for Coastal Protection* (pp. 225-249). Springer. https://doi.org/10.1007/978-3-319-00440-2_7

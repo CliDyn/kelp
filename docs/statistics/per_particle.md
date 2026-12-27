@@ -293,6 +293,9 @@ statistics:
 into `settled` once, in the cell where the particle landed. A `counts` item with
 `status: [settled]` is something else, particle-steps: a grain that landed early is
 counted again at every later step and weighs more than one that landed late.
+With `modules.buoyancy.resuspend` a grain that is lifted off the bed and lands again
+is counted at every landing; the deposit that remains is then `alive_to_settled` minus
+`settled_to_alive`, each in the cell where it happened.
 
 ```python
 from kelp.statistics import open_statistics

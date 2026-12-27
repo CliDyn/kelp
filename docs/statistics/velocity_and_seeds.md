@@ -10,12 +10,14 @@
 returns the horizontal velocity that the run of a configuration reads at given
 points, for particles released `release_sec` seconds after the start: the eastward
 and northward components in m s⁻¹, geographic, in the sense of the flow (also for a
-backward run), with the eddy-induced velocity when the run adds it (`data.eddy_velocity`), NaN where the run has no velocity (outside the mesh; on the NEMO
-C-grid path outside every cell). A configuration whose modules mask the primary
+backward run), with the eddy-induced velocity when the run adds it
+(`data.eddy_velocity`), NaN where the run has no velocity (outside the mesh; with
+velocities on the cell sides outside every wet cell; above the base of an ice shelf).
+A configuration whose modules mask the primary
 velocity with an ice concentration (pure ice), lock particles to a stream ice
-velocity (two-state sea ice), or add `velocity_add` terms (`windage`, `stokes`)
-is refused: the sampler would return another velocity than the one the run moves
-with. `FlowSampler(config)` keeps the data open for many
+velocity (two-state sea ice), or add a velocity of their own (`windage`, `stokes`,
+`oil`, `iceberg`) is refused: the sampler would return another velocity than the one
+the run moves with. `FlowSampler(config)` keeps the data open for many
 calls (`velocity(lon, lat, z=None, *, release_sec=0.0)`, `release_instant`,
 `bed_depth`, `close`, and use as a context manager); `config` is an `AppConfig` or
 the path of its YAML file and is never changed.
@@ -31,7 +33,8 @@ with FlowSampler("run.yaml") as fs:
 **What it serves.** The sample is the velocity the run's step evaluates first at the
 point: the run's field at the instant (the two records blended in time, then
 interpolated in space with the run's `numerics.uv_interp`, its layer or depth rule
-and, on a side-velocity C-grid path (NEMO `nemo_grid: cgrid`, MITgcm), its face fluxes). The time axis is the run's own: the
+and, with velocities on the cell sides (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans,
+ROMS, `lonlat_centre`), its side fluxes). The time axis is the run's own: the
 record times from the reader or from `data.time_stamp` / `data.time_window`, or
 shifted to the window centres under `data.time_averaging: mean`; without
 `data.time_averaging` the mesh type's default applies as in a run (`mean` for
@@ -82,10 +85,10 @@ mesh (FESOM-C) the depth of the deepest interface the run keeps, `(1 − sigma[-
 with the column height `H = max(depth + eta, Dmin)` at the release instant,
 interpolated as the run's step interpolates it (`numerics.w_interp`): that is `H`
 itself unless `mode.max_levels` cuts the levels above the bed;
-on a side-velocity C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) the floor of the cell that holds the point (the partial
-bottom cell's own thickness for shrunk partial cells; with layers that move with the sea surface, the depth of the floor
-below the surface at the release instant), at and below which the run's
-velocity is zero (0 in a dry cell, NaN outside every cell).
+with velocities on the cell sides the floor of the cell that holds the point (the partial
+bottom cell's own thickness for shrunk partial cells; with layers that move with the sea
+surface, the depth of the floor below the surface at the release instant), at and below
+which the run's velocity is zero (0 in a dry cell, NaN outside every cell).
 
 The module is imported lazily as `kelp.statistics.sample_velocity` /
 `kelp.statistics.FlowSampler`; neither a run nor `kelp info` imports it. It opens
@@ -197,8 +200,8 @@ endpoint sample of §6.18; with `pchip`, the linear blend of the bracketing
 records), not the model's flux-form face transports: their signed sum converges to
 the transport of that velocity field through the section as `max_transport`
 shrinks, and differs from the model's own transport by the interpolation error on
-every grid but a side-velocity C-grid path (NEMO `nemo_grid: cgrid`, MITgcm). A cell whose centre velocity is small is not
-split even where the flow inside it is not, so near a zero of the normal velocity
+every grid but those with velocities on the cell sides. A cell whose centre velocity is
+small is not split even where the flow inside it is not, so near a zero of the normal velocity
 (where the flow changes sign along the section) the transport of one sign alone
 converges more slowly than the net transport. The number of rows grows as `N²` per
 cell: a very small `max_transport` against a large transport writes many rows.

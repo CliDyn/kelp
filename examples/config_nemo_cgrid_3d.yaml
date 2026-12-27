@@ -8,6 +8,7 @@
 # data.ncinput_scalars. Seeds: "lon lat depth_m" with depth positive down.
 
 mode:
+  Fdrift2D: false
   Fdrift3D: true
   time_dir: 1.0
   sample_vars: [thetao, so]    # T-cell values along the track, linear in depth (exact names in grid_T)
