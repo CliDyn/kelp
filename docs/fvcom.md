@@ -123,9 +123,15 @@ numerics:
 - **Against FESOM-C.** One flow, with a sloping bed, a rising and tilted surface, shear and a flow through the levels, was written in the layouts of both models. The tracks are the same
   within 0.1 mm, forward and backward.
 - **By hand.** In a column that deepens from 10 to 12 m along the way a particle ends at the depth the equations give.
-- **On a file of the model:** one hour of the NOAA forecast for Lake Erie (LEOFS): mesh, levels, times and one step. Its `u` and `v` point to the east and to the north: the coefficients
-  of the model's own gradients in the file show it.
-- **Not yet:** tracks over days on real output, real files with tidal flats, runs in a projection, files of means. These cases ran on synthetic files only.
+- **On output of the model:** the NOAA forecast for Lake Erie (LEOFS), 48 hourly files of 19 to 21 December 2026, 11,509 triangles of about 400 m and more, 20 layers. 3000
+  particles were spread evenly over the volume of the lake and followed for 47 hours; half of them ended more than 6.6 km from their start.
+  - *Even mixture:* after 47 hours each fifth of the water column still holds 583 to 614 of 2988 particles, with the mixing of the model (`kh`) 581 to 617.
+  - *There and back:* a run backward from the end points returns to the start within 0.5 mm (median) and 2.3 cm (90 %). The worst particle missed it by 1.1 km.
+  - *Time step:* 300 s with RK2 against 60 s with RK4 differs after 47 hours by 0.2 m (median) and 1.6 m (90 %), at most 75 m.
+  - *Temperature:* the lake lost 0.36 K, the water along the tracks 0.35 K.
+  - *Coast:* 12 of 3000 particles left the mesh at the shore of this closed lake. See [beaching.md](beaching.md) for the ways to hold them.
+  - *Directions:* `u` and `v` of these files point to the east and to the north: the coefficients of the model's own gradients in the file show it.
+- **Not yet on real files:** tidal flats (all of this lake is wet), runs in a projection, files of means. These cases ran on synthetic files only.
 - **Not there:** 3-D runs with levels that differ between nodes; wind and ice of the files as input of modules.
 
 Tests: `tests/test_fvcom_reader.py`.
