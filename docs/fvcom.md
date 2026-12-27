@@ -66,8 +66,9 @@ NetCDF files as the model writes them. One file holds everything, the mesh as we
 ## 4. Times
 
 - The model writes snapshots, each with its own time: set `data.time_averaging: instant`.
-- **Files of means** (`Average output file!` in the title) are stamped at the END of their window: set `data.time_averaging: mean`. Without it the run warns. Where a record is
-  missing, set `data.time_stamp: end` and `data.time_window` in its place ([io_and_time/time_axis.md](io_and_time/time_axis.md)).
+- **Files of means** (`Average output file!` in the title) are stamped at the END of their window: set `data.time_averaging: mean`. Without it the run warns. `data.time_stamp: end` with `data.time_window`
+  in its place checks that the windows follow each other without a gap ([io_and_time/time_axis.md](io_and_time/time_axis.md)). Where a record is
+  missing, add its file or run the records before and after the gap apart.
 - Several files: a list or a pattern in `data.ncinput`, in any order. When a file begins with the last record of the one before, this record is taken once.
 - KELP reads `Itime` and `Itime2` where the files hold them. `time` in days in single precision is wrong by minutes.
 - A model clock without a date gives a run without dates; start it with `time.start_time_idx`.

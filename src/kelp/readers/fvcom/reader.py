@@ -239,6 +239,8 @@ class FvcomReader:
         if any("average output file" in str(r.attrs.get("title", "")).lower() for r in raws):
             out["u"].attrs["cell_methods"] = "time: mean"
         out.attrs["along_projection"] = int(turn)
+        if turn:
+            out["v"].attrs["turned"] = "turned to east and north from the axes of the projection of the model"
         out.set_close(lambda: [r.close() for r in opened])
         return out
 

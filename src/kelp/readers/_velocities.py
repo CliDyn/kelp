@@ -4,7 +4,8 @@ files label them the other way round (:func:`exchanged_uv_text`).
 
 A reader that opens u, v and w under names of its own leaves the name in the files in the
 attribute ``name_in_files`` of the variable; one that opens them under the names of the files has
-the method ``velocity_variables(ds, mode_cfg)``.  What neither says is left out.
+the method ``velocity_variables(ds, mode_cfg)``.  What neither says is left out.  The attribute
+``turned`` of v says that the reader turns u and v, and from what.
 """
 from __future__ import annotations
 
@@ -97,6 +98,8 @@ def velocity_line(reader, ds, config) -> Optional[str]:
             alone = role == "v" or files.get("v") != files["u"]
             parts.append(f"{role} = {found[role][1]}"
                          + (f" ({files[role]})" if alone and files[role] else ""))
+    if parts and "v" in found and "turned" in ds[found["v"][0]].attrs:
+        parts[-1] += f", {ds[found['v'][0]].attrs['turned']}"
     if parts and mode.Fdrift3D and not no_water_w(mode):
         if declaration(config.mesh.type).computes_w(config.mesh.options):
             parts.append("w from the flow through the sides of the cells")
