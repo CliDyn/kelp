@@ -22,7 +22,8 @@ python -m pytest tests/test_beaching.py   # one module: the usual loop while you
 unless `NUMBA_NUM_THREADS` is set. `KELP_TEST_SHARD=i/n` runs one of `n` parts of the suite;
 `KELP_TEST_CASES=k` runs every test function with at most its first `k` parameter sets.
 
-**What the CI runs.** The CI uses both variables: every test function runs with its first parameter set, but those marked `chain` do not. The full
+**What the CI runs.** The CI uses both variables: every test function runs with its first parameter set, but those marked `chain` do not. A test
+file runs there with one version of Python only, 3.11 or 3.12 (those marked `heavy` with both). The full
 suite is run by hand before a push, in fresh environments with Python 3.11 and 3.12 and the newest libraries. A new test
 whose cases differ in what they protect is therefore two tests, not one test with two parameter sets. When the CI gets
 slower, shorten its set; do not add jobs.
