@@ -27,6 +27,7 @@ axis is called `z_l`, its interfaces `z_i`, and the files usually have `_z` in t
 | Output | 2-D run | 3-D run |
 |---|---|---|
 | on `z_l`, all levels | yes, the top level | yes |
+| on `z_l`, without the levels at the surface | refused | refused |
 | surface speeds `ssu`, `ssv` | yes | no |
 | on the layers of the model (`zl`) | the top layer | refused |
 | on density (`rho2_l`) | refused | refused |
@@ -44,7 +45,10 @@ static.sel(xh=v.xh, yh=u.yh, xq=u.xq, yq=v.yq, method="nearest").to_netcdf("stat
 - **Cells.** The cells of the run are the cells of the model, and the velocities stay on the sides of the cells (`numerics.uv_interp: side` is set by itself).
 - **Two layouts.** With `SYMMETRIC_MEMORY_` the files hold one corner more than cells in each direction, else as many. The reader finds out from the places of the
   corners whether corner `[j, i]` lies south-west or north-east of cell `[j, i]`, and says so in `mesh layout:`. A cut of a symmetric file works too.
+  With as many corners as cells the first row and column of cells (in a cut of a symmetric file the last ones) have no side on the edge of the files. They are left out, and `mesh layout:` counts
+  the wet ones among them.
 - **Edges.** A side is open where the model's own mask (`wet_u`, `wet_v`) is 1. At an open boundary, and at the edge of a cut, particles leave the grid and end as `OUTSIDE`.
+  This holds also for the fold of a tripolar grid in the north: in a cut that has the cells of both its sides, the water does not pass from one to the other. Keep the seeds away from it.
 - **Vertical velocity.** It is computed from the transports through the sides, so that no water is lost or made in a cell. The model writes no vertical velocity
   that fits. A file for it is refused.
 
@@ -85,7 +89,7 @@ static.sel(xh=v.xh, yh=u.yh, xq=u.xq, yq=v.yq, method="nearest").to_netcdf("stat
 | `mode.var_u`, `mode.var_v` | another pair than the first one found. 3-D: `umo`/`vmo`, `uh`/`vh`, `uo`/`vo`, `u`/`v`; 2-D: `ssu`/`ssv`, `uos`/`vos`, `uo`/`vo`, `u`/`v` |
 | `mode.uv_vertical` | `layer` (default) or `linear` ([vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1) |
 
-**Is `rho0` right?** Add the files of `uo` and `vo` to `data.ncinput`. The run then compares the transports with the speeds and warns when they differ by more than 2 %.
+**Is `rho0` right?** Add the files of `uo` and `vo` on the same levels to `data.ncinput`. The run then compares the transports with the speeds and warns when they differ by more than 2 %.
 
 ## 4. Depths, layers and steps of the bed
 
@@ -139,7 +143,8 @@ All messages begin with `MOM6 reader:` unless the table shows another beginning.
 | `the columns ... close around the Earth` | cut out a region (§1) |
 | `... wet cells have a corner without a place` | the static file was written without the processors that hold land only; fill `geolon_c` and `geolat_c` from `ocean_hgrid.nc` |
 | `... lies on the axis ..., the layers of the model itself or of another coordinate` | output on `z_l` (§1) |
-| `... lies on the axis rho2_l, whose first layer is not the surface` | 2-D: `ssu`, `ssv`, or speeds on `z_l` |
+| `... lies on the axis rho2_l, whose first layer is not the surface` | 2-D: `ssu`, `ssv`, or speeds on `z_l`; the same for a sampled field |
+| `the first level of ... begins at ... m, not at the surface` | 2-D: `ssu`, `ssv`, or files with the levels from the surface down; the same for a sampled field |
 | `... without its interfaces z_i` | keep `z_i` when the files are cut |
 | `the levels end at ... m and the sea floor lies at ... m`, `... interfaces from ... to ... m for ... levels` | do not cut in depth |
 | `... is a mass transport (kg s-1), and the reference density ... set mesh.rho0` | §3 |

@@ -120,6 +120,29 @@ def test_a_cut_of_the_open_ocean_with_a_sloping_bed(tmp_path, land):
     np.testing.assert_allclose(np.unique(_open(*paths, three_d=False)[0].depth), [10.0, 30.0, 60.0])
 
 
+@pytest.mark.parametrize("apart", [False, True])
+def test_a_run_from_rest_without_missing_values(tmp_path, apart):
+    """Files with 0 on land whose first record is the state at rest, in one file and in a file per record: the
+    water is where it moves later.  Mutants: the first record alone; the records of the first file alone."""
+    p = Patch()
+    u, v = _speeds(p, nt=3)
+    u[0], v[0] = 0.0, 0.0
+    u[1, 1:], v[1, 1:] = 0.0, 0.0                   # the wind has set the top level in motion
+    grid, out = write(tmp_path, p, u, v, land=0.0)
+    if apart:
+        with xr.open_dataset(out, decode_times=False) as ds:
+            parts = [ds.isel(time=[k]).load() for k in range(3)]
+        out = [tmp_path / f"oce_{k}.nc" for k in range(3)]
+        for part, path in zip(parts, out):
+            part.to_netcdf(path)
+    mesh, ds, mode = _open(grid, out)
+    n = mesh.sides.n_wet
+    assert n == 3 * (p.levels > 0).sum()
+    np.testing.assert_array_equal(mesh.sides.cell_levels[:n], p.levels[mesh.reader_data.cells[:n]])
+    assert "no missing values" in Reader.mesh_layout(mesh)
+    assert _open(grid, out, three_d=False)[0].sides.n_wet == n
+
+
 def test_a_later_record_without_a_number_at_an_edge(tmp_path):
     """Mutant: the refusal."""
     p = Patch(island=False)

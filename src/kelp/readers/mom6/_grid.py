@@ -128,6 +128,24 @@ def level_axis(raws, name: str) -> np.ndarray:
     return zw
 
 
+def refuse_below_the_surface(raws, da) -> None:
+    """Refuse a variable with levels in a 2-D run, which takes the first one, unless that is the surface."""
+    dim, remedy = str(da.dims[1]), ("a 2-D run needs the fields at the surface, such as ssu and ssv, or output on "
+                                    "levels in metres from the surface down")
+    if dim == "zl":
+        return
+    if not LEVELS.fullmatch(dim):
+        raise ValueError(f"{HEAD}: {da.name} lies on the axis {dim}, whose first layer is not the surface; {remedy}")
+    raw = next(r for r in raws if da.name in r.variables)
+    edges = str(raw[dim].attrs.get("edges", dim[:-1] + "i")) if dim in raw.variables else ""
+    found = next((r for r in raws if edges in r.variables), None)
+    if found is not None:
+        zw = found[edges].values.astype(np.float64)
+        top = zw[zw <= float(raw[dim][0])].max(initial=0.0)
+        if top > 1e-3:
+            raise ValueError(f"{HEAD}: the first level of {da.name} begins at {top:g} m, not at the surface; {remedy}")
+
+
 def load_grid(path, zw: Optional[np.ndarray] = None) -> Grid:
     """Read the static file of a run.
 
@@ -291,6 +309,7 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
     cj, ci = divmod(ids.cells, Nx)
     n, K = mesh.sides.n_wet, 0 if grid.zw is None else grid.zw.size - 1
     edge = int(np.count_nonzero((mesh.sides.side_cells[:, 1] < 0) & (ids.side_levels > 0)))
+    lost = int(np.count_nonzero(grid.depth > 0)) - n
     mesh.reader_data = ReaderData(
         cells=np.minimum(cj + o, ny - 1) * nx + np.minimum(ci + o, nx - 1),
         u_ids=(uj + o) * Nx + ui, v_ids=vj * nx + vi + o, side_levels=ids.side_levels,
@@ -298,5 +317,6 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
         axes=grid.axes, rho0=grid.rho0 if rho0 is None else rho0,
         layout=(f"{ny} x {nx} cells (rows x columns), {'not symmetric' if o else 'symmetric'} (corner [j, i] "
                 f"{'north-east' if o else 'south-west'} of cell [j, i]), "
-                + (f"{K} levels, " if K else "") + f"{edge} open sides at the edge"))
+                + (f"{K} levels, " if K else "") + f"{edge} open sides at the edge"
+                + (f"; {lost} wet cells at the edge of the files have no side there and are left out" if lost else "")))
     return mesh

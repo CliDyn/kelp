@@ -16,6 +16,7 @@ Look at the headers (`ncdump -h FILE`):
 2. **`u`, `v`** (CMIP6: `uo`, `vo`) at the centres of the triangles. Only `normal_velocity` or `mass_flux`: not possible, ask for `u` and `v`.
 3. **Corners of the triangles**: `clon_vertices` in the grid file, or `clon_bnds`, `vertices_longitude` in the output. One file with them is `mesh.meshpath`.
 4. **3-D: all levels.** Files cut at the bottom are not noticed by the reader: ask the user.
+   **No missing values in `u`, `v`** (0 on land): name all files of the run in `data.ncinput`, since water that moves in none of them counts as land (`docs/icon.md` §2).
 5. **Time stamps.** Means of the model: `data.time_averaging: mean`. Snapshots: `instant`. CMIP6: `data.time_stamp: centre` with `data.time_window: calendar_month`.
 6. **Global grid:** `mesh.rotation: fesom2`.
 7. **A region:** `cdo sellonlatbox,lon1,lon2,lat1,lat2 in.nc out.nc` for all files with the same box, and one of them as `mesh.meshpath`.

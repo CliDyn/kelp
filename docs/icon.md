@@ -42,8 +42,8 @@ The grid may be global or a region, with a refined part or without.
 | `to`, `so`, other fields at the centres of the triangles | only when they are sampled or a module reads them |
 
 - Each variable may have files of its own. The cells must be the same and in the same order in all files; the reader compares the centres in the files of `u`.
-- **Land.** The model keeps a ring of land cells beside the coast in its files. A cell counts as land where the first record of `u` or `v` has no number. In files without missing values, which hold 0 there, the water of a cell reaches down to the deepest level that moves in the first record.
-- **Cutting a region:** `cdo sellonlatbox,lon1,lon2,lat1,lat2 in.nc out.nc`, for all files alike. The edges at the end of the cut are open.
+- **Land.** The model keeps a ring of land cells beside the coast in its files. A cell counts as land where the first record of `u` or `v` has no number. In files without missing values, which hold 0 there, the water of a cell reaches down to the deepest level that moves in one of up to six records, taken from the whole time of the files; so a run may start from rest. `mesh layout:` says when land was found this way. Water that rests in all these records counts as land: name all files of the run in `data.ncinput`, and compare the number of wet triangles with the model.
+- **Cutting a region:** `cdo sellonlatbox,lon1,lon2,lat1,lat2 in.nc out.nc`, for all files alike. The edges at the end of the cut are open. The speed there is that of the one cell in the file; the model takes the mean of two. So cut a region a few cells larger than the one the particles shall stay in.
 - **Never cut in depth from below.** The depth of the sea floor is the last level with water in the files. The reader cannot see that levels are missing at the bottom, and would take the last one for the floor.
 
 ## 3. Keys

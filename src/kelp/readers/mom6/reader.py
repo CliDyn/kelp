@@ -24,7 +24,8 @@ from .._records import (cell_scalars, decode, decode_with_bounds, files, held, j
                         side_speeds, uneven_records, with_dims)
 from .._sides import (gather, layers_that_move, refuse_other_times, stretch_of_height, velocity_names,
                       vertical_velocity)
-from ._grid import CENTRE, HEAD, LEVELS, ON_U, ON_V, build_mesh, level_axis, lies, load_grid
+from ._grid import (CENTRE, HEAD, ON_U, ON_V, build_mesh, level_axis, lies, load_grid,
+                    refuse_below_the_surface)
 
 TIME_DIMS = ("time",)
 #: u and v under the names of the model, the first pair in the files is taken: of a 3-D run (transports
@@ -72,13 +73,12 @@ def _on_sides(raws: list, name: str, place, three_d: bool) -> xr.DataArray:
                          "read, nor files with fewer points (_d2)")
     if three_d and da.ndim != 4:
         raise ValueError(f"{HEAD}: {name} {da.dims} has no levels; a 3-D run needs them")
-    if da.ndim == 4 and not three_d and da.dims[1] != "zl" and not LEVELS.fullmatch(str(da.dims[1])):
-        raise ValueError(f"{HEAD}: {name} lies on the axis {da.dims[1]}, whose first layer is not the surface; a "
-                         "2-D run needs ssu and ssv, or speeds on levels in metres")
+    if da.ndim == 4 and not three_d:
+        refuse_below_the_surface(raws, da)
     return da
 
 
-def _scalar(da: xr.DataArray, levels: Optional[str], three_d: bool) -> xr.Variable:
+def _scalar(da: xr.DataArray, raws: list, levels: Optional[str], three_d: bool) -> xr.Variable:
     """A sampled variable ``(time[, z], y, x)``; refused unless it lies at the cell centres."""
     if da.ndim not in (3, 4) or not lies(da.dims, CENTRE):
         raise ValueError(f"{HEAD}: {da.name} {da.dims} does not lie at the cell centres (yh, xh); only "
@@ -87,6 +87,7 @@ def _scalar(da: xr.DataArray, levels: Optional[str], three_d: bool) -> xr.Variab
         raise ValueError(f"{HEAD}: {da.name} lies on {da.dims[1]} and the velocity on {levels}: a sampled "
                          "variable has the levels of the velocity, or none")
     if da.ndim == 4 and not three_d:
+        refuse_below_the_surface(raws, da)
         da = da[:, 0]
     return with_dims(da, ("time", "z", "y", "x")[:da.ndim - 2] + ("y", "x"))
 
@@ -311,7 +312,7 @@ class Mom6Reader:
         cells, levels = (u.shape[-2], v.shape[-1]), str(u.dims[1]) if u.ndim == 4 else None
         scalars, sources = open_scalars(
             scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None),
-            (paths, raws), (s_paths, s_raws), u, cells, lambda da, found: _scalar(da, levels, three_d),
+            (paths, raws), (s_paths, s_raws), u, cells, lambda da, found: _scalar(da, found, levels, three_d),
             head=HEAD, time_dims=TIME_DIMS, three_d=three_d)
 
         z = ("z",) if three_d else ()
@@ -326,7 +327,7 @@ class Mom6Reader:
         if three_d and kinds[0] != "speed" and all(any(n in r.variables for r in rs) for n, rs in
                                                    (("uo", raws), ("vo", v_raws))):
             su, sv = pair("uo", "vo")
-            if su.shape == u.shape and su["time"].equals(u["time"]):
+            if su.dims == u.dims and su.shape == u.shape and su["time"].equals(u["time"]):
                 data.update(u_speed=taken(su, ("y", "xq")), v_speed=taken(sv, ("yq", "x")))
         out = xr.Dataset(data, coords={"time": u["time"].variable})
         for role, name in (("u", u_name), ("v", v_name), ("u_speed", "uo"), ("v_speed", "vo")):

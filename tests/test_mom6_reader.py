@@ -163,6 +163,29 @@ def test_a_wrong_density_is_seen_where_most_sides_are_closed(tmp_path):
         _open(*paths, rho0=950.0, warn=True)
 
 
+def test_speeds_on_the_layers_of_the_model_say_nothing_of_the_density(tmp_path):
+    """Transports on levels in metres beside speeds on as many layers of the model.  Mutant: the shapes alone
+    compared."""
+    c = Case(FLOOR, ZW)
+
+    def native(ds):
+        own = {n: (("time", "zl", *ds[n].dims[2:]), ds[n].values * np.where(ds[n].values > 1e19, 1.0, 3.0), ds[n].attrs)
+               for n in ("uo", "vo")}
+        return ds.drop_vars(["uo", "vo"]).assign(own).assign_coords(zl=("zl", [1025.0, 1026.0, 1027.0]))
+    _open(*write(tmp_path, c, *_speeds(c), speeds=True, change=native))
+
+
+@pytest.mark.parametrize("layout, lost", [("symmetric", 0), ("cut", 7), ("plain", 7)])
+def test_wet_cells_without_all_corners_are_counted(tmp_path, layout, lost):
+    """The first row and column (the last ones of a cut) lie outside the mesh, and the run says how many.
+    Mutant: no word."""
+    c = Case(np.full((4, 4), 60.0), ZW)
+    mesh, _, _ = _open(*write(tmp_path, c, *_speeds(c), layout=layout))
+    assert mesh.sides.n_wet == 16 - lost
+    said = f"{lost} wet cells at the edge of the files have no side there and are left out"
+    assert (said in Reader.mesh_layout(mesh)) == (lost > 0)
+
+
 def test_layers_at_rest_without_ssh(tmp_path):
     c = Case(FLOOR, ZW)
     paths = write(tmp_path, c, *_speeds(c), change=lambda ds: ds.drop_vars("ssh"))
@@ -379,6 +402,14 @@ def _rename(**names):
     return lambda ds: ds.rename(names)
 
 
+def _as_speeds(ds):
+    """The transports under the names and units of speeds."""
+    ds = ds.rename(umo="uo", vmo="vo")
+    for name in ("uo", "vo"):
+        ds[name].attrs["units"] = "m s-1"
+    return ds
+
+
 def _attrs(name, **attrs):
     def change(ds):
         ds[name].attrs.update(attrs)
@@ -405,6 +436,10 @@ def _attrs(name, **attrs):
     (None, {"three_d": False}, "ssu and ssv or uos and vos or uo and vo or u and v are not in the files"),
     (None, {"three_d": False, "mode": {"var_u": "umo", "var_v": "vmo"}}, "umo is a transport"),
     (_rename(umo="uo", vmo="vo", z_l="rho2_l", z_i="rho2_i"), {"three_d": False}, "whose first layer is not the surface"),
+    (lambda ds: _as_speeds(ds).isel(z_l=slice(1, 3), z_i=slice(1, 4)), {"three_d": False},
+     "the first level of uo begins at 10 m, not at the surface"),
+    (lambda ds: _as_speeds(ds).isel(z_l=slice(1, 3)), {"three_d": False},
+     "the first level of uo begins at 10 m, not at the surface"),
     (None, {"mode": {"var_w": "wo"}}, "does not support mode.var_w"),
     (lambda ds: ds.assign_coords(xh=ds["xh"] + 1.0, xq=ds["xq"] + 1.0), {}, "files of another region"),
     (lambda ds: ds.isel(yh=slice(0, 5), yq=slice(0, 6)), {}, "cut the static file and the output alike"),
@@ -452,3 +487,29 @@ def test_scalars_lie_at_the_cell_centres(tmp_path):
                         change=lambda ds: ds.assign(Kd=(("time", "z_i", "yh", "xh"), np.zeros((1, 4, *FLOOR.shape)))))
     with pytest.raises(ValueError, match="Kd lies on z_i and the velocity on z_l"):
         _open(static, out, mode={"sample_vars": ["Kd"]})
+
+
+@pytest.mark.parametrize("axis, first, text", [
+    ("rho2_l", 0, "thetao lies on the axis rho2_l, whose first layer is not the surface"),
+    ("z_l", 1, "the first level of thetao begins at 10 m, not at the surface"),
+])
+def test_a_2d_run_samples_the_surface(tmp_path, axis, first, text):
+    """Beside ``ssu``, ``ssv`` a variable with levels gives its top one, which must be at the surface.  Mutant:
+    the first level of any axis."""
+    c = Case(FLOOR, ZW)
+    T = np.arange(3 * FLOOR.size, dtype=float).reshape(1, 3, *FLOOR.shape)
+
+    def surface(ds):
+        ds = ds.assign({new: ds[old][:, 0].drop_vars("z_l") for new, old in (("ssu", "uo"), ("ssv", "vo"))})
+        return ds.drop_vars(["uo", "vo"])
+    run = {"three_d": False, "rho0": None, "mode": {"sample_vars": ["thetao"]}}
+    static, out = write(tmp_path, c, *_speeds(c), scalars={"thetao": T}, transports=False, speeds=True, change=surface)
+    mesh, ds, mode = _open(static, out, **run)
+    j, i = _cells(mesh, c)
+    np.testing.assert_array_equal(Reader.read_scalar_fields(ds, 0, mesh, ["thetao"], mode)["thetao"][:len(j)], T[0, 0][j, i])
+    with xr.open_dataset(out, decode_cf=False) as ds:
+        ds = ds.load()
+    ds = ds.isel(z_l=slice(first, 3), z_i=slice(first, 4)).rename(z_l=axis) if axis != "z_l" else ds.isel(z_l=slice(first, 3))
+    ds.to_netcdf(tmp_path / "other.nc")
+    with pytest.raises(ValueError, match=text):
+        _open(static, tmp_path / "other.nc", **run)

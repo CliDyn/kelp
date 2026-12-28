@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from functools import partial
 from typing import Optional, Tuple
 
@@ -19,7 +20,7 @@ from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, set_meshpath
 from .._records import (cell_scalars, decode, decode_with_bounds, files, held, join, open_raw_file, open_scalars,
-                        with_dims)
+                        uneven_records, with_dims)
 from .._sides import refuse_other_times, vertical_velocity
 from ._grid import HEAD, build_mesh, cell_centres, interfaces, load_triangles
 
@@ -96,19 +97,22 @@ def _numbers(rec) -> np.ndarray:
     return np.where(np.abs(a) < 1e19, a, np.nan)
 
 
-def _wet_levels(u: xr.DataArray, v: xr.DataArray) -> np.ndarray:
-    """``(C,)`` int32: how many levels of each cell are water, from the first record: those above the first
-    one without a number.  In files without missing values, which hold 0 on land, the water goes down to the
-    deepest level that moves."""
-    u, v = u[0], v[0]
-    layers = [(u[k], v[k]) for k in range(u.shape[0])] if u.ndim == 2 else [(u, v)]
-    given, moves = np.empty((2, len(layers), u.shape[-1]), bool)
-    for k, (a, b) in enumerate(layers):
-        a, b = _numbers(a), _numbers(b)
-        given[k], moves[k] = np.isfinite(a) & np.isfinite(b), (a != 0) | (b != 0)
+def _wet_levels(u: xr.DataArray, v: xr.DataArray) -> Tuple[np.ndarray, str]:
+    """``(C,)`` int32: how many levels of each cell are water, those above the first one without a number in
+    the first record.  In files without missing values, which hold 0 on land, the water goes down to the
+    deepest level that moves in one of up to six records: a run may start from rest, or its deep water move
+    later than that at the surface.  With what to say about it."""
+    a, b = u[0], v[0]
+    layers = [(a[k], b[k]) for k in range(a.shape[0])] if a.ndim == 2 else [(a, b)]
+    given = np.stack([np.isfinite(_numbers(a)) & np.isfinite(_numbers(b)) for a, b in layers])
     if not given.all():
-        return np.logical_and.accumulate(given).sum(0).astype(np.int32)
-    return (np.arange(1, len(layers) + 1)[:, None] * moves).max(0).astype(np.int32)
+        return np.logical_and.accumulate(given).sum(0).astype(np.int32), ""
+    moves, records = np.zeros_like(given), uneven_records(min(u.shape[0], v.shape[0]))
+    for k in records:
+        for da in (u, v):
+            moves |= (da[k].values != 0).reshape(moves.shape)
+    return ((np.arange(1, len(layers) + 1)[:, None] * moves).max(0).astype(np.int32),
+            f"; no missing values: land is where {u.name} and {v.name} are 0 in {len(records)} records")
 
 
 @register("icon")
@@ -134,7 +138,7 @@ class IconReader:
             u, v = (_velocity(rs, n, len(tri.corners), three_d) for rs, n in zip((raws, v_raws), names))
             if u.shape[1:] != v.shape[1:]:
                 raise ValueError(f"{HEAD}: {names[0]} {u.shape} and {names[1]} {v.shape} have not the same levels")
-            levels, zw = _wet_levels(u, v), None
+            (levels, said), zw = _wet_levels(u, v), None
             if u.ndim == 3:
                 axis = str(u.dims[1])
                 holder = next((r for r in raws if axis in r.variables), None)
@@ -151,6 +155,7 @@ class IconReader:
             # points only: the speeds are normal to the sides in any frame
             rotate=None if angles is None else lambda lon, lat: rotate_lonlat(lon, lat, euler_matrix(*angles)))
         mesh.rotation_angles = angles
+        mesh.reader_data = replace(mesh.reader_data, layout=mesh.reader_data.layout + said)
         return mesh
 
     @staticmethod

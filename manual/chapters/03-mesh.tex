@@ -386,15 +386,16 @@ side-velocity mesh in two and three dimensions. The grid comes from the static f
 mask of the model says so, thus open boundaries and the edge of a cut let particles out. Three-dimensional runs take the mass transports \code{umo}, \code{vmo},
 which hold the eddy transports of the model too, divided by the reference density \conf{mesh.rho0}. The model gives a level at a step of the bed the mean
 thickness of its two cells, while a side of the mesh ends at the higher bed. The share of each level above that bed stays; the rest passes just above the bed, in a
-layer as thick as the water it came from, so the transport of the column is that of the model. The vertical velocity follows from continuity. Global grids and output
-on the layers of the model or on density are refused (\srcfile{docs/mom6.md}).
+layer as thick as the water it came from, so the transport of the column is that of the model. The vertical velocity follows from continuity. A two-dimensional run takes the fields at the surface, or the first level
+where it begins there. Global grids, and in three dimensions output on the layers of the model or on density, are refused (\srcfile{docs/mom6.md}).
 
 \paragraph{ICON-O output.} With \conf{mesh.type: icon} the output of ICON-O \citep{korn2022icono} on its own triangles, global or for a region, becomes a side-velocity
 mesh in two and three dimensions. Every triangle is cut from its barycentre to the middles of its edges into three quadrilaterals. The files hold vectors at the centres of the
 triangles; the model carries its water with the normal speeds at the edges that follow from them \citep{korn2017icono}: the mean of the two triangles beside the edge, each
 weighted with its distance from the edge. The reader takes the same speeds. With $F_k$ the transport out of a triangle through edge $k$, the transport from its part $k$ to part
 $k+1$ is $(F_{k+1}-F_{k+2})/6$, the field of \citet{raviart1977mixed} of lowest order. Each part then has a third of the divergence and a third of the area, so the vertical velocity
-from continuity is one number per triangle. An edge between a wet and a dry triangle is closed, an edge at the end of a cut is open. The layers are at rest. Speeds stored on the edges are not
+from continuity is one number per triangle. An edge between a wet and a dry triangle is closed, an edge at the end of a cut is open. Land is where the files
+have no number; in files that hold 0 there, it is where the water rests in up to six records spread over the files. The layers are at rest. Speeds stored on the edges are not
 read (\srcfile{docs/icon.md}).
 
 \paragraph{ROMS and CROCO output.} With \conf{mesh.type: roms} the NetCDF history or average files of ROMS and CROCO become a side-velocity
