@@ -377,7 +377,8 @@ state also carries the stage DEPTH (`_interp_uv_at(..., zs=)`): a depth-linear
 `u`/`v` (`mode.uv_vertical: linear`, `vertical/uv_in_depth.md` §2.1) is read at each
 stage's own depth — Euler at the entry depth, RK2 at `z` and `z_mid`, RK4 at
 `z`, `z_2`, `z_3`, `z_4`; on a sigma mesh at the stage's sigma fraction
-`clip(z / H_p, 0, 1)` in its own column (`_sigma_frac_for_uv`) — and such a
+`clip(z / H_p, 0, 1)` in its own column (`_sigma_frac_for_uv`), or the nominal
+coordinate where the levels differ from node to node (`_sigma_uv_coord`) — and such a
 stage looks no layer up; layer interpolators never read the depth, so layer
 runs are unchanged.
 
@@ -469,8 +470,9 @@ the integrator, whether the run is 3-D, the vertical coordinate, and
   certificate-denied meshes with the guard off -- takes the unfused multi-stage path through `_make_stage_vels` /
   `make_stage_vels_recon` and the interpolator registry.
 
-Speeds on the cell sides of a C-grid go to `side_step_3d` at once, which does the linear rule side by side
-(`velocity_interpolation.md` §8). For every other field each step function first runs `_check_depth_linear_entry`: a
+Speeds on the cell sides of a C-grid go to `side_step_3d` at once, which passes
+`lazy=True` to `_make_stage_vels` so only the values particles read are blended
+in time, and does the linear rule side by side (`velocity_interpolation.md` §8). For every other field each step function first runs `_check_depth_linear_entry`: a
 depth-linear field is refused for `rk45`, a mesh neither z-level nor sigma, a
 field without `w`, and a layout and `uv_interp` outside the table of the
 interpolators that evaluate it (node layout: `barycentric`; element layout: `leastsq`, `edge_leastsq`,

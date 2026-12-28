@@ -135,8 +135,8 @@ gate (ask, then wait for an explicit yes) holds for every run.
    shift — or, for `fesom14` and with `data.time_stamp` / `time_window`, the `Record times:` line
    with the first and last resolved record — diffusion composition, which
    files/areas were used). **3-D: confirm
-   W was actually read** — FESOM2 and FESOM-C refuse a missing W (and FESOM-C
-   refuses `w_cart`) in `kelp info` and before any output is written; in the
+   W was actually read** — FESOM2, FESOM-C and FVCOM refuse a missing W (FESOM-C
+   refuses `w_cart`, FVCOM refuses `ww`) in `kelp info` and before any output is written; in the
    smoke output, also check that `vel_w` exists and is non-zero where finite
    (`np.nanmax(np.abs(...))`; NaN = not ALIVE through the step) and `z` changes. Checklist
    lines for the handback, each with its condition:

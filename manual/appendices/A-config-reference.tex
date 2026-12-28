@@ -440,8 +440,8 @@ before any output exists. Compiled drivers are written into \code{\$KELP\_GENERA
 \code{<run\_folder>/kelp\_generated}, else \code{\$NUMBA\_CACHE\_DIR/kelp\_generated} (\cref{sec:mod-drivers}).
 
 \subsection*{\texttt{modules.buoyancy} --- settling and rising particles}
-Built-in module id~32 (\cref{sec:mod-buoyancy,sec:col-buoyancy}); 3-D z-level meshes, the layers of ROMS and FESOM-C sigma meshes (an $A_z$ field
-\conf{var\_az} is read on FESOM2 z-level, FESOM-C sigma, NEMO \conf{cgrid} 3-D and ROMS 3-D runs; use \conf{az\_const} on MITgcm and other readers). Either assigns each particle a fixed settling velocity \code{w\_sink} (m/s,
+Built-in module id~32 (\cref{sec:mod-buoyancy,sec:col-buoyancy}); 3-D z-level meshes, the layers of ROMS and sigma meshes (FESOM-C, FVCOM; an $A_z$ field
+\conf{var\_az} is read on FESOM2 z-level, FESOM-C and FVCOM sigma, NEMO \conf{cgrid} 3-D and ROMS 3-D runs; use \conf{az\_const} on MITgcm and other readers). Either assigns each particle a fixed settling velocity \code{w\_sink} (m/s,
 positive down; negative rises) once at release, or computes \code{w\_sink} once per step from a published settling law (\conf{law}) and local seawater density and viscosity (capability name \code{buoyancy/v3}; reads \conf{data.ts\_convention}); \code{w\_sink} is carried in restarts as \code{restart\_extra\_w\_sink} and
 written as a trajectory record variable.
 
@@ -481,7 +481,7 @@ seed & int & \code{null} & Optional RNG seed in $[0,2^{64})$ (booleans refused);
 \end{longtable}
 
 \subsection*{\texttt{modules.dvm} --- diel vertical migration}
-Built-in module id~33 (\cref{sec:mod-dvm}); 3-D z-level meshes, the layers of ROMS and FESOM-C sigma meshes only, forward runs only
+Built-in module id~33 (\cref{sec:mod-dvm}); 3-D z-level meshes, the layers of ROMS and sigma meshes (FESOM-C, FVCOM) only, forward runs only
 (\code{mode.time\_dir < 0} refused). The swimming keeps no state and draws no random numbers; the only
 per-particle output is the diagnostic \code{dvm\_phase} of \conf{write\_phase}. Keys belonging to another rule are
 refused at load.
@@ -671,7 +671,7 @@ seed & int & \code{numerics.\allowbreak diffusion.seed} & Unsigned integer seed 
 
 \subsection*{\texttt{modules.bgc\_traits} --- super-individual weight and mortality}
 Built-in module id~38 (\cref{sec:col-bgc-traits}); 2-D and 3-D runs on the \code{default},
-\code{side\_3d\_bgc\_traits} and \code{side\_terrain} capability rows (refused on FESOM-C sigma and \code{rk45}; primary scalars also
+\code{side\_3d\_bgc\_traits} and \code{side\_terrain} capability rows (refused on the sigma layers of FESOM-C and FVCOM and with \code{rk45}; primary scalars also
 refuse \code{pchip} and HEALPix \code{pixel}). Carries per-particle weight \code{bgc\_n} (initialized on all slots from the fifth seed column or \conf{n0}) decaying exponentially on \code{ALIVE} particles; exactly one mortality source (\conf{m0}, \conf{m0\_median}/\conf{m0\_sigma\_ln}, or a rate field) is required. Keys given as \code{null} count as unset.
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.20\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.15\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.45\linewidth}@{}}

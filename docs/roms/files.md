@@ -71,7 +71,7 @@ A glob must match files of one run and one kind only: `ocean_his_*.nc`, not `*.n
 
 - The time is `ocean_time`, `time` or `scrum_time`.
 - **History files and averages both take `data.time_averaging: instant`.** ROMS and CROCO stamp an average at the centre of its window, so its
-  time is right as it stands. `mean` would move the records by half a window, and a warning says so.
+  time is right as it stands. `mean` would move the records by half a window, and a warning says so. For averages whose variables carry `cell_methods` with `time: mean`, set `data.time_stamp: centre` and `data.time_window` in place of `time_averaging` to avoid the warning.
 - **A clock without a date** (`units: second`) runs as it is, with `time.start_time_idx`. Set `mesh.time_origin` to the date of second 0 if you want dates
   in `time.start_date` and in the output, or if a module reads wind or waves from other files. The date stands in the set-up of the model run. Files that hold dates
   refuse the key.

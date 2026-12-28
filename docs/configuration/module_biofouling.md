@@ -79,7 +79,7 @@ modules:
   - **3-D forward runs on z-levels or the layers of `roms` only** (`fesom2`, `fesom14`, `healpix` `dual`,
     and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `icon` / `roms` / `lonlat_centre`, row `side_3d_biofouling` (ROMS: `side_terrain`),
     [cgrid_modules.md](../cgrid_modules.md); `euler`/`rk2`/`rk4`; `temporal_reconstruction: linear`).
-    Refused in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, with
+    Refused in 2-D, on sigma meshes (`fesomc`, `fvcom`), on HEALPix `pixel`, with `rk45`, with
     `pchip`, and in backward runs (`BackwardPolicy.REFUSE`). Every field
     must have a vertical dimension (2-D and `cf_latlon` stream fields are
     refused). On a stream list role, members must share one `units` attribute

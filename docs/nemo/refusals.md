@@ -54,8 +54,8 @@ and an unset `data.time_averaging` (`instant` is assumed, [running.md](../runnin
   `criteria: [on_failure]` and `resuspension: auto` hold particles at the shore
   in 2-D, [beaching.md](../beaching.md) §6; in 3-D, horizontal kicks into land or below the bed
   are rejected, [vertical_and_mixing.md](vertical_and_mixing.md) §4b).
-- In-kernel time blend for time-aware runs (the blend is a whole-field blend
-  per stage) and region crops of the rasters in the loop.
+- In-kernel time blend for 2-D time-aware runs (3-D steps blend only the values
+  each particle reads, [performance.md](../performance.md) §1) and region crops of the rasters in the loop.
 - AGRIF nests, s-coordinates, ice-shelf cavities, ORCA grids whose land
   processors were eliminated.
 - A halo-free F-pivot layout has synthetic tests only.

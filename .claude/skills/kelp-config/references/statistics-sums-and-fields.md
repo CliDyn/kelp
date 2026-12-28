@@ -94,8 +94,9 @@
   0.17 kg m-3 (0.13 at CT 10 °C, SA 35 g/kg). `theta` must carry a `units`
   attribute `K`, `kelvin`, `Kelvin` (minus 273.15) or `degC`, `deg_C`,
   `degree_C`, `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`;
-  any other or none is refused before output and by `kelp info`. Salinity units
-  are not checked.
+  any other or none is refused before output and by `kelp info`. A salinity with
+  units in kg/kg (near 0.035 in place of 35) is refused before output and by
+  `kelp info`; other units (or no units attribute) pass.
 
 ## Static fields and `field_events`
 

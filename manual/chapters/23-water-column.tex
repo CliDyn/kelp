@@ -123,7 +123,7 @@ attribute at preflight and never guesses: \code{K}, \code{kelvin}, and \code{Kel
 subtract \SI{273.15}{K}; \code{degC}, \code{deg\_C}, \code{degree\_C}, \code{degrees\_C}, \code{degree\_Celsius},
 \code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C}, and \code{grad C}, which FESOM-C writes (\fn{TEMP\_CELSIUS}), subtract
 \SI{0.0}{K}; any missing or unrecognised attribute is refused before output and in \code{kelp info}.
-Salinity \code{units} attributes are not checked. Inside compiled kernels, \fn{ts\_valid} requires both
+Salinity \code{units} in \si{kg\,kg^{-1}} are refused by \fn{seawater.check\_salinity} (values near $0.035$ instead of $35$); any other spelling or a missing attribute passes. Inside compiled kernels, \fn{ts\_valid} requires both
 validity flags to be non-zero and $S \ge 0$ (fresh water $S = 0$ is valid); invalid samples are replaced
 by harmless placeholder water (\fn{T\_SAFE} $= \SI{10.0}{\degreeCelsius}$, \fn{S\_SAFE} $= 35.0$) so both
 branches of \fn{ops.select} stay finite, and the caller discards the resulting state.
@@ -136,7 +136,7 @@ particles themselves are treated as incompressible ($\rho_p$ independent of $p$)
 increases by roughly \SIrange{4.1}{4.7}{kg\,m^{-3}} per \SI{1000}{m} from compression alone.
 
 \codeanchor{\fn{pot\_enthalpy}, \fn{specvol\_poly}, \fn{ct\_from\_pt}, \fn{theta\_from\_ct},
-\fn{mu\_water}, \fn{mu\_seawater}, \fn{state}, \fn{ts\_valid}, \fn{temp\_offset}, \fn{TEMP\_KELVIN},
+\fn{mu\_water}, \fn{mu\_seawater}, \fn{state}, \fn{ts\_valid}, \fn{temp\_offset}, \fn{check\_salinity}, \fn{TEMP\_KELVIN},
 \fn{TEMP\_CELSIUS} (\srcfile{api/seawater.py}); \fn{reads\_ts\_convention\_config}
 (\srcfile{engine/registry.py}).}
 
@@ -480,7 +480,7 @@ $S < 0$) sets $w_{\text{sink}} = 0.0$ for that step (ocean $w$ and $A_z$ still a
 \code{int32} trajectory counter \code{buoyancy\_invalid\_ts\_steps}, and skips the layer-crossing check.
 Below the mid-depth of a node's last wet layer the $T$ and $S$ of that layer hold, whatever the store has
 below the bed (\cref{sec:samp-modules}), so a particle settles through the lower half of the bottom layer
-at its own speed and reaches the bed. On FESOM-C sigma layers the water is taken at the depth of the particle below the
+at its own speed and reaches the bed. On sigma layers (FESOM-C, FVCOM) the water is taken at the depth of the particle below the
 moving surface. On FESOM2 meshes a layer that is wet by the mesh but has no data
 still gives an invalid sample from the deepest valid layer midpoint downward; by contrast, the HEALPix and
 FESOM~1.4 readers fill 3-D scalars downward below the deepest finite level, so columns whose $T/S$ mask is
@@ -623,7 +623,7 @@ from primary \conf{temp\_var} or auxiliary \conf{temp\_stream} role \code{temp})
   x_{\max} = \frac{700.0}{\lvert\ln Q_{10}\rvert}.
 \end{equation}
 The exponent clip $x_{\max}$ prevents overflow in $Q_{10}^x$ (for $Q_{10} = 2$, $x_{\max} \approx 1010$,
-far outside ocean temperatures). Temperature \code{units} must match the same 12 kelvin or Celsius
+far outside ocean temperatures). Temperature \code{units} must match the same 13 kelvin or Celsius
 spellings as \srcfile{api/seawater.py} (offset \SI{273.15}{K} or \SI{0.0}{K}; missing or other units are
 refused). Primary scalars are sampled once at step start (position, 3-D depth, and linear time blend
 matching the step-start velocity, or the single step record in discrete mode).
@@ -1181,9 +1181,8 @@ HEALPix \code{pixel} geometry; on side-velocity meshes (\cref{sec:mesh-sides}),
 primary scalars are read in the containing cell, linear in depth between the centres of its layers, and the bed and layer
 thickness belong to that cell (\cref{sec:samp-modules,sec:mod-sides}). Under
 \conf{time.\allowbreak on\_exhausted: cycle} an auxiliary stream repeats with the ocean. In 2-D runs \conf{biofouling},
-\conf{regulated\_\allowbreak sinking}, and \conf{buoyancy} with a settling law are refused by the capability rows. On FESOM-C
-sigma meshes the settling laws run (row \code{buoyancy\_v3\_sigma}) and the other two are refused. On the layers of
-ROMS, which follow the bottom, all four modules run (row \code{side\_terrain}), \conf{buoyancy} without \conf{resuspend}.
+\conf{regulated\_\allowbreak sinking}, and \conf{buoyancy} with a settling law are refused by the capability rows. On sigma meshes (FESOM-C, FVCOM) the settling laws run (row \code{buoyancy\_v3\_sigma}) and the other two are refused. On the layers of
+ROMS, which follow the bottom, all four modules run (row \code{side\_terrain}), \conf{buoyancy} with \conf{resuspend} included.
 
 Two sets of pair rules in \fn{PAIR\_RULES} (\srcfile{engine/resources.py}) enforce physical exclusivity:
 \conf{biofouling} and \conf{regulated\_sinking} are both refused alongside \conf{modules.oil}
@@ -1208,8 +1207,8 @@ water-column modules (\srcfile{engine/capabilities.py}, \srcfile{engine/resource
 Property & \code{buoyancy} (\conf{law}) & \code{bgc\_traits} & \code{biofouling} & \code{regulated\_}\allowbreak\code{sinking} \\
 \midrule
 Dimensions & 3-D only, z-level, sigma or ROMS layers & 2-D and 3-D, z-level or ROMS layers & 3-D only, z-level or ROMS layers & 3-D only, z-level or ROMS layers \\
-Meshes & FESOM2, FESOM~1.4, FESOM-C, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, 2-D FESOM-C, 2-D and 3-D side-velocity meshes; in 2-D without a primary scalar also HEALPix \code{pixel} & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes \\
-Refused setups & 2-D, \code{rk45}, \code{pixel}, \code{pchip} (if sampled) & FESOM-C sigma, \code{rk45}; with a primary scalar also \code{pchip}, \code{pixel} & 2-D, FESOM-C sigma, \code{rk45}, \code{pchip}, \code{pixel}, 2-D fields & 2-D, FESOM-C sigma, \code{rk45}, \code{pchip} (primary), \code{pixel}, 2-D fields \\
+Meshes & FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, 2-D FESOM-C, 2-D FVCOM, 2-D and 3-D side-velocity meshes; in 2-D without a primary scalar also HEALPix \code{pixel} & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes \\
+Refused setups & 2-D, \code{rk45}, \code{pixel}, \code{pchip} (if sampled) & sigma (FESOM-C, FVCOM), \code{rk45}; with a primary scalar also \code{pchip}, \code{pixel} & 2-D, sigma (FESOM-C, FVCOM), \code{rk45}, \code{pchip}, \code{pixel}, 2-D fields & 2-D, sigma (FESOM-C, FVCOM), \code{rk45}, \code{pchip} (primary), \code{pixel}, 2-D fields \\
 \conf{on\_exhausted:}\allowbreak\code{ cycle} & Allowed & Allowed & Allowed (seam checked) & Allowed (seam checked) \\
 Backward (\code{time\_dir} $<0$) & Allowed only if both outcomes \code{clamp\_alive} & \code{FREEZE\_STATE} (refused with \conf{retire\_below}) & Refused & Refused \\
 \fn{reads\_ts\_}\allowbreak\fn{convention} & \code{True} & \code{False} & \code{True} & \code{False} \\

@@ -548,7 +548,8 @@ particle is in.
 | `elem_nodes` | `(E, max_verts)` int | element→node connectivity, **0-based, -1 padded** (FESOM2 max_verts=3; FESOM-C 4) |
 | `elem_center_lon`, `elem_center_lat` | `(E,)` | element centre coordinates |
 | `node_to_elems`, `node_to_elems_count` | `(N, max_conn)`, `(N,)` | node→element adjacency (the local stencil) |
-| `sigma` | `(K,)` | vertical interfaces — physical depths for z-level meshes, sigma values for sigma meshes, a nominal axis for layers that follow the bottom on a C-grid; empty for 2D |
+| `sigma` | `(K,)` | vertical interfaces — physical depths for z-level meshes, sigma values for sigma meshes, a nominal axis for layers that follow the bottom on a C-grid or with `sigma_nodes`; empty for 2D |
+| `sigma_nodes` | `(K, N)` or `None` | per-node sigma levels (1 to 0) where they differ from node to node (`fvcom`); `None` where `sigma` holds for all |
 | `vertical_coord` | `"zlevel"` / `"sigma"` / `"terrain"` | selects the vertical-geometry backend (`"terrain"`: a C-grid whose layers follow the bottom, ROMS) |
 | `sides` | `SideGrid` or `None` | C-grid meshes (`cgrid_modules.md`): the sides of the cells, their neighbours, the wet layers of each cell and the layers (`src/kelp/core/side_grid.py`); `None` when the velocity sits on elements or nodes |
 | `rotation_angles` | `(α,β,γ)` or `None` | the Euler frame the coordinates live in; `None` = geographic |

@@ -164,8 +164,7 @@ No cell falls dry in these runs, also where the layers move with the sea surface
   split needed; `docs/beaching.md` section 6).
 - On every mesh (not only C-grids), KELP checks the straight line of each step
   against the coast whenever wind, waves, sea ice, icebergs, or horizontal
-  diffusion are active (except 2-D C-grid runs with diffusion alone, without
-  modules and without beaching), stopping steps across land unless the water
+  diffusion are active, stopping steps across land unless the water
   leads to the end of the step close by: a step through the middle of a square
   island passes when the island is narrower than 0.90 of the step
   (`docs/beaching.md` section 7). Still keep `numerics.dt` short against the

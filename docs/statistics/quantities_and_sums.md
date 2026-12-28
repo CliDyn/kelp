@@ -53,7 +53,7 @@ instant alone (returning `NaN` outside the mask):
   (where vertical velocity is a dia-sigma flux), where the layers move with the sea
   surface ([limits.md](limits.md)) and in 2-D runs. On side-velocity
   meshes (`uv_interp: side`: NEMO with `mesh.nemo_grid: cgrid`, MITgcm, Oceananigans,
-  ROMS, `lonlat_centre`), 2-D runs
+  MOM6, ICON-O, ROMS, `lonlat_centre`), 2-D runs
   evaluate surface side fluxes, 3-D runs evaluate the fractional level coordinate,
   the 3-D side fluxes and `w = (ds/dt)·Δz` (m s⁻¹ positive down, only on the
   masked particles; points outside wet cells return NaN), and scalars use
@@ -215,7 +215,7 @@ fallbacks give the same bits. What to know before using it:
 - **Units of theta.** The `units` attribute of the theta variable decides:
   `K`, `kelvin`, `Kelvin` (the value minus 273.15, applied to potential temperature
   and Conservative Temperature alike) or `degC`, `deg_C`, `degree_C`, `degrees_C`,
-  `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` (as is). Any other
+  `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` (as is). Any other
   spelling, or no attribute, is refused before any output, and by `kelp info`
   with the dataset, naming the variable and what it found
   (`statistics.derived.<name>.theta: variable <v> has units '<u>'` or

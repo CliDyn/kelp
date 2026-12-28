@@ -6,7 +6,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   path require `numerics.uv_interp: barycentric` — `leastsq`/`edge_leastsq` fail at
   startup (element-centre math); NEMO `nemo_grid: cgrid` (skill `kelp-nemo`) and
   `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre` (skills `kelp-mitgcm`, `kelp-oceananigans`,
-   `kelp-mom6`, `kelp-icon`, `kelp-roms`, `kelp-lonlat`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
+   `kelp-mom6`, `kelp-icon`, `kelp-roms`, `kelp-lonlat`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d`, FVCOM `u`/`v` and FESOM2 `u`/`v` are
   ELEMENT layout: keep `leastsq` (default, fused); decide from the variable's
   dimension (`elem` vs `nod2`), never from the name.
 - 3-D horizontal diffusion: `scheme: uniform` (one number) or `hastings1970` with `var_kh` (z-levels and C-grids; refused on sigma layers `fesomc`/`fvcom`, in 2-D, and with periodic windows; `docs/diffusion/varying_in_3d.md`); `em`/`m1` raise (on
@@ -46,7 +46,8 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   `var_az` on FESOM2 z-levels, on FESOM-C sigma (a variable on nodes and
   interfaces: the eddy viscosity `snu` or the tracer diffusivity `Kv`, which
   is `snu` times `PR_num` of the model's code, `docs/diffusion.md` §7; `Av` is on
-  elements and refused), on ROMS 3-D (`AKs` / `AKt`) and on NEMO
+  elements and refused), on FVCOM sigma (`kh` on nodes and interfaces; `km` is a
+  viscosity and warns), on ROMS 3-D (`AKs` / `AKt`) and on NEMO
   `cgrid` 3-D W points, naming the `grid_W` file in `data.ncinput_scalars`
   for NEMO): 3-D only, requires `enabled: true`, rejected with `em`/`m1`;
   `az_const: 0` with no `var_az` is silently dormant; MITgcm, Oceananigans, MOM6, ICON-O,
@@ -66,7 +67,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   explicitly — the default `leastsq` silently takes the slow unfused path.
 - 3-D file whose vertical velocity has no `positive` attribute: write
   `mode.w_positive` explicitly, with the regional-mean number that decided it in a
-  comment (equatorial upwelling; see `kelp-run` step 4). MITgcm, Oceananigans, MOM6, ICON-O, ROMS and NEMO `cgrid` compute w: leave it unset.
+  comment (equatorial upwelling; see `kelp-run` step 4). MITgcm, Oceananigans, MOM6, ICON-O, ROMS and NEMO `cgrid` compute w, and FVCOM takes `omega` as positive up: leave it unset there.
 - `mode.uv_vertical: linear` (u/v linear in depth instead of constant per layer): 3-D with `euler`/`rk2`/`rk4`;
   C-grids with levels: no `uv_interp` to set; node u/v need `uv_interp: barycentric`, element u/v `leastsq`/`edge_leastsq`/`barycentric`; FESOM2 element u/v
   need `meshpath` = the `fesom.mesh.diag.nc` FILE (its `nlevels`/`zbar_e_bottom`; a mesh directory loads the

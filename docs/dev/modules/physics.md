@@ -13,7 +13,7 @@
   `w_sink` (m/s, positive down, written to trajectory output) either once at
   release (`w_sink`: `constant`, `seed_column` column `>= 7`, `uniform`,
   `normal`, or `lognormal`, with optional `reentrain: {tau, depth: [d1, d2]}`
-  in `post_step` on 3-D z-level, FESOM-C sigma and ROMS meshes, and `resuspend`: lift-off from the bed by the stress of
+  in `post_step` on 3-D z-level, sigma (FESOM-C, FVCOM) and ROMS meshes, and `resuspend`: lift-off from the bed by the stress of
   currents and waves) or once per step for
   `ALIVE` particles from one of nine published drag laws (`law`, `particle`,
   and primary `temp_var`/`salt_var` or `fixed_water` via `kelp.api.seawater`
@@ -36,7 +36,7 @@
   capped band velocity with `GAMMA = 1 - 2^-51` inside the vertical column step
   (`solar_switch`, `isolume` with clear-sky `solar` light or auxiliary-stream
   `swr`/`par0` light and `constant` or chlorophyll `chl` attenuation, or
-  `fixed_band`) in 3-D on z-levels, FESOM-C sigma layers and ROMS layers; stateless except for
+  `fixed_band`) in 3-D on z-levels, sigma layers (FESOM-C, FVCOM) and ROMS layers; stateless except for
   the optional `solar_switch` diagnostic `dvm_phase` (`write_phase: true`,
   `uint8`, `restart=False`, set via `update_state`), sums with `buoyancy` in
   each sub-step, imports only `kelp.api`, NumPy, and the standard library, and
@@ -46,7 +46,7 @@
   and matching units (no conversion); `N_sub` layer-crossing `"set"` guards use
   the thinnest full wet layer across the whole column (shard-invariant, so thin
   surface layers raise `N_sub` even for deep bands; on sigma meshes the smallest
-  `|Δσ|` times the median wet depth, so columns much shallower than the median
+  `|Δσ|` times the median wet depth, or with `mesh.sigma_nodes` the median over wet nodes of each node's thinnest layer, so columns much shallower than the median
   can cross more than half a sigma layer per sub-step). Notes:
   [engine.md](../engine.md); user reference [../configuration/module_dvm.md](../../configuration/module_dvm.md) §8.2,
   [../aux_streams.md](../../aux_streams.md).

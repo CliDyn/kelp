@@ -18,7 +18,7 @@ and states the accuracy each achieves.
 \toprule
 velocity source & layout & admissible \conf{uv\_interp} \\
 \midrule
-FESOM2 \code{u}/\code{v}; FESOM-C element fields; HEALPix pixel geometry & element & \conf{leastsq}, \conf{edge\_leastsq}, \conf{barycentric} \\
+FESOM2 \code{u}/\code{v}; FESOM-C element fields; FVCOM \code{u}/\code{v}; HEALPix pixel geometry & element & \conf{leastsq}, \conf{edge\_leastsq}, \conf{barycentric} \\
 FESOM2 \code{unod}/\code{vnod}; FESOM~1.4 \code{uo}/\code{vo}; FESOM-C node fields; HEALPix dual mesh; NEMO T-point path (C-grid faces averaged to T-points) & node & \conf{barycentric} \\
 NEMO with \conf{mesh.nemo\_grid: cgrid}; MITgcm; Oceananigans; MOM6; ICON-O; ROMS and CROCO; currents at cell centres (averaged to the sides) & side & \conf{side} \\
 \bottomrule
@@ -229,7 +229,7 @@ first step, so the run fails fast and informatively rather than midway through.
 
 \codeanchor{The plane fit is \fn{\_leastsq\_plane}, called by \fn{\_interp\_leastsq\_core}, which falls back to the containing element (\srcfile{numerics/interpolate.py}); the layout-compatibility check that rejects
 node velocities under both least-squares schemes is \fn{\_validate\_uv\_compat}
-(\srcfile{tracking.py}), fed by each reader's \fn{probe\_uv\_layout}.}
+(\srcfile{side\_checks.py}), fed by each reader's \fn{probe\_uv\_layout}.}
 
 \section{Edge least-squares interpolation}\label{sec:hvel-edge}
 

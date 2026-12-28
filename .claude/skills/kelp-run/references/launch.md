@@ -11,8 +11,9 @@
   export NUMBA_NUM_THREADS=128 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1   # see the thread rule below
   /usr/bin/time -v python -u -m kelp.cli.main run config.yaml -v  # -v prints the per-step Timing summary; -u = unbuffered log
   ```
-  In a batch job the launch line is ALWAYS `python -u -m kelp.cli.main run …`
-  — a bare `kelp run` in an sbatch loses the buffered log on a wall kill.
+  `kelp run` line-buffers stdout into a log file on its own, so a log is not
+  lost on a wall kill; use `python -u -m kelp.cli.main run …` when
+  running a pinned clone via `PYTHONPATH`, and keep `python -u` for custom Python drivers.
   **Thread rule:** 128 (= physical cores; not the 256 logical) only for the
   FUSED paths (2-D leastsq; 2-D barycentric with `temporal_interp: true`; 3-D RK2 node-layout barycentric with
   `w_interp: barycentric` or `nearest`); the UNFUSED 3-D paths (rk4, sigma, `w_interp: leastsq`,

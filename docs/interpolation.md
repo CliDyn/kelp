@@ -253,7 +253,7 @@ the layout per variable from the dim names (node hints `node`/`nod2d`/… vs
 element hints `nele`/`elem`/`elements`/…, with a shape fallback against
 `mesh.n_nodes`/`n_elements`); `u` and `v` must agree or the read raises. FESOM2
 honours `mode.var_u` / `mode.var_v` (e.g. `var_u: unod`, `var_v: vnod`) before
-the default `"u"`/`"v"` names, and so does FESOM-C.
+the default `"u"`/`"v"` names, and so do FESOM-C and FVCOM.
 
 The method×layout rule is **fail-fast, no silent fallback**: node-layout
 velocities with `uv_interp: leastsq` (or `edge_leastsq`) raise a `ValueError` at
@@ -360,8 +360,10 @@ $$ \ell_i = \max\Big(0,\ \min\big(M-1,\ \max(\{k : \mathrm{lower}_k \le d_i\} \c
 the node's bed depth and `D_i` an optional reader declaration; per element
 `ℓ_e = max(0, min(M-1, D_e))`, `D_e` the element's last wet layer that the
 FESOM2 reader declares from the mesh diagnostic (`vertical/uv_in_depth.md` §2.1).
-Points below `ℓ_c` are never read. On a sigma mesh (FESOM-C) `z` is the
-sigma fraction `s = z/H_p ∈ [0, 1]` of the particle's column, the points are
+Points below `ℓ_c` are never read. On a sigma mesh (FESOM-C, FVCOM) `z` is the
+sigma fraction `s = z/H_p ∈ [0, 1]` of the particle's column (mapped to the
+nominal layer centres via `numerics.sigma_nodes.nominal` where levels differ
+from node to node, `mesh.sigma_nodes`), the points are
 the sigma layer centres `p_k = 1 − (σ_k + σ_{k+1})/2`, and `ℓ_c = M − 1`,
 `d_c = +∞` for every column (every member wet).
 
@@ -475,7 +477,8 @@ The vertical handling differs by field shape:
 - **Mid-layer fields `(K-1, N)`** are interpolated **linearly between layer
   midpoints** with clamping to the first/last midpoint (no extrapolation):
   `z_mid[m] = ½(z_m + z_{m+1})` for z-level, or
-  `z_mid[m] = (1 − ½(σ_m + σ_{m+1}))·H` per column for sigma. Per-neighbour
+  `z_mid[m] = (1 − ½(σ_m + σ_{m+1}))·H` per column for sigma (with each
+  neighbour node's own levels when `mesh.sigma_nodes` is set). Per-neighbour
   bottom-aware clamping (`z_eval = min(z, node_bottom)`) is applied before the
   vertical interp.
 - **Interface fields `(K, N)`** delegate to the `W` machinery of §3.
@@ -575,7 +578,11 @@ Two derived uses of the same lerp:
   velocity at the substep time `t + c_k·dt`. Each stage materialises
   `vel.lerp(vel_next, α_k)` with stage fraction
   $\alpha_k = c_k\,\dfrac{dt}{dt_{\text{to\_next}}}$ (e.g. `c = (0, ½, ½, 1)` for
-  RK4). `α_k = 0` reuses the start field, `α_k = 1` reuses `vel_next`.
+  RK4). `α_k = 0` reuses the start field, `α_k = 1` reuses `vel_next`. In 3-D
+  steps on C-grids (`numerics.side_velocity.side_step_3d`),
+  `_make_stage_vels(..., lazy=True)` passes a `LazyLerpField` instead, and the
+  kernel blends only the side and cell values each particle reads
+  (`_point_values`, `_at`).
 - **Sampling record-time re-lerp.** Output scalars are sampled from the velocity
   payload after it has been lerped to the record (post-step) time, so sampled
   diagnostics are consistent with the recorded position.

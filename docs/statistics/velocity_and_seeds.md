@@ -34,11 +34,11 @@ with FlowSampler("run.yaml") as fs:
 point: the run's field at the instant (the two records blended in time, then
 interpolated in space with the run's `numerics.uv_interp`, its layer or depth rule
 and, with velocities on the cell sides (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans,
-ROMS, `lonlat_centre`), its side fluxes). The time axis is the run's own: the
+MOM6, ICON-O, ROMS, `lonlat_centre`), its side fluxes). The time axis is the run's own: the
 record times from the reader or from `data.time_stamp` / `data.time_window`, or
 shifted to the window centres under `data.time_averaging: mean`; without
 `data.time_averaging` the mesh type's default applies as in a run (`mean` for
-FESOM2, HEALPix, and MITgcm, `instant` for the others). The run starts at `time.start_date`,
+FESOM2, HEALPix, MITgcm, and ICON-O, `instant` for the others). The run starts at `time.start_date`,
 forward or backward. A release offset stands for the release step `r =
 rint(release_sec / dt)` (the rule of the seed file's fourth column), and
 `release_instant(release_sec)` returns `r` and its instant: with temporal
@@ -81,7 +81,7 @@ start is used (the starts of the others are checked).
 **`bed_depth(lon, lat, *, release_sec=0.0)`** (3-D runs) gives the depth a particle
 of the run is kept above: on a z-level mesh (FESOM2, HEALPix, FESOM 1.4) the bottom
 depth of the nearest node, never below the deepest level of the mesh; on a sigma
-mesh (FESOM-C) the depth of the deepest interface the run keeps, `(1 − sigma[-1])·H`
+mesh (FESOM-C, FVCOM) the depth of the deepest interface the run keeps, `(1 − sigma[-1])·H`
 with the column height `H = max(depth + eta, Dmin)` at the release instant,
 interpolated as the run's step interpolates it (`numerics.w_interp`): that is `H`
 itself unless `mode.max_levels` cuts the levels above the bed;
@@ -159,8 +159,8 @@ centre velocity is NaN or zero is not split.
 
 **At the bed** (3-D): each depth cell is clipped to the run's bed
 (`FlowSampler.bed_depth`, §6.18): only its wet part `[z_lo, min(z_hi, bed)]` is
-split. On a FESOM-C sigma mesh this bed is the deepest interface the run keeps, so
-it follows `mode.max_levels`. `N` follows from the transport at the centre of the wet part at mid-piece;
+split. On a sigma mesh (FESOM-C, FVCOM) this bed is the deepest interface the run keeps, so
+it follows `mode.max_levels` where that key is allowed. `N` follows from the transport at the centre of the wet part at mid-piece;
 each of the `N` columns along the piece reads the bed at its own centre and splits
 its own wet part into `N` layers. A column wholly below the bed gives no seed, and
 a cell wholly below the bed at mid-piece is not split. On a uniform flow the weights

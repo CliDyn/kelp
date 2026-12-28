@@ -65,11 +65,12 @@ xr.merge([d[[v for v in d.variables if v.lower() in keep]] for d in parts], comp
 
 ### Preparing files
 
-**A box of a large grid.** `mesh.crop_bbox` is not supported, and a 3-D step
-with `numerics.temporal_interp: true` costs time in proportion to the whole grid
-in the files, whatever the number of particles (about 0.5 s with 4 threads for
-1128 x 336 cells and 51 levels). Cut the grid file and the data files with the
-same index ranges; keep all levels:
+**A box of a large grid.** `mesh.crop_bbox` is not supported; memory and the
+time to read each record (and to blend sampled fields at output records) grow
+with the size of the grid in the files, while a 3-D step with
+`numerics.temporal_interp: true` blends the velocities only where particles read
+them ([performance.md](../performance.md) §1). Cut the grid file and the data
+files with the same index ranges; keep all levels:
 
 ```python
 import xarray as xr

@@ -46,12 +46,12 @@ level is at or above the element's bed), and its bed,
 table is refused (the FESOM2 reader sets both from the mesh diagnostic's
 ``nlevels`` or ``zbar_e_bottom``).
 
-On a sigma mesh (``vertical_coord == "sigma"``, FESOM-C) the coordinate
+On a sigma mesh (``vertical_coord == "sigma"``, FESOM-C and FVCOM) the coordinate
 is the sigma fraction ``s = z / H`` of the particle's column (0 at the
 surface, 1 at the bed; ``H`` the column height at the particle, which the
 integrators compute for each stage at its own position and time,
 ``integrators._sigma_col_H``, and hand the interpolators as
-``clip(z / H, 0, 1)``, ``integrators._sigma_frac_for_uv``) instead of the
+``clip(z / H, 0, 1)``, ``integrators._sigma_uv_coord``) instead of the
 depth, and only ``"layer_linear"``
 is served, on either layout: ``p`` = the layer centres
 ``c_k = 1 - (sigma_k + sigma_{k+1}) / 2`` of ``mesh.sigma`` (sigma 1 at

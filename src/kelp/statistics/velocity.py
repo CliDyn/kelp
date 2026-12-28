@@ -29,7 +29,7 @@ the blend of the two records around that instant (``time.on_exhausted:
 cycle`` wraps it as the run does).  In discrete mode it is the record
 ``start + r * direction`` (modulo the records under ``cycle``).  With
 ``numerics.temporal_reconstruction: pchip`` the field is still the linear
-blend of the two bracketing records.  On a sigma mesh (FESOM-C) the layer
+blend of the two bracketing records.  On a sigma mesh (FESOM-C, FVCOM) the layer
 is taken from the surface at the instant, as the run's step does at its
 start.  The sample equals the start velocity of the run's step at the
 release step bit for bit (with PCHIP: on a record).
@@ -576,7 +576,7 @@ class FlowSampler:
         on a z-level mesh (FESOM2, HEALPix, FESOM 1.4) the bottom depth of the
         node nearest to the point (``mesh.depth``), and never below the
         deepest level of the mesh, where the layers of the data end; on a
-        sigma mesh (FESOM-C) the column height ``H = max(depth + eta, Dmin)``
+        sigma mesh (FESOM-C, FVCOM) the column height ``H = max(depth + eta, Dmin)``
         at the point and the release instant, interpolated as the run's step
         interpolates it (``numerics.w_interp``), times ``1 - sigma[-1]``: the
         depth of the deepest interface of the mesh (``H`` itself unless

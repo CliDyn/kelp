@@ -289,8 +289,8 @@ refused):
 - **`max_piece_km`** (default `5.0`) — the longest piece of the section.
 - **`depth_edges`** (3-D, required there) — at least two depths ≥ 0, strictly
   increasing; each depth cell is clipped to the run's bed at each column. On a
-  FESOM-C sigma mesh that bed is the deepest interface the run keeps, so it follows
-  `mode.max_levels`.
+  sigma mesh (FESOM-C, FVCOM) that bed is the deepest interface the run keeps, so it follows
+  `mode.max_levels` where levels are shared.
 - **`thickness`** (2-D, required there) — the layer thickness in metres.
 - **`release_sec`** (required) — the release offsets, each a whole number of
   steps of `numerics.dt`, two never on one step, before the run's last step.

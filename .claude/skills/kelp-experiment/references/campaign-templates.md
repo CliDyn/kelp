@@ -204,7 +204,7 @@ d = cfg.numerics.diffusion
 ds = _open_run_dataset(reader, mesh, cfg)   # the level cut and every open_dataset keyword of run_tracking; data.time_stamp / time_window are applied here
 _prepare_dataset(reader, mesh, ds, cfg.mode)   # the reader's dataset check with the run's mode, before the writer exists (run_single_realization repeats it)
 user_sv = list(cfg.mode.sample_vars or []); b = cfg.numerics.beaching     # sampled variables + the internal dry mask
-read_sv = user_sv + ([b.dry_mask_var] if b.enabled and b.dry_mask_var and b.dry_mask_var not in user_sv else []) + added_read_vars(cfg)   # + the statistics.variables the run does not read yet
+read_sv = list(dict.fromkeys(user_sv + ([b.dry_mask_var] if b.enabled and b.dry_mask_var else []) + ([d.var_kh] if d.enabled and d.scheme == "hastings1970" and d.var_kh else []) + added_read_vars(cfg)))   # + var_kh and statistics.variables
 n_time_total = ds.sizes["time"]; ft, file_dt = extract_time_info(ds)
 tavg = _record_time_mode(cfg) or cfg.data.time_averaging or default_time_averaging(cfg.mesh.type)
 ft = _shift_to_midpoints(ft) if tavg == "mean" and ft is not None and len(ft) > 1 else ft   # records already at their window centres when the reader or the stamp options resolved them

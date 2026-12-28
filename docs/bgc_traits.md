@@ -213,8 +213,8 @@ auxiliary stream. `bgc_traits` uses this path by default for `temp_var` (when
   files:` in `kelp info`, `nemo/inputs_and_layouts.md` §3 and `cgrid_modules.md`), MITgcm (`mesh.type:
   mitgcm`, 2-D and 3-D, including `data.ncinput_scalars` listed under `Separate
   files:` in `kelp info`, `mitgcm/inputs.md` §2), the other C-grid readers (`oceananigans`, `mom6`, `icon`, `roms`,
-  `lonlat_centre`), NEMO T-point meshes, and FESOM-C in
-  2-D (in 3-D the sigma run refuses the module). Sampling a
+  `lonlat_centre`), NEMO T-point meshes, and FESOM-C and FVCOM in
+  2-D (in 3-D a sigma run refuses the module). Sampling a
   scalar of the run's own output is refused before any output (at load and in
   `kelp info`) with `numerics.temporal_reconstruction: pchip` and on HEALPix
   pixel geometry. A
@@ -391,7 +391,7 @@ are refused). Unknown keys are refused; keys given as `null` count as unset.
   `healpix` dual, and C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or
   `lonlat_centre`; capability row `side_3d_bgc_traits` in 3-D, with `roms` `side_terrain`, `cgrid_modules.md`), and in 2-D on
   `nemo` T-point
-  and `fesomc`, with `euler`, `rk2`, or `rk4`. Refused on 3-D FESOM-C (sigma)
+  and `fesomc` or `fvcom`, with `euler`, `rk2`, or `rk4`. Refused on 3-D sigma meshes (`fesomc`, `fvcom`)
   and with `rk45`. On HEALPix pixel geometry, runs only when no primary scalar
   is sampled (`q10 == 1` and not a primary `rate_var`).
 - **Module combinations:** `bgc_traits` writes no velocity (only its own

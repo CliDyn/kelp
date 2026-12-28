@@ -118,8 +118,8 @@ when particles are released over time, or when they carry weights (a transport t
     the weight `|T|` of its own sub-cell. **Weights are never negative:** the sense in which
     a particle crosses a face or line gives its transport the sign. No seed where the
     velocity is NaN (dry, outside the mesh) or exactly zero; in 3-D each depth cell is
-    clipped to the run's bed (on a FESOM-C sigma mesh the deepest interface the run
-    keeps, so it follows `mode.max_levels`). When no seed remains, the error message
+    clipped to the run's bed (on a sigma mesh — FESOM-C, FVCOM — the deepest interface the run
+    keeps, so it follows `mode.max_levels` where levels are shared). When no seed remains, the error message
     counts the sub-cells without velocity, with zero transport and below the bed.
   - On the NEMO C-grid path in 3-D the tool refuses `mesh.nemo_partial_cells: porous`
     before any data are opened, because the depth of a partial bottom cell then spans

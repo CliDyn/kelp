@@ -128,7 +128,7 @@ with `side thickness: files`. With one record, or without a readable time, the r
 - **Other models.** The Oceananigans reader moves its layers in the same way, from `eta` ([oceananigans.md](../oceananigans.md) §4), the MOM6 reader from `ssh` ([mom6.md](../mom6.md) §4), and
   the MITgcm reader from `ETAN` when `mesh.moving_layers: rstar` is set ([mitgcm/moving_layers.md](../mitgcm/moving_layers.md) §11).
   In the ROMS reader they always move with `zeta`, on layers that follow the bottom ([roms/layers.md](../roms/layers.md) §4).
-  `lonlat_centre` keeps its layers at rest.
+  `lonlat_centre` and `icon` keep their layers at rest.
 
 ### Cost
 

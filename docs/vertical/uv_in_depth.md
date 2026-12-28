@@ -9,7 +9,7 @@
 
 The horizontal velocity of a 3-D run sits at the **layer centres** (FESOM2
 `unod`/`vnod` on the nodes and `u`/`v` on the elements, the HEALPix `uo`/`vo`,
-FESOM-C `u`/`v` on the sigma layers: `K-1` rows; on C-grids the speeds on the cell sides). By default it is
+FESOM-C and FVCOM `u`/`v` on the sigma layers: `K-1` rows; on C-grids the speeds on the cell sides). By default it is
 **piecewise constant in depth**: every member of the interpolation stencil — a
 vertex, or an element — reads the row of the particle's layer (the layer of
 [layers.md](layers.md) §2, found in the nearest node's column; on a sigma mesh in the particle's own
@@ -264,7 +264,7 @@ node-layout u/v (FESOM2 `unod`/`vnod`, the HEALPix dual geometry, FESOM 1.4)
 with `numerics.uv_interp: barycentric`, and on FESOM2 element-layout u/v
 (`u`/`v`) with `leastsq`, `edge_leastsq` (either `edge_leastsq_bc`) or
 `barycentric`; the other element-layout geometry, the HEALPix pixel geometry,
-is 2-D only. On FESOM-C sigma meshes the same table of layouts and
+is 2-D only. On FESOM-C and FVCOM sigma meshes the same table of layouts and
 interpolators: element u/v (`u`/`v`) with `leastsq`, `edge_leastsq` or
 `barycentric`, node u/v with `barycentric` (no element bottoms needed). On C-grids,
 ROMS layers included, `uv_interp` is `side`. No mesh takes `linear` together with a module that adds a

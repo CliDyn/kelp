@@ -281,8 +281,8 @@ opens the data as a run does, through the same helper: `ncinput` with
 `ncinput_v`/`ncinput_w`, `ncinput_eta`, `ncinput_scalars` (HEALPix, NEMO
 `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_kh` with `hastings1970` and `var_az` on
 NEMO `cgrid` and ROMS), the diffusion block when it reads a `var_az` field (FESOM2,
-NEMO `cgrid` and ROMS), the `data.time_*` stamp options (passed to the `fesom14` reader,
-applied to the opened dataset for every other one) and, for `fesom14` with
+FVCOM, NEMO `cgrid` and ROMS), the `data.time_*` stamp options (passed to the `fesom14` reader,
+applied to the opened dataset for every other one) and, for `fesom14` and `fvcom` with
 beaching enabled, `beaching.dry_mask_var`; it cuts
 `mode.max_levels` from the levels (the `sigma:` line shows the file's count),
 runs the reader's checks against the mesh on the kept levels, runs

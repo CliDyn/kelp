@@ -601,7 +601,7 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
   `temporal_reconstruction: linear`, and diffusion off or `split`/`split_rk`
   (`uniform`, or `hastings1970` in 3-D, on side-velocity meshes, isotropic `kh_zonal == kh_meridional`
   and optional `A_z` in 3-D; not `combined`, not `rk45`, not `pchip`, not
-  `uv_vertical: linear`, not NEMO T-point, not FESOM-C or FESOM 1.4, and not
+  `uv_vertical: linear`, not NEMO T-point, not FESOM-C, FVCOM or FESOM 1.4, and not
   combined with a masked primary sea-ice velocity). In runs
   with a `velocity_add` kernel, every in-run statistics consumer of the primary
   horizontal velocity (`u`, `v`, `u_eddy`, `v_eddy`, `delta_u`/`delta_v`,

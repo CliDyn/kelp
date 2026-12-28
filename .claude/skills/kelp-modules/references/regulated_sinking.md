@@ -4,13 +4,13 @@
 
 ## Setup
 
-`modules.regulated_sinking` in 3-D **forward** runs (`fesom2`, `fesom14`, `healpix` `dual`, and all C-grid meshes: NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`; refused in 2-D, backward, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and with `buoyancy`, `dvm`, `biofouling`, `oil` or `iceberg`): set `law` (`relax` with `k_n` or `logistic` with `n_dep`/`tau_r`/`s_floor`), `w_min`/`w_max` (m d⁻¹), `tau` (h), `surface_outcome: clamp_alive`, `bed_outcome`, and 3-D DIN via `din_var` (refuses `pchip`) or `bgc_stream`; monthly DIN runs with a warning (`docs/regulated_sinking.md`, `docs/configuration/module_regulated_sinking.md` §8.9)
+`modules.regulated_sinking` in 3-D **forward** runs (`fesom2`, `fesom14`, `healpix` `dual`, and all C-grid meshes: NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`; refused in 2-D, backward, on sigma layers (FESOM-C, FVCOM), on HEALPix `pixel`, with `rk45`, and with `buoyancy`, `dvm`, `biofouling`, `oil` or `iceberg`): set `law` (`relax` with `k_n` or `logistic` with `n_dep`/`tau_r`/`s_floor`), `w_min`/`w_max` (m d⁻¹), `tau` (h), `surface_outcome: clamp_alive`, `bed_outcome`, and 3-D DIN via `din_var` (refuses `pchip`) or `bgc_stream`; monthly DIN runs with a warning (`docs/regulated_sinking.md`, `docs/configuration/module_regulated_sinking.md` §8.9)
 
 ## Keys
 
 ```yaml
 modules:
-  regulated_sinking:            # 3-D forward only, not on FESOM-C sigma; exclusive vertical writer (refused with buoyancy, dvm, biofouling, oil, iceberg)
+  regulated_sinking:            # 3-D forward only, not on sigma layers (FESOM-C, FVCOM); exclusive vertical writer (refused with buoyancy, dvm, biofouling, oil, iceberg)
     law: relax                  # relax (k_n) | logistic (n_dep, tau_r, s_floor)
     w_min: 0.0                  # m/d (negative rises)
     w_max: 1.1                  # m/d (>= w_min)

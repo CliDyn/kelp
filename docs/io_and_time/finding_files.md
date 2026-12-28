@@ -77,10 +77,11 @@ Two more rules belong to the directory case:
   (not an error). A non-exact directory (e.g. `u.nc`/`v.nc`) is read by the prefix
   globs above. This path needs `dask` installed.
   *Limitation:* multi-year mode joins the velocities, eta, `mode.sample_vars`,
-  `statistics.variables`, the variables that physics modules read from the run's own output, and
-  `diffusion.var_az` (fesom2, active Az kick) —
-  `beaching.dry_mask_var` and spatial-diffusion Kh fields are not
-  joined over the years (use single-year or pre-concatenated input for those).
+  `statistics.variables`, the variables that physics modules read from the run's own output,
+  `diffusion.var_az` (fesom2, active Az kick), and `diffusion.var_kh`
+  (`scheme: hastings1970`) — `beaching.dry_mask_var` and the 2-D `em`/`m1` Kh
+  fields (`var_kh_zonal`, `var_kh_meridional`) are not joined over the years
+  (use single-year or pre-concatenated input for those).
 - **Mesh-diagnostic conventions.** The NetCDF mesh loader is convention-agnostic:
   it reads coordinates, element connectivity, and vertical levels by *variable
   name* across the known FESOM2 diag layouts — `lon`/`lat` + `elements` + `nz`;

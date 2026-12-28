@@ -371,9 +371,11 @@ they are refused:
   the open, each realization at its entry, `kelp info` once), so `kelp
   info` refuses the same u/v/w configurations as `kelp run`, with the same
   messages;
-- sampled scalars and the beaching dry mask in the run's sampling and
-  dry-mask probes, at the start record, also before any output exists
-  (`kelp info` reads no scalars);
+- sampled scalars, `statistics.variables` and the beaching dry mask: their
+  names, pixel geometry, vertical axes and cell counts are refused before any
+  output and in `kelp info` (`check_scalar_fields`, reading no values), while
+  value checks (empty joined records, data in the K-th level) run in the
+  start-record probes, also before any output exists;
 - every later record at its read: a K-entry layer variable whose last
   level fills only in a later record stops the run at that record, after
   the output exists (with masks static by product convention, a store

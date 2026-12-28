@@ -339,7 +339,7 @@ Each step exists because skipping it cost a rerun at least once.
      3. Run pass 2 with the SAME flow setup (mesh, velocity/eta stores, `dt`, integrator,
         temporal settings, `on_exhausted`, diffusion + seed, beaching + dry mask,
         rotation; `sample_vars`, `sample_interp`, and `ncinput_scalars` when
-        neither beaching dry-mask, module primary scalars, nor `var_az` use it
+        neither beaching dry-mask, module primary scalars, `var_az` nor `var_kh` use it
         may differ), adding `statistics.groups: {file, var}` and `group` in `by` on any dense
         item — trajectories are bit-for-bit identical to pass 1.
      4. The groups file is **never checkpointed** and is **read on every leg** (its

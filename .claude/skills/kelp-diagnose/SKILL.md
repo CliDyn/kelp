@@ -133,8 +133,8 @@ only" included).
    and the fraction → 12; a smaller cell cannot fix it.
 8. **Silent job — is the store growing?** `stat -c %s out.nc`, or the record count
    in `out.zarr/time/zarr.json`, twice, minutes apart. Growing → the log is
-   block-buffered, the run is healthy — **STOP, nothing to diagnose** (`python
-   -u` next time). A running job's buffer cannot be flushed from outside: never
+   block-buffered, the run is healthy — **STOP, nothing to diagnose** (`kelp run`
+   line-buffers stdout itself; custom Python drivers need `python -u` next time). A running job's buffer cannot be flushed from outside: never
    signal the process (Python has no USR1 handler; `kill -USR1` terminates it),
    never attach `strace`. Not growing, or no store yet → 9.
 9. **CPU signature on the node** (`top -H`, `ps -o %cpu,etime -p <pid>`). A running

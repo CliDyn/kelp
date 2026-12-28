@@ -104,8 +104,9 @@ month alone, give files with that month only, set `time.on_exhausted: cycle`
 and replace `time.start_date` by `time.start_time_idx: 0`; the `Run:` line then says that the only record is held
 for the whole run.
 
-**Cost.** With 2000 particles, 4 threads and a step of 1 h, 180 days took about 4 minutes. Most of it is spent on blending the global
-fields in time, so more particles add little; sampling `THETA` and `SALT` adds about half. Memory: about 1 GiB, 1.6 GiB with both.
+**Cost.** A 3-D step blends the velocity records only where particles read them, so its time grows with the number of particles
+rather than the size of the global grid ([performance.md](../performance.md) §1); sampled fields (`THETA`, `SALT`) are still blended
+over the whole grid at each output record. Memory: about 1 GiB, 1.6 GiB with both.
 
 ### 7. What to know about the result
 

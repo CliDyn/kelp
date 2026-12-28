@@ -483,7 +483,8 @@ other meshes, and real forcing archives.
   for benchmarks). One node is enough: the kernel scales within a single node's core count (up to
   128 threads), and how far each mode actually benefits is set out in §2.
 - **Judge progress by the OUTPUT growing** — `stat -c %s out.nc`, or the Zarr record count from
-  `time/zarr.json` shape — **NOT** by the slurm log (often block-buffered / empty mid-run) or
+  `time/zarr.json` shape — **NOT** by the slurm log (silent while numba JIT-compiles; `kelp run`
+  line-buffers its output, while direct Python calls may still block-buffer) or
   `sacct TotalCPU` (under-reports `--wrap` jobs). To tell *running vs hung*, check CPU on the node
   (`top`/`sstat`).
 - **"Looks hung" ≠ hung**: a run can sit with an empty log while numba **JIT-compiles**, and a

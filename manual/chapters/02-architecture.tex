@@ -61,7 +61,7 @@ Structure & Member & Meaning \\
   & \code{elem\_nodes}    & element connectivity $(E,3)$ or $(E,4)$, $-1$-padded \\
   & \code{elem\_center\_lon/lat} & element centroids ($E$) \\
   & \code{depth}          & per-node sea-floor depth, positive down ($N$) \\
-  & \code{sigma}         & vertical interfaces ($K$): depths on z-level meshes, $\sigma$ values on sigma meshes \\
+  & \code{sigma}         & vertical interfaces ($K$): depths on z-level meshes, $\sigma$ values on sigma meshes (\code{sigma\_nodes} holds $(K,N)$ where levels differ per node) \\
   & \code{vertical\_coord} & \code{zlevel}, \code{sigma} (FESOM-C, FVCOM) or \code{terrain} (ROMS in 3-D) \\
   & \code{sides}          & the sides of the cells of a C-grid, or \code{None}; see \cref{sec:mesh-sides} \\
   & \code{node\_to\_elems} & node$\rightarrow$element adjacency; see \cref{ch:localization} \\
@@ -118,7 +118,7 @@ attributes, and renders the compiled hook drivers in memory without writing file
 (\cref{sec:mod-column,sec:mod-drivers}). A set of probes then checks, before any output file exists, the
 combinations that would fail later --- the sampled fields, the velocity layout against the interpolation scheme,
 the diffusion, beaching, periodic and adaptive-scheme settings --- so that a misconfigured run fails in
-seconds; one remains for the first step (the adaptive scheme on a pixel mesh with the exact guard off). With a \conf{statistics} section the in-run statistics of every
+seconds, before any output exists. With a \conf{statistics} section the in-run statistics of every
 realization are then built and checked --- their destinations, the memory estimate against
 \conf{statistics.max\_memory\_gb}, the overflow headroom and the refusals that need the run --- before the first
 writer of any realization is opened, so that a refusal leaves no output (\cref{sec:stats-memory}). Only after

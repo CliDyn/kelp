@@ -194,14 +194,14 @@ $\sqrt{2A_z t}$ metres in shallow and in deep water. The profile and, where leve
 are those of the nearest node.
 
 The variable stands on the nodes and on the interfaces between the sigma layers, as the vertical velocity does, in the
-files of \conf{data.ncinput} or \conf{data.ncinput\_w}. It is the eddy viscosity \code{snu} or the diffusivity of the
-model's tracers \code{Kv}, whichever the output holds. In the model's code \code{Kv} is \code{snu} times the constant
+files of \conf{data.ncinput} or (on FESOM-C) \conf{data.ncinput\_w}. On FESOM-C it is the eddy viscosity \code{snu} or the diffusivity of the
+model's tracers \code{Kv}, whichever the output holds. In the FESOM-C code \code{Kv} is \code{snu} times the constant
 \code{PR\_num}, which was 0.5 in one copy of the code and $10^{-4}$ in another, so its value has to be looked up in the
 source of the run (\code{fv\_var.F90}). With the small value \code{Kv} hardly mixes the particles, and \code{snu} or a
-field of one's own is the better choice. A variable on the layers or on the elements, such as the model's viscosity
+field of one's own is the better choice. On FVCOM it is the vertical thermal diffusivity \code{kh} on \code{siglev} (passing a momentum viscosity such as \code{km} draws a warning). A variable on the layers or on the elements, such as the model's viscosity
 \code{Av}, is refused before any output, and a missing value counts as no mixing.
 
-On FESOM2 and FESOM-C meshes \conf{mode.max\_levels} cuts the field like the vertical velocity. The last interface that is
+On FESOM2, FESOM-C and uniform-level FVCOM meshes \conf{mode.max\_levels} cuts the field like the vertical velocity (on FVCOM meshes with per-node levels, \conf{mode.max\_levels} is refused). The last interface that is
 kept, on sigma layers a fraction of the depth of the water, is then the bottom of the kick: a particle below it is moved
 up to it, and the run and \code{kelp info} warn.
 

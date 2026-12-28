@@ -450,7 +450,7 @@ def _check_linear_element_mesh(mesh) -> None:
     ``zbar_e_bottom``), or ice-shelf cavities
     (``mesh.metadata["elem_ulevels"]`` above 1 anywhere).  The message
     names the mesh file (``mesh.metadata["meshpath"]``).  A sigma mesh
-    (FESOM-C) passes: every layer of every element is wet, so it needs no
+    (FESOM-C, FVCOM) passes: every layer of every element is wet, so it needs no
     element bottoms and has no cavities.
     """
     if getattr(mesh, "vertical_coord", "zlevel") == "sigma":
@@ -478,7 +478,7 @@ def _check_uv_vertical_option(option: str, *, fdrift3d: bool, mesh, uv_interp,
 
     Checked after the mesh is loaded (``run_tracking``) and at the entry of
     ``run_single_realization``: the value, and for ``"linear"`` 3-D
-    tracking, a z-level or sigma mesh (FESOM-C: the integrators evaluate
+    tracking, a z-level or sigma mesh (FESOM-C, FVCOM: the integrators evaluate
     u/v at the sigma fraction ``s = z / H_p``), a ``numerics.uv_interp`` of
     the layout table (node layout: ``barycentric``; element layout:
     ``leastsq``, ``edge_leastsq``, ``barycentric``; cell sides: ``side`` —

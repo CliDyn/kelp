@@ -271,8 +271,8 @@ NEMO, T-point & wet T-points & quadrilaterals of four wet T-points & node & two-
 NEMO, C-grid & F-points & wet T-cells (quadrilaterals) & side & z-level & \num{6371000} \\
 MITgcm & cell corners (\code{XG}, \code{YG}) & wet cells (quadrilaterals) & side & z-level & \num{6371000} \\
 Oceananigans & cell corners (the faces of both axes) & wet cells (quadrilaterals) & side & z-level & 6\,371\,000 \\
-MOM6 & cell corners (q points) & wet cells (quadrilaterals) & side & z-level & 111\,120~m per degree \\
-ICON-O & corners, edge middles and centres of the triangles & thirds of the wet triangles (quadrilaterals) & side, rebuilt from the centres & z-level & 111\,120~m per degree \\
+MOM6 & cell corners (q points) & wet cells (quadrilaterals) & side & z-level & 6\,371\,000 \\
+ICON-O & corners, edge middles and centres of the triangles & thirds of the wet triangles (quadrilaterals) & side, rebuilt from the centres & z-level & 6\,371\,000 \\
 ROMS, CROCO & cell corners (psi points) & wet interior rho points (quadrilaterals) & side & bottom-following & 6\,371\,000 \\
 Currents at cell centres & points half way between the centres & wet cells (quadrilaterals) & side, averaged from the centres & z-level & 6\,371\,000 \\
 \bottomrule
@@ -326,9 +326,8 @@ corners, and the velocities stay on the cell faces ($u$ on the east face, $v$ on
 they are interpolated with the flux scheme of \citet{delandmeter2019parcels} (\conf{uv\_interp: side},
 set by the key; \cref{sec:mesh-sides}). The fluxes use the model's face widths \code{e2u}, \code{e1v}, so no flow crosses a
 closed face and the model's discrete continuity carries over; land has zero velocity, and one ring of
-dry cells around the wet region holds a particle that reaches the coast, alive and at rest (in runs with
-physics modules and beaching off, a particle pushed onto or across land ends \code{OUTSIDE} instead, and with
-\conf{numerics.beaching} enabled it strands as \code{BEACHED}; \cref{sec:mod-sides,sec:life-beach}). The layout
+dry cells surrounds the wet region. A particle that ends on land or crosses it without a short way round through water ends \code{OUTSIDE} at its step-start position in every run, or strands as \code{BEACHED} when
+\conf{numerics.beaching} is enabled (\cref{sec:mod-sides,sec:life-beach}). The layout
 of the raster --- east-west halo columns, a T- or F-point-pivot north fold, with or without the halo, or
 a crop with open edges --- is read from the coordinates, and every raster is brought to one canonical
 form, so the seam and the fold become ordinary interior sides of \fn{Mesh.sides}. Repeated corner points must agree
@@ -624,7 +623,7 @@ file is created, \fn{refuse\_run} (\srcfile{side\_checks.py}) --- called by \fn{
 \code{kelp info} and \fn{FlowSampler} --- enforces the allow-list for side-velocity runs. Refused are:
 integrators other than \code{euler}, \code{rk2} and \code{rk4} (hence \code{rk45});
 \conf{numerics.temporal\_reconstruction} other than \code{linear} (hence \code{pchip}); horizontal diffusion
-schemes other than \code{uniform} (hence \code{em} and \code{m1}), unequal \conf{kh\_zonal} and
+schemes other than \code{uniform} in two dimensions or \code{uniform} and \code{hastings1970} in three dimensions (hence \code{em} and \code{m1}), unequal \conf{kh\_zonal} and
 \conf{kh\_meridional} in three dimensions, and three-dimensional diffusion with porous partial cells
 (\code{cell\_metres = "porous"});
 beaching without \conf{on\_failure} in \conf{beaching.criteria}, or with \conf{depth}, \conf{use\_eta},
@@ -633,7 +632,7 @@ beaching without \conf{on\_failure} in \conf{beaching.criteria}, or with \conf{d
 \cref{sec:life-beach}); \conf{mode.max\_levels} smaller than the
 mesh's full interface count in three dimensions; and three-dimensional runs on a mesh without
 \code{sides.vertical} or with a vertical grid other than \fn{ZLevelSides} or \fn{TerrainSides}. Uniform isotropic horizontal
-diffusion, velocities linear in depth (\conf{mode.uv\_vertical: linear}, \cref{sec:vert-uvdepth}) and vertical $A_z$ mixing (\conf{az\_const} on every side-velocity reader, W-point \conf{var\_az}
+diffusion, spatially varying horizontal diffusion (\conf{scheme: hastings1970}, \conf{var\_kh}), velocities linear in depth (\conf{mode.uv\_vertical: linear}, \cref{sec:vert-uvdepth}) and vertical $A_z$ mixing (\conf{az\_const} on every side-velocity reader, W-point \conf{var\_az}
 on NEMO \conf{cgrid}, and \code{AKs} or \code{AKt} on ROMS) are supported in three dimensions (\cref{ch:diffusion}); horizontal kicks onto or across
 land (or below the end cell's bed) are rejected (\fn{stopped\_on\_the\_way} in \srcfile{engine/coast.py}). Each reader may add its own
 refusals through \fn{check\_run} and its \fn{ReaderDeclaration} (\code{var\_az} and \code{scalar\_files}; for
@@ -646,10 +645,10 @@ layout agree, and in three dimensions that \code{mesh.sigma} equals \code{sides.
 \fn{readers.check\_az\_source} validates \conf{var\_az} (including the reader's optional \fn{check\_var\_az}
 hook on starting records) before any output. Physics modules follow the capability matrix
 (\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity
-mesh runs \code{buoyancy} (constant speeds, settling laws and, on z-levels, \conf{resuspend}), \code{dvm}, \code{biofouling},
+mesh runs \code{buoyancy} (constant speeds, settling laws and \conf{resuspend}), \code{dvm}, \code{biofouling},
 \code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, \code{stokes} (\code{source: waves}),
 \code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader, NEMO or MITgcm;
-row \code{side\_3d} refuses all other modules; on layers that follow the bottom, row \code{side\_terrain}, neither \code{iceberg} nor the lift-off of \code{buoyancy} runs), and in two dimensions \code{windage}, \code{stokes}
+row \code{side\_3d} refuses all other modules; on layers that follow the bottom, row \code{side\_terrain}, \code{iceberg} does not run), and in two dimensions \code{windage}, \code{stokes}
 (also with \code{uniform} horizontal diffusion), \code{bgc\_traits}, \code{oil}, \code{iceberg}, and \code{sea\_ice}
 (\code{mode: pure} and \code{mode: two\_state}); icebergs run alone, forward and without diffusion. Plain (non-ice)
 auxiliary fields on C-grid stream readers are refused. The

@@ -279,7 +279,7 @@ covered in `io_and_time.md` and `configuration.md`.
 A **depth-linear** field (`uv_vertical` `"level"` or `"layer_linear"`, §7) is
 evaluated by the same layout rule: node layout (`"level"` or
 `"layer_linear"`) by `barycentric` only; element layout (`"layer_linear"`:
-FESOM2 or FESOM-C `u`/`v` with `mode.uv_vertical: linear`) by `leastsq`,
+FESOM2, FESOM-C or FVCOM `u`/`v` with `mode.uv_vertical: linear`) by `leastsq`,
 `edge_leastsq` and `barycentric`; side layout (`"layer_linear"`) by `side` (§8). `leastsq` and `edge_leastsq` refuse a depth-linear node
 field with a `ValueError` naming the layout and the interpolator; the
 nearest-element read and every single-particle entry refuse any depth-linear
@@ -359,9 +359,10 @@ barycentric-times-linear-in-depth reading is a prism-wise approximation of the
 model's own interpolation on tetrahedra. Every route below reads each particle
 at its own depth `state.z` (the `layer` argument is ignored) and trusts the
 values it receives: a run checks every record once
-(`check_depth_linear_record`), where it stores it. On a sigma mesh (FESOM-C)
+(`check_depth_linear_record`), where it stores it. On a sigma mesh (FESOM-C, FVCOM)
 the routes are the same
-and `state.z` holds the stage's sigma fraction `s = clip(z / H_p, 0, 1)`,
+and `state.z` holds the stage's sigma fraction `s = clip(z / H_p, 0, 1)` (or the
+nominal equal-layer coordinate where the levels differ from node to node),
 which the integrators put there; the table's points are the sigma layer
 centres in `s` and every column is wet to the bed (`bed = +inf`), so no member
 is ever a wall and no fallback runs (`vertical/uv_in_depth.md` §2.1, *Sigma columns*).
@@ -383,7 +384,7 @@ when those weights sum below 1e-12; with no vertex wet, the vertex with the
 largest bed (the first on ties) at its last usable point; with every vertex
 wet, the plain sum — the arithmetic of the layer kernel (`vertical/uv_in_depth.md` §2.1).
 
-**Element layout** (`"layer_linear"`, FESOM2 or FESOM-C `u`/`v`). Each
+**Element layout** (`"layer_linear"`, FESOM2, FESOM-C or FVCOM `u`/`v`). Each
 interpolator has its own route, on the element table `depth_points(mesh,
 "layer_linear", "element")` (the FESOM2 reader's element bottoms; on a sigma
 mesh none) and the element areas

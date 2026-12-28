@@ -1346,7 +1346,7 @@ def _check_depth_linear_entry(vel, mesh, uv_interp: str, integrator: str, *,
     bottoms and no ice-shelf cavities; a sigma mesh serves
     ``"layer_linear"`` data only, read in the sigma fraction
     ``s = z / H_p`` that the unfused steps hand the interpolators,
-    :func:`_sigma_frac_for_uv`).  The values are not checked here: a run
+    :func:`_sigma_uv_coord`).  The values are not checked here: a run
     checks every record once where it stores it
     (``tracking._mark_depth_linear``).
 
@@ -1567,7 +1567,7 @@ def _clamp_z(z, vel, mesh, nn_full, alive, *, Dmin=0.5, z0b_min=0.1,
 # (first order when combined with a dia-sigma flux, lost on steady-fallback
 # steps).  A depth-linear u/v field is read in s itself: each stage hands its
 # interpolator clip(z / H_p, 0, 1) of its own depth and column
-# (_sigma_frac_for_uv); W and the layer lookups keep metres.
+# (_sigma_uv_coord); W and the layer lookups keep metres.
 #
 # Where the levels differ from node to node (mesh.sigma_nodes), s is the share
 # of the column where the step began, ds/dt gets a factor, and W and the layer
@@ -5859,7 +5859,7 @@ def _interp_uv_at(interp_fn, state, mesh, vel, lons, lats, mask,
     is read at the depth of the stage state, so the stage depth ``zs`` must
     reach it: given, it replaces the entry ``z`` in the stage state (on a
     sigma mesh the steps pass the stage's sigma fraction instead,
-    :func:`_sigma_frac_for_uv`).  Layer interpolators never read
+    :func:`_sigma_uv_coord`).  Layer interpolators never read
     ``state.z`` (they take ``layer_arg``), so passing ``zs`` leaves every
     layer run bit-identical.
 

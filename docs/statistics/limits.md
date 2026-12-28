@@ -30,8 +30,8 @@
   Absolute Salinity under `data.ts_convention: eos80` (up to about 0.007 kg m-3
   in the Southern Ocean) or directly from Conservative Temperature and Absolute
   Salinity under `data.ts_convention: teos10`, the same for every model, and
-  evaluated outside the polynomial's funnel without a warning. Salinity units are
-  not checked, so `data.ts_convention` must be set from the model run's namelist
+  evaluated outside the polynomial's funnel without a warning. Salinity units in
+  kg/kg are refused; any other spelling passes, so `data.ts_convention` must still be set from the model run's namelist
   or documentation (a wrong choice biases sigma2 by about 0.02 to 0.17 kg m-3).
   Another density is computed after the run from logged `prop_*`
   temperature and salinity, or read as a precomputed variable of

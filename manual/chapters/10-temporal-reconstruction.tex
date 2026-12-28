@@ -46,7 +46,7 @@ rather than none. The stage with time fraction $c_k$ (\cref{sec:int-schemes}) sa
 with $\Delta t_T$ the time from the step's start to the target snapshot; \cref{eq:temp-stage} is
 \cref{eq:temp-linear} evaluated at $t\pm c_k\dt$. The engine never forms $\velvec(t)$ as a whole field
 unless a consumer asks for it: the velocity handed to a step between two snapshots is a lazy view that
-blends a field on its first use, and the fused kernels blend each element or vertex they read
+blends a field on its first use, and both the fused kernels and the three-dimensional steps on C-grid meshes blend only the values their particles read
 (\cref{eq:fused-nested}).
 
 A step longer than the time to its target snapshot, $\dt>\Delta t_T$, would place its later stages

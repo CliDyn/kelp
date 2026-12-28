@@ -8,9 +8,9 @@ mode:
   time_dir: 1.0           # -1.0 = backward
   # var_u: u              # set when the dataset uses non-default names
   # var_v: v
-  # var_w: w              # 3D: FESOM2 (w/wo/wvel) and FESOM-C (w) refuse missing W before any output and in kelp info
+  # var_w: w              # 3D: FESOM2 (w/wo/wvel), FESOM-C (w) and FVCOM (omega) refuse missing W before any output and in kelp info
   # w_source: zero        # 3-D without a vertical velocity: the water does not move up or down; only when the owner agrees (docs/vertical/w.md §3.1)
-  w_positive: auto        # 3-D, file without a `positive` attribute: replace auto by up/down from the kelp-run step-4 sign check (w_sign.py); command.sh refuses auto. Unset where the reader computes w (NEMO cgrid, MITgcm, Oceananigans, MOM6, ICON-O, ROMS)
+  w_positive: auto        # 3-D, file without a `positive` attribute: replace auto by up/down from the kelp-run step-4 sign check (w_sign.py); command.sh refuses auto. Unset where the reader computes w (NEMO cgrid, MITgcm, Oceananigans, MOM6, ICON-O, ROMS) and for FVCOM
   # uv_vertical: linear   # 3-D: u and v linear in depth instead of constant in a layer (docs/vertical/uv_in_depth.md); fesom14: leave unset
   # var_eta: ssh          # ONLY if the store has it: declaring it makes it required
   # max_levels: null      # 3D: null = full column; N inserts an artificial bottom at interface N

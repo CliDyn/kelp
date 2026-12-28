@@ -33,9 +33,10 @@ with the run's own reader on the same grid, [§14](cgrid.md)), with:
 
 - `numerics.integrator`: `euler`, `rk2`, or `rk4` (`rk45` is refused);
 - `numerics.temporal_reconstruction: linear` (`pchip` is refused);
-- horizontal diffusion off, or `scheme: uniform` (`composition: split`); in 2-D
+- horizontal diffusion off, or `scheme: uniform` (`composition: split`); in 3-D
+  also `scheme: hastings1970` (`composition: split`); in 2-D
   runs on node meshes with `rk2` or `rk4` also `em` / `m1` with
-  `composition: split_rk` (`combined` is refused, and in 3-D and on C-grid
+  `composition: split_rk` (`combined` is refused, and in 2-D on C-grid
   meshes every scheme but `uniform`);
 - `time.on_exhausted: stop`, or `cycle`: the ice stream repeats with the ocean
   ([aux_streams/repeating.md](../aux_streams/repeating.md));
@@ -49,7 +50,7 @@ with the run's own reader on the same grid, [§14](cgrid.md)), with:
   tracking frame at load; side speeds on C-grid meshes need no vector rotation;
   booked switch positions are un-rotated back to geographic).
 
-Sigma coordinates (`fesomc`), NEMO `tpoint`, `fesom14`, HEALPix `pixel`
+Sigma coordinates (`fesomc`, `fvcom`), NEMO `tpoint`, `fesom14`, HEALPix `pixel`
 geometry, `mode.uv_vertical: linear`, and `cf_latlon` ice streams are refused
 before any output and in `kelp info`.
 
@@ -233,7 +234,8 @@ step-end time `t_end`:
 - **Under an ice shelf** nothing freezes in: a particle on the base of the shelf stays `ALIVE`, one released there with
   `initial_state: ice` begins in the water, and one in the sea ice is held at the front of the shelf
   ([ice_shelves.md](../vertical/ice_shelves.md) §6.4, §6.5).
-- **Horizontal diffusion:** the horizontal kicks (`uniform` with `split`; in 2-D
+- **Horizontal diffusion:** the horizontal kicks (`uniform` with `split`; in 3-D
+  also `hastings1970` with `split`; in 2-D
   also `em` and `m1` with `split_rk`) run as normal on water particles (`kh_scale = 1`); for locked
   particles (`kh_scale = 0`), every array modified by the horizontal kick
   (`lon`, `lat`, `z`, `status`, `nearest_node`, `elem`, `failure_reason`) is

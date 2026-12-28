@@ -339,7 +339,7 @@ metadata. The configuration keys are documented in `configuration/diffusion_and_
 
 The kicks never read `u`/`v`, so a horizontal velocity linear in depth
 (`mode.uv_vertical: linear`, `vertical/uv_in_depth.md` §2.1) composes with the `split`
-uniform kick and the Az kick unchanged: the deterministic part of the step is
+uniform or `hastings1970` kick and the Az kick unchanged: the deterministic part of the step is
 the depth-linear step, the kicks follow as above; `em`/`m1` stay 2-D only.
 
 On side-velocity meshes (`uv_interp: side`, e.g. NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`), `uniform` (2-D and 3-D, equal `kh_zonal`/`kh_meridional` in 3-D) and `hastings1970` (3-D, [diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)) run with `nemo_partial_cells: shrunk` alongside 3-D `A_z` mixing (`az_const` everywhere, `var_az` on NEMO `cgrid` and ROMS). `em`/`m1`, unequal 3-D `Kh`, and 3-D diffusion with `porous` partial cells are refused (`nemo/vertical_and_mixing.md` §4b, `nemo/refusals.md` §6).
@@ -483,7 +483,8 @@ spread as fast as `A_z` says, and an even column stays even. The profile is
 that at the start of the step, the column that at its end. A constant `A_z`
 needs no scaling: its kick is in metres.
 
-**Sigma layers (FESOM-C)** are such layers too. On the axis `1 - sigma`, from 0
+**Sigma layers (FESOM-C, FVCOM)** are such layers too. On the axis `1 - sigma`
+(per node where levels differ), from 0
 at the surface to 1 at the bed, they are at rest in every column, and the
 stretch is the height of the water `H_p` at the particle at the end of the step,
 the one from which the bed `H_p - z0b_min` is made. The kick is made at
@@ -498,7 +499,7 @@ Two sources are selected per run:
 - `az_const` (m^2/s): a constant, works with every reader and both vertical
   coordinate systems;
 - `var_az` (dataset variable name, e.g. FESOM2 `Av`, FESOM-C `snu`, FVCOM `kh`, NEMO `votkeavt`,
-  `avt`, `difvho`, or ROMS `AKs`, `AKt`): a full 3-D field, supported on **FESOM2 z-level**, **FESOM-C
+  `avt`, `difvho`, or ROMS `AKs`, `AKt`): a full 3-D field, supported on **FESOM2 z-level**, **FESOM-C and FVCOM
   sigma**, **NEMO `cgrid` 3-D** and **ROMS 3-D** runs:
   - On **FESOM2**, the reader loads it as a node-based `(K, N)` array on the
     `nz` interfaces (the same layout and `max_levels` trimming as `w`),
@@ -522,6 +523,8 @@ Two sources are selected per run:
     interface, a fraction of the depth of the water, is then the bottom of the
     kick, and the run and `kelp info` warn. Each particle reads the column of its
     nearest node.
+  - On **FVCOM**, `kh` on the nodes and sigma interfaces (`siglev`); `km` warns
+    as viscosity ([fvcom.md](fvcom.md)).
   - On **NEMO `cgrid`**, the reader loads a W-point variable (from
     `data.ncinput` or a `grid_W` file named in `data.ncinput_scalars`) onto
     the columns of the cells. Negative values above the sea floor count as zero,
@@ -605,7 +608,7 @@ dormant (no kick, no startup guards, no extra output attributes). At config
 load, `az_enabled: true` with `enabled: false` or with `scheme: em|m1` is
 refused. With an active source, startup refuses `az_enabled` in 2-D, invalid
 `az_dt_sub_max`, an unsupported reader for `var_az`, a missing `var_az`, a
-layout mismatch (FESOM2 `nz1` mid-layers; FESOM-C layers or elements; NEMO non-W axis; ROMS not on the interfaces), or missing wet
+layout mismatch (FESOM2 `nz1` mid-layers; FESOM-C and FVCOM layers or elements; NEMO non-W axis; ROMS not on the interfaces), or missing wet
 values in a starting record (NEMO) through `readers.check_az_source` before any
 output file is created, in `kelp run`, `kelp info`, and `FlowSampler`. A run
 with `var_az` also refuses to fall back to `az_const` if a velocity payload

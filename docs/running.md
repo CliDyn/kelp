@@ -216,7 +216,7 @@ time:
 
 The dates are checked against the run's own clock, which starts at the start
 record's time. Under `data.time_averaging: mean` (the default for FESOM2,
-HEALPix, and MITgcm) that is the window centre, 12:00 for daily means, so in the same run on
+HEALPix, MITgcm, and ICON-O) that is the window centre, 12:00 for daily means, so in the same run on
 daily means the dates must be written at 12:00 (`"2001-01-01T12:00"`); the
 message of a refused date names the two nearest instants that would do.
 
@@ -253,13 +253,12 @@ pulse is refused, shard 0 included (`configuration/data.md` §5).
 - **Below the bed:** deeper than the mesh is at the nearest node. The particle is
   moved up to the bed (a tolerance of 1 cm); a warning gives the number, the largest
   excess and the first row. The bed of a z-level mesh is a staircase, so a seed at the
-  true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C) the line
+  true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C, FVCOM) the line
   says "deeper than the still-water depth" and gives no warning, because the sea surface
-  may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`) it says "on land or below the floor", where
-  the velocity is zero and a particle never moves (where the layers move with the sea surface
-  the line ends with "(floor of the layers in the first record)": the floor counts from the sea surface in the first record of the run, and the warning says how many seeds lie below it only because the surface stands low then, those written at the depth at rest among them, whatever the rounding (1 cm): [nemo/moving_layers.md](nemo/moving_layers.md), [roms/layers.md](roms/layers.md) §4); one on land ends as
-  `outside` in its first step, and a module brings one below the
-  floor back to it or above it (`cgrid_modules.md`, `beaching.md` §6).
+  may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`) it says "on land" (2-D) or "on land or below the floor" (3-D), where
+  the velocity is zero (where the layers move with the sea surface
+  the line ends with "(floor of the layers in the first record)": the floor counts from the sea surface in the first record of the run, and the warning says how many seeds lie below it only because the surface stands low then, those written at the depth at rest among them, whatever the rounding (1 cm): [nemo/moving_layers.md](nemo/moving_layers.md), [roms/layers.md](roms/layers.md) §4): one on land ends as
+  `outside` in its first step, and one below the floor stays alive and never moves unless a module brings it back to the floor or above it (`cgrid_modules.md`, `beaching.md` §6).
 - **Inside the ice** (a run with ice shelves): between the sea surface and the base of the shelf. The particle is
   put on the base ([vertical/ice_shelves.md](vertical/ice_shelves.md)); the line says `inside the ice, put on its base`.
 - **A line that is no numbers** (a header line, commas between the columns) is refused with
@@ -353,10 +352,10 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
   [`localization.md`](localization.md) section 7.
 - **Horizontal velocity linear in depth** (`mode.uv_vertical: linear`, 3-D
   runs on z-level meshes, on C-grids, ROMS layers included (no `uv_interp` to set), and on
-  FESOM-C sigma meshes, where it is linear in the sigma fraction: node-layout u/v with `uv_interp: barycentric`,
+  FESOM-C and FVCOM sigma meshes, where it is linear in the sigma fraction: node-layout u/v with `uv_interp: barycentric`,
   element-layout u/v with `leastsq`, `edge_leastsq` or `barycentric` — FESOM2
   on a mesh diagnostic with `nlevels` or `zbar_e_bottom`, refused on a mesh with ice-shelf
-  cavities; FESOM-C as it is;
+  cavities; FESOM-C and FVCOM as they are;
   the output then has the global attribute `uv_vertical = "linear"`) —
   [`vertical/uv_in_depth.md`](vertical/uv_in_depth.md) §2.1.
 

@@ -82,7 +82,7 @@ behaviour, capabilities, drivers, attributes, and records.
 |---|---|---|---|---|
 | `clamp_alive` | surface or bed | `ALIVE` (`1`) | `NONE` (`0`) | Held at `z_top` or `z_bot` and remains active in the water column. |
 | `to_surfaced` | surface only | `SURFACED` (`6`) | `SURFACE_HIT` (`3`) | Placed at `z = 0`; drifts horizontally at the sea surface, wraps across periodic domains, samples scalars, remains eligible for coastal beaching and `time.max_age_days` expiry, and keeps `vel_u`/`vel_v` with `vel_w` masked to NaN. |
-| `to_settled` | bed only | `SETTLED` (`7`) | `BOTTOM_HIT` (`4`) | Placed at `z_bot` and stays immobile, unless `resuspend` lifts it again (on FESOM-C sigma meshes its depth follows the end-of-step bed `max(max(H, Dmin) - z0b_min, 0)` every step). |
+| `to_settled` | bed only | `SETTLED` (`7`) | `BOTTOM_HIT` (`4`) | Placed at `z_bot` and stays immobile, unless `resuspend` lifts it again (on sigma meshes (`fesomc`, `fvcom`) its depth follows the end-of-step bed `max(max(H, Dmin) - z0b_min, 0)` every step). |
 | `to_retired` | bed only | `RETIRED` (`8`) | `BOTTOM_HIT` (`4`) | Placed at `z_bot` and stays terminal (never moves again). |
 
   Boundary crossings in the column step are strict (`z_next < z_top` or
@@ -120,7 +120,7 @@ behaviour, capabilities, drivers, attributes, and records.
     (post-wrap) position (`z_top = mesh.z_levels[0]` and
     `z_bot = max(mesh.depth[nearest_node], z_top)` on z-level meshes;
     `z_top = 0` and `z_bot = max(max(H_p, Dmin) - z0b_min, 0)` from the step's
-    end surface on FESOM-C sigma meshes). In a column shallower than `d1`,
+    end surface on sigma meshes (`fesomc`, `fvcom`)). In a column shallower than `d1`,
     `d1' = d2' = z_bot` and the particle re-enters at the bed.
   - *Velocity masks, statistics, and resume:* on a re-entrainment record
     (`SURFACED → ALIVE`), `vel_u` and `vel_v` are finite and `vel_w` is NaN,
@@ -268,7 +268,7 @@ modules:
 | `fixed_water` | `null` | `{temp: <°C>, salt: <number>}` with finite real `temp` and finite `salt >= 0`, evaluated with `data.ts_convention` and depth `p [dbar] = z [m]` instead of sampling primary fields. Mutually exclusive with `temp_var`/`salt_var`. |
 | `particle.<p>` | *(per law, required with `law`)* | `{source: constant, value: <float>}` or `{source: seed_column, column: <int >= 7>}`. Every law requires `a`, `b`, `c` (m, `a >= b >= c > 0`; a sphere is `a = b = c`) and `rho_p` (`kg m-3`, `> 0`); `dietrich1982` adds `powers` (`0 <= powers <= 6`, with `CSF = c/sqrt(a*b) > 0.2`); `maggi2013` adds `l_p` (`0 < l_p <= (a*b*c)^(1/3)`), `delta_f` (`1 <= delta_f <= 3`), `gamma_f` (`-0.2 <= gamma_f <= 0`), and checks `1 <= delta_f * ((a*b*c)^(1/3)/l_p)^gamma_f <= 3` (with `1e-12` relative round-off allowance on the `l_p` upper bound and fractal dimension bounds); `waldschlager2019_*` adds `is_fibre` (`0` or `1`) and `powers` (`0 < powers <= 6` where `is_fibre = 0`; optional when `is_fibre` is constant `1`). `francalanci2021` warns at preflight when `CSF < 0.068`. |
 
-  With `law` and sampled water (`temp_var`/`salt_var`), two 1-D `(trajectory,)` `int32` counters are declared (`buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`, persisted in restarts, continuing across resumed legs, concatenated by `utils/concat_trajectories.py`, and totalled per leg in the run log as the running total so far); neither counter is declared with `fixed_water`. No static preflight guard limits the step in settling-law mode: `buoyancy_layer_cross_steps` reports the steps where `|w_sink| * |dt| > guard.layer_fraction * layer_dz`. Seed-column parameters are stored as `float64` `buoyancy_<p>` properties (`to_write=False`, `restart=True`); on `--resume`, already-released particles take their values from the restart while seed columns are still read and checked on every leg and used for delayed particles released in that leg. Settling laws require a 3-D run (refused in 2-D, capability row `buoyancy_v3_2d`; on FESOM-C sigma meshes row `buoyancy_v3_sigma`, with `layer_dz` the thickness of the layer in the column at the start of the step; sampled water refuses `temporal_reconstruction: pchip` and HEALPix pixel geometry; supported on C-grid 3-D meshes via row `side_3d_buoyancy_v3`, ROMS `side_terrain`, [cgrid_modules.md](../cgrid_modules.md)). Changing `data.ts_convention` is refused on resume and in both trajectory and statistics merges with a settling law, whereas in prescribed-speed (`w_sink`) runs without `statistics.derived` it changes nothing. Global attributes replace `buoyancy_w_sink_source`/`_params` with `buoyancy_law`, optional `buoyancy_variant`, `buoyancy_particle_sources`, `buoyancy_temp_offset`, `buoyancy_pressure`, optional `buoyancy_fixed_water`, and optional `buoyancy_ts_convention` (`teos10` only); see [buoyancy.md](../buoyancy.md) §8.
+  With `law` and sampled water (`temp_var`/`salt_var`), two 1-D `(trajectory,)` `int32` counters are declared (`buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`, persisted in restarts, continuing across resumed legs, concatenated by `utils/concat_trajectories.py`, and totalled per leg in the run log as the running total so far); neither counter is declared with `fixed_water`. No static preflight guard limits the step in settling-law mode: `buoyancy_layer_cross_steps` reports the steps where `|w_sink| * |dt| > guard.layer_fraction * layer_dz`. Seed-column parameters are stored as `float64` `buoyancy_<p>` properties (`to_write=False`, `restart=True`); on `--resume`, already-released particles take their values from the restart while seed columns are still read and checked on every leg and used for delayed particles released in that leg. Settling laws require a 3-D run (refused in 2-D, capability row `buoyancy_v3_2d`; on sigma meshes (`fesomc`, `fvcom`) row `buoyancy_v3_sigma`, with `layer_dz` the thickness of the layer in the column at the start of the step; sampled water refuses `temporal_reconstruction: pchip` and HEALPix pixel geometry; supported on C-grid 3-D meshes via row `side_3d_buoyancy_v3`, ROMS `side_terrain`, [cgrid_modules.md](../cgrid_modules.md)). Changing `data.ts_convention` is refused on resume and in both trajectory and statistics merges with a settling law, whereas in prescribed-speed (`w_sink`) runs without `statistics.derived` it changes nothing. Global attributes replace `buoyancy_w_sink_source`/`_params` with `buoyancy_law`, optional `buoyancy_variant`, `buoyancy_particle_sources`, `buoyancy_temp_offset`, `buoyancy_pressure`, optional `buoyancy_fixed_water`, and optional `buoyancy_ts_convention` (`teos10` only); see [buoyancy.md](../buoyancy.md) §8.
 
 - **Parse-time refusals** (all raised as `ValueError` prefixed with
   `modules.buoyancy: ` before any output and in `kelp info`):
@@ -302,11 +302,11 @@ modules:
     row `default`), on 3-D side-velocity meshes (`mesh.nemo_grid: cgrid` and
     `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `lonlat_centre`, capability rows `side_3d_buoyancy` and
     `side_3d_buoyancy_v3`; `roms`, row `side_terrain`; [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4b, [cgrid_modules.md](../cgrid_modules.md);
-    with isotropic `uniform` horizontal diffusion and vertical `A_z` mixing),
-    and on FESOM-C 3-D sigma meshes (capability row `buoyancy_sigma`: `"the
+    with isotropic `uniform` or `hastings1970` horizontal diffusion and vertical `A_z` mixing),
+    and on 3-D sigma meshes (`fesomc`, `fvcom`; capability row `buoyancy_sigma`: `"the
     vertical column step on the end-of-step sigma column"`, with or
     without `A_z`). An `A_z` field (`numerics.diffusion.var_az`) is
-    supported on FESOM2 z-level, FESOM-C sigma, NEMO `cgrid` 3-D and ROMS 3-D runs; on other readers
+    supported on FESOM2 z-level, FESOM-C and FVCOM sigma, NEMO `cgrid` 3-D and ROMS 3-D runs; on other readers
     (including MITgcm) it is refused before output by `readers.check_az_source`,
     so use `az_const` there. Refused with `numerics.integrator: rk45`.
   - With `resuspend`: z-level meshes, 3-D side-velocity meshes, the layers of `roms` and sigma meshes (`fesomc`, `fvcom`) (rows

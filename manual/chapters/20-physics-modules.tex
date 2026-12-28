@@ -674,7 +674,7 @@ five core statuses and records their membership in the engine's five semantic st
   \item \code{SETTLED} (7, \code{"settled"}) --- a particle resting immobile on the sea floor, emitted by
     \conf{bed\_outcome: to\_settled} in \conf{buoyancy}, \conf{biofouling}, and \conf{regulated\_sinking}. It
     belongs to \fn{IMMOBILE\_STATUSES} $= (2, 7)$ and is excluded from horizontal advection, column sub-steps,
-    periodic folding, coastal beaching, and maximum-age expiry. On FESOM-C sigma meshes, \fn{ColumnStep.step}
+    periodic folding, coastal beaching, and maximum-age expiry. On sigma meshes (FESOM-C, FVCOM), \fn{ColumnStep.step}
     updates the depth of every \code{SETTLED} particle to the end-of-step bed
     $\max(\max(H_p, D_{\min}) - z_{0b,\min}, 0)$; where the layers of a C-grid model move, a \code{SETTLED} particle moves with them. An iceberg aground (\code{GROUNDED}) is the one
     \code{SETTLED} particle that stays at $z = 0$; it does expire, and so do settled grains in a run with
@@ -962,13 +962,13 @@ from the mesh geometry, independent of particle positions:
     \end{equation}
     returning $+\infty$ if no layer qualifies. Layers cut by $z_{\text{lo}}$, $z_{\text{hi}}$, or the local bed
     enter with their full thickness $z_{j+1} - z_j$.
-  \item \emph{FESOM-C sigma meshes:} \fn{dz\_min} multiplies the smallest positive $\sigma$ spacing by the
+  \item \emph{Sigma meshes (FESOM-C, FVCOM):} \fn{dz\_min} multiplies the smallest positive $\sigma$ spacing by the
     median wet column depth:
     \begin{equation}\label{eq:mod-dzmin-sigma}
       \Delta z_{\min} = \min_{j:\,\lvert\Delta\sigma_j\rvert > 0}\lvert\Delta\sigma_j\rvert \;\cdot\;
         \operatorname{median}\!\bigl\{\,\text{depth}_n \;\big|\; \text{depth}_n > 0\,\bigr\},
     \end{equation}
-    returning $+\infty$ if no positive spacing or wet depth exists. Shallow coastal columns with
+    returning $+\infty$ if no positive spacing or wet depth exists (where the levels differ from node to node in \code{Mesh.sigma\_nodes}, \fn{dz\_min} takes the median over wet nodes of each node's thinnest layer). Shallow coastal columns with
     $H_p \ll \operatorname{median}(\text{depth})$ have thinner physical layers than $\Delta z_{\min}$.
   \item \emph{Side-velocity meshes:} \fn{\_dz\_min\_sides} takes the smallest layer thickness across all wet
     cells overlapping $[z_{\text{lo}}, z_{\text{hi}}]$, using each cell's own partial bottom thickness
@@ -988,8 +988,7 @@ At the start of \fn{ColumnStep.step}, the host prepares end-of-step column bound
 z_{\text{bot}}]$ for every \code{ALIVE} particle: on node z-level and HEALPix meshes, $z_{\text{top}} =
 z_{\text{levels}}[0]$ (under an ice shelf the base of the ice) and $z_{\text{bot},i} = \max(\text{depth}[\text{nn}_i], z_{\text{top}})$; on
 side-velocity meshes, \fn{module\_bed} sets $z_{\text{bot},i} = \max(\text{cell\_floor}_i - \text{\fn{BED\_GAP}},
-z_{\text{top}})$ with $\text{\fn{BED\_GAP}} = \SI{1e-3}{\metre}$ (\cref{sec:mod-sides}); on FESOM-C
-sigma meshes, $z_{\text{top}} = 0$ and
+z_{\text{top}})$ with $\text{\fn{BED\_GAP}} = \SI{1e-3}{\metre}$ (\cref{sec:mod-sides}); on sigma meshes (FESOM-C, FVCOM), $z_{\text{top}} = 0$ and
 \begin{equation}\label{eq:mod-sigma-bed}
   z_{\text{bot},i} = \max\!\bigl(\max(H_{p,i}, D_{\min}) - z_{0b,\min},\; 0\bigr),
 \end{equation}
@@ -1341,7 +1340,7 @@ per step for \code{ALIVE} particles (with \conf{resuspend} also for grains at re
 density and viscosity (\srcfile{api/seawater.py}); that mode is developed in full in
 \cref{sec:col-buoyancy}. Both modes run on 3-D z-level meshes (FESOM2, FESOM~1.4,
 HEALPix, and side-velocity meshes; \cref{sec:mod-sides}), on the bottom-following layers of ROMS and on
-3-D FESOM-C sigma meshes; 2-D runs and \conf{rk45} are refused
+3-D sigma meshes (FESOM-C, FVCOM); 2-D runs and \conf{rk45} are refused
 (\cref{tab:mod-capabilities}).
 
 \subsection{Physical model and settling-velocity sources}\label{sec:mod-buoy-wsink}
@@ -1645,7 +1644,7 @@ The built-in \conf{dvm} module (\srcfile{modules/dvm.py}, \fn{DielMigration}, \c
 \code{module\_id = 33}) models active diel vertical migration of zooplankton, micronekton, or phototactic
 organisms \citep{richards1996diel,cisewski2010seasonal,bianchi2016global,archibald2019modeling,bandara2021two}.
 It writes \code{velocity.vertical}, declares no boundary outcomes or random streams, and runs on 3-D z-level
-meshes (including side-velocity meshes; \cref{sec:mod-sides}) and 3-D FESOM-C sigma meshes. The only optional per-particle output is the diagnostic \code{dvm\_phase}
+meshes (including side-velocity meshes; \cref{sec:mod-sides}) and 3-D sigma meshes (FESOM-C, FVCOM). The only optional per-particle output is the diagnostic \code{dvm\_phase}
 (\code{uint8}, \code{restart=False}, flags \code{0: night}, \code{1: day}) written via \code{update\_state}
 when \conf{write\_phase: true} under \conf{rule: solar\_switch}. Because band attraction is non-invertible,
 \fn{backward\_policy()} returns \code{BackwardPolicy.REFUSE}.
@@ -1977,12 +1976,12 @@ silent fallbacks:
     output \code{kh\_scale} or write \code{diffusion.kh\_scale}, because spatially varying diffusivity scaling
     requires a $\nabla K_h$ drift term not present in the solver.
   \item \emph{Excluded solver and mesh paths.} Physics modules are refused on adaptive \conf{rk45}; on 3-D
-    side-velocity runs, \conf{buoyancy} (constant speeds and settling laws), \conf{dvm},
+    side-velocity runs, \conf{buoyancy} (constant speeds, settling laws and \conf{resuspend}), \conf{dvm},
     \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage}, \conf{stokes}
     (\code{source: waves}), \conf{oil}, \conf{sea\_ice} (\code{mode: two\_state}), and \conf{iceberg} are supported
     (\cref{tab:mod-capabilities,sec:mod-sides}); on the layers of ROMS \conf{iceberg} is not. On 3-D sigma
     meshes (FESOM-C, FVCOM), only \conf{buoyancy} (constant speeds, settling laws and \conf{resuspend}) and \conf{dvm} are supported.
-    The field \conf{var\_az} is restricted to FESOM2 z-level, FESOM-C sigma, NEMO \conf{cgrid} and ROMS meshes. Runs with \code{velocity\_add} or
+    The field \conf{var\_az} is restricted to FESOM2 z-level, FESOM-C and FVCOM sigma, NEMO \conf{cgrid} and ROMS meshes. Runs with \code{velocity\_add} or
     \code{velocity\_lock} (the generic RK driver) are restricted to \code{fesom2}, \code{healpix} dual meshes,
     and side-velocity meshes (2-D via the unfused path, 3-D via \fn{side\_step\_3d}) on Euler, RK2, and RK4
     with linear time reconstruction, \conf{mode.uv\_vertical: layer}, no \code{combined} diffusion, and no

@@ -22,7 +22,7 @@
   step can overshoot a coast in 2-D, and end below that column's floor; the
   particle then stays there, ALIVE, with zero velocity (in a synthetic rough
   field at about 1 m/s: 2 of 600 particles with RK4 and dt 3600 s, none with
-  dt 900 s). Such particles are found with the post-hoc filter of [nemo.md](../nemo.md) §1. Metres are
+  dt 900 s). The end of the run counts such particles ([nemo.md](../nemo.md) §1). Metres are
   a diagnostic of `s` and jump at a face between cells of different bottom
   thickness. Seeds are converted metres to `s` with the start cell.
 - **Partial cells (zps).** The bottom cell has the thickness `e3t_0` there;

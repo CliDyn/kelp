@@ -255,7 +255,7 @@ All messages begin with `cell-centre reader:` unless the table shows another beg
 
 ## 7. Limits and tests
 
-**Memory and time** grow with the number of cells in the files, not with the number of particles. A box of 121 x 121 cells and 50 levels needs less than
+**Memory and reading** grow with the number of cells in the files, not with the number of particles (a 3-D step blends only the values each particle reads, [performance.md](performance.md) §1). A box of 121 x 121 cells and 50 levels needs less than
 1 GB. A global file of GLORYS12 needs about 45 GB (estimated from files of 1 and 4 million cells). Download the region that the particles can reach.
 
 **Not supported:** rotated, curvilinear and polar grids (the `originalGrid` of the Arctic products); climatologies without a time axis of real

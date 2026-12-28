@@ -290,7 +290,7 @@ after \code{expired} when \conf{time.max\_age\_days} is set):
     pre-step status is mobile (\code{ALIVE} or \code{SURFACED}) and whose post-hook status is neither
     \code{OUTSIDE} nor \code{NOT\_RELEASED}. In a run with \conf{modules.buoyancy.resuspend} a step begun
     \code{SETTLED} counts too. Such a particle moves only up and down: when it is lifted off the bed, and with a bed
-    whose depth changes with the sea level (moving layers, FESOM-C). In every other run a particle at rest makes no
+    whose depth changes with the sea level (moving layers, sigma meshes: FESOM-C and FVCOM). In every other run a particle at rest makes no
     crossing.
   \item \code{sums} stays restricted to \code{ALIVE} (both ends \code{ALIVE} for \code{delta\_<name>}):
     \code{SURFACED}, \code{SETTLED} and \code{RETIRED} particles are not summed.
@@ -3017,8 +3017,8 @@ instant the rows, the sum of the weights and the net transport toward the $+$ si
 its wet part $[z_{\mathrm{lo}},\min(z_{\mathrm{hi}},b)]$ takes the place of the cell in \cref{eq:stats-seed-T}. $N$
 follows from the transport at the centre of the wet part at mid-piece, where the bed is read; each of the $N$
 columns along the piece then reads the bed at its own centre and splits its own wet part into $N$ layers. A column
-whose cell lies wholly below the bed gives no seed. On a FESOM-C sigma mesh the bed is the deepest interface the run
-keeps, so it follows \conf{mode.max\_levels}. On a uniform flow the weights add up to the transport of the
+whose cell lies wholly below the bed gives no seed. On a sigma mesh (FESOM-C, FVCOM) the bed is the deepest interface the run
+keeps, so it follows \conf{mode.max\_levels} where one table of levels holds for all nodes. On a uniform flow the weights add up to the transport of the
 wet thickness exactly where the bed is constant over each column. What remains is the midpoint error of a flow
 that varies across a cell and the quadrature along the piece where the bed changes along it, since each column
 takes the bed at its centre; and a cell whose mid-piece column lies below the bed is not split, so its wet parts

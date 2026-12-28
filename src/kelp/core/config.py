@@ -238,7 +238,7 @@ class DiffusionConfig:
             raise ValueError(
                 "DiffusionConfig.az_enabled is not supported with "
                 f"scheme={self.scheme!r} (v1): the vertical Az kick "
-                "composes with the uniform/split path only"
+                "goes with scheme 'uniform' or 'hastings1970' only"
             )
         self._check_var_kh()
         # A real number (bool refused, NumPy numbers accepted), stored as a

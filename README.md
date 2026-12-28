@@ -264,7 +264,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `sigma_layer` | `null` | 2D-in-3D-data: track this layer index (`0` = surface) |
 | `sigma_mean` | `false` | FESOM-C, FVCOM: thickness-weighted vertical mean instead |
 | `max_levels` | `null` (all) | 3D: keep only the first N vertical interfaces from the surface |
-| `w_positive` | `auto` | sign of the vertical velocity in the FILE: `up` / `down` / `auto` (CF attributes, else the reader default: FESOM2, FESOM-C, HEALPix and `lonlat_centre` `up`) |
+| `w_positive` | `auto` | sign of the vertical velocity in the FILE: `up` / `down` / `auto` (CF attributes, else the reader default: FESOM2, FESOM-C, FVCOM, HEALPix and `lonlat_centre` `up`) |
 | `uv_vertical` | `layer` | 3-D: how u and v vary in depth, `layer` (one value per layer) / `linear` (straight lines between the centres of the layers; `docs/vertical/uv_in_depth.md` §2.1) |
 | `w_source` | `null` | 3-D: `null` = the usual way of the reader (files, or computed from the flow) / `file` / `zero` = the water has no vertical motion, no w needed (`docs/vertical/w.md` §3.1) |
 | `sample_vars` | `[]` | node scalars sampled along trajectories (e.g. `[temp, salt]`) |
@@ -355,6 +355,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `moving_layers` | `auto` (MITgcm: `null`) | 3-D; NEMO `cgrid` and Oceananigans: `auto` (the layers move with the sea surface when the files show it) / `off`; MITgcm: `rstar` (the model ran with r\*) / `off` |
 | `time_origin` | `null` | Oceananigans and ROMS: the date of second 0 of the model clock, for files without `start_date` (Oceananigans) or with a clock without a date (ROMS, CROCO) |
 | `vertical_transform` | `null` | ROMS only, 3-D: `1` or `2`, the `Vtransform` of the model run, for files that do not say it |
+| `rho0` | `null` | MOM6 only, 3-D with mass transports (`umo`, `vmo`): reference density `RHO_0` of the model run (kg m⁻³), e.g. `1035.0` |
 | `input_rotation` | `null` | FESOM 1.4 only: `[α, β, γ]` (deg) of the rotated frame an ASCII mesh is stored in (rotated back to geographic on load) |
 | `grid_hash_cell_size` | `null` (rule) | nearest-node hash cell (deg); `null` = chosen by `grid_hash_cell_rule` |
 | `grid_hash_cell_rule` | `occupancy` | `occupancy` (measured choice) / `legacy` (the reader's mean-spacing cell) |
@@ -369,7 +370,7 @@ annotated template: [`config.yaml`](config.yaml).
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `ncinput` | `""` | **required**: velocity file or directory (u-file if split); NEMO: a file, glob or list of grid_T files; MITgcm: a file, glob or list of joined `mnc` or `xmitgcm` files; Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`: a file, glob or list |
+| `ncinput` | `""` | **required**: velocity file or directory (u-file if split); NEMO: a file, glob or list of grid_T files; MITgcm: a file, glob or list of joined `mnc` or `xmitgcm` files; Oceananigans, MOM6, ICON-O, ROMS, FVCOM, `lonlat_centre`: a file, glob or list |
 | `ncinput_u` | `""` | separate u file(s) for readers whose `open_dataset` accepts `u_path` (NEMO: grid_U file(s) when their names lack the `grid_T` token) |
 | `ncinput_v` | `""` | separate v file (NEMO, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`: a file, glob or list; HEALPix: v's own store) |
 | `ncinput_w` | `""` | separate w file (3D); refused for `nemo`, `mitgcm`, `oceananigans`, `mom6`, `icon` and `roms` (W from continuity) and with `mode.w_source: zero`; HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
@@ -525,7 +526,7 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   snapshots. Compared with the model's own particles
   ([`docs/oceananigans.md`](docs/oceananigans.md)).
 - **MOM6 reader** (`mesh.type: mom6`) — regional output on levels in metres, 2D and
-  3D, from the transports of the model, W from continuity, layers that move with the
+  3D, from the transports of the model (or from its speeds), W from continuity, layers that move with the
   sea surface, open boundaries. Tried on monthly means of the Northwest Atlantic
   ([`docs/mom6.md`](docs/mom6.md)).
 - **ICON-O reader** (`mesh.type: icon`) — output on the triangles of the model,
@@ -539,6 +540,10 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   Compared with independent tracks on output of a tidal fjord and of an idealised
   CROCO run; files of the UCLA version were tried as synthetic files only
   ([`docs/roms.md`](docs/roms.md)).
+- **FVCOM reader** (`mesh.type: fvcom`) — output on triangles, 2D and 3D with
+  sigma layers (including levels that differ from node to node) and `omega`,
+  vertical mixing from `kh`, projection turning, tidal flats (`dry_nodes`),
+  settling, lift-off and diel vertical migration ([`docs/fvcom.md`](docs/fvcom.md)).
 - **Currents at cell centres** (`mesh.type: lonlat_centre`) — eastward and
   northward velocity on the same points of a longitude-latitude grid, such as
   the products of Copernicus Marine: 2D and 3D, sea floor from the static file,
@@ -573,7 +578,7 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   vertical (3D): constant-`A_z` Brownian walk with reflective surface/bottom
   boundaries, or a Metropolis-adjusted Langevin step in transformed coordinate
   `s` (Roberts and Tweedie, 1996; Hastings, 1970; Bou-Rabee, Donev and
-  Vanden-Eijnden, 2014) for a model `A_z` field (FESOM2 `Av`, FESOM-C `snu`, ROMS
+  Vanden-Eijnden, 2014) for a model `A_z` field (FESOM2 `Av`, FESOM-C `snu`, FVCOM `kh`, ROMS
   `AKs`/`AKt` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho`); counter-based RNG,
   so results are reproducible regardless of thread count.
 - **Water under ice shelves** — on a FESOM2 mesh with cavities the base of the ice is

@@ -38,7 +38,7 @@ result (`docs/vertical/w.md` §3.1).
 | `buoyancy` | 3-D | z-levels, C-grid, sigma layers (FESOM-C, FVCOM) | with `clamp_alive` at both boundaries |
 | `dvm` | 3-D | z-levels, C-grid, sigma layers (FESOM-C, FVCOM) | no |
 | `biofouling`, `regulated_sinking` | 3-D | z-levels, C-grid | no |
-| `bgc_traits` | 2-D, 3-D | z-levels, C-grid | weights frozen |
+| `bgc_traits` | 2-D, 3-D | z-levels, C-grid (2-D also FESOM-C, FVCOM) | weights frozen |
 | `windage`, `stokes` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid (`stokes` `wind_fraction`: 2-D only) | yes |
 | `oil` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | with `vertical: false` |
 | `sea_ice` | `pure` 2-D; `two_state` 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | `pure` yes; `two_state` with `backward: symmetric` |

@@ -20,7 +20,7 @@ are refused with specific guidance.
 | `mu_pas` | `Pa s` | *(required without `record`)* | Finite `> 0`. Refused with `record`. |
 | `sigma_ow` | `N m-1` | *(required without `record`)* | Finite in `(0.001, 0.1)`. Refused with `record`. |
 | `temp_var` | — | *(required)* | Non-empty variable name of temperature in the run's own output (must have kelvin or Celsius `units`). |
-| `salt_var` | — | *(required)* | Non-empty variable name of salinity in the run's own output. |
+| `salt_var` | — | *(required)* | Non-empty variable name of salinity in the run's own output (`units` in `kg/kg` are refused before output). |
 | `evaporation` | — | `fingas_log` | `fingas_log`, `medslik`, `fractions` (requires `record` with distillation cuts and `atmos_stream`), or `none`. Choice between laws: [physics.md](physics.md) §2.2. |
 | `pct_d` | `%` | from `record`; required for `fingas_log` without `record` | Finite in `[0, 100]`. Mass percentage distilled at 180 degC; overrides a record's distillation cuts. Refused with `evaporation: fractions`. |
 | `f_max` | `1` | *(required with `fingas_log` and `medslik`)* | Finite in `(0, 1]`. Maximum evaporable mass fraction. Refused with `evaporation: fractions`. |
@@ -162,7 +162,7 @@ repeat with the ocean ([aux_streams/repeating.md](../aux_streams/repeating.md)).
 
 The following are refused before any output and in `kelp info`:
 
-- `fesomc`, `fesom14`, and `nemo` with `nemo_grid: tpoint` (capability row
+- `fesomc`, `fvcom`, `fesom14`, and `nemo` with `nemo_grid: tpoint` (capability row
   `oil_other`: `"oil runs on fesom2, on healpix or on meshes with velocities on
   the cell sides in this version"`);
 - HEALPix `pixel` geometry (`"modules.oil: a once-per-step sample of '<var>'

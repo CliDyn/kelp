@@ -44,7 +44,6 @@ Finish a chain of jobs with the version that began it.
   `dt` cannot be found.
 - **Temperature in `degrees_C`**, the spelling of FVCOM, is accepted as Celsius wherever a unit is read (settling laws,
   biofouling, oil, icebergs, mortality, `sigma2`).
-
 - **`kelp run` and `kelp info` warn about a missing record among snapshots** too (`time_averaging: instant`), as they did for means: a forgotten file of an hourly
   forecast left only the word "irregular" in the log.
   A gap between only three records is found as well.

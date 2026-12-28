@@ -82,8 +82,8 @@ offset, so the midpoint method with PCHIP is the cost-effective way to buy tempo
 \paragraph{Three dimensions.} The fused three-dimensional midpoint kernel for node-layout
 barycentric velocities on z-level meshes (\cref{ch:fused}) evaluates the whole step, including the
 four-snapshot PCHIP blend, per particle; on steady steps its cost per particle does not depend on the
-mesh (\cref{sec:perf-mesh}). The unfused three-dimensional paths --- among them RK4, sigma meshes, C-grids, and
-\conf{w\_interp} other than nearest or barycentric --- blend whole fields per stage. Those blends
+mesh (\cref{sec:perf-mesh}). The unfused three-dimensional paths on node and element meshes --- among them RK4, sigma meshes, and
+\conf{w\_interp} other than nearest or barycentric --- blend whole fields per stage (three-dimensional C-grid steps blend only the values their particles read; \cref{sec:perf-mesh}). Those blends
 run in a parallel kernel over contiguous double-precision fields, and RK4 reconstructs its repeated
 midpoint stage once: a four-snapshot PCHIP blend of a global field of \num{47} layers by
 \num{244000} elements (an element velocity field of the \emph{core2} mesh) takes \SI{46}{ms} at eight threads instead of \SI{953}{ms} serially, and a full
