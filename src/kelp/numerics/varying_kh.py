@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core.io import LazyLerpField, _blend
 from ..core.mesh import find_containing_elements, find_nearest_nodes
 from .diffusion import (DiffusionStepArgs, diffusion_uniform_step_meters, horizontal_kick_accepted,
                         sphere_displace_arrays)
@@ -77,6 +78,15 @@ def _of_the_layer(field, column, layer, first, last, mask):
     return out
 
 
+def _scalar(vel, name):
+    """The scalar ``name`` of a record or, between two records, blended without the other scalars; None
+    where there is none."""
+    if isinstance(vel, LazyLerpField) and "scalars" not in vars(vel):
+        a, b = _scalar(vel.vel_a, name), _scalar(vel.vel_b, name)
+        return None if a is None or b is None else _blend(a, b, vel.alpha)
+    return (getattr(vel, "scalars", None) or {}).get(name)
+
+
 class _Diffusivity:
     """The diffusivity of a step at any place: the field of the run at the start of the step, or its
     one number."""
@@ -88,11 +98,11 @@ class _Diffusivity:
                 raise ValueError("diffusion.scheme hastings1970: kh_x and kh_y must be equal, got "
                                  f"{diffusion.kh_x} and {diffusion.kh_y}")
             return
-        scalars = getattr(vel, "scalars", None) or {}
-        if diffusion.var_kh not in scalars or diffusion.kh_columns is None:
+        field = _scalar(vel, diffusion.var_kh)
+        if field is None or diffusion.kh_columns is None:
             raise ValueError(f"diffusion.scheme hastings1970: the velocity of the step carries no field "
                              f"{diffusion.var_kh!r}, or the arguments no wet layers (kh_columns)")
-        self.field = np.ascontiguousarray(np.atleast_2d(scalars[diffusion.var_kh]), dtype=np.float64)
+        self.field = np.ascontiguousarray(np.atleast_2d(field), dtype=np.float64)
         self.first, self.last = diffusion.kh_columns
 
     def at(self, column, layer, mask):

@@ -22,7 +22,7 @@ Two facts (in the source) explain the whole cost structure:
   records over the **whole field** in every step. With few particles on a large mesh this is the whole cost, so there use many particles and a step no
   shorter than the current needs, or cut out the region. 3-D steps on C-grid meshes blend only the values a particle reads (`tests/test_side_point_blend.py`): on 750,000 cells and
   64 levels, 16 threads, RK2, a step takes 0.7 ms with 100 particles, 7 ms with 10,000 and 0.7 s with a million. What a run reads as a whole field is
-  still blended whole: a field sampled along the tracks at each output record, and in every step the temperature or salinity a physics module reads.
+  still blended whole: a field sampled along the tracks at each output record, and in every step a diffusivity that varies in space (`var_az`; `var_kh` in 3-D).
 - **The snapshot read is full-field** (`ds[var].isel(time=t).values` loads all nodes) → **I/O ∝
   mesh/field size and number of days, NOT tracer count or location**.
 

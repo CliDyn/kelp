@@ -251,7 +251,8 @@ three million to \SI{0.106}{\micro s} at 24 million on 128 threads, a log--log s
 
 Three-dimensional RK4 on node and element meshes and all steps on sigma layers (FESOM-C, FVCOM) are an exception when
 \conf{temporal\_interp} is on: they blend the two records over the whole field in every step, so a step has a part that grows with the mesh and
-not with the particles. Three-dimensional steps on side-velocity meshes blend only the values that a particle reads. On 750\,000 cells and 64 levels
+not with the particles. Three-dimensional steps on side-velocity meshes blend only the values that a particle reads; of the fields of a random walk
+a diffusivity that varies in space is blended whole. On 750\,000 cells and 64 levels
 a midpoint step on 16 threads takes \SI{0.7}{ms} with 100 particles, \SI{7}{ms} with 10\,000 and \SI{0.7}{s} with a million.
 
 \begin{table}[t]

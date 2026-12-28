@@ -28,7 +28,7 @@ Finish a chain of jobs with the version that began it.
 
 - **3-D steps on C-grids no longer cost by the size of the mesh** (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`; `docs/performance.md` §1). With
   `temporal_interp: true` a step blended the two records over all cells; now it blends the values its particles read. With 10,000 particles on 750,000 cells and 64 levels a step takes
-  7 ms in place of 0.48 s (16 threads, RK2); with a million it takes 0.7 s in place of 1.1 s. The tracks are the same bit for bit.
+  7 ms in place of 0.48 s (16 threads, RK2); with a million it takes 0.7 s in place of 1.1 s. The tracks are the same.
 - **A particle on land ends as `outside` in every run on a C-grid** (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`;
   `docs/cgrid_modules.md` §3), as on the other meshes and as in runs with physics modules. A long step can cut a corner of the coast, and a random walk in 2-D can lead over it. Without a
   physics module such a particle stood on land with speed 0 and the status `alive`, and in a random walk it could come back to the water. Now it ends where that step began, and the end of the run

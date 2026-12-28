@@ -2,6 +2,7 @@
 reads, never the whole field, and every value has the bits of :func:`kelp.core.io._blend`."""
 import dataclasses
 
+import numba
 import numpy as np
 import pytest
 
@@ -10,7 +11,9 @@ import kelp.numerics.side_velocity as sv
 from kelp.core.io import LazyLerpField, VelocityField
 from kelp.core.particles import make_state
 from kelp.numerics import integrators as I
+from kelp.numerics import varying_kh
 from kelp.numerics.diffusion import DiffusionStepArgs
+from kelp.readers._kh import kh_columns
 from tests import _terrain_case as terrain
 from tests._moving_layers import _box
 
@@ -159,3 +162,81 @@ def test_a_lazy_field_of_a_lazy_field(blended):
         _same(getattr(lazy, name), getattr(want, name))
     with pytest.raises(ValueError, match="u shape mismatch"):
         LazyLerpField(LazyLerpField(a, b, 0.4), dataclasses.replace(d, u=d.u[:, 1:]), 0.3)
+
+
+def test_the_checks_look_through_a_lazy_field(blended):
+    """Records that do not go together are refused before anything is blended, also below a lazy parent.  Mutants:
+    one of the checks of ``LazyLerpField`` left out; Kh of a blend that has none answered with that of its first
+    record."""
+    mesh = _mesh("zlevel")
+    a, b, d = _records(mesh, stretch=True, n=3)
+    kh = {"kh_zonal": np.ones(4), "kh_meridional": np.ones(4)}
+    more = {"az": np.ones((3, 4)), "scalars": {"T": np.ones(4)}, "kh_layout": "element", **kh}
+    a, b, d = (dataclasses.replace(x, **more) for x in (a, b, d))
+    for change, text in (({"az": np.ones((2, 4))}, "az shape"), ({"stretch": d.stretch[1:]}, "stretch shape"),
+                         ({"kh_layout": "node"}, "kh_layout mismatch"), ({"scalars": {"S": np.ones(4)}}, "key mismatch"),
+                         ({"scalars": {"T": np.ones(5)}}, "'T'] shape")):
+        with pytest.raises(ValueError, match=text):
+            LazyLerpField(LazyLerpField(a, b, 0.4), dataclasses.replace(d, **change), 0.3)
+    none = LazyLerpField(a, dataclasses.replace(b, kh_zonal=None, kh_meridional=None, kh_layout=None), 0.4)
+    assert I._probe_field(none, "kh_zonal") is None
+    assert LazyLerpField(none, dataclasses.replace(d, kh_layout="node"), 0.3).kh_zonal is None and not blended
+
+
+def test_one_point_of_the_surface(blended):
+    """``interp_side_single`` reads speeds of the surface, of all layers and between two records.  Mutants: the
+    array handed on with its two dimensions; the lazy field blended whole; no speeds."""
+    mesh = _mesh("zlevel")
+    a, b = _records(mesh)
+    st = _cloud(mesh, 20)
+    e, ok, nn = sv.locate_cells(mesh, st.lon, st.lat)
+
+    def points(field):
+        return np.array([sv.interp_side_single(x, y, 0, mesh, field, n) for x, y, n in zip(st.lon, st.lat, nn)])
+
+    def surface(x, u):
+        return dataclasses.replace(x, u=u, w=None)
+    want = points(surface(a.lerp(b, 0.4), a.lerp(b, 0.4).u[0]))
+    del blended[:]
+    assert ok.all() and np.abs(want[:, :2]).min() > 0
+    _same(points(LazyLerpField(a, b, 0.4)), want)
+    _same(points(surface(a, a.u[:1])), points(surface(a, a.u[0])))
+    assert not blended
+
+
+@pytest.mark.parametrize("dtype, shared", [(np.float64, False), (np.float32, False), (np.float32, True)])
+def test_the_kernel_is_compiled_once(dtype, shared):
+    """One, two or three records are of one type for Numba.  Mutant: an empty array of another type, or one that
+    can be written where the records cannot, in the place of a record that is not there."""
+    mesh = _mesh("zlevel")
+    a, b, d = _records(mesh, dtype=dtype, n=3)
+    for x in (a, b, d):
+        x.u.flags.writeable = not shared
+    fields = (a, LazyLerpField(a, d, 0.3), LazyLerpField(LazyLerpField(a, b, 0.4), d, 0.3))
+    assert len({numba.typeof(sv._point_values(f, "u")) for f in fields}) == 1
+
+
+def test_the_two_stages_in_the_middle_share_what_they_blend(blended):
+    """RK4 with moving layers.  Mutant: a view of its own for each stage."""
+    mesh = _mesh("zlevel")
+    a, b = _records(mesh, stretch=True)
+    stages = I._make_stage_vels(a, b, TO_NEXT, DT, (0.0, 0.5, 0.5, 1.0), lazy=True)
+    for s in stages:
+        s.stretch
+    assert len(blended) == 2
+
+
+def test_only_the_diffusivity_is_blended(blended, monkeypatch):
+    """``hastings1970`` with ``var_kh`` beside sampled variables: the values are those of the blended record.
+    Mutant: ``vel.scalars``."""
+    monkeypatch.setattr(varying_kh, "_blend", lambda *args: kio._blend(*args), raising=False)
+    mesh = _mesh("zlevel")
+    a, b, d = _records(mesh, n=3)
+    shape = (mesh.sides.vertical.n_layers, mesh.n_elements)
+    a, b, d = (dataclasses.replace(x, scalars={n: np.random.default_rng(k + i).random(shape) for i, n in
+                                               enumerate(("Kh", "T"))}) for k, x in zip((1, 5, 9), (a, b, d)))
+    args = DiffusionStepArgs("hastings1970", 0.0, 0.0, 1, 0, 0, var_kh="Kh", kh_columns=kh_columns(mesh))
+    want = a.lerp(b, 0.4).lerp(d, 0.3).scalars["Kh"]
+    del blended[:]
+    _same(varying_kh._Diffusivity(args, LazyLerpField(LazyLerpField(a, b, 0.4), d, 0.3)).field, want)
+    assert blended == [shape] * 2

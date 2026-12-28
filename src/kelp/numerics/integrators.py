@@ -1473,15 +1473,15 @@ def _make_stage_vels(vel: VelocityField, vel_next: Optional[VelocityField],
     if vel_next is None:
         return [vel] * len(c_coeffs)
 
-    out = []
+    out, views = [], {}
     for c in c_coeffs:
         alpha = c * dt / dt_to_next
         if alpha < 1e-12:
             out.append(vel)
         elif alpha > 1.0 - 1e-12:
             out.append(vel_next)
-        elif lazy:
-            out.append(LazyLerpField(vel, vel_next, alpha))
+        elif lazy:              # the two middle stages of RK4 share what they blend
+            out.append(views.setdefault(alpha, LazyLerpField(vel, vel_next, alpha)))
         else:
             out.append(vel.lerp(vel_next, alpha))
     return out

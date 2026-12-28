@@ -321,8 +321,9 @@ _ALL_LEVELS = np.empty(0, np.int32)     # no ``side_levels``: constant in the la
 
 @njit(cache=True)
 def one_record(a):
-    """The flat array ``a`` as a field of :func:`_at` without a blend."""
-    return a, _ABSENT, 0.0, _ABSENT, 0.0
+    """The flat array ``a`` as a field of :func:`_at` without a blend.  Its own empty part stands for the
+    records that are not there: one type for Numba, so the kernels are compiled once."""
+    return a, a[:0], 0.0, a[:0], 0.0
 
 
 def _point_values(vel, name):
@@ -343,7 +344,7 @@ def _point_values(vel, name):
         return one_record(flat(getattr(vel, name)))
     start, last = vel.vel_a, flat(getattr(vel.vel_b, name))
     if not blends(start):
-        return flat(getattr(start, name)), last, vel.alpha, _ABSENT, 0.0
+        return flat(getattr(start, name)), last, vel.alpha, last[:0], 0.0
     a, b = (flat(getattr(x, name)) for x in (start.vel_a, start.vel_b))
     return a, b, start.alpha, last, vel.alpha
 
@@ -416,7 +417,7 @@ def interp_side_single(xp: float, yp: float, layer: int, mesh, vel, node_idx: in
     """
     a = _side_args(mesh, vel, False)
     U, V, _W, ok = _interp_side_core(xp, yp, 0.0, int(node_idx), int(elem),
-                                     time_dir, *a, one_record(vel.u), one_record(_ABSENT))
+                                     time_dir, *a, _point_values(vel, "u"), one_record(_ABSENT))
     return U, V, ok
 
 
