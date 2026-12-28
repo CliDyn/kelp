@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 # a doi field is added later, once a release has been archived (CHANGELOG.md).
-version: 1.6.0
-date-released: 2026-12-27
+version: 1.7.0
+date-released: 2026-12-28
 message: "If you use KELP in your work, please cite the article given under preferred-citation."
 type: software
 title: "KELP: Kinematic Engine for Lagrangian Particles"
@@ -13,7 +13,8 @@ repository-code: "https://github.com/CliDyn/kelp"
 url: "https://github.com/CliDyn/kelp"
 abstract: >-
   A Lagrangian particle tracker for unstructured ocean model meshes (FESOM2,
-  FESOM 1.4, FESOM-C), HEALPix grids and C-grid output of NEMO and MITgcm:
+  FESOM 1.4, FESOM-C, FVCOM, ICON-O), HEALPix grids and C-grid output of NEMO,
+  MITgcm, MOM6, ROMS, CROCO and Oceananigans:
   2-D and 3-D advection with Euler, RK2, RK4 and adaptive RK45 integrators,
   temporal velocity reconstruction, rotated-frame tracking, stochastic
   diffusion, beaching, physics modules for sinking and migrating particles,

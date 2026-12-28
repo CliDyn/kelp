@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "kelp-tracker"
 dynamic = ["version"]
-description = "KELP, the Kinematic Engine for Lagrangian Particles: a particle tracker for unstructured ocean model meshes (FESOM2, FESOM 1.4, FESOM-C), HEALPix grids and C-grid output of NEMO and MITgcm"
+description = "KELP, the Kinematic Engine for Lagrangian Particles: a particle tracker for unstructured ocean model meshes (FESOM2, FESOM 1.4, FESOM-C, FVCOM, ICON-O), HEALPix grids and C-grid output of NEMO, MITgcm, MOM6, ROMS, CROCO and Oceananigans"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "BSD-3-Clause"
