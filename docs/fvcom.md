@@ -1,6 +1,6 @@
 # FVCOM: tracks on the triangles of a coastal model
 
-> **Covers:** `mesh.type: fvcom`: which files and variables, the shortest way to a run, layers and vertical velocity, times, tidal flats, modules, messages, what was tested.
+> **Covers:** `mesh.type: fvcom`: which files and variables, the shortest way to a run, layers and vertical velocity, times, tidal flats, modules, messages, what was tested, a check of new files.
 > **Does not cover:** every key of the configuration ([configuration.md](configuration.md)), the arithmetic of sigma layers ([vertical/layers.md](vertical/layers.md)), settling and lift-off ([buoyancy.md](buoyancy.md), [sediment.md](sediment.md)).
 > **Code:** `src/kelp/readers/fvcom/reader.py:FvcomReader`, `src/kelp/readers/fvcom/_mesh.py:load`, `src/kelp/readers/fvcom/_declare.py`, `src/kelp/readers/_sigma.py:layer_mean`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -18,6 +18,7 @@
 | Physics modules, mixing, sampled fields | §6 |
 | A run is refused or warns | §7 |
 | What was tested, what is not there | §8 |
+| New files: can I trust the particles at the shore? | §9 |
 
 The layers are sigma layers: shares of the water column that stay fixed in time. They may differ from node to node. KELP treats them as those of FESOM-C, so what the other guides say about
 sigma layers holds here too.
@@ -154,7 +155,7 @@ numerics:
     keeps its share within 3 %, with the mixing of the model (`kh`) as well.
   - *The coast gathers particles.* In the triangles at the shore, where the water is less than 20 m deep, there are 1.5 times as many after 48 hours as in an even mixture, and still more later. The speeds in these
     files do not balance the water at the nodes: what flows to a node differs from the rise of its surface, and particles gather where more water comes than the surface rises. A shorter time step does
-    not help. In the Lake Erie files the balance is much better and nothing gathers. With `uv_interp: edge_leastsq` nothing gathers here either, but 1.4 % of the particles leave the mesh at the shore in place of 0.3 %. So do not read a
+    not help. In the Lake Erie files the balance is much better and nothing gathers. §9 checks other files. With `uv_interp: edge_leastsq` nothing gathers here either (0.96 in all triangles that touch the shore, 0.75 in those with an edge on it), but 1.4 % of the particles leave the mesh at the shore in place of 0.3 %. So do not read a
     concentration in the last triangle.
   - *Levels without flow through them* (`mode.w_source: zero`): the particles keep their layer to 1e-11 layers (99 %) while their depth changes by 10 m (median).
   - *There and back:* 0.3 mm (median), 3 m (90 %), 1 km (99 %) from the start after 48 hours each way.
@@ -167,6 +168,44 @@ numerics:
 - **Not there:** wind and ice of the files as input of modules.
 
 Tests: `tests/test_fvcom_reader.py`, `tests/test_fvcom_node_levels.py`, `tests/test_sigma_nodes.py`.
+
+## 9. New files: does the water balance?
+
+A recommendation for files you have not used before, once per data set. In the model the water that flows to a node lifts its surface. In some files the speeds do not do that. Particles then gather
+where more water comes than the surface rises, most of all in shallow water at the shore, and a shorter time step does not help. Eight records spread over the period are enough, so a long run of the model costs no more than a short one:
+
+```python
+import sys, numpy as np, netCDF4
+times = lambda v: netCDF4.num2date(v[:], v.units, only_use_cftime_datetimes=False)
+records = sorted((t, f, i) for f in sys.argv[1:] for i, t in enumerate(times(netCDF4.Dataset(f)["time"])))
+get = lambda name, r: np.asarray(netCDF4.Dataset(r[1])[name][r[2]], "f8")
+d = netCDF4.Dataset(records[0][1]); x, y, h = (np.asarray(d[n][:], "f8") for n in ("x", "y", "h")); nv = np.asarray(d["nv"][:], int).T - 1
+X, Y = x[nv], y[nv]; turn = (X[:, 1]-X[:, 0])*(Y[:, 2]-Y[:, 0]) - (X[:, 2]-X[:, 0])*(Y[:, 1]-Y[:, 0])
+nx, ny = np.sign(turn)[:, None]*(Y[:, [1, 2, 0]]-Y[:, [2, 0, 1]])/2, np.sign(turn)[:, None]*(X[:, [2, 0, 1]]-X[:, [1, 2, 0]])/2
+to_nodes = lambda q: np.bincount(nv.ravel(), q.ravel(), h.size)
+area = to_nodes(np.repeat(abs(turn)/6, 3)); left = []
+for k in np.linspace(1, len(records)-2, 8).astype(int):      # 8 records over the whole period
+    before, now, after = records[k-1:k+2]; seconds = (after[0]-before[0]).total_seconds()
+    if "ua" in d.variables: u, v = get("ua", now), get("va", now)
+    else:
+        share = -np.diff(np.asarray(d["siglev"][:], "f8"), axis=0)[:, nv].mean(2); u, v = ((get(n, now)*share).sum(0) for n in "uv")
+    water = (h + get("zeta", now))[nv].mean(1)
+    inflow = to_nodes((u*water)[:, None]*nx + (v*water)[:, None]*ny)/area
+    left.append(inflow - (get("zeta", after)-get("zeta", before))/seconds)
+wrong = abs(np.mean(left, 0))/h*86400; s = h < 20
+print("h < 20 m, share of the water per day: median %.2f, 90 %% %.2f" % tuple(np.quantile(wrong[s], [.5, .9])))
+```
+
+Run it with files that follow each other in time: `python balance.py fvcom_*.nc`. It needs snapshots an hour or so apart, and `x`, `y` in metres; with daily records or files of means it says nothing. A river counts as a fault at its nodes.
+
+| Files | Median | 90 % |
+|---|---|---|
+| Lake Erie forecast, nothing gathers | 0.01 | 0.24 |
+| Gulf of Maine hindcast, June 1992, 1.5 times an even mixture at the shore after two days | 0.63 | 3.98 |
+| the same, December 1992, 1.4 times | 0.43 | 3.23 |
+
+With values like those of the Gulf of Maine do not read concentrations, strandings or residence times in the triangles at the shore as a result, and say so beside the figure. Larger areas suffer less but are not free of it: squares of 11 km in water shallower than 200 m
+differed from an even mixture by 0.2 to 0.3 (standard deviation) after two days.
 
 ## References
 

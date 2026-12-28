@@ -5,6 +5,12 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [Unreleased]
+
+### Added
+
+- **FVCOM: a check of new files** (`docs/fvcom.md` §9): whether the speeds of the files balance the water. Where they do not, particles gather at the shore without a physical reason.
+
 ## [1.7.0] - 2026-12-28
 
 Finish a chain of jobs with the version that began it.

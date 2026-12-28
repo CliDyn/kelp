@@ -6,7 +6,7 @@ description: Use when KELP is to track particles on output of FVCOM (siglay, sig
 # FVCOM output
 
 The guide is **`docs/fvcom.md`**: files (§1), 2-D runs (§2), depth and vertical velocity (§3), times (§4), tidal flats (§5), modules and mixing (§6),
-messages (§7), what was tested (§8). The run setup follows **kelp-run**, the YAML mechanics **kelp-config**.
+messages (§7), what was tested (§8), a check of new files (§9). The run setup follows **kelp-run**, the YAML mechanics **kelp-config**.
 
 ## Input checklist
 
@@ -18,6 +18,8 @@ Look at the header of one file (`ncdump -h FILE`):
 4. **Title.** `Average output file!` means averages: `data.time_averaging: mean`. Else `instant`.
 5. **`wet_nodes`**: the model has tidal flats. Set the block of `docs/fvcom.md` §5, and ask for `MIN_DEPTH` in the namelist of the model.
 6. **Only `u_surface`, `v_surface`, or only `ua`, `va`**: a 2-D run. The surface pair is found by itself; `ua`, `va` need `mode.var_u`, `mode.var_v` (always both keys). `mode.sigma_layer` and `mode.sigma_mean` need files with layers.
+7. **Files nobody has used with KELP yet**, records about hourly: recommend the check of `docs/fvcom.md` §9 (eight records, seconds), above all when the question is about the shore. It tells whether the speeds balance the water; where they do not,
+   particles gather at the shore without a physical reason. Give the user the two numbers beside those of the table.
 
 ## Minimal configuration (3-D)
 
@@ -59,7 +61,7 @@ A complete file with vertical mixing and samples: `examples/config_fvcom.yaml`.
 - **Refused keys**: `mesh.rotation`, `mesh.crop_bbox`, `mode.Vpuls`, `data.ncinput_v`, `data.ncinput_w`, `diffusion.scheme: hastings1970` (sigma layers), `var_kh_zonal`, `var_kh_meridional`.
 - **`outside` at the end** in a closed lake or bay means lost at the shore (12 of 3000 in two days on Lake Erie). `criteria: [on_failure]` holds or strands them (`docs/beaching.md`).
   The number of strandings from a release beside the shore is mostly numerical: three times that of the speeds of the model in one test (`docs/fvcom.md` §8). Never hand it over as transport to the coast.
-- **The triangles at the shore gather particles** (1.5 times an even mixture after two days on the Gulf of Maine). Do not hand over a concentration in the last triangle.
+- **The triangles at the shore gather particles** (1.5 times an even mixture after two days on the Gulf of Maine). Do not hand over a concentration in the last triangle. Whether other files do the same: `docs/fvcom.md` §9.
 - Tell the user what has not run on real files yet: tidal flats, files of averages (`docs/fvcom.md` §8). With such files compare depths and `temp` along the first tracks with the files.
 
 ## Before the run
