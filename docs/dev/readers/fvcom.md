@@ -32,7 +32,7 @@ milliseconds. The hour in the units of `Itime` is not added. Units without a dat
 
 | Name | From | Where |
 |---|---|---|
-| `u`, `v` | `mode.var_u`, `var_v`; else `u`, `v`; else in 2-D `u_surface`, `v_surface`; in a projection first `u_EAST`, `v_NORTH` | elements, layers |
+| `u`, `v` | `mode.var_u`, `var_v`; else `u`, `v`; else in 2-D `u_surface`, `v_surface`; in a projection first `u_EAST`, `v_NORTH`; half a pair is refused | elements, layers |
 | `w` | `mode.var_w` or `omega`, positive up in the files | nodes, levels |
 | `eta` | `mode.var_eta` or `zeta` | nodes |
 | `dry_nodes` | `1 - wet_nodes` | nodes |

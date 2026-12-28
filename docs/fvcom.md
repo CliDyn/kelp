@@ -52,6 +52,9 @@ NetCDF files as the model writes them. One file holds everything, the mesh as we
 | `mode.sigma_mean: true` | the mean of the layers, weighted by their thickness |
 | `mode.var_u: ua`, `mode.var_v: va` | the mean over the depth that the model writes. It comes from the external mode and differs a little from the mean of the layers |
 
+`mode.var_u` and `mode.var_v` are set together, or neither. A layer below the surface, or the mean of the layers, needs files with `u` and `v` on the layers: with files of the surface
+alone it is refused.
+
 ## 3. Depth and vertical velocity
 
 - **Depth** `z` of a particle is in metres below the moving surface. A particle that only drifts keeps its place among the levels, so its `z` changes with the tide and over a slope. With one table for all nodes that is its share of the water column. With levels that differ from node to node it follows those levels: near the surface, where the layers have the same thickness everywhere, it keeps its depth while the bed falls.
@@ -114,6 +117,8 @@ numerics:
 | `km is a viscosity, the mixing of momentum` (warning) | `var_az: kh`, §6 |
 | `... days lie between the stamps ... Where a record is missing` (warning) | a file of the period is missing: add it, §4 |
 | `ww is the vertical velocity in space` | remove `mode.var_w` |
+| `set mode.var_u and mode.var_v together`, `... lie along other axes` | a whole pair: `u`, `v`, or `u_EAST`, `v_NORTH`, or `ua`, `va` |
+| `... asks for a layer below the surface, and ... has no layers`, `... the mean over the layers, and ...` | files with `u`, `v` on the layers, or remove the key, §2 |
 | `must hold x and y` | the run was made in a projection: give a mesh file with `x` and `y` of the nodes, §1 |
 | `the files do not say in which coordinates the model ran` (warning) | ask the owner of the run; if it was a projection, the tracks are turned by its angle |
 | `wet_nodes is 1 where it is wet` | `beaching.dry_mask_var: dry_nodes` |

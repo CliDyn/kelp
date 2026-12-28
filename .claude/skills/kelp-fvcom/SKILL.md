@@ -17,7 +17,7 @@ Look at the header of one file (`ncdump -h FILE`):
 3. **`CoordinateSystem`.** `GeoReferenced`: nothing to do. `Cartesian`: the reader turns the speeds itself; the mesh file needs `x` and `y` of the nodes. Missing: ask the user.
 4. **Title.** `Average output file!` means averages: `data.time_averaging: mean`. Else `instant`.
 5. **`wet_nodes`**: the model has tidal flats. Set the block of `docs/fvcom.md` §5, and ask for `MIN_DEPTH` in the namelist of the model.
-6. **Only `u_surface`, `v_surface`, or only `ua`, `va`**: a 2-D run. The surface pair is found by itself; `ua`, `va` need `mode.var_u`, `mode.var_v`.
+6. **Only `u_surface`, `v_surface`, or only `ua`, `va`**: a 2-D run. The surface pair is found by itself; `ua`, `va` need `mode.var_u`, `mode.var_v` (always both keys). `mode.sigma_layer` and `mode.sigma_mean` need files with layers.
 
 ## Minimal configuration (3-D)
 

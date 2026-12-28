@@ -282,6 +282,44 @@ def test_a_surface_file_and_the_depth_mean(tmp_path):
         _run(_config(write(tmp_path / "b.nc", case, skip=layers), tmp_path, three_d=False))
 
 
+@pytest.mark.parametrize("mode, text", [
+    ({"sigma_layer": 1}, "mode.sigma_layer: 1 asks for a layer below the surface, and u_surface has no layers"),
+    ({"sigma_mean": True}, "mode.sigma_mean asks for the mean over the layers, and u_surface has no layers"),
+    ({"sigma_layer": 1, "var_u": "ua", "var_v": "va"}, "mode.sigma_layer: 1 .* and ua has no layers")])
+def test_a_layer_of_a_file_without_layers_is_refused(tmp_path, mode, text):
+    """The mesh file is complete, the velocity that of the surface alone or a mean.  Mutant: the one velocity
+    there is taken without a word."""
+    case = Case()
+    mesh = write(tmp_path / "mesh.nc", case)
+    case.extra = {n: (("time", "nele"), a[:, 0]) for n, a in (
+        ("u_surface", case.u), ("v_surface", case.v), ("ua", case.u), ("va", case.v))}
+    path = write(tmp_path / "a.nc", case, skip=("u", "v", "omega", "ww", "siglay", "siglev"))
+
+    def config(**more):
+        return _config(path, tmp_path, three_d=False, mesh=mesh, **more)
+    with pytest.raises(ValueError, match=text):
+        _run(config(mode=mode))
+    assert not (tmp_path / "fvcom.nc").exists()
+    _run(config(mode={"sigma_layer": 0}))
+    _run(config(mode={"sigma_mean": True, "var_u": "ua", "var_v": "va"}, out="mean.nc"))
+
+
+@pytest.mark.parametrize("mode, text", [
+    ({"var_u": "u_EAST", "var_v": "v"}, "u_EAST and mode.var_v: v lie along other axes.* u_EAST and v_NORTH, or u and v"),
+    ({"var_u": "u", "var_v": "v_NORTH"}, "u and mode.var_v: v_NORTH lie along other axes.* u_EAST and v_NORTH, or u and v"),
+    ({"var_u": "u_EAST"}, "set mode.var_u and mode.var_v together, or neither"),
+    ({"var_v": "va"}, "set mode.var_u and mode.var_v together, or neither")])
+def test_half_a_pair_of_speeds_is_refused(tmp_path, mode, text):
+    """Files of a projection with the speeds along its axes and those to east and north.  Mutants: both turned or
+    neither; the missing name filled in."""
+    case, dims = Case(), ("time", "siglay", "nele")
+    case.extra = {"u_EAST": (dims, case.u), "v_NORTH": (dims, case.v), "va": (("time", "nele"), case.v[:, 0])}
+    path = write(tmp_path / "a.nc", case, system="Cartesian")
+    with pytest.raises(ValueError, match=text):
+        _run(_config(path, tmp_path, three_d=False, mode=mode))
+    _run(_config(path, tmp_path, three_d=False, mode={"var_u": "u_EAST", "var_v": "v_NORTH"}))
+
+
 def test_the_mean_over_the_layers(tmp_path):
     case = Case(u=lambda x, y, s, t: 0.1 * s + 0 * x)
     out = _run(_config(write(tmp_path / "a.nc", case), tmp_path, three_d=False, mode={"sigma_mean": True}))

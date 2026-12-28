@@ -83,7 +83,14 @@ def _velocity_names(raws: list, mode_cfg, three_d: bool) -> tuple:
     plane = "Cartesian" in systems
     given = getattr(mode_cfg, "var_u", None), getattr(mode_cfg, "var_v", None)
     if any(given):
-        names = given[0] or "u", given[1] or "v"
+        if not all(given):
+            raise ValueError(f"{HEAD}: set mode.var_u and mode.var_v together, or neither")
+        turned = given[0].endswith("_EAST"), given[1].endswith("_NORTH")
+        if turned[0] != turned[1]:
+            u, v = given[0].removesuffix("_EAST"), given[1].removesuffix("_NORTH")
+            raise ValueError(f"{HEAD}: mode.var_u: {given[0]} and mode.var_v: {given[1]} lie along other axes; set "
+                             f"{u}_EAST and {v}_NORTH, or {u} and {v}")
+        names = given
     else:
         names = next((p for p in (PAIRS_2D[:1] if three_d else PAIRS_2D) if _in_files(raws, p[0])), PAIRS_2D[0])
     east, north = f"{names[0]}_EAST", f"{names[1]}_NORTH"
@@ -115,6 +122,22 @@ def _field(raws: list, name: str, what: str, place: str, levels: tuple, hint: st
         valid = " or ".join(str(tuple(d for d in ("time", lev, place) if d)) for lev in levels)
         raise ValueError(f"{HEAD}: {what}: {name} has the dimensions {da.dims}; valid: {valid}")
     return da
+
+
+def _refuse_layers_of_none(data: dict, names: dict, mode_cfg) -> None:
+    """Refuse ``mode.sigma_layer`` and ``mode.sigma_mean`` of a 2-D run with speeds that have no layers."""
+    flat = next((names[c] for c in "uv" if data[c].ndim == 2), None)
+    layer = getattr(mode_cfg, "sigma_layer", None)
+    if flat is None:
+        return
+    if layer:
+        asked = f"mode.sigma_layer: {layer} asks for a layer below the surface"
+    elif getattr(mode_cfg, "sigma_mean", False) and (names["u"], names["v"]) != ("ua", "va"):
+        asked = "mode.sigma_mean asks for the mean over the layers"
+    else:
+        return
+    raise ValueError(f"{HEAD}: {asked}, and {flat} has no layers; give files with u and v on siglay, or remove "
+                     "the key")
 
 
 def _one_layer(da: xr.DataArray, mode_cfg) -> xr.DataArray:
@@ -235,6 +258,7 @@ class FvcomReader:
         for name, da in data.items():
             refuse_other_times(HEAD, names.get(name, name), da["time"].values, u_name, times)
         if not three_d:
+            _refuse_layers_of_none(data, names, mode_cfg)
             data = {name: _one_layer(da, mode_cfg) for name, da in data.items()}
         out = xr.Dataset({n: da.variable for n, da in data.items()}, coords={"time": data["u"]["time"].variable})
         for role, name in names.items():
