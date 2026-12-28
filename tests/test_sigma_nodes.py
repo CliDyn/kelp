@@ -17,7 +17,7 @@ from kelp.engine import column
 from kelp.engine.preflight import dz_min
 from kelp.numerics.diffusion import DiffusionStepArgs
 from kelp.numerics.sampling import sample_field
-from kelp.numerics.vertical_sigma import sigma_column_height
+from kelp.numerics.vertical_sigma import _interp_w_sigma_barycentric_single, sigma_column_height
 from kelp.numerics.sigma_nodes import carry, columns_at, layer, nominal, nominal_table
 from tests._node_levels import STEP, M, field, generalized, particles, stream, strip
 
@@ -208,19 +208,29 @@ def test_the_level_with_the_height_of_the_plane(slope, name):
 
 @pytest.mark.parametrize("name", list(STEP))
 def test_a_level_past_a_nearest_node_that_is_no_corner(name):
-    """Past the node 2 the interpolated depth is that node's, 80 and not 120 m, as with one table.  The particle keeps
-    its level: 3, a share blended in its triangle all the way, and behind the node the depth is right again.
+    """Beside the node 2, 80 m deep, the water is 120 m deep, blended in the triangle that contains the particle.  The
+    particle keeps its level: 3.
 
     Mutant: only the elements of the nearest node searched."""
     mesh, levels = _obtuse()
     share = levels[3, 0] + 0.05 * (levels[3, 3] - levels[3, 0])
     vel, state = field(mesh, 1.0), particles(3000.0, 120.0 * share, 500.0)
-    water = []
     for _ in range(7):
         state = _go(mesh, state, vel, 2000.0, 1, name)
-        water.append(state.z[0] / share)
-    assert min(water) == pytest.approx(80.0) and water[-1] == pytest.approx(120.0, abs=1e-6)
-    assert np.allclose([min(abs(w - h) for h in (80.0, 120.0)) for w in water], 0.0, atol=1e-6)
+        assert state.z[0] / share == pytest.approx(120.0, abs=1e-6)
+
+
+def test_the_vertical_speed_where_the_nearest_node_is_no_corner():
+    """``w_interp: barycentric`` blends the corners of the triangle that contains the particle, on one level table too.
+
+    Mutant: only the elements of the nearest node searched."""
+    mesh, _ = _obtuse()
+    lon, lat = np.array([10e3]) / M, np.array([500.0]) / M
+    w = np.tile([1.0, 1.0, 9.0, 3.0], (21, 1))
+    got = _interp_w_sigma_barycentric_single(
+        lon[0], lat[0], 30.0, find_nearest_nodes(mesh, lon, lat)[0], w, mesh.sigma, 1.0, mesh.depth, np.zeros(4), 0.5,
+        mesh.nodes_lon, mesh.nodes_lat, mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes)
+    assert got[1] and got[0] == pytest.approx(0.95 * 1.0 + 0.05 * 3.0, abs=1e-9)
 
 
 @pytest.mark.parametrize("name", list(STEP))

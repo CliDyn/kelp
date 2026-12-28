@@ -77,29 +77,14 @@ def _bracket(table, p, nodes, weights, count):
     return k, up, down
 
 
-@njit(cache=True)
-def _locate(lon, lat, nearest, nodes_lon, nodes_lat, node_to_elems, node_to_elems_count, elem_nodes):
-    """:func:`.vertical_sigma._bary_locate`, also around the nodes of the elements of ``nearest``."""
-    found = _bary_locate(lon, lat, nearest, nodes_lon, nodes_lat, node_to_elems, node_to_elems_count,
-                         elem_nodes)
-    for k in range(node_to_elems_count[nearest]):
-        for node in elem_nodes[node_to_elems[nearest, k]]:
-            if found[2] > 0:
-                return found
-            if node >= 0 and node != nearest:
-                found = _bary_locate(lon, lat, node, nodes_lon, nodes_lat, node_to_elems,
-                                     node_to_elems_count, elem_nodes)
-    return found
-
-
 @njit(parallel=True, cache=True)
 def _loop_columns(lons, lats, nearest, mask, nodes_lon, nodes_lat, node_to_elems,
                   node_to_elems_count, elem_nodes, nodes, weights, count):
     for i in prange(lons.shape[0]):
         if not mask[i]:
             continue
-        verts, wts, n = _locate(lons[i], lats[i], nearest[i], nodes_lon, nodes_lat, node_to_elems,
-                                node_to_elems_count, elem_nodes)
+        verts, wts, n = _bary_locate(lons[i], lats[i], nearest[i], nodes_lon, nodes_lat, node_to_elems,
+                                     node_to_elems_count, elem_nodes)
         total = 0.0
         for j in range(n):
             wts[j] = max(wts[j], 0.0)       # on an edge down to -1e-6, which could turn thin layers over
