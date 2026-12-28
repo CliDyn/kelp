@@ -67,7 +67,7 @@ class Mesh:
         Vertical coordinate interfaces, shape (K,).
         For z-level meshes (FESOM2), these are physical depth interfaces
         in meters, positive-down.
-        For sigma meshes (FESOM-C, FVCOM), these are native sigma interfaces.
+        For sigma meshes, these are native sigma interfaces.
         Where the layers follow the bottom (``"terrain"``) a nominal axis, to be read for its
         size and its first value only: the depths are those of ``sides.vertical``.
         The same with ``sigma_nodes``: ``n`` equal layers, ``1 - k / n``.
