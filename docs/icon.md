@@ -97,8 +97,8 @@ vertical coordinates of the model (z and z-star). The movement of the sea surfac
 - **Time step:** a third of a triangle is a small cell. Keep `numerics.dt` so short that a particle does not cross more than one of them in a step at the strongest current. Beside the coast a long step can
   carry a particle around a corner onto land. It ends as `outside` where that step began, and the end of the run counts such particles. A shorter step makes this rare (numbers in §8). With
   `numerics.beaching` and `criteria: [on_failure]` it ends as `beached` ([cgrid_modules.md](cgrid_modules.md) §3).
-- **Cost:** a 3-D step on the global mesh of 235,000 triangles and 64 levels takes about 0.35 s on 16 threads, for 500 particles as for 4500 ([performance.md](performance.md) §1). A month with a step of one
-  hour is 4 minutes, a year 50.
+- **Cost:** a 3-D step costs by the number of particles, about 7 ms for 10,000 of them on 16 threads, also on the global mesh of 235,000 triangles and 64 levels ([performance.md](performance.md) §1); with a step of one
+  hour that is 5 seconds for a month and a minute for a year. The compilation at the start, the reading of the records and the output come on top.
 
 ## 7. Messages
 
