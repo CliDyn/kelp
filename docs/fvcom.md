@@ -140,7 +140,24 @@ numerics:
     ([velocity_interpolation.md](velocity_interpolation.md)). So do not read a number of strandings as transport to the coast; compare runs with the same setting, or count the
     particles that come within a distance of the shore that is larger than a cell.
   - *Directions:* `u` and `v` of these files point to the east and to the north: the coefficients of the model's own gradients in the file show it.
-- **Not yet on real files:** levels that differ from node to node, tidal flats (all of this lake is wet), runs in a projection, files of means. These cases ran on synthetic files only.
+- **On the hindcast of the Gulf of Maine** (GOM3, [open data](https://registry.opendata.aws/fvcom_gom3/), CC0): 49 hourly records of 11 to 13 June 1992, 48,451 nodes, 90,415 triangles, 45 layers.
+  The run is in a projection, and its levels differ from node to node: down to 225 m all layers of a node have the same thickness, below that they do not. Between two
+  neighbouring nodes a level moves by one layer or less for nine edges in ten, and by up to 7.6 layers at the edge of the shelf.
+  - *Speeds and levels:* `omega` computed from `u`, `v` along the axes of the projection and the levels of the nodes has a correlation of 0.997 with `omega` of the file. With
+    `u`, `v` taken as east and north it is 0.989, with one table of levels for all nodes 0.69.
+  - *Even mixture:* 200,000 particles spread evenly over the volume, 48 hours, half of them moved more than 16 km. Off the coast, in water shallower than 200 m, each fifth of the column
+    keeps its share within 3 %, with the mixing of the model (`kh`) as well.
+  - *The coast gathers particles.* In the triangles at the shore, where the water is less than 20 m deep, there are 1.5 times as many after 48 hours as in an even mixture, and still more later. The speed that the model writes for these triangles has a part across the
+    shore (0.06 m/s, against 0.34 m/s along it). With `uv_interp: edge_leastsq` nothing gathers (0.96), but 1.4 % of the particles leave the mesh at the shore in place of 0.3 %. So do not read a
+    concentration in the last triangle.
+  - *Levels without flow through them* (`mode.w_source: zero`): the particles keep their layer to 1e-11 layers (99 %) while their depth changes by 10 m (median).
+  - *There and back:* 0.3 mm (median), 3 m (90 %), 1 km (99 %) from the start after 48 hours each way.
+  - *Time step:* 300 s with RK2 against 60 s with RK4: 2 m (median), 14 m (90 %), 130 m (99 %).
+  - *`w_interp`:* `leastsq` in place of `barycentric` moves the end points by 290 m and 6 m in depth (median), and the lowest fifth of the column loses 5 %. Keep `barycentric`.
+  - *Temperature:* from hour 12 to hour 48 the water of the shelf warmed by 0.15 K in the files and by 0.11 K along the tracks.
+  - *Lift off the bed:* 1500 grains (15 mm/s, critical stress 0.18 N/m², `roughness: 4e-4`) in water shallower than 60 m were lifted 8393 times in 8 hours; the formula with the speeds and levels
+    of the files gives 8449 ± 92.
+- **Not yet on real files:** tidal flats (all water of both data sets is wet) and files of means. These cases ran on synthetic files only.
 - **Not there:** wind and ice of the files as input of modules.
 
 Tests: `tests/test_fvcom_reader.py`, `tests/test_fvcom_node_levels.py`, `tests/test_sigma_nodes.py`.

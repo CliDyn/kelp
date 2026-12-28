@@ -49,6 +49,9 @@ Finish a chain of jobs with the version that began it.
 
 ### Fixed
 
+- **The depth of the water beside an obtuse triangle** on sigma layers (`mesh.type: fesomc`, `fvcom`) with `numerics.w_interp: barycentric`: where the nearest node is no corner of the triangle that contains the particle, KELP took the depth and
+  the vertical velocity of that node. A grain could then come to rest metres above or below the bed. They are now blended in the triangle. On the mesh of the Gulf of Maine hindcast this
+  concerns 0.02 % of the area; the tracks of particles that never pass such a place are the same.
 - **`utils/seed_by_transport.py`: the weighted crossings of the release section are its transport** (`docs/statistics/velocity_and_seeds.md` §6.19). The seeds stood exactly on
   the section, and a particle that starts on a line crosses it only when it leaves to the west or south. So `crossings` on the release section missed the water that went to the
   east or north; with `mesh.rotation` the rounding decided. Each seed now stands 1 cm before the section, on the side it comes from. Crossings of other lines were right, and
