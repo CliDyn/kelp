@@ -1849,8 +1849,7 @@ class Buoyancy:
 
     def _wave_note(self, context, stress: np.ndarray) -> str:
         """The line with the stream, the period and the depth below which a wave of 1 m and 5 s
-        alone lifts nothing; with seed columns the range over the grains with the smallest and
-        the largest critical stress and diameter."""
+        alone lifts nothing; with seed columns the range over all grains."""
         waves = self.resuspend.waves
         grain = self._lift_values(context, "waves.grain_diameter", waves.grain_diameter,
                                   waves.column, "m")
@@ -1858,7 +1857,11 @@ class Buoyancy:
         if not (stress.size and grain.size):
             return note + "no particles, so no depth down to which waves lift them"
         stress, grain = np.broadcast_arrays(stress, grain)
-        picked = {int(find(v)) for v in (stress, grain) for find in (np.argmin, np.argmax)}
+        # every grain up to 100 of them, else in 100 groups of like diameter those at the ends
+        picked = set()
+        for group in np.array_split(np.argsort(grain, kind="stable"), min(grain.size, 100)):
+            picked |= {int(group[k]) for k in (0, -1, np.argmin(stress[group]),
+                                               np.argmax(stress[group]))}
         t_z = 5.0 / PERIOD_RATIOS[waves.period_kind]
         depths = []
         for i in picked:

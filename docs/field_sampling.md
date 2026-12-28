@@ -107,7 +107,8 @@ height) field** to be supplied for any 3D (`(K-1, N)` or `(K, N)`) sampling;
 then computed per neighbour node as `H = max(depth + eta, Dmin)` — `Dmin` is a
 `sample_field` keyword, passed the run's `numerics.Dmin` by the record sampler
 — and the interface/midpoint depths
-follow from the sigma levels. See
+follow from the sigma levels. Every column is read at the depth of the particle in metres, not at its share
+of the column: layered water lies flat over a sloping bed. See
 `vertical/layers.md` for the sigma column geometry (§1: which model uses which
 coordinate).
 
