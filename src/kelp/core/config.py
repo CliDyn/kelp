@@ -148,7 +148,7 @@ def _is_boolean(value) -> bool:
     t = type(value)
     return isinstance(value, bool) or (t.__module__ == "numpy"
                                        and t.__name__ in ("bool", "bool_"))
-_VALID_DIFFUSION_SCHEMES = ("uniform", "em", "m1")
+_VALID_DIFFUSION_SCHEMES = ("uniform", "em", "m1", "hastings1970")
 _VALID_DIFFUSION_COMPOSITIONS = ("split", "combined", "split_rk")
 _VALID_KH_EVAL_POSITIONS = ("start", "end")
 _VALID_SAMPLE_INTERP = ("nearest", "leastsq", "barycentric", "idw")
@@ -170,9 +170,9 @@ class DiffusionConfig:
     ``scheme`` and ``composition`` (see ``docs/diffusion.md``).
     """
     enabled: bool = False
-    scheme: str = "uniform"                 # "uniform" | "em" | "m1"
-    kh_zonal: float = 0.0                   # m^2/s, used when scheme="uniform"
-    kh_meridional: float = 0.0              # m^2/s, used when scheme="uniform"
+    scheme: str = "uniform"                 # "uniform" | "em" | "m1" | "hastings1970"
+    kh_zonal: float = 0.0                   # m^2/s, "uniform", and "hastings1970" without var_kh
+    kh_meridional: float = 0.0              # m^2/s, likewise
     var_kh_zonal: Optional[str] = None      # dataset variable name
     var_kh_meridional: Optional[str] = None
     dres_m: Optional[float] = None          # central-diff offset in metres
@@ -194,6 +194,9 @@ class DiffusionConfig:
     # (check_az_dt_sub_max), before any output; the run records hold it only
     # there.
     az_dt_sub_max: Optional[float] = None
+    # The horizontal diffusivity (m^2/s) of scheme "hastings1970": the name of a dataset variable
+    # with one value per node (or cell), per column or per layer.  None: kh_zonal = kh_meridional.
+    var_kh: Optional[str] = None
 
     def __post_init__(self) -> None:
         if self.scheme not in _VALID_DIFFUSION_SCHEMES:
@@ -235,8 +238,9 @@ class DiffusionConfig:
             raise ValueError(
                 "DiffusionConfig.az_enabled is not supported with "
                 f"scheme={self.scheme!r} (v1): the vertical Az kick "
-                "composes with the uniform/split path only"
+                "goes with scheme 'uniform' or 'hastings1970' only"
             )
+        self._check_var_kh()
         # A real number (bool refused, NumPy numbers accepted), stored as a
         # Python float so the run record writes a number; the range is
         # check_az_dt_sub_max.
@@ -258,6 +262,47 @@ class DiffusionConfig:
             raise ValueError(
                 f"DiffusionConfig.seed must be in [0, 2**64), got {self.seed}"
             )
+
+    def _check_var_kh(self) -> None:
+        """The keys that go with ``scheme: hastings1970`` and its field ``var_kh``."""
+        head = "numerics.diffusion."
+        if self.var_kh:
+            if not self.enabled:
+                raise ValueError(f"{head}var_kh requires enabled: true (the whole diffusion block is "
+                                 "dormant otherwise)")
+            if self.scheme != "hastings1970":
+                raise ValueError(f"{head}var_kh goes with scheme: hastings1970, got scheme "
+                                 f"{self.scheme!r}" + ("" if self.scheme == "uniform" else
+                                                       ", which reads var_kh_zonal and var_kh_meridional"))
+            if self.kh_zonal > 0 or self.kh_meridional > 0:
+                raise ValueError(f"{head}var_kh and kh_zonal / kh_meridional > 0 exclude each other: "
+                                 "give the field or the number")
+        if not self.enabled or self.scheme != "hastings1970":
+            return
+        unread = [k for k in ("var_kh_zonal", "var_kh_meridional", "dres_m") if getattr(self, k)]
+        if unread:
+            raise ValueError(f"{head}{', '.join(unread)}: scheme 'hastings1970' does not read "
+                             f"{'it' if len(unread) == 1 else 'them'}; give one field, var_kh")
+        if self.kh_zonal != self.kh_meridional:
+            raise ValueError(f"{head}scheme 'hastings1970' has one diffusivity in all horizontal "
+                             f"directions: kh_zonal and kh_meridional must be equal, got "
+                             f"{self.kh_zonal:g} and {self.kh_meridional:g}")
+
+
+def kh_field(diffusion) -> Optional[str]:
+    """The variable of the horizontal diffusivity (``diffusion.var_kh``) that the run reads, else
+    None."""
+    if getattr(diffusion, "enabled", False) and getattr(diffusion, "scheme", "") == "hastings1970":
+        return getattr(diffusion, "var_kh", None) or None
+    return None
+
+
+def kh_kick_runs(diffusion) -> bool:
+    """The run has a horizontal random kick: a field of the diffusivity, a constant above zero, or
+    the schemes ``em`` and ``m1``, which always read fields."""
+    return bool(getattr(diffusion, "enabled", False)
+                and (kh_field(diffusion) is not None or diffusion.scheme in ("em", "m1")
+                     or diffusion.kh_zonal > 0.0 or diffusion.kh_meridional > 0.0))
 
 
 def az_kick_runs(diffusion) -> bool:
@@ -312,7 +357,42 @@ def diffusion_3d_refusal(diff_cfg, integrator_name: str, mode_cfg) -> Optional[s
             f"{integrator_name!r}, composition {diff_cfg.composition!r}). In 3-D use "
             "scheme: uniform (composition: split) with constant kh_zonal / "
             "kh_meridional, optionally with the vertical Az kick (az_enabled), or "
-            "track in 2-D")
+            "track in 2-D; for a varying Kh in 3-D use scheme: hastings1970 with var_kh")
+
+
+def var_kh_refusal(mesh_type: str,
+                   options: Optional[Mapping[str, Any]] = None) -> Optional[str]:
+    """The refusal of ``diffusion.var_kh`` on the reader ``mesh_type`` with the mesh ``options``,
+    or None on a reader that reads one (``ReaderDeclaration.var_kh``)."""
+    reads = _reader_declarations().declaration(mesh_type).var_kh
+    if reads is not None:
+        why_not = reads(options or {})
+        return None if why_not is None else f"numerics.diffusion.var_kh: {why_not}"
+    return (f"numerics.diffusion.var_kh: the reader of mesh.type {mesh_type!r} reads no field of the "
+            "horizontal diffusivity; valid: the constant kh_zonal = kh_meridional")
+
+
+def hastings_refusal(config, vertical_coord: str) -> Optional[str]:
+    """Why a run cannot use ``numerics.diffusion.scheme: hastings1970``, or None.
+
+    ``config`` is an ``AppConfig``, ``vertical_coord`` that of the loaded mesh.  One text for the
+    run and for ``kelp info``.
+    """
+    num, diff = config.numerics, config.numerics.diffusion
+    if not (diff.enabled and diff.scheme == "hastings1970"):
+        return None
+    head = "numerics.diffusion.scheme 'hastings1970' "
+    if not config.mode.Fdrift3D:
+        return f"{head}runs in 3-D only (mode.Fdrift3D: true); in 2-D use em"
+    if vertical_coord == "sigma":
+        return (f"{head}does not run on sigma layers (mesh.type {config.mesh.type}) in this version; "
+                "valid: scheme: uniform")
+    if num.periodic_lon is not None or num.periodic_lat is not None:
+        return (f"{head}does not run with numerics.periodic_lon / periodic_lat in this version; "
+                "valid: scheme: uniform")
+    if diff.var_kh:
+        return var_kh_refusal(config.mesh.type, config.mesh.options)
+    return None
 
 
 def resolve_composition(diff_cfg, integrator_name: str) -> str:
@@ -320,7 +400,7 @@ def resolve_composition(diff_cfg, integrator_name: str) -> str:
 
     Implements the composition rules of docs/diffusion.md §5:
 
-    * uniform + any integrator → ``"split"``
+    * uniform + any integrator → ``"split"``, hastings1970 likewise
     * em/m1   + Euler          → ``"combined"``
     * em/m1   + RK2 / RK4      → ``"split_rk"`` opt-in; any
       other composition value rejected.
@@ -338,11 +418,11 @@ def resolve_composition(diff_cfg, integrator_name: str) -> str:
 
     user_set = diff_cfg.composition != "split"
 
-    if diff_cfg.scheme == "uniform":
+    if diff_cfg.scheme in ("uniform", "hastings1970"):
         if user_set and diff_cfg.composition != "split":
             raise NotImplementedError(
                 f"diffusion.composition={diff_cfg.composition!r} on "
-                "scheme='uniform' is not supported; uniform always uses "
+                f"scheme={diff_cfg.scheme!r} is not supported; {diff_cfg.scheme} always uses "
                 "'split'."
             )
         return "split"
@@ -2149,5 +2229,9 @@ __all__ = [
     "resolve_time_params",
     "resolve_n_steps",
     "unknown_keys",
+    "hastings_refusal",
+    "kh_field",
+    "kh_kick_runs",
     "var_az_refusal",
+    "var_kh_refusal",
 ]

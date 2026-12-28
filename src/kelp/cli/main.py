@@ -12,6 +12,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import dis
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -27,7 +28,20 @@ def _cmd_run(args: argparse.Namespace) -> int:
     --resume`` continues it).  With a wall budget (``--max-wall`` or
     ``numerics.max_wall_minutes``) the budget counts from the start of this
     function, and SIGTERM asks the run to stop at the next step boundary.
+    A refusal (:func:`_refused_by_kelp`) is one line ``error: ...`` on stderr
+    and 1, as in ``kelp info``; every other error keeps its traceback.
     """
+    try:
+        return _run(args)
+    except (KeyError, NotImplementedError, ValueError) as exc:
+        if not _refused_by_kelp(exc):
+            raise
+        print(f"error: {_message(exc)}", file=sys.stderr)
+        return 1
+
+
+def _run(args: argparse.Namespace) -> int:
+    """The run of :func:`_cmd_run`, its refusals still raised."""
     import time
     t0 = time.monotonic()           # the wall budget counts from here
     from ..core.config import load_config
@@ -407,9 +421,7 @@ def _map_lines(config, mesh, resolved, seeds=None):
 def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     """The ``Modules:`` block of ``kelp info`` and the preflight lines of the
     run's modules, one by one (the resolution's lines come before a refusal
-    of the preflight); without a known step the preflight lines are the one
-    line ``preflight: needs numerics.dt``.  No folder is created, no driver
-    written.  ``seeds``: the columns of the seed file the caller has read
+    of the preflight).  No folder is created, no driver written.  ``seeds``: the columns of the seed file the caller has read
     (None: read here).  ``primary_units``: the units of the scalars of the run's own
     output the modules read (``engine.preflight.primary_units``); a limit on
     their record interval is checked as the run checks it, or, without a step
@@ -453,10 +465,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     if limited and (not dt or n_steps is None):
         from ..engine.primary_cadence import not_checked_lines
         yield from not_checked_lines(resolved, config, ds)
-    if not dt:
-        yield "  preflight: needs numerics.dt"
-        return
-    dt = abs(float(dt))
+    dt = abs(float(dt))             # known: _run_clock_lines refuses a run without it
     direction = 1 if config.mode.time_dir >= 0 else -1
     # the seeds (none without a seed file: n_particles = 0)
     n_particles, release_step, release_z, offset = 0, None, None, 0
@@ -628,10 +637,10 @@ def _masked_primary(config) -> bool:
 
 def _run_clock_lines(config, ds) -> list:
     """The ``Run:`` line of the run (:func:`kelp.readers.run_lines`), after the run's own
-    refusals of its clock, with the functions the run calls: a ``time.start_date`` off the
-    axis, a step unlike the records of a discrete run, a realization that starts outside the
-    records, a time-interpolated RK step grid that misses them, records of the current outside
-    those of the eddy-induced velocity.  Empty when the step or the step count is unknown.
+    refusals of its clock, with the functions the run calls: times or a step that the files
+    do not give, a ``time.start_date`` off the axis, a step unlike the records of a discrete run,
+    a realization that starts outside the records, a time-interpolated RK step grid that misses
+    them, records of the current outside those of the eddy-induced velocity.  Empty when the step or the step count is unknown.
 
     Raises
     ------
@@ -639,10 +648,12 @@ def _run_clock_lines(config, ds) -> list:
         The run's message.
     """
     from ..readers import (_check_discrete_dt, _refuse_discrete_exact_cycle, exact_cycle,
-                           refuse_realization_starts, refuse_step_grid_starts, run_clock_start,
-                           run_lines)
+                           refuse_realization_starts, refuse_step_grid_starts, refuse_unknown_clock,
+                           run_axis, run_clock_start, run_lines)
     from ..statistics.config import _info_steps
 
+    refuse_unknown_clock(config.numerics.dt, bool(config.numerics.temporal_interp),
+                         *run_axis(config, ds))
     n_steps, dt = _info_steps(config, ds)
     if n_steps is None or not dt:
         return []
@@ -840,14 +851,21 @@ def _names_data(exc: Exception) -> bool:
 
 def _refused_by_kelp(exc: Exception) -> bool:
     """The error is a sentence of KELP, not of a library that could not read a file: it says itself
-    what is wrong with the configuration or the files."""
+    what is wrong with the configuration or the files.  It comes from a ``raise`` in KELP's source;
+    one that NumPy or a compiled kernel raised there has no frame of its own and is a failure."""
     if (not isinstance(exc, (ValueError, NotImplementedError, KeyError)) or " " not in str(exc)
             or isinstance(exc.__cause__, OSError)):
         return False
     tb = exc.__traceback__
     while tb is not None and tb.tb_next is not None:
         tb = tb.tb_next
-    return tb is not None and tb.tb_frame.f_globals.get("__name__", "").startswith("kelp.")
+    return (tb is not None and tb.tb_frame.f_globals.get("__name__", "").startswith("kelp.")
+            and dis.opname[tb.tb_frame.f_code.co_code[tb.tb_lasti]] == "RAISE_VARARGS")
+
+
+def _message(exc: Exception) -> str:
+    """The text of an error; that of a ``KeyError`` without the quotes ``str`` puts around it."""
+    return str(exc.args[0]) if isinstance(exc, KeyError) and exc.args else str(exc)
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
@@ -856,8 +874,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # the helpers a run uses too, from the registry: info never imports the
     # tracking loop and its integrators
     from ..readers import (averaging_warnings, get_reader, _describe_record_times,
-                           _open_run_dataset, _prepare_dataset, check_az_source,
-                           _scalar_names, _time_option_kwargs, files_text, load_run_mesh,
+                           _open_run_dataset, _prepare_dataset, _refuse_beaching_inputs,
+                           check_az_source, check_scalars,
+                           check_statistics_variables, _scalar_names,
+                           _time_option_kwargs, files_text, load_run_mesh,
                            refuse_stream_only, scalar_sources)
 
     config_path = Path(args.config).expanduser()
@@ -957,17 +977,19 @@ def _cmd_info(args: argparse.Namespace) -> int:
     print(f"  Mesh stats:")
     print(f"    nodes:    {mesh.n_nodes}")
     print(f"    elements: {mesh.n_elements}")
+    own = "" if mesh.sigma_nodes is None else ", each node with levels of its own"
     print(f"    sigma:    {mesh.sigma.shape[0]} interfaces"
-          f" ({mesh.vertical_coord})")
+          f" ({mesh.vertical_coord}{own})")
     layout = reader.mesh_layout(mesh) if hasattr(reader, "mesh_layout") else None
     if layout is not None:
         print(f"    mesh layout: {layout}")
     from ..core.config import diffusion_3d_refusal, resolve_composition
-    from ..numerics.ceiling import ceiling_of
-    from ..side_checks import (check_layout, ice_shelf_line, long_step_text, refuse_run,
-                               refuse_under_ice, unread_sampling_text)
+    from ..side_checks import (_check_uv_vertical_option, ice_shelf_line, long_step_text,
+                               refuse_run, refuse_run_options, unread_sampling_text)
     try:
         refuse_run(config, reader, mesh)
+        _check_uv_vertical_option(config.mode.uv_vertical, fdrift3d=bool(config.mode.Fdrift3D),
+                                  mesh=mesh, uv_interp=config.numerics.uv_interp, reader=reader)
         # the diffusion: spatially varying Kh in 3-D, then the scheme, integrator
         # and composition, by the run's own rules
         diffusion = config.numerics.diffusion
@@ -1039,19 +1061,25 @@ def _cmd_info(args: argparse.Namespace) -> int:
                 return 1
         if (text := exchanged_uv_text(reader, ds, config)) is not None:
             print(f"warning: {text}", file=sys.stderr)
-        if (mesh.sides is not None or config.numerics.uv_interp == "side"
-                or ceiling_of(mesh) is not None):
-            probe = getattr(reader, "probe_uv_layout", None)
-            try:
-                probed = probe and probe(ds, config.mode, mesh)
-                check_layout(config, mesh, probed)
-                refuse_under_ice(config, mesh, ds, probed, resolved)
-            except ValueError as exc:
-                print(f"error: {exc}", file=sys.stderr)
-                return 1
+        # the sampled variables, the options against the mesh and the layout of the currents, the
+        # inputs of beaching, as the run refuses them
+        beach = config.numerics.beaching
+        try:
+            check_scalars(reader, ds, mesh, config.mode, config.mode.sample_vars or ())
+            refuse_run_options(config, reader, mesh, ds, resolved)
+            if beach is not None and beach.enabled:
+                _refuse_beaching_inputs(config, ds)
+                check_scalars(reader, ds, mesh, config.mode,
+                              [beach.dry_mask_var] if beach.dry_mask_var else ())
+            check_statistics_variables(reader, ds, mesh, config)
+        except (KeyError, NotImplementedError, ValueError) as exc:
+            print(f"error: {_message(exc)}", file=sys.stderr)
+            return 1
         # the source of the vertical A_z kick, refused as the run refuses it
         try:
             check_az_source(config, reader, mesh, ds)
+            from ..readers._kh import check_kh_source
+            kh_max = check_kh_source(config, reader, mesh, ds)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -1119,6 +1147,15 @@ def _cmd_info(args: argparse.Namespace) -> int:
                                          bool(config.numerics.temporal_interp))
             if text:
                 print(f"warning: {text}", file=sys.stderr)
+        if kh_max:
+            from ..side_checks import kick_size_line
+            from ..statistics.config import _info_steps
+            dt = _info_steps(config, ds)[1]
+            if dt:
+                line, text = kick_size_line(mesh, kh_max, float(dt))
+                print(line)
+                if text is not None:
+                    print(f"warning: {text}", file=sys.stderr)
         # the auxiliary streams of the run (only with data.aux_streams), before
         # the modules that read them
         try:
@@ -1265,6 +1302,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_info.set_defaults(func=_cmd_info)
 
     args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):      # a log file grows line by line, also when the job is killed
+        sys.stdout.reconfigure(line_buffering=True)
     return args.func(args)
 
 

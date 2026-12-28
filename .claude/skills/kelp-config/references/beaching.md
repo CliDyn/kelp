@@ -145,7 +145,7 @@ later is this block, copied literally (values are the gates, not examples):
   the coast keeps ALIVE with a frozen position and moves again when the flow
   turns; the hook's cost was negligible (re-measure on your run).
 
-## Side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`)
+## Side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `icon` / `roms` / `lonlat_centre`)
 
 On side-velocity meshes (`docs/beaching.md` §6), the rim does **not** include
 open edges: `SideGrid.closed_sides` tells closed coasts (including closed walls
@@ -164,8 +164,7 @@ No cell falls dry in these runs, also where the layers move with the sea surface
   split needed; `docs/beaching.md` section 6).
 - On every mesh (not only C-grids), KELP checks the straight line of each step
   against the coast whenever wind, waves, sea ice, icebergs, or horizontal
-  diffusion are active (except 2-D C-grid runs with diffusion alone, without
-  modules and without beaching), stopping steps across land unless the water
+  diffusion are active, stopping steps across land unless the water
   leads to the end of the step close by: a step through the middle of a square
   island passes when the island is narrower than 0.90 of the step
   (`docs/beaching.md` section 7). Still keep `numerics.dt` short against the

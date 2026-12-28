@@ -75,7 +75,7 @@ Refused on every C-grid: `rk45`, `temporal_reconstruction` other than `linear`, 
 
 | Message | What to do |
 |---|---|
-| `data.time_averaging is not set ... For these files that is 'instant'` | set `instant` |
+| `data.time_averaging is not set ... For averages set data.time_stamp: centre and data.time_window in its place, for snapshots instant` | do so |
 | `data.time_averaging is 'mean', which takes each stamp as the END of its averaging window, but ROMS and CROCO stamp an average at the CENTRE ...`, or `is 'mean', but ...` with a single record | set `instant` |
 | `numerics.dt: ... s is long for this grid: in ... of ... cells ... a particle crosses more than one whole cell in a step ...` | take a step in the range it names; about a tenth of a cell is good ([time_step.md](time_step.md) §5) |
 | `numerics.diffusion.var_az = AKs is not used: az_enabled is false ...` | set `az_enabled: true` ([mixing.md](mixing.md) §6) |

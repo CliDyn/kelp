@@ -942,6 +942,13 @@ def _on_sigma(rows) -> List[Tuple[Any, ...]]:
     return [row[:13] + column + row[13:] for row in rows for column in columns]
 
 
+def _on_terrain(rows) -> List[Tuple[Any, ...]]:
+    """Rows of a lift-off kernel with (bed_layer_dz, roughness) in place of ``cd_rho``, as its twin
+    for layers that follow the bottom takes them: no cell, a layer of 1 mm, a thin and a thick one."""
+    layers = ((0.0, 4.0e-4), (1.0e-3, 6.0e-3), (0.2, 2.0e-4), (400.0, 4.0e-4))
+    return [row[:12] + layer + row[13:] for row in rows for layer in layers]
+
+
 def _sea_ice_rows() -> List[Tuple[Any, ...]]:
     """The 29 inputs of ``sea_ice_post``: every (step-start, post-hook status, reason) pair the
     kernel meets (ALIVE, stranded in the step, LANDFAST, a remapped exit, SURFACED, the int8
@@ -1655,6 +1662,9 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.buoyancy.resuspend_sigma": _on_sigma(
         row for row in _resuspend_rows() if row[13] == 1.0e-3 and row[18] == 40),
     "kelp.modules.buoyancy.resuspend_waves_sigma": _on_sigma(_resuspend_waves_rows()),
+    "kelp.modules.buoyancy.resuspend_terrain": _on_terrain(
+        row for row in _resuspend_rows() if row[13] == 1.0e-3 and row[18] == 40),
+    "kelp.modules.buoyancy.resuspend_waves_terrain": _on_terrain(_resuspend_waves_rows()),
     "kelp.modules.dvm.w_solar_switch": _dvm_solar_switch_rows(),
     "kelp.modules.dvm.w_isolume": _dvm_isolume_rows(),
     "kelp.modules.sea_ice.sea_ice_post": _sea_ice_rows(),
@@ -2193,8 +2203,8 @@ def _configured_modules():
     """``(kernel module, configured module)`` of every module class whose kernels an enrolled
     physics module holds: the buoyancy module in each source and outcome pair, with
     re-entrainment, with the lift off the bed (one critical stress and one per particle,
-    the current alone and with waves, on z-levels and on a sigma mesh) and with each settling law
-    (sampled and fixed water, a
+    the current alone and with waves, on z-levels, on a sigma mesh and on layers that follow the
+    bottom) and with each settling law (sampled and fixed water, a
     fibre without its roundness for the laws that take one), the test modules
     in each kernel choice, the sea-ice module with LANDFAST off and on (each gate), with the
     year class and with the diagnostics (with and without a thickness), and in two-state mode in
@@ -2224,7 +2234,8 @@ def _configured_modules():
          "reentrain": {"tau": 3600.0, "depth": [2.0, 3.2]}})))
     for value in (0.12, {"source": "seed_column", "column": 8}):
         for waves in (None, {"stream": "waves", "grain_diameter": value}):
-            for vertical, way in (("z_level", {}), ("sigma", {"roughness": 4.0e-4})):
+            for vertical, way in (("z_level", {}), ("sigma", {"roughness": 4.0e-4}),
+                                  ("terrain", {"roughness": 4.0e-4})):
                 out.append((buoyancy, buoyancy.Buoyancy.parse_config(
                     {"w_sink": sources[0], "surface_outcome": "clamp_alive",
                      "bed_outcome": "to_settled", "resuspend": {

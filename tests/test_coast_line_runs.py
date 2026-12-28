@@ -209,13 +209,13 @@ def _kick(kh, **kw):
                           "kh_meridional": kh, "seed": 3, **kw}}
 
 
-@pytest.mark.parametrize("three_d", [False, True])
-def test_kick(tmp_path, three_d):
+@pytest.mark.parametrize("layout, three_d", [("node", False), ("node", True), ("sides", False)])
+def test_kick(tmp_path, layout, three_d):
     """400 particles west of the wall, kicks of 40 km (one standard deviation) in three steps of a
     day: nobody is found east of it.
 
-    Mutant: the kick left out of the condition -> red."""
-    sea = _sea(tmp_path, "node", _records(DAY, 4), three_d=three_d)
+    Mutants: the kick left out of the condition; the kick in 2-D on cell sides left out."""
+    sea = _sea(tmp_path, layout, _records(DAY, 4), three_d=three_d)
     rng = np.random.default_rng(0)
     seeds = [(x, y, 5.0 if three_d else 0.0) for x, y in zip(rng.uniform(-52.0, -50.05, 400),
                                                            rng.uniform(-66.0, -64.0, 400))]
@@ -293,10 +293,10 @@ def test_a_cape_can_be_rounded(tmp_path):
     assert ask(mesh, start, end).tolist() == [coast.FREE]
 
 
-@pytest.mark.parametrize("what", ["currents", "beaching", "sinking", "2-D kick on sides"])
+@pytest.mark.parametrize("what", ["currents", "currents on sides", "beaching", "sinking"])
 def test_not_asked_without_a_push(tmp_path, monkeypatch, what):
-    """Runs with currents alone, with beaching, with particles that sink, and with nothing but the
-    2-D kick on cell sides build no table and follow no line.
+    """Runs with currents alone (also on cell sides), with beaching and with particles that sink
+    build no table and follow no line.
 
     Mutant: the condition on every run -> red."""
     def never(*args, **kw):
@@ -310,7 +310,7 @@ def test_not_asked_without_a_push(tmp_path, monkeypatch, what):
                        {"buoyancy": {"w_sink": {"source": "constant", "value": 1e-4},
                                      "surface_outcome": "clamp_alive",
                                      "bed_outcome": "clamp_alive"}} if sinking else None, dt=DAY,
-                       numerics={"beaching": STRAND, "2-D kick on sides": _kick(10.0)}.get(what)))
+                       numerics={"beaching": STRAND}.get(what)))
     assert t["status"][0, 0] == ALIVE and t["lon"][0, 0] != -52.0
 
 
@@ -464,6 +464,27 @@ def test_a_kick_out_after_the_way_past_an_island(tmp_path, monkeypatch, three_d)
     at = lon0 + (lon2 - lon0) * (-61.0 - lat0) / np.where(out, lat2 - lat0, 1.0)
     assert (out & (at > -50.0)).sum() > 5                    # the line from the start crosses it
     assert (t["status"][out, 0] == OUTSIDE).all()
+
+
+def test_a_kick_out_with_a_wind_of_nothing(tmp_path):
+    """300 particles west of a coast, 0.6 degrees from an open edge, 3-D, kicks of 60 km: those the
+    kick takes over the edge have left, those it would put on land stay; the numbers are those of a run
+    without wind, in which the kick is made inside the step.
+
+    Mutant: what the later kick met first not looked at -> red (stranded)."""
+    dt = 20 * HOUR
+    days = _records(dt)
+    sea, _ = side.nemo(tmp_path, days=days, three_d=True, border="open",
+                       land=lambda x, y: (x > -50.0) & (x < -49.5) & (y > -61.5))
+    wind = {"atmos": ic.wind(tmp_path, days, 0.0, 0.0, half=12.0)}
+    plain, still = (_track(_config(
+        tmp_path / name, sea, [(-50.25, -61.1, 5.0)] * 300, streams, modules, dt=dt, integrator="euler",
+        numerics={**STRAND, **_kick(6e4 ** 2 / (2.0 * dt))}))
+        for name, streams, modules in (("plain", {}, None), ("wind", wind, {"windage": {
+            "stream": "atmos", "wind_factor": 0.03, "max_forcing_interval_h": 24}})))
+    assert (plain["status"][:, 0] == OUTSIDE).sum() > 5
+    for k in ("lon", "lat", "z", "status", "failure_reason"):
+        np.testing.assert_array_equal(still[k], plain[k], err_msg=k)
 
 
 @pytest.mark.parametrize("border", ["open", "land"])

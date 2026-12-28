@@ -3360,15 +3360,8 @@ def _info_steps(config, ds) -> Tuple[Optional[int], Optional[float]]:
     dt = config.numerics.dt
     if dt is None:
         try:
-            from ..readers import (declared_window, extract_time_info, resolved_time_averaging,
-                                   run_auto_dt, run_record_axis)
-            time_avg, _assumed = resolved_time_averaging(config)
-            times, file_dt = extract_time_info(ds) if ds is not None else (None, None)
-            n_time = int(ds.sizes["time"]) if ds is not None else 0
-            times, file_dt = run_record_axis(times, file_dt, n_time,
-                                             time_averaging=time_avg,
-                                             file_dt=config.numerics.file_dt,
-                                             window=None if ds is None else declared_window(ds))
+            from ..readers import run_auto_dt, run_axis
+            times, file_dt = run_axis(config, ds)
             dt = run_auto_dt(file_dt, times)
         except Exception:          # the run refuses it; info leaves the step unknown
             dt = None
@@ -4172,8 +4165,8 @@ def info_lines(config, ds, mesh=None) -> List[str]:
         ``kelp run`` refuses it (``collection._config_refusals``): ``depth``
         in ``by``, a horizon item, ``release_depth``, ``w`` or ``z`` as a
         sampled quantity or ``w`` as a row property, or a reference with
-        ``depth_bins`` in a 2-D run; ``w`` sampled on a sigma mesh (the
-        FESOM-C reader ``mesh.type: fesomc``); a reference without
+        ``depth_bins`` in a 2-D run; ``w`` sampled on a sigma mesh (such as
+        FESOM-C); a reference without
         ``depth_bins`` in a 3-D run; a reference when the ``i_max`` of ``u``
         or ``v`` is ``2**31 - 1`` or more; an ``age_moments`` item with
         ``velocity: true`` when the ``i_max`` of ``u``/``v`` (or

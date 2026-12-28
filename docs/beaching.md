@@ -379,7 +379,7 @@ Two practical notes:
 
 ## 6. Meshes with velocities on the cell sides
 
-On an Arakawa C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` or `lonlat_centre`,
+On an Arakawa C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or `lonlat_centre`,
 `Mesh.sides`), beaching and resuspension run in both 2-D and 3-D. The mesh has
 z-levels, or with `roms` layers that follow the bottom, with no drying cells, and the reader records which cell sides are
 closed (`SideGrid.closed_sides`: no flow at any level, land behind the side; a
@@ -421,9 +421,9 @@ or crosses land into water behind it (section 7) becomes `BEACHED` with reason
 (`tracking._end_on_land(..., strand=True)`). Because this runs before the
 vertical column step (which moves only `ALIVE` particles), a stranded particle
 does not settle. Keep `numerics.dt` short against the scales of the flow and of
-the coast: a step spanning several cells can no longer jump over land, but when
-stopped it reverts to its start position, so the stranding position lies that
-far from the coast. A seed placed on land at release was never in the
+the coast: a stopped step reverts to its start position, so the stranding position
+lies that far from the coast, and with ocean currents only a step longer than a cell
+can pass over a dry cell (section 7). A seed placed on land at release was never in the
 water: it ends `OUTSIDE` (`OUT_OF_BOUNDS`) at the start of its first step
 ("started in a land cell") and is never stranded. In the end-of-run summary,
 steps that stranded at the coast are reported under `beached`, not `outside`.
@@ -554,9 +554,8 @@ never `BEACHED`, even if the step ended over land.
 
 **Which runs check the step line.** The check runs on every mesh in runs that
 have `modules.iceberg`, `modules.windage`, `modules.stokes`, `modules.oil`,
-`modules.sea_ice`, or a horizontal diffusion kick. Exception: a 2-D C-grid run
-with horizontal diffusion alone, without physics modules and without beaching,
-behaves as before (the first dry cell remains open to kicks). Runs with ocean
+`modules.sea_ice`, or a horizontal diffusion kick. In 3-D on a C-grid, and with
+`hastings1970` on every mesh, the kick itself looks at the coast. Runs with ocean
 currents only do not run this check and produce byte-for-byte identical output;
 with `on_failure` on a C-grid mesh, only the lines of the
 steps that left the mesh are followed (section 6).
@@ -566,9 +565,9 @@ adds 1 to 3 % to a step.
 **What this rule does not do.**
 
 - It does not replace choosing `numerics.dt` short against the scales of the
-  flow and of the coast. A step spanning several cells can no longer jump over
-  land, but when stopped it ends at the start of that step, placing the
-  stranding or exit position that far from the coast.
+  flow and of the coast. A stopped step ends where it began, placing the
+  stranding or exit position that far from the coast. In a run with ocean currents
+  only, which does not follow the line, a step longer than a cell can pass over a dry cell.
 - A line through more than 256 elements is not followed to its end. It counts as
   one that met a coast, so the way round decides. That search looks at up to
   4096 elements from the start and, when these are not enough, at up to 4096

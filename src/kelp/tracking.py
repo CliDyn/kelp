@@ -28,15 +28,16 @@ import numpy as np
 
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
-    az_kick_runs, check_az_dt_sub_max, diffusion_3d_refusal, eddy_velocity_paths,
-    refuse_unread_streams, resolve_composition, resolve_n_steps, resolve_time_params,
+    az_kick_runs, check_az_dt_sub_max, eddy_velocity_paths,
+    kh_field, kh_kick_runs, refuse_unread_streams, resolve_composition, resolve_n_steps, resolve_time_params,
 )
 from . import seedcheck
 from .numerics.diffusion import DiffusionStepArgs
-from .numerics.integrators import _DL_ELEMENT_UV_INTERP, get_integrator
+from .numerics.integrators import get_integrator
 from .core.geometry import DEG2RAD
 from .core.io import LazyLerpField, VelocityField
-from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
+from .core.mesh import (Mesh, find_containing_elements, find_containing_elements_walk,
+                        find_nearest_nodes)
 from .core.particles import (COASTAL_STATUSES, IMMOBILE_STATUSES, MOBILE_STATUSES,
                              MODULE_STATUSES, FailureReason, ParticleState, ParticleStatus,
                              StatusReason,
@@ -47,8 +48,7 @@ from .core.properties import (INT64_EXACT, NC_FILL, WET_STREAK, Extras, Property
 from .core.release import (activate_released, expire_aged, expired_hidden,
                            mask_dormant_for_record, mask_inactive_velocity)
 from .engine.status import IGNORE_PROPOSALS, declared_codes, resolve_state
-from .numerics.vertical_uv import (check_depth_linear_record,
-                                   refuse_elem_cavities)
+from .numerics.vertical_uv import check_depth_linear_record
 from .readers import (EDDY_POSITION, get_reader, extract_time_info, time_axis_epoch,
                       NO_EPOCH_NOTE, _added_read_vars, _apply_max_levels, _open_mode,
                       _describe_record_times, _open_run_dataset, check_az_source,
@@ -58,6 +58,8 @@ from .readers import (EDDY_POSITION, get_reader, extract_time_info, time_axis_ep
 from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
                       _resolve_start_date, averaging_warnings, default_time_averaging,
                       declared_window, resolved_time_averaging, run_auto_dt, run_record_axis)
+# what a run needs of the files, refused before any output: shared with `kelp info`
+from .readers import _refuse_beaching_inputs, _statistics_variable_error, refuse_unknown_clock
 # the start of each realization on the forcing clock: shared with the
 # preflight of the physics modules and `kelp info`
 from .readers import _index_to_sim_time, _realization_starts, refuse_realization_starts
@@ -65,8 +67,12 @@ from .readers import _index_to_sim_time, _realization_starts, refuse_realization
 from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
                       _refuse_discrete_exact_cycle, _snapshot_band, fitting_dt, forcing_end_text,
                       off_the_records, refuse_step_grid_starts, run_lines)
-from .side_checks import (check_layout, ice_shelf_line, long_step_text, particle_ceiling,
-                          refuse_run, refuse_under_ice, sample_rule, unread_sampling_text)
+from .readers._kh import check_kh_source, kh_check, kh_columns
+from .side_checks import (_LINEAR_UV_INTERP, _UV_VERTICAL_OPTIONS, _check_linear_element_mesh,
+                          _check_uv_vertical_option, _linear_option_layout_error, _uv_vertical_option,
+                          _validate_periodic_windows, _validate_uv_compat, ice_shelf_line, kick_size_line, long_step_text,
+                          particle_ceiling, refuse_run, refuse_run_options, sample_rule,
+                          unread_sampling_text)
 
 
 # ---------------------------------------------------------------------------
@@ -446,117 +452,6 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
 # mode.uv_vertical: layer-centred u/v evaluated linearly in depth
 # ---------------------------------------------------------------------------
 
-#: values of ``mode.uv_vertical`` (== core.config._VALID_UV_VERTICAL_OPTION)
-_UV_VERTICAL_OPTIONS = ("layer", "linear")
-
-#: ``mode.uv_vertical: linear`` on a z-level or sigma mesh: the u/v
-#: interpolators that evaluate a depth-linear field, per u/v layout (the
-#: integrators' entry table, ``integrators._check_depth_linear_entry``;
-#: speeds on the cell sides: ``numerics.side_velocity._side_speed``)
-_LINEAR_UV_INTERP = {"node": ("barycentric",),
-                     "element": _DL_ELEMENT_UV_INTERP,
-                     "side": ("side",)}
-
-
-def _linear_uv_interp_table() -> str:
-    return "; ".join(
-        f"{layout} layout: " + ", ".join(repr(n) for n in names)
-        for layout, names in _LINEAR_UV_INTERP.items())
-
-
-def _linear_option_layout_error(uv_layout, uv_interp=None) -> ValueError:
-    """The refusal of ``mode.uv_vertical: linear`` for a u/v layout outside
-    the table, or (``uv_interp`` given) an interpolator outside the
-    layout's row."""
-    if uv_layout not in _LINEAR_UV_INTERP:
-        return ValueError(
-            "mode.uv_vertical: 'linear' needs node, element or side layout u/v, "
-            f"got uv_layout={uv_layout!r} (drop the option)")
-    return ValueError(
-        f"mode.uv_vertical: 'linear' on {uv_layout} layout u/v (uv_layout="
-        f"{uv_layout!r}) needs numerics.uv_interp "
-        + " or ".join(repr(n) for n in _LINEAR_UV_INTERP[uv_layout])
-        + f", got {uv_interp!r}")
-
-
-def _check_linear_element_mesh(mesh) -> None:
-    """Refuse ``mode.uv_vertical: linear`` on element-layout u/v where a
-    z-level mesh cannot support it: no element bottoms
-    (``mesh.metadata["uv_data_last_elem"]`` / ``["elem_bed"]``, which the
-    FESOM2 reader sets from the mesh diagnostic's ``nlevels`` or
-    ``zbar_e_bottom``), or ice-shelf cavities
-    (``mesh.metadata["elem_ulevels"]`` above 1 anywhere).  The message
-    names the mesh file (``mesh.metadata["meshpath"]``).  A sigma mesh
-    (FESOM-C) passes: every layer of every element is wet, so it needs no
-    element bottoms and has no cavities.
-    """
-    if getattr(mesh, "vertical_coord", "zlevel") == "sigma":
-        return
-    md = getattr(mesh, "metadata", None) or {}
-    meshpath = md.get("meshpath")
-    where = f"mesh {meshpath!r}" if meshpath else "this mesh"
-    missing = [k for k in ("uv_data_last_elem", "elem_bed")
-               if md.get(k) is None]
-    if missing:
-        raise ValueError(
-            "mode.uv_vertical: 'linear' on element-layout u/v needs each "
-            f"element's bottom, and {where} declares none ("
-            + " and ".join(f"mesh.metadata[{k!r}]" for k in missing)
-            + " not set): the mesh diagnostic has neither nlevels nor "
-            "zbar_e_bottom (an ASCII mesh directory never has them); use "
-            "the run's full fesom.mesh.diag.nc, or re-extract the region "
-            "with utils/extract_fesom_region.py, which keeps them")
-    refuse_elem_cavities(mesh)
-
-
-def _check_uv_vertical_option(option: str, *, fdrift3d: bool, mesh, uv_interp,
-                              reader) -> None:
-    """Refuse ``mode.uv_vertical`` where the run's facts rule it out.
-
-    Checked after the mesh is loaded (``run_tracking``) and at the entry of
-    ``run_single_realization``: the value, and for ``"linear"`` 3-D
-    tracking, a z-level or sigma mesh (FESOM-C: the integrators evaluate
-    u/v at the sigma fraction ``s = z / H_p``), a ``numerics.uv_interp`` of
-    the layout table (node layout: ``barycentric``; element layout:
-    ``leastsq``, ``edge_leastsq``, ``barycentric``; cell sides: ``side`` —
-    the interpolators that evaluate depth-linear u/v) and a reader whose u/v are layer-centred (a
-    reader that stores them on levels, ``native_uv_vertical = "level"``, is
-    depth-linear without the option).  The layout itself, its row of the
-    table and a z-level mesh's element bottoms are checked where the layout
-    is known (``_validate_uv_compat``: the pre-writer probe, the entry
-    probe of ``run_single_realization``, the step-0 guard; and the cache
-    marking).
-    """
-    if option not in _UV_VERTICAL_OPTIONS:
-        raise ValueError(
-            f"mode.uv_vertical must be one of {_UV_VERTICAL_OPTIONS}, got "
-            f"{option!r}")
-    if option != "linear":
-        return
-    if not fdrift3d:
-        raise ValueError(
-            "mode.uv_vertical: 'linear' needs 3-D tracking (mode.Fdrift3D: "
-            "true)")
-    coord = getattr(mesh, "vertical_coord", "zlevel")
-    if coord not in ("zlevel", "sigma", "terrain"):
-        raise ValueError(
-            "mode.uv_vertical: 'linear' needs a z-level or sigma mesh or layers that "
-            "follow the bottom, this "
-            f"mesh has vertical_coord {coord!r}")
-    if not any(uv_interp in names for names in _LINEAR_UV_INTERP.values()):
-        raise ValueError(
-            "mode.uv_vertical: 'linear' needs a u/v interpolator that "
-            f"evaluates depth-linear fields ({_linear_uv_interp_table()}), "
-            f"got numerics.uv_interp {uv_interp!r}")
-    if getattr(reader, "native_uv_vertical", "layer") == "level":
-        name = getattr(reader, "__name__", type(reader).__name__)
-        raise ValueError(
-            f"mode.uv_vertical: 'linear' is for layer-centred u/v; reader "
-            f"{name} stores u/v on the levels (native_uv_vertical='level'), "
-            "which are always interpolated linearly in depth — remove the "
-            "option")
-
-
 def _field_is_3d(vel) -> bool:
     """u on depth points and a w field (a lazy blend answers from its
     parents, nothing is blended)."""
@@ -662,11 +557,6 @@ def _mark_depth_linear(vel, option: str, mesh, *, record: str = ""):
 # ---------------------------------------------------------------------------
 # Velocity cache for temporal interpolation
 # ---------------------------------------------------------------------------
-
-def _uv_vertical_option(mode) -> str:
-    """``mode.uv_vertical`` ("layer" when the mode has none, e.g. None)."""
-    return getattr(mode, "uv_vertical", "layer")
-
 
 class _ReadCancel(Event):
     """Include stop requests in the reader's cancellation checks."""
@@ -845,6 +735,15 @@ def _background_reads_safe() -> bool:
     return _BACKGROUND_SAFE
 
 
+def _kh_check_of_records(diffusion, mesh, ds):
+    """The check of ``diffusion.var_kh`` in every record a run reads (``_VelCache``), or None."""
+    name = kh_field(diffusion)
+    if name is None:
+        return None
+    check = kh_check(name, mesh, ds)
+    return lambda vel, record: check(vel.scalars[name], record)
+
+
 class _VelCache:
     """Cache for adjacent velocity fields to avoid re-reading.
 
@@ -872,8 +771,10 @@ class _VelCache:
                  prefetch_size: int = 1, direction: int = 1,
                  n_time: Optional[int] = None, cycle: bool = False,
                  shared=None, background: int = 0, budget=None,
-                 stop_flag=None, read_kwargs=None, queue=None):
+                 stop_flag=None, read_kwargs=None, queue=None, check=None):
         self._cache = {}   # file_idx -> VelocityField
+        # check(vel, file_idx): raises on a record the run cannot use; None: no check
+        self._check = check
         # the run's single background reader when the run has auxiliary
         # streams (_ReadQueue); None: the reads chain among themselves
         self._queue = queue
@@ -957,8 +858,8 @@ class _VelCache:
 
     def _read_record(self, file_idx, reader, ds, mesh, mode, kw, *, cancel=None):
         """The records a read supplies, including per-record helper errors."""
-        # Every store site passes the field through _mark_depth_linear
-        # (mode.uv_vertical): the cached object is the marked, checked one.
+        # Every store site passes the field through _accept (mode.uv_vertical):
+        # the cached object is the marked, checked one.
         if self._shared is not None:
             try:
                 vel = self._shared_get(file_idx, reader, ds, mesh, mode, kw,
@@ -986,18 +887,22 @@ class _VelCache:
             else:
                 # outside the fail-open try: a refused record is an error of
                 # the data, not of the shared layer
-                return {file_idx: _mark_depth_linear(
-                    vel, _uv_vertical_option(mode), mesh,
-                    record=f"time index {file_idx}")}
+                return {file_idx: self._accept(vel, file_idx, mesh, mode)}
         if self._prefetch > 1:
             return self._load_window(file_idx, reader, ds, mesh, mode, kw,
                                      cancel=cancel)
         if cancel is not None and cancel.is_set():
             return {}
-        return {file_idx: _mark_depth_linear(
-            reader.read_velocities(ds, file_idx, mesh, mode, **kw),
-            _uv_vertical_option(mode), mesh,
-            record=f"time index {file_idx}")}
+        return {file_idx: self._accept(reader.read_velocities(ds, file_idx, mesh, mode, **kw),
+                                       file_idx, mesh, mode)}
+
+    def _accept(self, vel, file_idx, mesh, mode) -> VelocityField:
+        """The field as it enters the cache: marked, and refused where the run cannot use it."""
+        vel = _mark_depth_linear(vel, _uv_vertical_option(mode), mesh,
+                                 record=f"time index {file_idx}")
+        if self._check is not None:
+            self._check(vel, file_idx)
+        return vel
 
     # -- numerics.prefetch_background -------------------------------------
     def _pending(self) -> set:
@@ -1133,10 +1038,8 @@ class _VelCache:
             # ``start`` itself out of range (caller bug — every production caller
             # passes a clamped index): read it directly so the error, if any,
             # comes from the reader, not a 0-length window slice.
-            return {start: _mark_depth_linear(
-                reader.read_velocities(ds, start, mesh, mode, **kw),
-                _uv_vertical_option(mode), mesh,
-                record=f"time index {start}")}
+            return {start: self._accept(reader.read_velocities(ds, start, mesh, mode, **kw),
+                                        start, mesh, mode)}
         lo, hi = min(idxs), max(idxs) + 1
         if cancel is not None and cancel.is_set():
             return {}
@@ -1153,11 +1056,8 @@ class _VelCache:
                 break
             if i not in self._cache:
                 try:
-                    out[i] = _mark_depth_linear(
-                        reader.read_velocities(window, i - lo, mesh, mode,
-                                               **kw),
-                        _uv_vertical_option(mode), mesh,
-                        record=f"time index {i}")
+                    out[i] = self._accept(
+                        reader.read_velocities(window, i - lo, mesh, mode, **kw), i, mesh, mode)
                 except Exception as exc:
                     # A look-ahead record the run may never use (e.g. past
                     # the end of a partly covering W file) must not fail the
@@ -1748,6 +1648,8 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
             k: getattr(diff, k, None)
             for k in ("scheme", "var_kh_zonal", "var_kh_meridional",
                       "var_az", "az_enabled")}
+        if kh_field(diff) is not None:
+            ident["diffusion"]["var_kh"] = kh_field(diff)
     # beaching's dry mask rides the scalar payload (run_tracking appends
     # it to the read set) — it must namespace the cache too (review
     # review 2026-08: a shared snapshot without it would silently
@@ -1868,10 +1770,7 @@ def _statistics_variable_bytes(reader, ds, mesh, mode, index, names, shared, *,
             try:
                 got = reader.read_scalar_fields(ds, index, mesh, [name], mode, **ow)
             except (ValueError, KeyError) as exc:
-                raise ValueError(
-                    f"statistics.variables: {name!r} cannot be read from the "
-                    f"run's dataset at the start record ({exc}); valid: the "
-                    "name of a scalar variable the dataset holds") from exc
+                raise _statistics_variable_error(name, exc) from exc
             sizes[name] = int(np.asarray(got[name]).nbytes)
             del got
         return sizes
@@ -1898,125 +1797,6 @@ def _statistics_variable_bytes(reader, ds, mesh, mode, index, names, shared, *,
 # ---------------------------------------------------------------------------
 # Time-averaging midpoint shift
 # ---------------------------------------------------------------------------
-
-def _refuse_run_options(config, reader, mesh, ds, resolved=None) -> None:
-    """The refusals of option combinations a run makes before any output
-    exists, on the loaded mesh and the opened dataset (metadata only): the
-    u/v layout against ``numerics.uv_interp``, spatial Kh on the readers
-    without it and in 3-D, the combined diffusion drift, the periodic windows
-    and the rk45 limits.  ``run_tracking`` and
-    ``kelp.statistics.FlowSampler`` call it, and before it, with the mesh just
-    loaded, ``side_checks.refuse_run`` and, with the dataset just opened,
-    ``readers.check_az_source``.  ``resolved``: the run's ``ResolvedModules``, or None."""
-    # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
-    # The probe is metadata-only (dims/sizes).  Readers without it keep
-    # the step-0 in-loop guard as backstop.
-    probe_fn = getattr(reader, "probe_uv_layout", None)
-    probed = None if probe_fn is None else probe_fn(ds, config.mode, mesh)
-    check_layout(config, mesh, probed)
-    refuse_under_ice(config, mesh, ds, probed, resolved)
-    if probed is not None:
-        # mode.uv_vertical: linear also refuses element u/v on a mesh
-        # without the element bottoms or with ice-shelf cavities here
-        _validate_uv_compat(probed,
-                            config.numerics.uv_interp,
-                            uv_vertical_option=_uv_vertical_option(
-                                config.mode),
-                            mesh=mesh)
-    if (getattr(mesh, "metadata", None)
-            and mesh.metadata.get("healpix_geometry") == "pixel"
-            and config.numerics.diffusion.enabled
-            and config.numerics.diffusion.scheme in ("em", "m1")):
-        # Pre-writer twin of the reader's fail-fast: without it the
-        # NotImplementedError fires on the first velocity read, AFTER
-        # the output file was created (2026-08 review round 3).
-        raise ValueError(
-            "healpix pixel geometry v1 does not support spatial Kh "
-            "fields (em/m1 diffusion) — use the dual geometry or "
-            "uniform Kh.")
-    if (config.mesh.type == "fesom14"
-            and config.numerics.diffusion.enabled
-            and config.numerics.diffusion.scheme in ("em", "m1")):
-        # Same pre-writer rule: the reader never reads diffusivity fields,
-        # so the step would fail on the missing Kh after the output exists.
-        raise ValueError(
-            f"mesh.type 'fesom14': diffusion scheme "
-            f"{config.numerics.diffusion.scheme!r} reads spatial Kh fields "
-            "(diffusion.var_kh_zonal / var_kh_meridional), which FESOM 1.4 "
-            "output does not carry. Use diffusion.scheme: uniform with "
-            "kh_zonal / kh_meridional.")
-    # -- spatially varying Kh in 3-D (pre-writer): the 3-D steps implement
-    # neither the combined nor the split_rk kick; without this the
-    # integrator's refusal fired in step 0, after the writer had created the
-    # output (the integrator check stays as the backstop for direct callers)
-    refusal = diffusion_3d_refusal(config.numerics.diffusion,
-                                   config.numerics.integrator, config.mode)
-    if refusal is not None:
-        raise ValueError(refusal)
-    # -- combined-diffusion x uv_interp fail-fast (pre-writer) --
-    # em/m1 + Euler auto-resolves to composition='combined', whose drift
-    # kernel is element-centre leastsq math; without this guard the
-    # conflict only surfaced inside step 0, AFTER the writer had created
-    # the output file (review 2026-07-02; the run_single_realization /
-    # euler_step check remains as the backstop for direct callers).
-    _diff_pre = config.numerics.diffusion
-    if (_diff_pre.enabled and _diff_pre.scheme in ("em", "m1")
-            and config.numerics.uv_interp != "leastsq"
-            and _resolve_composition(
-                _diff_pre, config.numerics.integrator) == "combined"):
-        raise ValueError(
-            "diffusion scheme 'em'/'m1' with integrator 'euler' resolves "
-            "to composition='combined', whose drift kernel is element-"
-            "centre leastsq math — incompatible with numerics.uv_interp="
-            f"{config.numerics.uv_interp!r}.  Use uv_interp: leastsq, or "
-            "integrator rk2/rk4 with diffusion.composition: split_rk.")
-
-    # -- periodic-window fail-fasts (pre-writer) --
-    # The windows act on MESH-FRAME coordinates; a rotated mesh would
-    # fold rotated longitudes while the user reasons geographically.
-    # The raising sanity checks (window/mesh non-overlap, dateline
-    # straddle) also run here so a typo'd config cannot leave an empty
-    # output file behind; run_single_realization repeats both (with the
-    # ghost-side warnings) as the direct-caller backstop.
-    if (getattr(config.numerics, "periodic_lon", None) is not None
-            or getattr(config.numerics, "periodic_lat", None) is not None):
-        if getattr(mesh, "rotation_angles", None) is not None:
-            raise ValueError(
-                "numerics.periodic_lon/periodic_lat apply to MESH-FRAME "
-                "coordinates and cannot be combined with mesh.rotation "
-                "(the fold would act on rotated longitudes)."
-            )
-        _validate_periodic_windows(
-            mesh, getattr(config.numerics, "periodic_lon", None),
-            getattr(config.numerics, "periodic_lat", None), warn=False)
-
-    # -- rk45 fail-fasts (pre-writer, TODO 2.3) --
-    # The adaptive integrator is v1-narrow: 2-D + leastsq + linear time
-    # interpolation only.  Reject unsupported combinations BEFORE the
-    # writer creates the output file (node-layout + leastsq is already
-    # rejected by the uv-compat probe above).
-    if config.numerics.integrator == "rk45":
-        if config.mode.Fdrift3D:
-            raise NotImplementedError(
-                "integrator 'rk45' is 2-D only (v1); use rk2/rk4 for 3-D "
-                "runs")
-        if config.numerics.uv_interp != "leastsq":
-            raise NotImplementedError(
-                "integrator 'rk45' supports uv_interp='leastsq' only "
-                f"(v1), got {config.numerics.uv_interp!r} — node-layout "
-                "runs need rk2/rk4 + barycentric")
-        if getattr(config.numerics, "temporal_reconstruction",
-                   "linear") == "pchip":
-            raise ValueError(
-                "integrator 'rk45' does not support "
-                "temporal_reconstruction='pchip' (v1) — per-particle "
-                "substep times cannot use the 4-snapshot bundle yet")
-        if getattr(config.numerics, "elem_search", "local") == "walk":
-            raise ValueError(
-                "elem_search='walk' is not supported with integrator "
-                "'rk45' (v1): carried elements would be neither used nor "
-                "updated")
-
 
 def _refuse_run_starts(config, *, start_idx, sim_time_start, file_times,
                        n_time_total, on_exhausted, temporal_interp, dt, cyc,
@@ -2081,158 +1861,7 @@ def _probe_scalars(reader, ds, mesh, mode, start_idx, n_time_total, names,
     reader.read_scalar_fields(ds, probe_idx, mesh, names, mode, **open_water)
 
 
-def _refuse_beaching_inputs(config, ds) -> None:
-    """The refusals of a beaching configuration on the opened dataset:
-    ``beaching.use_eta`` without a sea-surface height.  ``run_tracking`` and
-    ``kelp.statistics.FlowSampler`` call it (beaching enabled)."""
-    beach_cfg = config.numerics.beaching
-    eta_names = ["ssh", "eta", "zos"]
-    cfg_eta = getattr(config.mode, "var_eta", None)
-    if cfg_eta:
-        eta_names.append(cfg_eta)
-    if (beach_cfg.use_eta and "fesom14_has_eta" in ds.attrs
-            and not int(ds.attrs["fesom14_has_eta"])):
-        # the FESOM 1.4 reader opened no sea-surface height: eta = 0
-        name = cfg_eta or "zos"
-        raise ValueError(
-            "beaching.use_eta: true needs the sea-surface height, but no "
-            f"file under data.ncinput holds {name!r} (FESOM 1.4 data "
-            "without it has eta = 0 everywhere, so eta never dries a "
-            f"node). Add the {name!r} files to data.ncinput (or set "
-            "mode.var_eta to the name the files use), or set "
-            "beaching.use_eta: false")
-    if beach_cfg.use_eta and not any(k in ds for k in eta_names):
-        raise ValueError(
-            "beaching.use_eta=true requires an ssh/eta/zos (or the "
-            "configured mode.var_eta) variable in the dataset (the "
-            "FESOM2 reader otherwise substitutes zeros, hiding all "
-            "eta-driven drying).")
-
-
-# --- u/v interpolation x layout compatibility (spec 2026-06-06) ---
-def _validate_uv_compat(uv_layout: str, uv_interp: str,
-                        uv_vertical_option: str = "layer", *,
-                        mesh=None) -> None:
-    """leastsq / edge_leastsq are element-centre math and cannot consume
-    node-based velocities — fail with the actionable fix.  With
-    ``mode.uv_vertical: linear`` the layout and the interpolator must be
-    in the layout table (node layout: ``barycentric``; element layout:
-    ``leastsq``, ``edge_leastsq``, ``barycentric``; cell sides: ``side``),
-    and element-layout u/v on a z-level ``mesh`` (when given) need the element bottoms and no
-    ice-shelf cavities (:func:`_check_linear_element_mesh`; a sigma mesh
-    needs neither)."""
-    if (uv_layout == "side") != (uv_interp == "side"):
-        raise ValueError(
-            "numerics.uv_interp 'side' and velocities on the cell sides "
-            f"(uv_layout='side') go together; got uv_layout={uv_layout!r}, "
-            f"uv_interp={uv_interp!r}.")
-    if uv_layout == "node" and uv_interp in ("leastsq", "edge_leastsq"):
-        raise ValueError(
-            "node-based velocities (uv_layout='node', e.g. FESOM2 "
-            "unod/vnod) require numerics.uv_interp: 'barycentric' — "
-            f"{uv_interp!r} interpolates element-centre values.")
-    if uv_vertical_option != "linear":
-        return
-    if uv_interp not in _LINEAR_UV_INTERP.get(uv_layout, ()):
-        raise _linear_option_layout_error(uv_layout, uv_interp)
-    if uv_layout == "element" and mesh is not None:
-        _check_linear_element_mesh(mesh)
-
-
 # --- rotated-frame boundary (spec 2026-06-06: Seeds / Output / Checkpoints) ---
-def _validate_periodic_windows(mesh, periodic_lon, periodic_lat,
-                               warn=True):
-    """Sanity-check periodic windows against the mesh (fail fast on the
-    configs whose failure mode would otherwise be silent).
-
-    Raises
-    ------
-    ValueError
-        * window and mesh extent do not overlap (every fold would land
-          off-mesh — silent mass death);
-        * with ``periodic_lon``: the mesh straddles the ±180 branch cut
-          (the integrators normalize positions to [-180, 180) after
-          every displacement, so a position crossing the cut RELOCATES
-          into the mesh's far side and the fold teleports it — round-2
-          review measured a 340° jump; dateline channels are
-          unsupported with periodic lon windows).
-
-    Warns (``warn=True``)
-    ---------------------
-    RuntimeWarning per window side the mesh does not extend past —
-    particles crossing that side die OUTSIDE before the fold can catch
-    them (the ghost-band contract).
-
-    Longitude comparisons are BRANCH-AWARE: mesh node lons are unwrapped
-    around the window centre first, so a mesh stored in the 0..360
-    branch (e.g. nodes 349..356 with window [-10, -5]) validates
-    correctly (review round 2: raw min/max false-rejected it).
-    """
-    for _axis, _win, _vals in (
-        ("lon", periodic_lon, mesh.nodes_lon),
-        ("lat", periodic_lat, mesh.nodes_lat),
-    ):
-        if _win is None:
-            continue
-        lo, hi = float(_win[0]), float(_win[1])
-        if _axis == "lon":
-            # Window-branch view of the mesh (unwrap around the window
-            # centre — 0..360-branch meshes validate correctly).
-            c = 0.5 * (lo + hi)
-            m = c + ((np.asarray(_vals) - c + 180.0) % 360.0) - 180.0
-            vmin, vmax = float(np.min(m)), float(np.max(m))
-            # SYMMETRIC dateline rule (round-3 review: the previous
-            # wrap-span heuristic caught +180 but not -180): the whole
-            # mesh — channel AND ghost band — must sit strictly inside
-            # (-180, 180) in the window's branch.  The integrators
-            # normalize positions to that branch after every
-            # displacement, so a mesh reaching the cut either gets
-            # crossings RELOCATED into its far side (teleported fold) or
-            # has its ghost band made unreachable (silent mass death at
-            # the seam).  Global meshes wrap natively at ±180 and need
-            # no periodic window — also rejected here.
-            if vmin <= -180.0 or vmax >= 180.0:
-                raise ValueError(
-                    "numerics.periodic_lon: the mesh (in the window's "
-                    "branch) touches or crosses the ±180 cut — tracking "
-                    "normalizes positions to [-180, 180) after every "
-                    "displacement, which would teleport folds or make "
-                    "the ghost band unreachable. The channel INCLUDING "
-                    "its ghost band must lie strictly inside (-180, "
-                    "180); global meshes wrap natively and need no "
-                    "periodic window."
-                )
-        else:
-            vmin = float(np.min(_vals))
-            vmax = float(np.max(_vals))
-        if vmax <= lo or vmin >= hi:
-            raise ValueError(
-                f"numerics.periodic_{_axis} window [{lo}, {hi}] does "
-                f"not overlap the mesh extent [{vmin}, {vmax}] — "
-                f"every fold would land off-mesh."
-            )
-        if not warn:
-            continue
-        if vmin >= lo:
-            warnings.warn(
-                f"mesh does not extend past the WEST/SOUTH side of "
-                f"the periodic_{_axis} window [{lo}, {hi}] (mesh "
-                f"{_axis} min = {vmin}): particles crossing that "
-                f"side die OUTSIDE before the fold — add a ghost "
-                f"band there if that side is reachable.",
-                RuntimeWarning,
-            )
-        if vmax <= hi:
-            warnings.warn(
-                f"mesh does not extend past the EAST/NORTH side of "
-                f"the periodic_{_axis} window [{lo}, {hi}] (mesh "
-                f"{_axis} max = {vmax}): particles crossing that "
-                f"side die OUTSIDE before the fold — add a ghost "
-                f"band there if that side is reachable.",
-                RuntimeWarning,
-            )
-
-
 def _apply_periodic_wrap(state, mesh, periodic_lon, periodic_lat,
                          include_dormant=False):
     """Fold the particles still drifting (the mobile set: alive or
@@ -2295,20 +1924,24 @@ def _apply_periodic_wrap(state, mesh, periodic_lon, periodic_lat,
     return state.replace(**kw)
 
 
-def _on_land(mesh, lon, lat, nearest_node):
-    """Which of the points lie in a dry cell of ``mesh.sides`` (``cell_levels == 0``)."""
-    elem, inside = find_containing_elements(mesh, lon, lat, nearest_node)
+def _on_land(mesh, lon, lat, nearest_node, elem=None):
+    """Which of the points lie in a dry cell of ``mesh.sides`` (``cell_levels == 0``).  With the
+    cells the particles carry (``elem``) the search starts there: the same answer, three times
+    as fast."""
+    if elem is not None:
+        elem, inside = find_containing_elements_walk(mesh, lon, lat, elem)
+    else:
+        elem, inside = find_containing_elements(mesh, lon, lat, nearest_node)
     return inside & (mesh.sides.cell_levels[np.where(inside, elem, 0)] == 0)
 
 
 def _end_on_land(before, after, mesh, *, strand=False, crossed=None):
     """End the particles whose step led over land (``crossed``) and, on a mesh with
-    velocities on the cell sides (``mesh.sides``) in a run with physics modules or
-    beaching, those on land.
+    velocities on the cell sides (``mesh.sides``), those on land.
 
-    No current crosses a closed side, but wind, waves and the diffusion kick
-    know of none; a sinking particle on land would settle at the surface, and
-    there is no water to sample.  An ended particle is ``OUTSIDE`` /
+    No current crosses a closed side, but a long step can cut a corner of the coast, and wind,
+    waves and the diffusion kick know of none; a sinking particle on land would settle at the
+    surface, and there is no water to sample.  An ended particle is ``OUTSIDE`` /
     ``OUT_OF_BOUNDS`` at its step-start position, with the anchor of that
     position and its step-start element, as where a step leaves the mesh; with
     ``strand`` it is ``BEACHED`` there, without a reason, and may return.  A
@@ -2344,9 +1977,10 @@ def _end_on_land(before, after, mesh, *, strand=False, crossed=None):
     lost = np.zeros(idx.size, dtype=bool)
     if mesh.sides is not None:
         lon, lat, nn = after.lon[idx], after.lat[idx], after.nearest_node[idx]
-        if after is before:
+        elem = None if after.elem is None else after.elem[idx]
+        if after is before and elem is None:
             nn = find_nearest_nodes(mesh, lon, lat)  # a particle released this step has none
-        lost = _on_land(mesh, lon, lat, nn)
+        lost = _on_land(mesh, lon, lat, nn, elem)
     left = np.zeros(after.n_particles, dtype=bool)      # over an open edge
     if crossed is not None:
         from .engine.coast import FREE, OPEN
@@ -3441,6 +3075,8 @@ def _run_single_realization(
             stats_only.discard(_primary_thick(modules))
     # the scalars the modules read once per step stay in the step's payload
     stats_only.difference_update(getattr(modules, "primary_scalars", ()))
+    # so does the field of the horizontal kick
+    stats_only.discard(kh_field(diff_cfg))
 
     # Temporal interpolation setup — file_dt is not required, file_times suffice.
     # Requested interpolation WITHOUT a physical axis is an error: the old
@@ -3556,7 +3192,8 @@ def _run_single_realization(
         cycle=(on_exhausted == "cycle"),
         shared=shared_cache,
         background=requested_ahead, budget=budget, stop_flag=stop_flag,
-        read_kwargs=ice_read_kwargs, queue=_stream_queue)
+        read_kwargs=ice_read_kwargs, queue=_stream_queue,
+        check=_kh_check_of_records(diff_cfg, mesh, ds))
     _resources.callback(vel_cache.close)
     # one cache per stream, beside the primary's; never in the shared-fields
     # cache (each process reads its streams)
@@ -3695,7 +3332,7 @@ def _run_single_realization(
                           if f.kind == "passive_step")
     active_columns = tuple(f for f in getattr(modules, "column_fields", ())
                            if f.kind == "active_stage")
-    column_tables: Dict[Tuple[str, int], Any] = {}
+    column_tables: Dict[Tuple[str, int, bool], Any] = {}
     # the properties that start anew at every step
     reset_specs = tuple(p for p in properties if p.reset)
     # icebergs are held at a coast and at the front of an ice shelf (engine.coast)
@@ -3746,12 +3383,18 @@ def _run_single_realization(
     if add_drivers or lock_step is not None or field_lock is not None:
         terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator,
                                             init_state.n_particles, active_columns)
-    # velocities on cell sides with physics modules or beaching: a particle that starts on land ends
+    # velocities on cell sides: a particle that starts on land ends
     # before the modules run, one carried there before the column step, which knows no bed
     # there (_end_on_land; with beaching it strands); how many of those that count as outside
     # were pushed and how many started on land in this call
-    coast_rule = mesh.sides is not None and (beach_enabled
-                                             or bool(getattr(modules, "modules", ())))
+    coast_rule = mesh.sides is not None
+    # where a step that leaves the mesh is asked what it met first, its coast or an open edge: the
+    # beaching hook needs it for on_failure, the count at the end in a run without beaching
+    open_edges = beach_run_cfg.open_edges if beach_enabled else None
+    if coast_rule and not beach_enabled:
+        from .engine import coast
+        open_edges = {"neighbors": coast.water_neighbors(mesh),
+                      "closed": coast.shelf_elements(mesh)}
     on_land = [0, 0]
     # an ice shelf: the particles stay below its base (engine.ceiling), the seeds inside it are
     # put on it.  A run on a mesh without cavities does not come there
@@ -3785,12 +3428,13 @@ def _run_single_realization(
     # pure ice and the horizontal kick (that of the 3-D step on cell sides looks itself); then
     # the line of every step is followed (engine.coast).  A run without them does not come there
     coast_line = None
-    walk_2d = diff_cfg.enabled and (
+    # (hastings1970 looks itself on every mesh, at the line of its own kick)
+    walk_looks = diff_cfg.scheme == "hastings1970" and kh_kick_runs(diff_cfg)
+    walk_2d = diff_cfg.enabled and not walk_looks and (
         diff_cfg.kh_zonal > 0.0 or diff_cfg.kh_meridional > 0.0
         or diff_cfg.scheme in ("em", "m1"))        # their fields may have the default names
-    if ((hold or terms_setup is not None or ice_args is not None
-            or (walk_2d and not (mesh.sides is not None and mode.Fdrift3D)))
-            and (mesh.sides is None or coast_rule)):
+    if (hold or terms_setup is not None or ice_args is not None
+            or (walk_2d and not (mesh.sides is not None and mode.Fdrift3D))):
         from .engine import coast
         # under an ice shelf only the icebergs cannot go
         _closed = shelf if hold else coast.shelf_elements(mesh) if mesh.sides is not None else None
@@ -3798,6 +3442,14 @@ def _run_single_realization(
             _closed = np.zeros(mesh.n_elements, dtype=bool)
         coast_line = {"neighbors": coast.water_neighbors(mesh), "closed": _closed}
         coast_line["distance"] = coast.coast_distance(mesh, **coast_line)
+    kh_wet = kh_columns(mesh) if walk_looks and diff_cfg.var_kh is not None else None
+    # where the line of the flow is followed or the base of the ice looked at, that kick is made
+    # after these rules, which would judge the flow and the kick as one step, and A_z after it; so
+    # is the uniform kick of a 3-D step on cell sides, which looks at the coast itself too
+    kick_after = None
+    if (walk_looks and (coast_line is not None or ceiling is not None)
+            or walk_2d and coast_line is not None and mesh.sides is not None and mode.Fdrift3D):
+        from .numerics.integrators import split_kicks as kick_after
     kick_beside_ice = None
     if ceiling is not None and walk_2d:
         from .numerics.integrators import _apply_split_diffusion_kick, _lock_kh_scale
@@ -4445,6 +4097,8 @@ def _run_single_realization(
                 az_requires_field=bool(getattr(diff_cfg, "var_az", None)),
                 pid_offset=int(particle_offset),
                 az_n_sub=az_n_sub,
+                var_kh=kh_field(diff_cfg),
+                kh_columns=kh_wet,
             )
 
         # Snapshot of pre-step status for the on_failure remap (the
@@ -4462,7 +4116,11 @@ def _run_single_realization(
             state = expire_aged(state, global_step_i, max_age_steps,
                                 include_beached=expire_beached,
                                 include_settled=expire_settled)
-        if coast_rule:
+        # no step leaves anybody on land (its end is looked at below): only the seeds are asked, in
+        # the step of their release, and everybody in the first step of a call
+        if coast_rule and (last_global_step_i is None
+                           or (state.release_step is not None
+                               and (state.release_step == global_step_i).any())):
             state, _n = _end_on_land(state, state, mesh)
             on_land[1] += _n
         # Each particle's status at the start of the step, after release
@@ -4566,7 +4224,6 @@ def _run_single_realization(
         state_pre = (state if column_step is not None or coast_rule or coast_line is not None
                      or ceiling is not None else None)
         state_before = state if hold else None      # what an iceberg at a coast goes back to
-        open_edges = beach_run_cfg.open_edges if beach_enabled else None
         if open_edges is not None:
             state = state.replace(tried=tuple(
                 x.copy() for x in (state.lon, state.lat, state.lon, state.lat)))
@@ -4650,7 +4307,7 @@ def _run_single_realization(
             edge_leastsq_bc=edge_lsq_bc_resolved,
             vel_next=vel_next, dt_to_next=dt_to_next,
             recon=recon,
-            diffusion=(None if kick_beside_ice is not None
+            diffusion=(None if kick_beside_ice is not None or kick_after is not None
                        else diff_args if column_hand_over is None
                        else column_hand_over(diff_args)),
             rk45_tol_m=getattr(numerics, "rk45_tol_m", 1.0),
@@ -4662,12 +4319,13 @@ def _run_single_realization(
         # the current, the push and the kick are all in the line from the start of the step
         crossed = (None if coast_line is None
                    else coast.crossed_land(state_pre, state, mesh, **coast_line))
-        met = None                      # with beaching: what a failed step met first
+        met = None                      # what a step that left the mesh met first
         if open_edges is not None:
             met = coast.left_the_mesh(state_pre, state, mesh, **open_edges)
             if crossed is not None:
                 met[crossed == coast.OPEN] = coast.OPEN
-            state = state.replace(tried=None)
+            if kick_after is None:
+                state = state.replace(tried=None)
         held = slid = None
         if hold:
             # an iceberg that ran into a coast or an ice shelf slides along it, or stays where
@@ -4683,10 +4341,25 @@ def _run_single_realization(
             state, _n = _end_on_land(state_pre, state, mesh, crossed=crossed,
                                      strand=beach_enabled and mesh.sides is not None)
             # the other meshes do not tell how many of those outside came to land
-            on_land[0] += 0 if beach_enabled or mesh.sides is None else _n
+            if mesh.sides is not None and not beach_enabled:
+                # and those whose step led over the last land before the end of the mesh
+                on_land[0] += _n + int(np.count_nonzero(
+                    (met == coast.COAST) & (state.status == ParticleStatus.OUTSIDE)))
             if ice_args is not None:
                 # the step left the water, as one that leaves the mesh does
                 ice_args.outside[state.status != _stepped] = 1
+        # the kicks after the outcome of the flow (without A_z where the rule of the ice or the
+        # column step makes that one)
+        if kick_after is not None and ceiling is None:
+            _flown = state
+            state = _step_call(
+                kick_after, state, state_pre, mesh, step_len, vel, time_dir=time_dir,
+                diffusion=diff_args if column_hand_over is None else column_hand_over(diff_args),
+                terms=_sig_kw.get("terms"), stretch_end=stretch_end)
+            if open_edges is not None:      # a uniform kick can lead over an open edge
+                _left = coast.left_the_mesh(_flown, state, mesh, **open_edges)
+                met = np.where(_left != coast.FREE, _left, met)
+                state = state.replace(tried=None)
         if ceiling is not None:
             state, _tops, _what = ice_base.keep_below(state_pre, state, mesh, ceiling)
             _hits = [_what == ice_base.WALL, _what == ice_base.BASE]
@@ -4700,6 +4373,14 @@ def _run_single_realization(
                 # a kick over land ends as such a step does
                 state, _n = _end_on_land(state_pre, state, mesh, crossed=coast.crossed_land(
                     _flown, state, mesh, **coast_line))
+            if kick_after is not None:
+                state, _tops, _refused = ice_base.refuse_kicks(
+                    state, _step_call(
+                        kick_after, state, state_pre, mesh, step_len, vel, time_dir=time_dir,
+                        diffusion=diff_args._replace(az_enabled=False),
+                        terms=_sig_kw.get("terms")),
+                    mesh, ceiling, _tops)
+                _hits[0] |= _refused
             for _k, _hit in enumerate(_hits):
                 in_ice[1 + _k] += int(np.count_nonzero(_hit))
                 ever[_k] |= _hit
@@ -5210,10 +4891,11 @@ def _run_single_realization(
     for _line in _end_lines(
             state, _done, _planned, coast=not beach_enabled and mesh.sides is None,
             on_land=on_land, forcing_end=_forcing_end,
-            # with modules _end_on_land has ended those on land
+            # _end_on_land has ended those on land; a module that moves particles in the vertical
+            # has brought those below the floor back
             at_rest=(seedcheck.count_at_rest(mesh, state, three_d=bool(mode.Fdrift3D),
                                              stretch=stretch_end)
-                     if mesh.sides is not None and modules is None else 0)):
+                     if mesh.sides is not None else 0)):
         print(_line)
     if ceiling is not None and any(in_ice):
         print(_ice_shelf_end_line(*in_ice, *ever.sum(axis=1), part=start_step_i > 0))
@@ -5435,7 +5117,7 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
     if said:
         lines.append("    outside: " + ", ".join(said))
     if at_rest:
-        lines.append(f"    alive: {at_rest} are on land or below the floor of their cell, "
+        lines.append(f"    alive: {at_rest} are below the floor of their cell, "
                      "where the velocity is zero")
     if forcing_end:
         lines.append(f"  {'Ended early:':<19}{forcing_end}; {done} of {planned} steps made "
@@ -6950,6 +6632,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         az_config.numerics = copy.copy(config.numerics)
         az_config.numerics.temporal_interp = bool(temporal_interp)
     check_az_source(az_config, reader, mesh, ds)
+    kh_max = check_kh_source(az_config, reader, mesh, ds)
 
     # The start values of a property with initial_from: the weight column, read
     # before the positions (a file with the column on some rows only is refused
@@ -7011,27 +6694,14 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         print(f"  Time averaging:    instant (no shift)")
     if config.numerics.file_dt is not None and verbose:
         print(f"Using configured file_dt = {file_dt:.1f} s")
-    if temporal_interp and file_times is None:
-        # fail before any output exists (run_single_realization backstops)
-        raise ValueError(
-            "temporal_interp: true needs a physical time axis, but the "
-            "dataset's 'time' coordinate could not be decoded (missing, an "
-            "index 0..N-1 without units, or unparseable); set "
-            "numerics.file_dt to declare the snapshot interval, or set "
-            "temporal_interp: false")
+    # fail before any output exists (run_single_realization backstops)
+    refuse_unknown_clock(config.numerics.dt, temporal_interp, file_times, file_dt)
 
     # dt: auto-detect from file_dt if not set
     if config.numerics.dt is None:
-        auto_dt = run_auto_dt(file_dt, file_times)
-        if auto_dt is not None:
-            config.numerics.dt = auto_dt
-            if verbose:
-                print(f"Auto-detected dt = {auto_dt:.1f} s from file time coordinate")
-        else:
-            raise ValueError(
-                "Cannot auto-detect dt from file time coordinate. "
-                "Please set numerics.dt (and optionally numerics.file_dt) in the config."
-            )
+        config.numerics.dt = run_auto_dt(file_dt, file_times)
+        if verbose:
+            print(f"Auto-detected dt = {config.numerics.dt:.1f} s from file time coordinate")
 
     # -- Summary --
     dt = config.numerics.dt
@@ -7269,6 +6939,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 f"composition={composition_resolved}, seed={d.seed}")
         if d.scheme == "uniform":
             line += f", Kh=({d.kh_zonal}, {d.kh_meridional}) m^2/s"
+        elif d.scheme == "hastings1970":
+            line += f", Kh=var {d.var_kh!r}" if d.var_kh else f", Kh={d.kh_zonal} m^2/s"
         else:
             dres_str = (f"{d.dres_m:.0f} m" if d.dres_m is not None
                         else "auto (mesh-derived)")
@@ -7286,6 +6958,11 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 from .numerics.az_substeps import sub_steps_text
                 line += f" in {sub_steps_text(dt, az_n)}"
         print(line)
+        if kh_max:
+            line, text = kick_size_line(mesh, kh_max, dt)
+            print(line)
+            if text is not None:
+                warnings.warn(text, RuntimeWarning, stacklevel=2)
 
     # -- Physics modules: the preflight (pure: no file), before any output;
     # its lines go where the diffusion summary went --
@@ -7355,7 +7032,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
 
     # the option, layout, periodic-window and rk45 refusals, before any
     # output exists (one function with kelp.statistics.sample_velocity)
-    _refuse_run_options(config, reader, mesh, ds, run_modules)
+    refuse_run_options(config, reader, mesh, ds, run_modules)
     if config.numerics.uv_interp != "leastsq":
         print(f"  uv_interp:         {config.numerics.uv_interp}")
     if config.numerics.uv_interp == "edge_leastsq":
@@ -7432,7 +7109,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     read_vars.extend(n for n in primary_scalars if n not in read_vars)
     # the concentration of a pure-ice run joins the per-step reads (as the
     # dry mask does); never written unless mode.sample_vars lists it
-    for name in conc_vars:
+    # so does the field of the horizontal diffusivity
+    kh_vars = () if kh_field(config.numerics.diffusion) is None else (config.numerics.diffusion.var_kh,)
+    for name in (*conc_vars, *kh_vars):
         if name not in read_vars:
             read_vars.append(name)
 
@@ -7666,6 +7345,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                     "diffusion_realization_id": ire,
                     "diffusion_composition": composition_meta,
                 })
+                if d.var_kh:
+                    meta["diffusion_var_kh"] = d.var_kh
                 # Az attrs ONLY when the vertical kick has an actual
                 # source (dormant / zero-source files carry no new
                 # attrs — byte-identity guarantee).

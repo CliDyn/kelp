@@ -2179,8 +2179,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
 
     ``mesh`` (the run) or ``mesh_type`` (``kelp info``, which has no mesh)
     decide whether the mesh has sigma coordinates: ``mesh.vertical_coord ==
-    "sigma"``, else ``mesh.type: fesomc`` (the one reader that builds a sigma
-    mesh); with neither the sigma check is skipped.  ``declared`` (the
+    "sigma"``, else what the reader of ``mesh.type`` declares; with neither the sigma check is skipped.  ``declared`` (the
     ``DeclaredCodes`` of the run's modules, None without modules) and
     ``expiry`` (``time.max_age_days`` set) go to
     :func:`~kelp.statistics.config.check_statuses`, which runs first, with
@@ -2197,6 +2196,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
     property of the run (:func:`~kelp.statistics.config.check_weights_property`).
     """
     from ..readers import time_axis_epoch
+    from ..readers._declare import declaration
 
     check_statuses(stats, declared=declared, expiry=expiry, primary_mask=primary_mask,
                    velocity_writers=velocity_writers, lock_writer=lock_writer,
@@ -2206,7 +2206,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
     if mesh is not None:
         sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
     elif mesh_type is not None:
-        sigma = str(mesh_type).lower() == "fesomc"
+        sigma = declaration(str(mesh_type).lower()).vertical({}) == "sigma"
     else:
         sigma = False
     moving = getattr(getattr(mesh, "sides", None), "moving", None) is not None
@@ -2338,7 +2338,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
 #: minus 273.15 is the temperature in degrees Celsius) ...
 THETA_KELVIN: Tuple[str, ...] = ("K", "kelvin", "Kelvin")
 #: ... and in degrees Celsius (taken as is).
-THETA_CELSIUS: Tuple[str, ...] = ("degC", "deg_C", "degree_C", "degree_Celsius",
+THETA_CELSIUS: Tuple[str, ...] = ("degC", "deg_C", "degree_C", "degrees_C", "degree_Celsius",
                                   "degrees_Celsius", "celsius", "Celsius", "C", "grad C")
 #: The offset subtracted from a theta of each accepted ``units`` spelling.
 _THETA_OFFSETS: Dict[str, float] = {**{u: 273.15 for u in THETA_KELVIN},
@@ -2352,7 +2352,8 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
     ``theta_offset`` is 273.15 when the theta variable's ``units`` attribute
     is one of :data:`THETA_KELVIN` and 0.0 when it is one of
     :data:`THETA_CELSIUS`; any other spelling, or no attribute, is refused.
-    The salinity's units are not read: practical salinity is assumed.
+    A salinity in kg/kg is refused (:func:`kelp.api.seawater.check_salinity`);
+    any other units are taken as practical salinity.
 
     Raises
     ------
@@ -2360,6 +2361,7 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
         ``statistics.derived.<name>.theta: variable <v> has units '<u>'``
         (or ``has no units attribute``), with the valid spellings.
     """
+    from ..api.seawater import check_salinity
     out: Dict[str, Tuple[str, str, float]] = {}
     for name, spec in stats.derived.items():
         theta = str(spec["theta"])
@@ -2379,6 +2381,12 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
                 f"{', '.join(THETA_KELVIN + THETA_CELSIUS)} (a temperature in kelvin or in "
                 "degrees Celsius: potential temperature, or Conservative Temperature with "
                 "data.ts_convention: teos10)")
+        salinity = str(spec["salinity"])
+        if ds is not None and salinity in ds:
+            try:
+                check_salinity((getattr(ds[salinity], "attrs", None) or {}).get("units"), salinity)
+            except ValueError as exc:
+                raise ValueError(f"statistics.derived.{name}.salinity: {exc}") from None
         out[str(name)] = (theta, str(spec["salinity"]), float(offset))
     return out
 

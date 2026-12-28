@@ -62,10 +62,10 @@ Measured with 2 threads on a shared machine, 2000 particles, 9197 cells in the w
 
 | | |
 |---|---|
-| one step | 7 ms, of it 1.3 ms to blend the fields in time |
+| one step | 7 ms |
 | reading one record | 0.10 s |
 | the whole run, 1380 steps | 77 s, of it about 27 s to make and close the output store |
 | memory | 1.05 GiB; 1.5 GiB with `temp` and `salt` |
 
 Vertical mixing with `AKs` made a run of 5000 particles about a fifth longer (30 s in place of 25 s, output in one NetCDF file) and took 0.25 GiB more.
-Shorter steps are cheap on such a grid. On a large grid the blending of the fields takes most of the time, and more particles add little.
+Shorter steps are cheap on such a grid. Two records are blended in time only where a particle reads them, so on a large grid the step grows with the number of particles rather than with the size of the grid ([performance.md](../performance.md) §1).

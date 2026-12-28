@@ -38,6 +38,7 @@ from kelp.statistics.config import (WeightsSpec, check_weights_property, info_li
                                     parse_statistics)
 from kelp.statistics.weights import (DynamicWeights, check_start_values, merged_record,
                                      record_section, resolve_weights)
+from tests._info_refusal import refusal
 from tests import _column_runs as cr
 from tests import _stats_synth as synth
 from tests import _weight_probe as wp
@@ -115,7 +116,7 @@ def _run(cfg: Path, *extra) -> Path:
 
 
 def _refused_run(cfg: Path, *extra) -> str:
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         _main("run", cfg, *extra)
     return str(exc.value)
 

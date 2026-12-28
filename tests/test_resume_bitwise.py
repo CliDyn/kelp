@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 import yaml
 
+from tests._info_refusal import refusal
 from tests import _resume_helpers as rh
 from tests import _stats_chain as chain
 from tests import _stats_synth as synth
@@ -698,7 +699,7 @@ def test_changed_config_refused(tmp_path, capsys):
     capsys.readouterr()
 
     before = _all_mtimes([tmp_path / "out.zarr", tmp_path / "out_restart.nc"])
-    with pytest.raises(ValueError, match=r"numerics\.diffusion\.seed"):
+    with refusal(ValueError, match=r"numerics\.diffusion\.seed"):
         main(["run", str(cfg), "--resume", "--seed", "7"])
     assert _all_mtimes([tmp_path / "out.zarr", tmp_path / "out_restart.nc"]) == before
 

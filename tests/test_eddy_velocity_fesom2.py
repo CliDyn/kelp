@@ -20,6 +20,7 @@ from tests import _cavity_case as cavity
 from tests import _shelf_case as shelf_case
 from tests._eddy_case import add_eddy, eddy
 from tests._fesom2_synth import node_ulevels, write_meshdiag
+from tests._info_refusal import refusal
 
 HEAD = "data.eddy_velocity: "
 FESOM2 = (50.0, 15.0, -90.0)
@@ -524,7 +525,9 @@ def test_eddy_on_nodes_with_currents_on_elements_is_refused(tmp_path):
                              data={"eddy_velocity": eddy(path=str(folder))})
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        said = _refused(main, ["run", str(path)])
+        with refusal(ValueError, match="^" + HEAD) as exc:
+            main(["run", str(path)])
+        said = str(exc.value)
     assert "the current of the run is on the elements" in said and "; valid: " in said
     info = shelf_case.kelp("info", path)
     assert info.code == 1 and info.err.splitlines()[-1] == f"error: {said}"

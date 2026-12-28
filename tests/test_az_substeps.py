@@ -14,6 +14,7 @@ import xarray as xr
 import yaml
 
 from kelp.numerics.az_substeps import az_dt_sub_max, az_sub_steps, sub_steps_text
+from tests._info_refusal import refusal
 from tests import _shelf_case as shelf
 from tests._shelf_case import LEVELS, kelp, line
 
@@ -128,7 +129,7 @@ def test_jobs_shards_and_the_run_record(mixed, tmp_path):
     other.write_text(yaml.safe_dump(doc))
     doc["numerics"]["diffusion"].update(az_dt_sub_max=900.0, az_guard_f=0.5)
     guard.write_text(yaml.safe_dump(doc))
-    with pytest.raises(ValueError, match="az_dt_sub_max"):
+    with refusal(ValueError, match="az_dt_sub_max"):
         kelp("run", other, "--resume")
     ran = kelp("run", guard, "--resume")
     assert ran.code == 0
@@ -163,6 +164,6 @@ def test_the_default_and_the_key(mixed, tmp_path):
     text = "numerics.diffusion.az_dt_sub_max: -5.0; valid: a finite number > 0 (s), or null"
     info = kelp("info", bad)
     assert info.code == 1 and info.err.strip().endswith(f"error: {text}")
-    with pytest.raises(ValueError, match="az_dt_sub_max: -5.0; valid"):
+    with refusal(ValueError, match="az_dt_sub_max: -5.0; valid"):
         kelp("run", bad)
     assert not (tmp_path / "tracks.nc").exists()

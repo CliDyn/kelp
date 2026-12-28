@@ -24,6 +24,7 @@ from kelp.core.config import (
 from kelp.core.particles import make_state
 from kelp.readers import get_reader
 from kelp.tracking import run_single_realization, run_tracking, track_particles
+from tests._info_refusal import refusal
 
 
 # ---------------------------------------------------------------------------
@@ -491,7 +492,7 @@ time:
         particles = _write_particles(tmp_path / "p.dat")
         out = tmp_path / "neg.nc"
         cfg = self._write_yaml(tmp_path / "neg", nc_path, particles, out, seed=1)
-        with pytest.raises(ValueError, match="seed"):
+        with refusal(ValueError, match="seed"):
             cli_main(["run", str(cfg), "--seed", "-1"])
 
     def test_seed_override_changes_output(self, tmp_path):

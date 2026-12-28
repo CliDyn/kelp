@@ -1648,6 +1648,7 @@ class Oil:
                              "is in kg)")
 
     def _temp_offset(self, context) -> float:
+        seawater.check_salinity(context.field_units("primary", "salt"), self.settings["salt_var"])
         units = context.field_units("primary", "temp")
         try:
             return seawater.temp_offset(units)

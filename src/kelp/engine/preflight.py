@@ -94,7 +94,7 @@ CORE_ATTRIBUTES = frozenset({
     "beaching_enabled", "beaching_realization_id", "beaching_resuspension", "beaching_seed", "beaching_use_eta",
     "diffusion_az_const", "diffusion_az_enabled", "diffusion_az_n_sub", "diffusion_composition", "diffusion_enabled",
     "diffusion_kh_meridional", "diffusion_kh_zonal", "diffusion_realization_id",
-    "diffusion_scheme", "diffusion_seed", "diffusion_var_az", "dt", "eddy_velocity",
+    "diffusion_scheme", "diffusion_seed", "diffusion_var_az", "diffusion_var_kh", "dt", "eddy_velocity",
     "eddy_velocity_time", "edge_leastsq_bc",
     "elem_search", "exact_nearest", "featureType", "grid_hash_cell", "grid_hash_cell_rule",
     "history", "ice_clock", "ice_conc_floor", "ice_conc_interp", "ice_conc_min",
@@ -258,13 +258,17 @@ def dz_min(mesh_kind: str, z_levels, depth, z_lo: float, z_hi: float, *, sigma=N
     ``max(depth)``); a layer cut by the range or by the bed counts with its
     full spacing.  ``inf`` when no layer qualifies.  Sigma meshes: the
     smallest ``|Δσ|`` of the sigma interfaces ``sigma`` times the median wet
-    column depth (``median(depth[depth > 0])``); the range is not read.
+    column depth (``median(depth[depth > 0])``); the range is not read.  ``sigma`` ``(K, N)``, the
+    levels of every node: the median over the wet nodes of the thinnest layer of each.
     """
     depth = np.asarray(depth, dtype=np.float64)
     if mesh_kind == "sigma":
         if sigma is None or np.asarray(sigma).size < 2:
             raise ValueError("dz_min: a sigma mesh needs its sigma interfaces (mesh.sigma)")
-        steps = np.abs(np.diff(np.asarray(sigma, dtype=np.float64)))
+        steps = np.abs(np.diff(np.asarray(sigma, dtype=np.float64), axis=0))
+        if steps.ndim == 2:
+            thinnest = (steps.min(axis=0) * depth)[depth > 0.0]
+            return float(np.median(thinnest)) if thinnest.size else math.inf
         steps = steps[steps > 0.0]
         wet = depth[depth > 0.0]
         if steps.size == 0 or wet.size == 0:
@@ -437,12 +441,17 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
                                / (4.0 * math.pi * float(mesh.r_earth) ** 2)))
         return share[0]
 
-    on_sides = mesh.sides is not None and mesh.sides.vertical is not None
+    on_sides, bed_layer = mesh.sides is not None and mesh.sides.vertical is not None, None
     if on_sides:
         # the bottom belongs to the cells: a node says nothing about it
-        from ..numerics.side_velocity import cell_floor
-        n_wet = mesh.sides.n_wet
-        depth = cell_floor(mesh, np.arange(n_wet), np.ones(n_wet, dtype=bool))
+        from ..numerics.side_velocity import cell_floor, cell_thickness
+        wet = np.arange(mesh.sides.n_wet)
+        depth = cell_floor(mesh, wet, np.ones(wet.size, dtype=bool))
+        bed_layer = cell_thickness(mesh, wet, np.ones(wet.size, dtype=bool),
+                                   mesh.sides.cell_levels[wet] - 1)[1]
+    elif sigma_mesh and mesh.sigma_nodes is not None:
+        bed_layer = ((mesh.sigma_nodes[-2] - mesh.sigma_nodes[-1])
+                     * np.maximum(depth, float(numerics.Dmin)))[depth > 0.0]
 
     def seed_column(k: int) -> np.ndarray:
         if not has_seeds:
@@ -476,7 +485,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     def layer(z_lo: float, z_hi: float) -> float:
         if on_sides:
             return _dz_min_sides(mesh, z_lo, z_hi)
-        return dz_min(kind, z_levels, depth, z_lo, z_hi, sigma=sigma)
+        return dz_min(kind, z_levels, depth, z_lo, z_hi,
+                      sigma=sigma if mesh.sigma_nodes is None else mesh.sigma_nodes)
 
     return PreflightContext(
         mesh_type=str(config.mesh.type), backend=facts.backend, vertical=facts.vertical,
@@ -506,7 +516,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
                         if on_sides and mesh.sides.moving is not None else None),
         under_ice=particle_ceiling(config.mode, config.modules, mesh) is not None,
         depth_is_water=(not on_sides
-                        or getattr(mesh.sides.vertical, "cell_metres", None) != "porous"))
+                        or getattr(mesh.sides.vertical, "cell_metres", None) != "porous"),
+        bed_layer=bed_layer)
 
 
 def _map_texts(maps) -> Mapping[str, str]:

@@ -721,9 +721,9 @@ def test_what_the_step_does_not_support(tmp_path, monkeypatch):
     dead = dead.replace(status=np.array([OUTSIDE], dtype=np.int32))
     for args in (DiffusionStepArgs("uniform", 1.0, 2.0, 0, 0, 0),
                  DiffusionStepArgs("em", 1.0, 1.0, 0, 0, 0)):
-        with pytest.raises(NotImplementedError, match="scheme 'uniform' with kh_x == kh_y only"):
+        with pytest.raises(NotImplementedError, match="with kh_x == kh_y only"):
             euler_step(dead, vel, mesh, 600.0, 1.0, diffusion=args)
-    with pytest.raises(ValueError, match="composes with scheme='uniform' only"):
+    with pytest.raises(ValueError, match="composes with scheme='uniform'"):
         euler_step(dead, vel, mesh, 600.0, 1.0,
                    diffusion=DiffusionStepArgs("m1", 1.0, 1.0, 0, 0, 0, az_enabled=True))
     alive = dead.replace(status=np.array([ALIVE], dtype=np.int32))

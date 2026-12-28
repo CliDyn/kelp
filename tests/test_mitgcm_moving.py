@@ -19,6 +19,7 @@ from kelp.readers.mitgcm.reader import MitgcmReader
 from kelp.statistics import FlowSampler
 from kelp.statistics.collection import compat_record, resolve_inputs
 from kelp.statistics.groups import trajectory_key
+from tests._info_refusal import refusal
 from tests._mitgcm_files import DZ, ZW, box, four_quarters, in_tiles, make, save, uniform
 from tests.test_mitgcm_reader import ALIVE, H, _refused, _same, _track, _yaml
 
@@ -547,5 +548,5 @@ def test_stamps_at_the_end_run_as_before(tmp_path, basin):
     for d in ("end", "one"):
         with pytest.warns(UserWarning, match="time_averaging is not set"):
             _track(_stamped(tmp_path / d, "run"))
-    with pytest.raises(ValueError, match="time_window"):
+    with refusal(ValueError, match="time_window"):
         kelp(["run", str(_stamped(tmp_path / "one", "window", time_stamp="centre"))])

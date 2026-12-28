@@ -18,6 +18,12 @@ A run is one YAML config plus one command:
 kelp run config.yaml
 ```
 
+A configuration or data that cannot give a right result is refused: one line `error: …` that says
+what is valid, and exit status 1, as a rule before any output. `kelp info config.yaml` finds most of
+these without tracking. An error that shows only at a later record of the data ends the run with one
+line too: the output written so far stays, and a run with `--resume` goes on from its last checkpoint
+([running/resume.md](running/resume.md)).
+
 Everything below is a key in that config. The complete option list with defaults
 is in the README's *Config file reference* and, with full prose, in
 [`configuration.md`](configuration.md). The run pipeline itself is in
@@ -46,7 +52,7 @@ the step was 1 day, and 21 km when it was 5 days; the largest distances were 210
 to 250 km.
 
 **The warning about a step over whole cells.** On the C-grid paths (NEMO `nemo_grid: cgrid`, MITgcm,
-Oceananigans, ROMS, `lonlat_centre`), in 2-D and 3-D, `kelp run` and `kelp info` compare the step with the
+Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`), in 2-D and 3-D, `kelp run` and `kelp info` compare the step with the
 speeds of the first record. When a particle would cross more than one cell in a step in more than 1 % of the
 cells (every layer counted), a warning comes:
 
@@ -126,7 +132,7 @@ forcing. Auxiliary streams repeat with the same period
 Models like FESOM2 write time-averaged output (e.g. monthly means) timestamped at
 the **end** of the averaging window. Set `time_averaging: mean` to shift each
 timestamp to the window midpoint; `instant` for snapshots. If unset, KELP
-warns and suggests a default by mesh type (FESOM2, HEALPix, and MITgcm → `mean`, FESOM-C, NEMO, Oceananigans and ROMS → `instant`; for MITgcm state files and snapshots set `instant`, for averages of Oceananigans `mean`, for averages of ROMS `instant`). `lonlat_centre` requires `time_stamp` and `time_window` instead.
+warns and suggests a default by mesh type (FESOM2, HEALPix, MITgcm and ICON-O → `mean`, FESOM-C, FVCOM, NEMO, Oceananigans, MOM6 and ROMS → `instant`; for snapshots of MITgcm and ICON-O and MITgcm state files set `instant`, for averages of Oceananigans `mean`, for averages of ROMS `instant`). `lonlat_centre` requires `time_stamp` and `time_window` instead.
 Output whose stamps are not the end of the window — a mean stamped at the START of its day or
 month, as stores written from GRIB with the reference time are (`healpix.md` §2), or at the CENTRE
 of its window, as NEMO (XIOS), CMIP6 and ECCO v4r4 means are (`nemo/inputs_and_layouts.md` §3, `mitgcm/time_stamps.md` §3) — needs
@@ -137,7 +143,7 @@ midpoint shift follows (`configuration/data.md` §5, `io_and_time/time_axis.md` 
 files show it, or, in files without bounds, where the model is known to stamp so (NEMO, ROMS). The run
 goes on with the records half a window early. They warn too when a record is missing (an interval more than
 1.5 times the usual one): `mean` takes the window of the record after the gap from the record before
-it and places it too early. Complete the files, or run the parts before and after the gap separately.
+it and places it too early; with `instant` the current between the two records is a straight line in time. Complete the files, or run the parts before and after the gap separately.
 FESOM 1.4 (`mesh.type: fesom14`) is the exception: its reader resolves what time each record
 represents (the window centre of a mean, from the files' time bounds or the raw output schedule, or
 from `data.time_stamp` + `data.time_window`), so leave `time_averaging` unset — it is refused there
@@ -210,7 +216,7 @@ time:
 
 The dates are checked against the run's own clock, which starts at the start
 record's time. Under `data.time_averaging: mean` (the default for FESOM2,
-HEALPix, and MITgcm) that is the window centre, 12:00 for daily means, so in the same run on
+HEALPix, MITgcm, and ICON-O) that is the window centre, 12:00 for daily means, so in the same run on
 daily means the dates must be written at 12:00 (`"2001-01-01T12:00"`); the
 message of a refused date names the two nearest instants that would do.
 
@@ -247,13 +253,12 @@ pulse is refused, shard 0 included (`configuration/data.md` §5).
 - **Below the bed:** deeper than the mesh is at the nearest node. The particle is
   moved up to the bed (a tolerance of 1 cm); a warning gives the number, the largest
   excess and the first row. The bed of a z-level mesh is a staircase, so a seed at the
-  true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C) the line
+  true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C, FVCOM) the line
   says "deeper than the still-water depth" and gives no warning, because the sea surface
-  may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`) it says "on land or below the floor", where
-  the velocity is zero and a particle never moves (where the layers move with the sea surface
-  the line ends with "(floor of the layers in the first record)": the floor counts from the sea surface in the first record of the run, and the warning says how many seeds lie below it only because the surface stands low then, those written at the depth at rest among them, whatever the rounding (1 cm): [nemo/moving_layers.md](nemo/moving_layers.md), [roms/layers.md](roms/layers.md) §4); in a run with physics modules
-  or beaching, one on land ends as `outside` and a module brings one below the
-  floor back to it or above it (`cgrid_modules.md`, `beaching.md` §6).
+  may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`) it says "on land" (2-D) or "on land or below the floor" (3-D), where
+  the velocity is zero (where the layers move with the sea surface
+  the line ends with "(floor of the layers in the first record)": the floor counts from the sea surface in the first record of the run, and the warning says how many seeds lie below it only because the surface stands low then, those written at the depth at rest among them, whatever the rounding (1 cm): [nemo/moving_layers.md](nemo/moving_layers.md), [roms/layers.md](roms/layers.md) §4): one on land ends as
+  `outside` in its first step, and one below the floor stays alive and never moves unless a module brings it back to the floor or above it (`cgrid_modules.md`, `beaching.md` §6).
 - **Inside the ice** (a run with ice shelves): between the sea surface and the base of the shelf. The particle is
   put on the base ([vertical/ice_shelves.md](vertical/ice_shelves.md)); the line says `inside the ice, put on its base`.
 - **A line that is no numbers** (a header line, commas between the columns) is refused with
@@ -307,12 +312,12 @@ leaves the mesh like one that drifts out through an open boundary, and both are
 true`) tells them apart by its `criteria`: `coastal_element` and `on_failure` strand a
 particle at every edge of the mesh, at any depth, so the open boundary of a regional mesh
 counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On a
-C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`) no flow crosses a coast, so without physics modules and without beaching `outside` is the open edge
-and the note is absent. `outside (beyond the grid or no data there)` (the flag `interpolation_failed` in the output) is then no error: it counts the particles that left
+C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`) no flow crosses a coast, so without beaching `outside` is the open edge, apart from
+the particles named below, and the note is absent. `outside (beyond the grid or no data there)` (the flag `interpolation_failed` in the output) is then no error: it counts the particles that left
 over an open edge of a crop when a trial point of the Runge-Kutta step crossed the edge first
 (`out_of_bounds` when only the end of the step did, so add the two), and the seeds outside the mesh.
-In a run with physics modules and beaching off,
-wind, waves, or a horizontal diffusion kick can carry a particle onto or across land (`beaching.md` section 7), where it ends
+With beaching off,
+a long step at a corner of the coast, wind, waves, or a horizontal diffusion kick can carry a particle onto or across land (`beaching.md` section 7), where it ends
 `outside` (`OUT_OF_BOUNDS`) at its step-start position; the end of the run prints how many
 particles left the water at the coast (`pushed onto or across land`, counted on C-grid meshes only) and how many started in a land cell. With `numerics.beaching`
 enabled (`criteria: [on_failure]`, `beaching.md` section 6), steps that end on or cross land (in a dry cell,
@@ -320,9 +325,10 @@ over a closed border of the raster, or across a strip of land) strand as `beache
 line of the end report rather than under `outside`, while seeds that started in a land cell
 stay `outside`; open edges of a regional crop stay `outside`.
 
-On such a mesh a run without physics modules and without beaching also counts, in a line of its own, the alive
-particles that `are on land or below the floor of their cell, where the velocity is zero`: seeds placed there,
-and the few whose step cut a corner of the coast (`mitgcm.md` §1).
+On such a mesh a 3-D run also counts, in a line of its own, the alive
+particles that `are below the floor of their cell, where the velocity is zero`: seeds placed there,
+and the few whose step led behind a step of the sea floor. A module that moves particles in the
+vertical (`buoyancy`, `dvm`, ...) brings them back, so that the line is then absent.
 
 ## Optional subsystems
 
@@ -334,7 +340,7 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
 - **Scalar sampling** (`mode.sample_vars`, `numerics.sample_interp`) —
   [`field_sampling.md`](field_sampling.md).
 - **Pole-safe rotated frame** (`mesh.rotation`, FESOM2, HEALPix, FESOM 1.4,
-  NEMO C-grid, MITgcm, Oceananigans, ROMS, `lonlat_centre`) — [`coordinate_frame.md`](coordinate_frame.md). Output
+  NEMO C-grid, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`) — [`coordinate_frame.md`](coordinate_frame.md). Output
   is always geographic.
 - **u/v interpolation method** (`numerics.uv_interp`: `leastsq` /
   `barycentric` / `edge_leastsq`, plus `edge_leastsq_bc` coastal ghosts) —
@@ -346,10 +352,10 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
   [`localization.md`](localization.md) section 7.
 - **Horizontal velocity linear in depth** (`mode.uv_vertical: linear`, 3-D
   runs on z-level meshes, on C-grids, ROMS layers included (no `uv_interp` to set), and on
-  FESOM-C sigma meshes, where it is linear in the sigma fraction: node-layout u/v with `uv_interp: barycentric`,
+  FESOM-C and FVCOM sigma meshes, where it is linear in the sigma fraction: node-layout u/v with `uv_interp: barycentric`,
   element-layout u/v with `leastsq`, `edge_leastsq` or `barycentric` — FESOM2
   on a mesh diagnostic with `nlevels` or `zbar_e_bottom`, refused on a mesh with ice-shelf
-  cavities; FESOM-C as it is;
+  cavities; FESOM-C and FVCOM as they are;
   the output then has the global attribute `uv_vertical = "linear"`) —
   [`vertical/uv_in_depth.md`](vertical/uv_in_depth.md) §2.1.
 

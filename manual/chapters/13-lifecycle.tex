@@ -136,14 +136,12 @@ in the same way, and so does a diffusive kick that ends outside the mesh (\cref{
 Because the test is geometric, an open boundary and a coastline are indistinguishable to it; both produce an
 \code{OUTSIDE} result unless the beaching model says otherwise. On a side-velocity mesh (\cref{sec:mesh-sides}),
 no ocean current crosses a closed coastal side, so \code{OUTSIDE} marks an open boundary of a regional crop
-except in runs with physics modules (beaching off): there, a particle whose step (drift and any diffusion kick)
+with one exception: a particle whose step (drift and any diffusion kick; a long step can cut a corner of the coast)
 ends in a dry cell is set to \code{OUTSIDE} (\code{OUT\_OF\_BOUNDS}) at its step-start position, and a
 particle released on land ends at once (\cref{sec:mod-sides}). With \conf{numerics.beaching} enabled
 (\cref{sec:life-beach}), steps ending on land strand as \code{BEACHED} (reason \code{NONE}) at the step-start
-position instead, with or without physics modules, while seeds placed on land stay \code{OUTSIDE}. Without
-physics modules and without beaching, a two-dimensional diffusive kick may still place a particle in the first
-dry cell, where it stays \code{ALIVE} without a current (in three dimensions, kicks into dry cells, over closed
-raster borders, or below the bed are rejected). Without beaching, a Runge--Kutta stage that leaves the model
+position instead, with or without physics modules, while seeds placed on land stay \code{OUTSIDE}. In three
+dimensions, diffusive kicks into dry cells, over closed raster borders, or below the bed are rejected. Without beaching, a Runge--Kutta stage that leaves the model
 arrays over a closed border keeps the reason \code{INTERPOLATION\_FAILED}. The surface and the sea floor, by contrast,
 are enforced in passive runs by \emph{clamping} after the advective step (\cref{sec:vert-clamp}): a particle
 that would cross either limit is held at it and continues to be advected. The vertical diffusive kick is an
@@ -234,8 +232,7 @@ over the side of its cell because containment accepts points up to $10^{-6}$ of 
 
 \paragraph{Steps that cross land.} Ocean currents follow the mesh, but wind, waves, sea ice, icebergs, and
 horizontal diffusion kicks move particles without regard to the coastline. In any run with those forcings or a
-horizontal diffusion kick (on every mesh: FESOM2, HEALPix, C-grid, and others; except a two-dimensional C-grid
-run with diffusion alone, without physics modules and without beaching), KELP follows the straight line in
+horizontal diffusion kick (on every mesh: FESOM2, HEALPix, C-grid, and others), KELP follows the straight line in
 longitude and latitude from the start to the end of the step from element to element
 (\fn{stopped\_on\_the\_way}, \fn{crossed\_land} in \srcfile{engine/coast.py}, after pre-screening with
 \fn{coast\_distance}). When the line meets a coast (or an ice shelf for icebergs) and the water does not lead
@@ -310,13 +307,13 @@ the mesh, below the bed, at the surface and under it, with a warning for the fir
 status \code{OUTSIDE} and never moves, a seed below the bed starts at the bed. On a sigma mesh the count is made against
 the still-water depth, without a warning, since the sea surface may stand higher; on a side-velocity mesh
 (such as the NEMO C-grid) it holds the seeds
-on land or below the floor of their cell, which never move unless a module moves them (\cref{sec:mod-sides}). The next line, printed by \code{kelp info} too, gives the
+on land, which end as \code{OUTSIDE} in the first step, and those below the floor of their cell, which never move unless a module moves them (\cref{sec:mod-sides}). The next line, printed by \code{kelp info} too, gives the
 first instant of the run, the last one its records allow and the number of steps; a run that uses up its records before
 the planned end says so (\code{Ended early}), with a warning when not even the first output record was reached.
 The last line of a run, realization or leg gives the number
 of particles in each status, with the reason where the run tracks it, and a warning follows the first step when it left
 no particle moving and none that resuspension or a module can bring back. Without the beaching model \code{OUTSIDE} also holds the particles that reached the coast, and the
-log says so. On a side-velocity mesh with physics modules, the end of the run prints
+log says so. On a side-velocity mesh, the end of the run prints
 separately how many \code{OUTSIDE} particles were pushed onto or across land and how many started in a land cell
 (\cref{sec:mod-sides}). \codeanchor{\fn{check\_seeds} in \srcfile{seedcheck.py}; \fn{\_end\_on\_land} and \fn{\_end\_lines} in \srcfile{tracking.py}.}
 

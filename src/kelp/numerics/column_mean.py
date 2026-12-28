@@ -57,8 +57,8 @@ from .ice_drift import _stencil
 from .integrators import _exact_nearest_on, _fused_site_anchor, _mesh_gh_args
 from .interpolate import _leastsq_plane, _tinterp_point_uv
 from .sampling import _last_wet_layer
-from .side_velocity import (_ABSENT, _interp_side_core, _side_mesh_args, cell_floor,
-                            locate_cells)
+from .side_velocity import (_ABSENT, _interp_side_core, _side_mesh_args, cell_floor, locate_cells,
+                            one_record)
 
 
 class ColumnTable(NamedTuple):
@@ -69,7 +69,7 @@ class ColumnTable(NamedTuple):
     bed: np.ndarray    #: float64 (C,): the depth where that layer ends, m
 
 
-def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
+def column_table(mesh, layout: str, n_layers: int, *, depths: bool = True) -> ColumnTable:
     """The columns of the nodes, the elements or the cells of a mesh.
 
     Parameters
@@ -83,6 +83,10 @@ def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
         Number of layers read (fewer than the mesh has under
         ``mode.max_levels``).  A column that goes on below them ends at the
         lower interface of the last one.
+    depths : bool
+        False: only the layer at the bed will be asked for (``depth`` infinite with
+        ``at_depth``).  With ``mesh.sides`` the interfaces are then numbers, not metres, so the
+        layers may lie at other depths in every cell.
 
     Returns
     -------
@@ -100,7 +104,9 @@ def column_table(mesh, layout: str, n_layers: int) -> ColumnTable:
     (``depth`` infinite with ``at_depth``) can be asked for, no depth in m.
     """
     if mesh.sides is not None:
-        axis = mesh.sides.vertical.common_axis("the mean over the water column")
+        vertical = mesh.sides.vertical
+        axis = (vertical.common_axis("the mean over the water column") if depths
+                else np.arange(vertical.n_layers + 1))
         return ColumnTable(z=np.array(axis, dtype=np.float64),
                            last=(mesh.sides.cell_levels - 1).astype(np.int32),
                            bed=cell_floor(mesh, np.arange(mesh.n_elements), True))
@@ -275,7 +281,7 @@ def _side_layers(x, y, e, side, u, ends, out_u, out_v):
         if ends and 0 < k < out_u.shape[0] - 1:
             continue
         out_u[k, 0], out_v[k, 0], _, _ = _interp_side_core(x, y, float(k), 0, e, 1.0, *side,
-                                                           u, _ABSENT)
+                                                           one_record(u), one_record(_ABSENT))
 
 
 @njit(parallel=True, cache=True)

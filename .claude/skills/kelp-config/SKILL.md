@@ -53,16 +53,16 @@ This skill is the way to a correct configuration. What a key means, its default 
    FESOM2) needs `time_stamp: centre` + `time_window` (`calendar_day`, `calendar_month`) instead. MITgcm
    diagnostics averages are end-stamped too (`time_averaging: mean` is the
    default with a warning; use `instant` for state files and snapshots; skill
-   `kelp-mitgcm`), but ECCO v4 stamps its means at the centre (`time_stamp: centre`); Oceananigans stamps its averages at the end (`mean`), snapshots are `instant` (skill `kelp-oceananigans`). ROMS and CROCO: `instant` for history files and averages (skill `kelp-roms`). `mesh.type: lonlat_centre`
+   `kelp-mitgcm`), but ECCO v4 stamps its means at the centre (`time_stamp: centre`); Oceananigans stamps its averages at the end (`mean`), snapshots are `instant` (skill `kelp-oceananigans`). ROMS and CROCO: `instant` for history files and averages (skill `kelp-roms`). MOM6 means: `time_stamp: centre` + `time_window` (skill `kelp-mom6`). ICON-O means: `mean`, but its CMIP6 files `time_stamp: centre` + `time_window` (skill `kelp-icon`). `mesh.type: lonlat_centre`
    requires `time_stamp` + `time_window`: a cut-out stamps a daily mean at 00:00, the original file may stamp it
    at 12:00 (skill `kelp-lonlat`). `instant` is for
-   true snapshot archives only (FESOM-C); if you cannot prove the file holds
+   true snapshot archives (FESOM-C, FVCOM; ROMS and CROCO also use `instant`); if you cannot prove the file holds
    snapshots, write `mean` (NEMO: `centre`). Omitting it only produces a guess and a warning. Prefer
    explicit `numerics.dt` (less than one cell per step, shorter than the interval of the
    forcing; test with half the step: `docs/running.md` "Time step") and `mode.var_u/var_v/var_w` when the
-   dataset uses non-default names; FESOM2 and FESOM-C 3-D runs refuse to start
+   dataset uses non-default names; FESOM2, FESOM-C and FVCOM 3-D runs refuse to start
    (before any output and in `kelp info`) when their vertical velocity is not
-   found, and FESOM-C refuses `w_cart` before any output as well. A HEALPix 3-D run without w
+   found, FESOM-C refuses `w_cart` and FVCOM refuses `ww` before any output as well. A HEALPix 3-D run without w
    is refused at its start (and by `kelp info`); for a store that has none (ICON in
    the DestinE stores) reconstruct one with `utils/reconstruct_w_healpix.py` and set
    `data.ncinput_w` to its output (`docs/w_reconstruction.md` §6). **But do not declare an
@@ -87,7 +87,7 @@ This skill is the way to a correct configuration. What a key means, its default 
    FESOM 1.4 → `mesh.type: fesom14`, z-levels, u/v/w on the levels — start from
    `examples/config_fesom14_levelwise.yaml`; FESOM-C → sigma; NEMO → skill
    `kelp-nemo`; MITgcm, ECCO v4 included → `mesh.type: mitgcm`, skill `kelp-mitgcm`;
-   Oceananigans → skill `kelp-oceananigans`; ROMS, CROCO → skill `kelp-roms`; currents at the cell centres of a lon-lat grid, such as
+   Oceananigans → skill `kelp-oceananigans`; MOM6 → skill `kelp-mom6`; ICON-O on its triangles → skill `kelp-icon`; ROMS, CROCO → skill `kelp-roms`; FVCOM → sigma, skill `kelp-fvcom`; currents at the cell centres of a lon-lat grid, such as
    Copernicus Marine → `mesh.type: lonlat_centre`, skill `kelp-lonlat`), 2D or 3D, forward or backward, mesh path, velocity
    file(s), particle seed file, run length, output destination. If the data
    is on disk, look at it (`ncdump -h`, `ds.data_vars`) instead of guessing
@@ -119,10 +119,10 @@ This skill is the way to a correct configuration. What a key means, its default 
      `leastsq`. Decide from the variable's dimension, never from its name.
    - 3-D with velocities on nodes and `rk2`: set `w_interp: barycentric`; the default takes a slow path without a word,
      and on a mesh with ice-shelf cavities it is refused.
-   - 3-D diffusion: horizontal only `scheme: uniform`; vertical mixing is `diffusion.az_enabled: true` with `az_const` or,
+   - 3-D diffusion: horizontal `scheme: uniform` (one number) or `hastings1970` with `var_kh` (z-levels and C-grids; `docs/diffusion/varying_in_3d.md`); vertical mixing is `diffusion.az_enabled: true` with `az_const` or,
      where the reader takes a field, `var_az`.
    - `mode.w_positive` is written, with the number that decided it (kelp-run, step 4); unset where the reader computes w
-     (MITgcm, Oceananigans, ROMS, NEMO `cgrid`) and with `mode.w_source: zero`.
+     (MITgcm, Oceananigans, MOM6, ICON-O, ROMS, NEMO `cgrid`), for `fvcom` (`omega` is positive up) and with `mode.w_source: zero`.
    - a pulsed release: `n_steps` covers the last pulse plus the drift after it, computed and asserted
      ([references/release.md](references/release.md)).
    - `data.eddy_velocity` (FESOM2, 3-D): never guess `axes`; ask for the namelist of the model run. The block and its rules:
@@ -130,9 +130,9 @@ This skill is the way to a correct configuration. What a key means, its default 
    - `start_date` is an instant of the file's time axis, or `temporal_interp: true` is set.
 5. **Verify, don't assume — and never launch.** `load_config` and `kelp info`
    are free (the mesh loads, the data open as in a run -- `ncinput_v`/`ncinput_w`
-   and `ncinput_scalars` for HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, ROMS and `lonlat_centre` included, listing
+   and `ncinput_scalars` for HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre` included, listing
    `Separate stores:` or `Separate files:`, and `check_az_source` validating
-   `var_az` -- and the time range prints). `kelp run` — a smoke run included — and
+   `var_az`, a mistyped name in `sample_vars` refused -- and the time range prints). `kelp run` — a smoke run included — and
    `sbatch` spend compute and need the user's explicit yes: PROPOSE the smoke
    run (`n_steps: 5`, `-v`; read the startup lines for the resolved dt, file
    step, time-averaging shift, diffusion composition, files used) in your
@@ -183,8 +183,8 @@ Launch gate: nothing was run; say "yes" to run the smoke test.
   `time_window` in its place (absent for `fesom14` and next to the stamp options)?
 - dt ↔ `temporal_interp` consistent (discrete mode wants dt = file step)?
 - 3D: W variable actually resolves (`var_w` or `w`/`wo`/`wvel` for FESOM2,
-  `w` = `Wvel` for FESOM-C — both readers refuse missing W, and FESOM-C refuses
-  `w_cart`, before any output and in `kelp info`), and its sign convention
+  `w` = `Wvel` for FESOM-C, `omega` for FVCOM — all three refuse missing W,
+  FESOM-C refuses `w_cart` and FVCOM refuses `ww`, before any output and in `kelp info`), and its sign convention
   is the file's: `mode.w_positive` written, with the sign-check number in a
   comment (`auto` falls back to the family default when the file has no
   `positive` attribute, and that fallback is not a decision), `max_levels` ≥ 2?

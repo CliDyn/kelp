@@ -25,24 +25,24 @@ step that needs it names it. Two checks are shipped as runnable programs under \
 (\cref{sec:skills-scripts}). An agent therefore reads a short entry file for every task and the
 detail only for the task at hand.
 
-\codeanchor{\raggedright The thirteen skills are \srcfile{.claude/skills/kelp-run/}, \srcfile{kelp-config/},
+\codeanchor{\raggedright The sixteen skills are \srcfile{.claude/skills/kelp-run/}, \srcfile{kelp-config/},
 \srcfile{kelp-modules/},
 \srcfile{kelp-experiment/}, \srcfile{kelp-analysis/}, \srcfile{kelp-visualize/},
 \srcfile{kelp-diagnose/}, \srcfile{kelp-bench/}, \srcfile{kelp-nemo/}, \srcfile{kelp-mitgcm/},
-\srcfile{kelp-oceananigans/}, \srcfile{kelp-roms/} and \srcfile{kelp-lonlat/}, each with a \srcfile{SKILL.md}; reference files in
+\srcfile{kelp-oceananigans/}, \srcfile{kelp-mom6/}, \srcfile{kelp-icon/}, \srcfile{kelp-roms/}, \srcfile{kelp-fvcom/} and \srcfile{kelp-lonlat/}, each with a \srcfile{SKILL.md}; reference files in
 their \srcfile{references/} subdirectories (the statistics store in
 \srcfile{kelp-analysis/references/in-run-statistics.md}, the leg driver in
 \srcfile{kelp-experiment/references/campaign-templates.md}); the two check scripts in
 \srcfile{kelp-run/scripts/}. The figure helpers the visualisation skill relies on are in
 \srcfile{gallery/figure\_helpers.py}.}
 
-\section{The thirteen skills}\label{sec:skills-seven}
+\section{The sixteen skills}\label{sec:skills-seven}
 
 \Cref{tab:skills} lists the skills with the request that triggers each and what it hands back.
 They divide the work along the life of a study: setting up one run, writing its configuration,
 choosing the physics of its particles,
 organising a campaign of many jobs, reading the output, drawing it, diagnosing performance,
-benchmarking a machine, and adapting the output of NEMO, MITgcm, Oceananigans and ROMS and currents at cell centres to a configuration.
+benchmarking a machine, and adapting the output of NEMO, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and FVCOM and currents at cell centres to a configuration.
 
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
@@ -91,8 +91,14 @@ stamps and a minimal configuration \\
 \code{kelp-oceananigans} & Oceananigans output is to be written for or tracked by the engine, or such a run is refused or warns &
 the lines for the output writer, the input checklist, a minimal configuration and the traps (moving layers without \code{eta}, dates,
 averages, walls and open boundaries) \\
+\code{kelp-mom6} & output of MOM6 is to be written for or tracked by the engine, or such a run is refused or warns & the lines for the \code{diag\_table},
+the input checklist, a minimal configuration and the traps (reference density, levels, time stamps, cuts) \\
+\code{kelp-icon} & output of ICON-O on its triangles is to be tracked, or such a run is refused or warns & the input checklist, a minimal configuration and the
+traps (corners of the triangles, cuts, the pole, time stamps of the model and of CMIP6) \\
 \code{kelp-roms} & output of ROMS or CROCO is to be tracked, or such a run is refused or warns & the input checklist, a minimal configuration and the
 traps (seeds under a tide, time step, \code{w} of the files, vertical mixing, rivers and open edges) \\
+\code{kelp-fvcom} & output of FVCOM is to be tracked, or such a run is refused or warns & the input checklist, a minimal configuration and the
+traps (projections, thin water, tidal flats, vertical mixing) \\
 \code{kelp-lonlat} & currents at the cell centres of a longitude--latitude grid are to be tracked, such as Copernicus Marine products, or
 such a run is refused or warns & the download commands, the input checklist, a minimal configuration and the traps (time stamps, static
 file, a missing or empty $w$) \\
@@ -111,8 +117,8 @@ that a verbose run prints and compares them with the measured rows of \srcfile{d
 \code{kelp-nemo} adapts NEMO output (variable names, mesh files, halo, fold and crop) before
 \code{kelp-run} sets up the run (\srcfile{docs/nemo.md}); \code{kelp-mitgcm} adapts MITgcm output
 (grid file assembly, \code{xmitgcm} export, variable names and time stamps) before \code{kelp-run}
-(\srcfile{docs/mitgcm.md}). \code{kelp-oceananigans}, \code{kelp-roms} and \code{kelp-lonlat} do the same for Oceananigans output
-(\srcfile{docs/oceananigans.md}), for ROMS and CROCO output (\srcfile{docs/roms.md}) and for currents at cell centres (\srcfile{docs/lonlat\_centre.md}).
+(\srcfile{docs/mitgcm.md}). \code{kelp-oceananigans}, \code{kelp-mom6}, \code{kelp-icon}, \code{kelp-roms}, \code{kelp-fvcom} and \code{kelp-lonlat} do the same for Oceananigans output
+(\srcfile{docs/oceananigans.md}), for MOM6 output (\srcfile{docs/mom6.md}), for ICON-O output (\srcfile{docs/icon.md}), for ROMS and CROCO output (\srcfile{docs/roms.md}), for FVCOM output (\srcfile{docs/fvcom.md}) and for currents at cell centres (\srcfile{docs/lonlat\_centre.md}).
 
 \paragraph{In-run statistics in the skills.} Three skills carry the statistics of \cref{ch:stats} in detail. The
 configuration skill has a section on the \conf{statistics} block: when to use it (maps, section crossings,
@@ -172,11 +178,11 @@ statuses of the modules are read.
   \node[sk, below=of dia] (ben) {\code{kelp-bench}\\\footnotesize one machine};
   \node[sk, left=3.5mm of exp] (nem) {\code{kelp-nemo}\\\footnotesize NEMO input};
   \node[sk, below=of nem] (mit) {\code{kelp-mitgcm}\\\footnotesize MITgcm input};
-  \node[sk, below=of mit, text width=32mm] (oth) {\code{kelp-roms}\\\code{kelp-oceananigans}\\\code{kelp-lonlat}\\\footnotesize other input};
+  \node[sk, below=of mit, text width=32mm] (oth) {\code{kelp-roms}\\\code{kelp-fvcom}\\\code{kelp-mom6}\\\code{kelp-icon}\\\code{kelp-oceananigans}\\\code{kelp-lonlat}\\\footnotesize other input};
   \node[sk, below=of ben] (mod) {\code{kelp-modules}\\\footnotesize physics of particles};
-  \node[doc, text width=39mm, below=13mm of cfg, xshift=-3mm] (d1) {\srcfile{docs/configuration.md}};
+  \node[doc, text width=39mm, below=24mm of cfg, xshift=-3mm] (d1) {\srcfile{docs/configuration.md}};
   \node[doc, text width=31mm, below=8mm of viz] (d2) {\srcfile{gallery/} helpers};
-  \node[doc, text width=41mm, below=13mm of mod] (d4) {\srcfile{benchmarks/single\_node}};
+  \node[doc, text width=41mm, below=24mm of mod] (d4) {\srcfile{benchmarks/single\_node}};
   \node[doc, text width=39mm, below=4mm of d4] (d3) {\srcfile{docs/performance.md}};
   \node[doc, text width=39mm, below=4mm of d1] (d5) {\srcfile{docs/nemo.md} and the\\guides of the other models};
   \draw[lk] (req.south) -- ++(0,-3mm) -| (exp.north);

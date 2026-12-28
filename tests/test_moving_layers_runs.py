@@ -21,6 +21,7 @@ from kelp.statistics import open_statistics
 from kelp.statistics.merge import concat_statistics
 from kelp.tracking import run_tracking
 from kelp.writers import load_trajectories
+from tests._info_refusal import refusal
 from tests._moving_layers import D, DZ, K, nemo_files
 from tests._resume_helpers import (assert_runs_equal, assert_stores_bitwise, jobs, move_outputs,
                                    read_store, uncut)
@@ -303,7 +304,7 @@ def test_resume_refuses_a_change(tide, tmp_path, option, value):
         ran = kelp("run", path, "--resume", *(["--stop-every", "2"] if codes == [75] else []))
         assert [ran.code] == codes
         _change(path, mesh={option: value})
-        with pytest.raises(ValueError, match=said):
+        with refusal(ValueError, match=said):
             kelp("run", path, "--resume")
         _change(path, mesh={option: None})
     ran = kelp("run", path, "--resume")
@@ -327,7 +328,7 @@ def test_the_run_tells_how_it_samples(tide, tmp_path, interp, rule):
             assert record["resolved"]["sample_interp"] == rule
             record["resolved"]["sample_interp"] = interp
             ds.setncattr(name, json.dumps(record, sort_keys=True, separators=(",", ":")))
-    with pytest.raises(ValueError, match=rf"resolved\.sample_interp: '{interp}' in the checkpoint, '{rule}' now"):
+    with refusal(ValueError, match=rf"resolved\.sample_interp: '{interp}' in the checkpoint, '{rule}' now"):
         kelp("run", path, "--resume")
 
 

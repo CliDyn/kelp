@@ -4,7 +4,7 @@
 
 ## Setup
 
-`modules.bgc_traits` in 2-D or 3-D on the `default` and `side_3d_bgc_traits` module grids (`fesom2`, `fesom14`, `healpix` dual, 2-D `nemo` T-point, and 2-D or 3-D C-grid meshes, ROMS layers included; refused on FESOM-C sigma and `rk45`; primary scalar sampling refused with `pchip` and HEALPix pixel): pick one mortality source (`m0`, `m0_median` + `m0_sigma_ln` + optional `seed`, or `rate_var`/`rate_stream` + `rate_units: s-1 | d-1`), optional `q10` + `t_ref` + `temp_var`/`temp_stream` (kelvin or Celsius `units` attribute required), `n0` (or optional 5th seed column > 0 on every row for `bgc_n`), and optional `retire_below` (`RETIRED`/`MORTALITY`; refused backward, while without it backward freezes weights); pair with dynamic `statistics.weights: {property: bgc_n, quantum, max, units}` (refused on `regions`/`field_events`/`field_excursions`). Combines freely with `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `sea_ice`, `windage`, and `stokes`; refused with `oil` (both take their start value from the one seed weight column) and with `iceberg`. Template: `examples/config_bgc_traits.yaml`; verify `Modules:` and `weights:` with `kelp info` (`docs/bgc_traits.md`, `docs/statistics/weights.md` §6.2, `docs/configuration/module_bgc_traits.md` §8.6)
+`modules.bgc_traits` in 2-D or 3-D on the `default` and `side_3d_bgc_traits` module grids (`fesom2`, `fesom14`, `healpix` dual, 2-D `nemo` T-point, and 2-D or 3-D C-grid meshes, ROMS layers included; refused on 3-D sigma layers (FESOM-C, FVCOM) and `rk45`; primary scalar sampling refused with `pchip` and HEALPix pixel): pick one mortality source (`m0`, `m0_median` + `m0_sigma_ln` + optional `seed`, or `rate_var`/`rate_stream` + `rate_units: s-1 | d-1`), optional `q10` + `t_ref` + `temp_var`/`temp_stream` (kelvin or Celsius `units` attribute required), `n0` (or optional 5th seed column > 0 on every row for `bgc_n`), and optional `retire_below` (`RETIRED`/`MORTALITY`; refused backward, while without it backward freezes weights); pair with dynamic `statistics.weights: {property: bgc_n, quantum, max, units}` (refused on `regions`/`field_events`/`field_excursions`). Combines freely with `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `sea_ice`, `windage`, and `stokes`; refused with `oil` (both take their start value from the one seed weight column) and with `iceberg`. Template: `examples/config_bgc_traits.yaml`; verify `Modules:` and `weights:` with `kelp info` (`docs/bgc_traits.md`, `docs/statistics/weights.md` §6.2, `docs/configuration/module_bgc_traits.md` §8.6)
 
 ## Keys
 
@@ -25,7 +25,7 @@ modules:
 2-D or 3-D on the `default` and
 `side_3d_bgc_traits` capability rows (`fesom2`, `fesom14`, `healpix` dual,
 2-D `nemo` T-point, and 2-D or 3-D C-grid meshes, ROMS layers included;
-refused on FESOM-C sigma and `rk45`; primary scalar sampling also refused
+refused on 3-D sigma layers (FESOM-C, FVCOM) and `rk45`; primary scalar sampling also refused
 with `pchip` and HEALPix pixel). Give **exactly one** mortality
 source: constant `m0 >= 0` (`s-1`), drawn `m0_median > 0` + `m0_sigma_ln >= 0`
 (optional `seed` in `[0, 2**64)`), or field `rate_var` (primary) /

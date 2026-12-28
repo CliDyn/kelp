@@ -8,9 +8,9 @@ mode:
   time_dir: 1.0           # -1.0 = backward
   # var_u: u              # set when the dataset uses non-default names
   # var_v: v
-  # var_w: w              # 3D: FESOM2 (w/wo/wvel) and FESOM-C (w) refuse missing W before any output and in kelp info
+  # var_w: w              # 3D: FESOM2 (w/wo/wvel), FESOM-C (w) and FVCOM (omega) refuse missing W before any output and in kelp info
   # w_source: zero        # 3-D without a vertical velocity: the water does not move up or down; only when the owner agrees (docs/vertical/w.md §3.1)
-  w_positive: auto        # 3-D, file without a `positive` attribute: replace auto by up/down from the kelp-run step-4 sign check (w_sign.py); command.sh refuses auto. Unset where the reader computes w (NEMO cgrid, MITgcm, Oceananigans, ROMS)
+  w_positive: auto        # 3-D, file without a `positive` attribute: replace auto by up/down from the kelp-run step-4 sign check (w_sign.py); command.sh refuses auto. Unset where the reader computes w (NEMO cgrid, MITgcm, Oceananigans, MOM6, ICON-O, ROMS) and for FVCOM
   # uv_vertical: linear   # 3-D: u and v linear in depth instead of constant in a layer (docs/vertical/uv_in_depth.md); fesom14: leave unset
   # var_eta: ssh          # ONLY if the store has it: declaring it makes it required
   # max_levels: null      # 3D: null = full column; N inserts an artificial bottom at interface N
@@ -44,13 +44,14 @@ numerics:
   #             kh_meridional: 100.0, seed: 42}
 
 mesh:
-  type: fesom2            # fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm / oceananigans / roms / lonlat_centre
+  type: fesom2            # fesom2 / fesom14 / fesomc / fvcom / healpix / nemo / mitgcm / oceananigans / mom6 / icon / roms / lonlat_centre
   meshpath: path/to/fesom.mesh.diag.nc
   # wet_mask_vars: [uo, vo] # healpix only: build the wet mask from record 0 of meshpath (required for pure sea-ice HEALPix runs)
-  # rotation: fesom2      # default when the release or the expected drift reaches poleward of 60 °N/S (not for fesomc and NEMO tpoint): the lon/lat metric degenerates near the pole; output stays geographic
+  # rotation: fesom2      # default when the release or the expected drift reaches poleward of 60 °N/S (not for fesomc, fvcom and NEMO tpoint): the lon/lat metric degenerates near the pole; output stays geographic
   # grid_hash_cell_size: 0.5   # speed only: nodes per nearest-node hash window — pick with utils/check_grid_hash_cell.py
   # exact_nearest: true        # default true: the anchor is exact for any cell
-  # moving_layers: off         # NEMO cgrid and Oceananigans: auto by default; MITgcm 3-D: rstar | off, set it from the namelist; not a key of ROMS (its layers always move)
+  # moving_layers: off         # NEMO cgrid and Oceananigans: auto by default; MITgcm 3-D: rstar | off, set it from the namelist; not a key of ROMS and MOM6 (their layers always move) and of ICON-O (at rest)
+  # rho0: 1035.0              # MOM6 with umo, vmo only: RHO_0 of the run (skill kelp-mom6)
   # nemo_side_thickness: layer # NEMO cgrid with moving layers and no e3u, e3v in the files: layer | column, by the NEMO version (kelp-nemo)
 
 data:
@@ -59,7 +60,7 @@ data:
   # ncinput_w: path/to/w.fesom.1958.nc    # 3D only
   # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
-  # ncinput_scalars: path/to/ts.zarr       # HEALPix, NEMO cgrid, MITgcm, Oceananigans, ROMS, lonlat_centre: separate store(s)/file(s)/glob(s) for sample_vars, statistics.variables, module primary scalars, HEALPix dry_mask_var, and NEMO cgrid grid_W files for diffusion.var_az
+  # ncinput_scalars: path/to/ts.zarr       # HEALPix, NEMO cgrid, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, lonlat_centre: separate store(s)/file(s)/glob(s) for sample_vars, statistics.variables, module primary scalars, HEALPix dry_mask_var, and NEMO cgrid grid_W files for diffusion.var_az
   inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: static statistics.weights, or optional start weight for modules.bgc_traits / modules.oil; cluster: statistics.pairs; extra: e.g. modules.buoyancy / modules.windage seed_column)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory; a run without --resume REPLACES an existing one
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; NEMO means (stamps at the CENTRE): time_stamp: centre + time_window: calendar_day / calendar_month / 5 d instead; lonlat_centre: time_stamp + time_window required; fesom14: leave unset (refused)

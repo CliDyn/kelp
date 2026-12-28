@@ -22,7 +22,7 @@
   step can overshoot a coast in 2-D, and end below that column's floor; the
   particle then stays there, ALIVE, with zero velocity (in a synthetic rough
   field at about 1 m/s: 2 of 600 particles with RK4 and dt 3600 s, none with
-  dt 900 s). Such particles are found with the post-hoc filter of [nemo.md](../nemo.md) §1. Metres are
+  dt 900 s). The end of the run counts such particles ([nemo.md](../nemo.md) §1). Metres are
   a diagnostic of `s` and jump at a face between cells of different bottom
   thickness. Seeds are converted metres to `s` with the start cell.
 - **Partial cells (zps).** The bottom cell has the thickness `e3t_0` there;
@@ -57,8 +57,12 @@ The vertical diffusivity is a constant (`az_const`) or a field of the model (`va
 
 - **Allowed diffusion settings.** Horizontal mixing uses `diffusion.scheme:
   uniform` with equal zonal and meridional diffusivity (`kh_zonal ==
-  kh_meridional`; unequal values are refused in 3-D, and `em`/`m1` are refused
-  in both 2-D and 3-D). Vertical mixing (`diffusion.az_enabled: true`) uses
+  kh_meridional`), or `diffusion.scheme: hastings1970` with a cell-centre
+  field `var_kh` (from `data.ncinput` or `data.ncinput_scalars`, one value per
+  column or per layer; or equal `kh_zonal` and `kh_meridional`,
+  [diffusion/varying_in_3d.md](../diffusion/varying_in_3d.md)). Unequal values
+  are refused in 3-D, and `em`/`m1` are refused in both 2-D and 3-D. Vertical
+  mixing (`diffusion.az_enabled: true`) uses
   either a constant diffusivity (`diffusion.az_const`) or a time-varying 3-D
   model field (`diffusion.var_az`) with the Metropolis-adjusted Langevin kick
   ([diffusion.md](../diffusion.md) §7, default sub-step limit `az_dt_sub_max = 300 s` with
@@ -71,7 +75,7 @@ The vertical diffusivity is a constant (`az_const`) or a field of the model (`va
   is projected into `[z_top, bed]` (`into_column`). A particle seeded below the
   floor of a wet cell therefore moves to the bed at the end of its first step
   and drifts with the bottom layer thereafter, whereas a particle seeded in a
-  dry land cell stays at rest without a physics module.
+  dry land cell ends `OUTSIDE` in its first step.
 - **Horizontal kick and rejection.** The horizontal kick displaces each wet
   particle along a great circle using isotropic `Kh = kh_zonal = kh_meridional`
   while keeping its depth `z` in metres, then checks both the end cell and the
@@ -82,9 +86,12 @@ The vertical diffusivity is a constant (`az_const`) or a field of the model (`va
   the end cell's bed (`z > end.bed`), the horizontal kick is rejected: the
   particle keeps its projected end-of-flow position and cell, and any vertical
   kick acts in that column. Because the coast test is symmetric between start
-  and end, rejecting kicks across land keeps a well-mixed cloud uniform. If the
-  kick leaves the mesh over an open edge, the particle reverts to its
-  step-start position and ends `OUTSIDE` (`OUT_OF_BOUNDS`). Still keep
+  and end, rejecting kicks across land keeps a well-mixed cloud uniform. Under
+  `uniform`, a kick that leaves the mesh over an open edge reverts to the
+  step-start position and ends `OUTSIDE` (`OUT_OF_BOUNDS`); under
+  `hastings1970`, a kick across an open edge is also rejected (and accepted
+  kicks follow the Hastings, 1970 probability,
+  [diffusion/varying_in_3d.md](../diffusion/varying_in_3d.md)). Still keep
   `numerics.dt` short against the scales of the flow and of the coast.
 - **Vertical diffusivity `var_az` on W points.** On `mesh.nemo_grid: cgrid`,
   `diffusion.var_az` reads a 3-D diffusivity field at the layer interfaces (W

@@ -19,6 +19,7 @@ import yaml
 
 from kelp.core.config import (AppConfig, AuxStreamConfig, AuxVariable, DataConfig,
                               NumericsConfig, load_config, parse_aux_streams)
+from tests._info_refusal import refusal
 
 VALID_KEYS = ("reader, path, variables, time_averaging, time_stamp, time_window, time_offset, "
               "vector_frame, lon_name, lat_name, time_name, healpix_zoom")
@@ -397,7 +398,7 @@ def test_unread_streams_without_modules(tmp_path, modules):
     with redirect_stderr(err):
         assert cli_main(["info", str(path)]) == 1
     assert err.getvalue() == f"error: {UNREAD}\n"
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         cli_main(["run", str(path)])
     assert str(exc.value) == UNREAD
     config = _config(tmp_path, {"atmos": _stream(pattern)})

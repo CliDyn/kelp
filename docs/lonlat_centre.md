@@ -1,7 +1,7 @@
 # Currents at the cell centres of a longitude-latitude grid (Copernicus Marine)
 
 > **Covers:** `mesh.type: lonlat_centre`: which files it reads, how to download them from Copernicus Marine, the time stamps, how land, the sea floor and the vertical velocity are made, all messages, limits.
-> **Does not cover:** every key of the configuration ([configuration.md](configuration.md)), physics modules on such a mesh ([cgrid_modules.md](cgrid_modules.md)), a model's own C-grid output ([nemo.md](nemo.md), [mitgcm.md](mitgcm.md), [oceananigans.md](oceananigans.md)).
+> **Does not cover:** every key of the configuration ([configuration.md](configuration.md)), physics modules on such a mesh ([cgrid_modules.md](cgrid_modules.md)), a model's own C-grid output ([nemo.md](nemo.md), [mitgcm.md](mitgcm.md), [oceananigans.md](oceananigans.md), [mom6.md](mom6.md), [icon.md](icon.md), [roms.md](roms.md)).
 > **Code:** `src/kelp/readers/lonlat_centre/reader.py:LonLatCentreReader`, `src/kelp/readers/lonlat_centre/_grid.py:load`, `src/kelp/readers/lonlat_centre/_declare.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -25,7 +25,7 @@ points form a grid with one axis of longitudes and one of latitudes. The spacing
 services look like this: the service has averaged the currents from the grid of the model to the centres of the cells.
 
 Do not use it for the model's own output, where each velocity lies on a side of the cell. That output conserves the
-transport exactly and has a reader of its own (`nemo`, `mitgcm`, `oceananigans`).
+transport exactly and has a reader of its own (`nemo`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`).
 
 - **Cells.** Each point of the file becomes the centre of a cell. The corners lie half way between the points. The coast is a
   wall along the sides of the land cells.
@@ -249,13 +249,13 @@ All messages begin with `cell-centre reader:` unless the table shows another beg
 
 ### At the end of the run
 
-`alive: ... are on land or below the floor of their cell` counts particles that a step carried across a corner of the coast or of a step in the
-floor. The speed is 0 there and they stay, alive. In tests with 5000 particles these were 10 in 3 days in the German Bight with a step of 600 s, 2 with
+`outside: ... left the water at the coast` counts particles that a step carried across a corner of the coast; they end where that step began.
+`alive: ... are below the floor of their cell` counts those carried across a step in the floor. The speed is 0 there and they stay, alive. In tests with 5000 particles the two together were 10 in 3 days in the German Bight with a step of 600 s, 2 with
 150 s, and 0 to 2 in 20 days in the other regions. Take a shorter `numerics.dt`, or use `numerics.beaching` ([beaching.md](beaching.md)).
 
 ## 7. Limits and tests
 
-**Memory and time** grow with the number of cells in the files, not with the number of particles. A box of 121 x 121 cells and 50 levels needs less than
+**Memory and reading** grow with the number of cells in the files, not with the number of particles (a 3-D step blends only the values each particle reads, [performance.md](performance.md) §1). A box of 121 x 121 cells and 50 levels needs less than
 1 GB. A global file of GLORYS12 needs about 45 GB (estimated from files of 1 and 4 million cells). Download the region that the particles can reach.
 
 **Not supported:** rotated, curvilinear and polar grids (the `originalGrid` of the Arctic products); climatologies without a time axis of real
@@ -266,7 +266,7 @@ options that no C-grid run has ([cgrid_modules.md](cgrid_modules.md) §1).
 ice options of `modules.oil` and `modules.iceberg` with `ice_stream` do not run on this mesh. Wind, waves and light come
 from `reader: cf_latlon` streams as on every mesh ([aux_streams.md](aux_streams.md)).
 
-**The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)).
+**The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)). In 3-D, spatially varying horizontal diffusion (`numerics.diffusion.scheme: hastings1970`) reads a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)); vertical mixing uses constant `az_const` only.
 
 **Near the poles** set `mesh.rotation: fesom2` for particles north of about 60 degrees ([coordinate_frame.md](coordinate_frame.md)).
 

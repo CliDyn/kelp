@@ -304,9 +304,9 @@ evaluates \conf{temp\_var} and \conf{salt\_var} from the run's own ocean dataset
 \code{SURFACED} particle's position ($z = 0$ for slicks, $z$ for droplets). Preflight inspects the
 \code{units} attribute of \conf{temp\_var} through \fn{seawater.temp\_offset} (\srcfile{api/seawater.py}),
 accepting only the three kelvin spellings (\code{K}, \code{kelvin}, \code{Kelvin}, offset
-$\Delta T_{\mathrm{off}} = \SI{273.15}{\kelvin}$) and nine Celsius spellings (\code{degC}, \code{deg\_C},
-\code{degree\_C}, \code{degree\_Celsius}, \code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C}, \code{grad C},
-offset $\Delta T_{\mathrm{off}} = 0$) and refusing missing or unrecognized units.
+$\Delta T_{\mathrm{off}} = \SI{273.15}{\kelvin}$) and ten Celsius spellings (\code{degC}, \code{deg\_C},
+\code{degree\_C}, \code{degrees\_C}, \code{degree\_Celsius}, \code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C}, \code{grad C},
+offset $\Delta T_{\mathrm{off}} = 0$) and refusing missing or unrecognized units; \fn{seawater.check\_salinity} refuses a \conf{salt\_var} in \si{kg\,kg^{-1}}.
 
 A sample is declared usable by \fn{seawater.ts\_valid} when both variables were sampled validly and
 salinity is non-negative:
@@ -1441,7 +1441,7 @@ is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-
     \SI{1}{\milli\metre} (\fn{BED\_GAP}, \fn{module\_bed} in \srcfile{numerics/side\_velocity.py}), and steps
     ending on land strand as \code{BEACHED} / \code{NONE} with beaching (\conf{criteria: [on\_failure]},
     \conf{resuspension: never}) or end as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} without beaching, keeping
-    their remaining \code{oil\_mass} in that status of the weighted \code{budget}. Refused on \code{fesomc}
+    their remaining \code{oil\_mass} in that status of the weighted \code{budget}. Refused on \code{fesomc} and \code{fvcom}
     (2-D and sigma), \code{fesom14}, and \code{nemo} (\conf{nemo\_grid: tpoint}) by \code{oil\_other}, and by
     registry checks on HEALPix \code{pixel} geometry.
   \item \emph{Vertical placement and 2-D layer selection:} \fn{Oil.for\_run} refuses

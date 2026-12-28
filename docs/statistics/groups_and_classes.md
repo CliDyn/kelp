@@ -70,8 +70,8 @@ five global attributes to the NetCDF file:
   `data.ncinput_scalars` **unless** `numerics.beaching.enabled` is true with
   `numerics.beaching.dry_mask_var` set, a module samples a primary scalar, the
   sea surface that moves the layers is read from these files, or
-  `numerics.diffusion.enabled` and `numerics.diffusion.az_enabled` are true with
-  `numerics.diffusion.var_az` set (because those files then move the particles);
+  `numerics.diffusion.enabled` is true with `numerics.diffusion.var_kh` set or with
+  `numerics.diffusion.az_enabled` true and `numerics.diffusion.var_az` set (because those files then move the particles);
   `resolved` without `kelp_version` (and without `sample_interp` unless
   `primary_scalars` is present); `data_stat` without `data.ncinput_scalars`
   under the same rule; and `modules` as it is when

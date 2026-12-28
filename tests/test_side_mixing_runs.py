@@ -19,6 +19,7 @@ from kelp.numerics.side_velocity import BED_GAP
 from kelp.readers.nemo import NemoReader
 from kelp.statistics import FlowSampler, open_statistics
 from kelp.writers import load_trajectories
+from tests._info_refusal import refusal
 from tests import _mitgcm_files as mit
 from tests import test_nemo_var_az as nemo
 from tests._shelf_case import kelp, line
@@ -138,7 +139,7 @@ def test_a_gap_in_a_later_record(tmp_path, modules):
     files, text = _gap(tmp_path, 2)
     path = _config(files, "late", modules=modules, n_steps=STEPS)
     assert kelp("info", path).code == 0
-    with pytest.raises(ValueError) as err:
+    with refusal(ValueError) as err:
         kelp("run", path)
     assert str(err.value).startswith(text)
     z = load_trajectories(str(tmp_path / "late.zarr"))["z"]
@@ -251,7 +252,7 @@ def test_nemo_run_with_both_kicks(basin, whole):
 
 def test_seeds_without_water_under_mixing(basin):
     """The message on such seeds does not promise that they never move: the one below the floor
-    comes to the bed and is mixed from there, the one on land rests."""
+    comes to the bed and is mixed from there, the one on land ends where it is."""
     lon, lat = 2.4 * D, 1.6 * D
     floor = _floor(basin, lon, lat)
     seeds = np.array([[lon, lat, floor + 4.0], [8.5 * D, lat, 3.0]])
@@ -261,6 +262,7 @@ def test_seeds_without_water_under_mixing(basin):
     assert len(said) == 1 and "2 of 2 seeds" in said[0]
     assert "without a physics module and without diffusion they never move" in said[0]
     out = _output(path)[0]
+    assert (out["status"][0] == 1).all() and (out["status"][1] == 3).all()
     assert (out["z"][0] <= floor - BED_GAP).all() and np.ptp(out["z"][0]) > 0.1
     for name, at in zip(("lon", "lat", "z"), seeds[1]):
         np.testing.assert_allclose(out[name][1], at, rtol=1e-13)
@@ -344,7 +346,7 @@ def test_a_resumed_job_keeps_its_files(basin):
     path = _path(basin, "other", scalars=["TS.nc", "again.nc"])
     assert kelp("run", path, "--resume", "--stop-every", "5").code == 75
     _change(path, data={"ncinput_scalars": ["TS.nc", *W_FILES]})
-    with pytest.raises(ValueError, match="ncinput_scalars"):
+    with refusal(ValueError, match="ncinput_scalars"):
         kelp("run", path, "--resume", "--stop-every", "5")
 
 
@@ -389,7 +391,7 @@ def test_flow_sampler_with_diffusion(basin):
         np.testing.assert_array_equal(a, b)
     assert np.abs(got[0][0]).max() > 0.1
     path = _path(basin, "uneven", diffusion={**BOTH, "kh_meridional": 5.0}, time=dated)
-    with pytest.raises(NotImplementedError) as run:
+    with refusal(NotImplementedError) as run:
         kelp("run", path)
     with pytest.raises(NotImplementedError) as sampled:
         FlowSampler(str(path))

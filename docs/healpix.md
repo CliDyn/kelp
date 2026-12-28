@@ -143,7 +143,7 @@ time axis and cells the others must match; `data.ncinput_v` holds v and
 `data.ncinput_w` holds w (one store each, a list is refused), and
 `data.ncinput_scalars` (one store or a list) is searched for the variables the
 run reads as scalars: `mode.sample_vars`, the variables a `statistics:` section
-reads (`statistics.variables`) and, with beaching enabled,
+reads (`statistics.variables`), `numerics.diffusion.var_kh` (with `scheme: hastings1970` in 3-D), and, with beaching enabled,
 `beaching.dry_mask_var`. Without these keys the dataset is exactly that of the
 main store (plus the eta store), and runs are unchanged. The rules:
 
@@ -172,8 +172,11 @@ main store (plus the eta store), and runs are unchanged. The rules:
   dimension already present with another size is refused, naming store,
   variable, dimension and both sizes. The level axes are then checked by length
   against the interface table like those of the main store (the table above),
-  and the messages name the store of a joined variable. The depths a separate
-  store may carry (such as `level_w_depth`) are not read.
+  and the messages name the store of a joined variable. Where a separate store
+  carries its interface depths (`level_interfaces_m`, or `level_w_depth` of a
+  reconstructed w), they are compared with the table of the run, and other
+  depths are refused with the first interface that differs; differences of the
+  size of float32 rounding pass.
 - *Empty records.* A joined variable with no finite value at the tracked node
   columns at a record is refused at that read, naming store, variable and
   record. A w store reconstructed for part of the period has such records, and
@@ -368,9 +371,11 @@ they are refused:
   the open, each realization at its entry, `kelp info` once), so `kelp
   info` refuses the same u/v/w configurations as `kelp run`, with the same
   messages;
-- sampled scalars and the beaching dry mask in the run's sampling and
-  dry-mask probes, at the start record, also before any output exists
-  (`kelp info` reads no scalars);
+- sampled scalars, `statistics.variables` and the beaching dry mask: their
+  names, pixel geometry, vertical axes and cell counts are refused before any
+  output and in `kelp info` (`check_scalar_fields`, reading no values), while
+  value checks (empty joined records, data in the K-th level) run in the
+  start-record probes, also before any output exists;
 - every later record at its read: a K-entry layer variable whose last
   level fills only in a later record stops the run at that record, after
   the output exists (with masks static by product convention, a store
@@ -663,7 +668,9 @@ Mesh-from-store build: z6 1.2 s, z7 ~10 s cold / 0.5 s warm.
 
 ## 5b. Varying horizontal diffusivity, and what is not there
 
-**em/m1 spatial diffusion on pixels**: put
+**3-D spatial diffusion (`hastings1970`, `var_kh`)**: in 3-D on the dual mesh, `numerics.diffusion.scheme: hastings1970` reads `var_kh` (one value per column or per layer on the pixel axis) from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)). Values are continued downward on reading, so a missing `var_kh` in the lowest water of a pixel is not reported; the value above holds.
+
+**em/m1 spatial diffusion on pixels (2-D)**: put
 `Kh_zonal`/`Kh_meridional` (or the `diffusion.var_kh_*` names) into the
 SAME store on the pixel axis — the reader compacts them onto the wet
 nodes exactly like u/v (`kh_layout: node`), and the em/m1 kick runs through the layout-agnostic

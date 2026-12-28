@@ -1,0 +1,41 @@
+# ==========================================================================
+# kelp example — ICON-O output on the triangles of the model, 3-D
+# (docs/icon.md)
+# ==========================================================================
+# Needs u and v at the centres of the triangles on all levels, and the
+# corners of the triangles (the ocean grid file, or an output file with
+# clon_bnds and clat_bnds). w is computed from the transports through the
+# edges. Seeds: "lon lat depth_m" with depth positive down.
+
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  sample_vars: [to, so]        # fields at the centres of the triangles; CMIP6: thetao, so
+
+numerics:
+  dt: 1800.0                   # every triangle is cut into three cells: below one of them per step
+  integrator: rk2
+  output_freq: 12
+  temporal_interp: true        # blend between records
+  prefetch_background: 1       # the next record is read while the steps run; one record more in memory, same results
+
+mesh:
+  type: icon                   # numerics.uv_interp: side is set automatically
+  meshpath: path/to/icon_grid_O.nc   # or an output file that holds the corners
+  rotation: fesom2             # needed for a global grid: cells meet at the pole
+
+data:
+  ncinput:                     # files, globs or lists; every variable may have files of its own
+    - path/to/ocean_daily_3d_*.nc    # u, v, to, so
+  inicloud: particles_3d.dat
+  output_path: ./.tmp/icon_tracks_3d.zarr
+  time_averaging: mean         # the model stamps means at the end of their window; snapshots: instant
+  # files of CMIP6 in place of time_averaging:
+  # time_stamp: centre
+  # time_window: calendar_month
+
+time:
+  start_time_idx: 0
+  n_steps: 1440
+  on_exhausted: stop

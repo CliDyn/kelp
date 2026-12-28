@@ -69,7 +69,7 @@ modules:
 | `npp_denom` | — | `false` | Boolean (`true` valid only with `bgc_stream` and `growth: npp`; ignored with `growth: none`). |
 | `algae_units` | — | `null` | `mmol_m3` (`1`) or `mol_m3` (`1e3`); overrides the `units` attribute for both `algae` and `npp_denom`. Recognised attributes: `mmol/m3`, `mmol m-3`, `mmol m**-3`, `mmol m^-3` and the same with `mol`. |
 | `npp_units` | — | `null` | `mmol_m3_d`, `mmol_m3_s`, `mol_m3_s`, `mol_m3_d`, or (`basis: carbon` only) `mgC_m3_d`; ignored with `growth: none`. Recognised attributes: `mmol/m3/s`, `mmol m-3 s-1`, `mmol m**-3 s**-1`, the same with `mol`, and `molC/m3/s`. |
-| `temp_var`, `salt_var` | — | `temp`, `salt` | Non-empty primary dataset variable names (`temp_var` requires kelvin or Celsius `units`; `salt_var` units not checked; follows `data.ts_convention`). |
+| `temp_var`, `salt_var` | — | `temp`, `salt` | Non-empty primary dataset variable names (`temp_var` requires kelvin or Celsius `units`; `salt_var` in kg/kg is refused; follows `data.ts_convention`). |
 | `guard` | `{layer_fraction: 0.5}` | `{layer_fraction: 0.5}` | Optional mapping with `w_max` (finite `> 0` `m s-1`, optional) and `layer_fraction` (finite in `(0, 1]`). |
 | `surface_outcome` | — | *(required)* | `clamp_alive` only (`to_surfaced` is refused). On the base of an ice shelf algae grow too fast: [ice_shelves.md](../vertical/ice_shelves.md) §6.5. |
 | `bed_outcome` | — | *(required)* | `clamp_alive` (stays `ALIVE` on the bed, only loses biofilm there, and rises when it is lighter than the water), `to_settled`, or `to_retired`. |
@@ -77,9 +77,9 @@ modules:
 
 - **Scope, incompatibilities, and output:**
   - **3-D forward runs on z-levels or the layers of `roms` only** (`fesom2`, `fesom14`, `healpix` `dual`,
-    and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`, row `side_3d_biofouling` (ROMS: `side_terrain`),
+    and C-grid meshes `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `icon` / `roms` / `lonlat_centre`, row `side_3d_biofouling` (ROMS: `side_terrain`),
     [cgrid_modules.md](../cgrid_modules.md); `euler`/`rk2`/`rk4`; `temporal_reconstruction: linear`).
-    Refused in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, with
+    Refused in 2-D, on sigma meshes (`fesomc`, `fvcom`), on HEALPix `pixel`, with `rk45`, with
     `pchip`, and in backward runs (`BackwardPolicy.REFUSE`). Every field
     must have a vertical dimension (2-D and `cf_latlon` stream fields are
     refused). On a stream list role, members must share one `units` attribute

@@ -465,6 +465,8 @@ def _numeric(arr, what: str, path: str, variable: Optional[str]) -> np.ndarray:
 def _decode(f: FileAxis, offset: timedelta, variable: Optional[str]) -> _Decoded:
     who = _who(f.path, variable)
     units = str(f.units).strip()
+    from .. import refuse_dates_as_numbers
+    refuse_dates_as_numbers(units, f"{who}: the time axis")
     if " since " not in units.lower():
         raise ValueError(f"{who}: time units {units!r} are not "
                          "'<unit> since <date>'; the file's stamps cannot be "

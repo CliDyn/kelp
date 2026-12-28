@@ -94,12 +94,12 @@ is the number of vertical *interfaces* (the layer boundaries), so there are
   sampling produces exactly the same value as forward sampling.
 
 The reader hands `sample_field` the shape: a variable on a canonical vertical
-dimension (`nz1`/`nz`, FESOM-C `sigma_lay`/`sigma`) is a layer or interface field
+dimension (`nz1`/`nz`, FESOM-C `sigma_lay`/`sigma`, FVCOM `siglay`/`siglev`) is a layer or interface field
 by that name; one on a dimension named `depth` or `level` is classified by its
 size in the file, before a `mode.max_levels` cut (one row fewer than the
 interfaces = layers), and cut to the run's levels afterwards.
 
-For sigma-coordinate meshes (FESOM-C) the depth of each layer or interface
+For sigma-coordinate meshes (FESOM-C, FVCOM) the depth of each layer or interface
 depends on the local water-column thickness, which in turn depends on the
 free-surface elevation. So **sigma meshes require the `eta` (sea-surface
 height) field** to be supplied for any 3D (`(K-1, N)` or `(K, N)`) sampling;
@@ -107,11 +107,13 @@ height) field** to be supplied for any 3D (`(K-1, N)` or `(K, N)`) sampling;
 then computed per neighbour node as `H = max(depth + eta, Dmin)` — `Dmin` is a
 `sample_field` keyword, passed the run's `numerics.Dmin` by the record sampler
 — and the interface/midpoint depths
-follow from the sigma levels. See
+follow from the sigma levels (with each node's own levels where they differ
+from node to node, as in FVCOM). Every column is read at the depth of the particle in metres, not at its share
+of the column: layered water lies flat over a sloping bed. See
 `vertical/layers.md` for the sigma column geometry (§1: which model uses which
 coordinate).
 
-**C-grids** (`mesh.sides`: NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`). The arrays are cell values, `(E,)` or
+**C-grids** (`mesh.sides`: NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`). The arrays are cell values, `(E,)` or
 `(K, E)`, and a sample belongs to the cell that contains the particle; there is no interpolation between cells. In 3-D a
 variable on the layers is **linear in depth** between the centres of the layers of this cell, with the thickness of its own lowest
 layer. Above the first and below the last centre the value of that layer holds. When the next layer has no number, the
@@ -148,7 +150,7 @@ counted by the module.
   the lower interface of the last wet layer (or to the bed, if that is shallower),
   and that value holds below it.
 - *HEALPix and FESOM 1.4* need no rule: their readers continue every 3-D scalar
-  downward from the column's last value. On *FESOM-C sigma meshes* the layers end
+  downward from the column's last value. On *sigma meshes* (FESOM-C, FVCOM) the layers end
   at the bed of each column; nothing lies below.
 - *Side-velocity C-grid meshes* (`mesh.sides`, such as NEMO with `mesh.nemo_grid:
   cgrid` or MITgcm with `mesh.type: mitgcm`, `cgrid_modules.md` §2): the sample is that of the containing wet cell, linear in depth between the centres of its
@@ -244,10 +246,11 @@ change a sample (pinned in `tests/test_uv_vertical_matrix.py`).
 
 The raw fields come from each reader's `read_scalar_fields` method
 (`src/kelp/readers/fesom2.py`, `src/kelp/readers/fesomc.py`,
-`src/kelp/readers/fesom14/reader.py`, `src/kelp/readers/healpix.py`,
+`src/kelp/readers/fvcom/reader.py`, `src/kelp/readers/fesom14/reader.py`,
+`src/kelp/readers/healpix.py`,
 `src/kelp/readers/nemo/reader.py` (C-grid: the T-cell, linear in depth, `nemo/vertical_and_mixing.md` §5),
 `src/kelp/readers/mitgcm/reader.py` (cell centre, linear in depth, `mitgcm/vertical_and_sampling.md` §5), and the readers
-of Oceananigans, ROMS and `lonlat_centre` in the same way; the HEALPix pixel geometry refuses sampling in v1;
+of Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre` in the same way; the HEALPix pixel geometry refuses sampling in v1;
 the FESOM 1.4 reader returns 3-D scalars `(K, N)` on the levels, filled below
 each bed with the column's last value). It reads
 the named node-based variables for one timestep and trims the vertical
@@ -263,18 +266,19 @@ dimension so that it lines up with the mesh's vertical grid:
   output, files made by hand) a missing value stays missing. It stays missing too under an ice
   shelf, in the records a file lacks, and in a field that a physics module reads (a rate, a
   temperature): the module counts it.
-- FESOM-C trims its sigma layer / interface dimensions the same way, and in 2D
-  mode collapses the vertical axis to a single value per node with a
-  node-aware reduction (layer pick, thickness-weighted mean, or surface).
+- FESOM-C and FVCOM trim their sigma layer / interface dimensions the same way,
+  and in 2D mode collapse the vertical axis to a single value per node (layer
+  pick, thickness-weighted mean, or surface).
 
 The orientation is decided by the *dimension name*, not by the array shape, so
 a field that happens to be square (number of layers equal to number of nodes)
 is never silently transposed. A variable that is **missing** from the dataset,
 or that turns out to be **element-based** rather than node-based, raises a
-`ValueError`. This check runs once at the very start of `run_tracking` — before
-any tracking I/O or output file is created -- so a typo in a variable name fails
-fast rather than partway through a long run. On HEALPix (`healpix.md` Section 2)
-and with every C-grid reader (NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`;
+`ValueError`. This check runs once at the very start of `run_tracking` (and in
+`kelp info`) — before any tracking I/O or output file is created — so a typo in
+a variable name fails fast rather than partway through a long run. On HEALPix
+(`healpix.md` Section 2) and with every C-grid reader (NEMO `cgrid`, MITgcm,
+Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`;
 `configuration/input_files.md`), a sampled variable may come from separate files or stores via
 `data.ncinput_scalars`; it is joined to the dataset when the data are opened,
 and a name found in no file or store is refused there.

@@ -384,7 +384,8 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
         )
         diff = num_d.get("diffusion")
         kicks_by_field = bool(isinstance(diff, dict) and diff.get("enabled")
-                              and diff.get("az_enabled") and diff.get("var_az"))
+                              and (diff.get("var_kh")
+                                   or (diff.get("az_enabled") and diff.get("var_az"))))
 
     if not (uses_dry_mask or samples_primary or kicks_by_field or moves_layers):
         data_d = run.get("data")

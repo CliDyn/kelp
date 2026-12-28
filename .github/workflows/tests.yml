@@ -31,11 +31,14 @@ jobs:
           # fresh environments (docs/dev/testing.md).  Do not add jobs or
           # raise the time limit when the suite grows: shorten the set.
           # Four jobs side by side (KELP_TEST_SHARD, see tests/conftest.py),
-          # each in four test processes, plus one job for the tests marked
-          # heavy (long pure-Python oracles, a run of a year), run alone in one process.  Three Numba threads, the most the thread-invariance
+          # each in four test processes; Python 3.11 takes one half of the
+          # files, Python 3.12 the other.  Beside them one job for the tests marked
+          # heavy (long pure-Python oracles, a run of a year), alone in one
+          # process.  Three Numba threads, the most the thread-invariance
           # tests ask for.  Every process compiles into its own cache below
           # NUMBA_CACHE_DIR.
           SHARD: ${{ matrix.shard }}
+          PYTHON: ${{ matrix.python-version }}
           KELP_TEST_CASES: "1"
           NUMBA_NUM_THREADS: "3"
           NUMBA_CACHE_DIR: .tmp/numba
@@ -48,12 +51,11 @@ jobs:
             # Compiled code stays in memory as long as its process lives; a
             # runner that is full is shut down without a failed test.  So a
             # file stays in one process (loadfile), which compiles its kernels
-            # once, and the part runs in two passes, i and i+4 of 8.
+            # once, and a job takes no more than an eighth of the files.
             i=${SHARD%/*}
-            for part in "$i/8" "$((i + 4))/8"; do
-              KELP_TEST_SHARD="$part" python -m pytest tests -m "not slow and not heavy and not chain" \
-                $opts -n 4 --dist loadfile 2>&1 | tee -a pytest.log
-            done
+            if [ "$PYTHON" = 3.12 ]; then i=$((i + 4)); fi
+            KELP_TEST_SHARD="$i/8" python -m pytest tests -m "not slow and not heavy and not chain" \
+              $opts -n 4 --dist loadfile 2>&1 | tee pytest.log
           fi
           python - <<'EOF'
           import re, sys
@@ -62,15 +64,15 @@ jobs:
           # (a numba/atexit message, "Exception ignored in:") would hide it.
           if "passed" not in log and "failed" not in log:
               sys.exit("no pytest summary line found in pytest.log")
-          # one summary line per pass; pytest omits the token at zero
+          # pytest omits the token at zero
           n = sum(int(k) for k in re.findall(r"\d+ passed.*?(\d+) skipped", log))
           # Baseline on a runner with the [all] extras and no KELP_TEST_* data:
           # 67 over the whole suite = 40 data-gated + 8 PLOT_3D + 10
           # conditional on the method or the platform + 9 statistics checks
           # tied to one environment (the golden checksums and hashes, the
-          # optional gsw reference); 10-25 per shard of four.  A missing
-          # extra skips 100+ (25+ per shard).
-          budget = 40
+          # optional gsw reference); 2-19 in one job.  A missing
+          # extra skips 100+ over all jobs.
+          budget = 25
           print(f"skipped: {n} (budget {budget})")
           sys.exit(1 if n > budget else 0)
           EOF

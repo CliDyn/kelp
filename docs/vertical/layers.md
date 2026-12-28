@@ -2,7 +2,7 @@
 
 > **Covers:** the vertical coordinate systems (fixed z-levels, sigma, layers of a C-grid) and finding which vertical layer a particle sits in.
 > **Index of the guide:** [vertical.md](../vertical.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/numerics/vertical.py:find_layer`, `src/kelp/numerics/vertical.py:find_layers`, `src/kelp/numerics/vertical_sigma.py:column_depth`, `src/kelp/numerics/vertical_sigma.py:sigma_interfaces_to_z`, `src/kelp/numerics/vertical_sigma.py:find_layer_sigma`, `src/kelp/numerics/vertical_sigma.py:find_layers_sigma`.
+> **Code:** `src/kelp/numerics/vertical.py:find_layer`, `src/kelp/numerics/vertical.py:find_layers`, `src/kelp/numerics/vertical_sigma.py:column_depth`, `src/kelp/numerics/vertical_sigma.py:sigma_interfaces_to_z`, `src/kelp/numerics/vertical_sigma.py:find_layer_sigma`, `src/kelp/numerics/vertical_sigma.py:find_layers_sigma`, `src/kelp/numerics/sigma_nodes.py:columns_at`, `src/kelp/numerics/sigma_nodes.py:nominal`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 1. Vertical coordinate systems
@@ -18,8 +18,7 @@ interface depths are stored directly in `mesh.sigma` as metres
 (positive-down), for example `[0, 10, 20, 50, ...]`. The local bottom is a
 separate per-node depth in `mesh.depth`, so two columns can use different numbers
 of the shared levels but the level depths themselves never move. This is the
-arrangement of FESOM2, FESOM 1.4, HEALPix, `lonlat_centre` and the C-grids with z-levels. One exception: in 3-D NEMO,
-Oceananigans and MITgcm runs whose layers move with the sea surface, every column stretches its levels by a
+arrangement of FESOM2, FESOM 1.4, HEALPix, `lonlat_centre` and the C-grids with z-levels. One exception: in 3-D NEMO, Oceananigans, MOM6 and MITgcm runs whose layers move with the sea surface, every column stretches its levels by a
 factor of its own, and the depth counts from the moving surface
 ([nemo/moving_layers.md](../nemo/moving_layers.md)).
 
@@ -48,7 +47,7 @@ So `\sigma = 1` maps to `z = 0` (surface) and `\sigma = 0` maps to `z = H`
 (bottom). These two relations are the whole sigma geometry; they are implemented
 as `column_depth` (`src/kelp/numerics/vertical_sigma.py:column_depth`) and
 `sigma_interfaces_to_z` (`src/kelp/numerics/vertical_sigma.py:sigma_interfaces_to_z`).
-This is the arrangement used by the FESOM-C sigma model. The key consequence is
+This is the arrangement used by FESOM-C and FVCOM. The key consequence is
 that a sigma column's geometry depends on `\eta`, which changes every snapshot —
 so layer finding and clamping in the sigma backend always take the live
 free-surface elevation, whereas the z-level backend needs only the fixed levels
@@ -60,6 +59,13 @@ nodes (it is `None` in 2-D runs; on a C-grid it belongs to the cells). The parti
 depth in metres regardless of which coordinate system the mesh uses —
 the sigma transform is applied locally, inside the vertical kernels, and never
 leaks into the particle state.
+
+Where the sigma levels differ from node to node (FVCOM), `mesh.sigma_nodes`
+holds the `(K, N)` table of every node (`1` at the surface, `0` at the bed),
+and `mesh.sigma` is a nominal table of `n = K - 1` equal layers (`1 - k / n`).
+Between the nodes the levels are blended inside the containing triangle, and
+the vertical kernels receive the nominal depth `H · s / n`, with `s` the
+particle's continuous layer number (`src/kelp/numerics/sigma_nodes.py`).
 
 
 ## 2. Finding the layer

@@ -58,6 +58,8 @@ import warnings
 
 import numpy as np
 
+from ..core.config import kh_field
+
 if TYPE_CHECKING:
     import xarray as xr
 
@@ -90,7 +92,11 @@ _KNOWN_READERS = {"fesomc": (".fesomc", "._fesomc_declare"),
                   "oceananigans": (".oceananigans.reader", ".oceananigans._declare"),
                   "lonlat_centre": (".lonlat_centre.reader", ".lonlat_centre._declare"),
                   "roms": (".roms.reader", ".roms._declare"),
-                  "healpix": (".healpix", "._healpix_declare"), "fesom14": ".fesom14",
+                  "mom6": (".mom6.reader", ".mom6._declare"),
+                  "fvcom": (".fvcom.reader", ".fvcom._declare"),
+                  "icon": (".icon.reader", ".icon._declare"),
+                  "healpix": (".healpix", "._healpix_declare"),
+                  "fesom14": (".fesom14", "._fesom14_declare"),
                   "cf_latlon": ".cf_latlon"}
 
 
@@ -251,7 +257,8 @@ def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
     Raises
     ------
     ValueError
-        ``max_levels < 2`` in 3-D mode.
+        ``max_levels < 2`` in 3-D mode; ``sigma_mean`` over a cut column on sigma layers; a cut of
+        levels that differ from node to node.
     """
     max_levels = getattr(mode, "max_levels", None)
     md = getattr(mesh, "metadata", None)
@@ -281,6 +288,16 @@ def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
             mesh.metadata = md
         md["sigma_full"] = full
     keep = min(int(max_levels), full.size)
+    if (keep < full.size and getattr(mesh, "vertical_coord", "zlevel") == "sigma"
+            and getattr(mode, "sigma_mean", False)):
+        raise ValueError(
+            f"mode.sigma_mean is the mean over all {full.size - 1} layers, and mode.max_levels: {max_levels} would "
+            f"keep {max(keep - 1, 0)} of them; remove mode.max_levels")
+    if keep < full.size and getattr(mesh, "sigma_nodes", None) is not None:
+        raise ValueError(
+            "the sigma levels of this run of the model differ from node to node, and there "
+            f"mode.max_levels: {max_levels} (of {full.size}) would end the fields at another depth at every "
+            "node. Valid: remove mode.max_levels")
     if sig.size != keep:
         mesh.sigma = full[:keep]
     if verbose:
@@ -289,6 +306,28 @@ def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
         else:
             print(f"Depth levels limited to {keep} "
                   f"(max depth {mesh.sigma[-1]:.1f}m)")
+
+
+def _refuse_eta_file(reader, config) -> None:
+    """Refuse ``data.ncinput_eta`` for a reader whose ``open_dataset`` has no ``eta_path``."""
+    if "eta_path" not in inspect.signature(reader.open_dataset).parameters:
+        raise ValueError(f"data.ncinput_eta: the reader of mesh.type {config.mesh.type!r} takes "
+                         "no separate file for the sea surface height; remove the key")
+
+
+def _refuse_lists(reader, config) -> None:
+    """Refuse a list in ``data.ncinput*`` for a reader that takes one path in each
+    (``one_path`` of the reader class: what that path may be)."""
+    valid = getattr(reader, "one_path", None)
+    if valid is None:
+        return
+    for key in ("ncinput", "ncinput_v", "ncinput_w", "ncinput_eta"):
+        given = getattr(config.data, key, "")
+        if isinstance(given, (list, tuple)):
+            if key == "ncinput_eta":
+                _refuse_eta_file(reader, config)
+            raise ValueError(f"data.{key} takes {valid} (mesh.type {config.mesh.type!r}), got a list "
+                             f"({list(given)!r})")
 
 
 def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
@@ -333,7 +372,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     ``()`` (every other run) nothing changes.
 
     ``passive_vars`` (``ResolvedModules.primary_scalars``: the scalars of the
-    run's own output its modules read once per step) are opened the way the
+    run's own output its modules read once per step; ``diffusion.var_kh`` joins
+    them) are opened the way the
     names of ``statistics.variables`` are: in the ``sample_vars`` of the open
     mode (:func:`_open_mode`) and among the HEALPix ``scalar_names``, never
     as ``extra_vars``, so the pure-ice layout rules do not apply to them.
@@ -363,8 +403,10 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         The rules of :func:`_time_option_kwargs`; a refusal of
         :func:`apply_time_options` (the dataset is closed first);
         ``data.ncinput_scalars`` for a reader that takes no such files;
-        ``data.ncinput_u`` for a reader whose ``open_dataset`` has no ``u_path``.
+        ``data.ncinput_u`` for a reader whose ``open_dataset`` has no ``u_path``;
+        a list of paths for a reader that takes one.
     """
+    _refuse_lists(reader, config)
     scalar_paths = getattr(config.data, "ncinput_scalars", "")
     if scalar_paths:
         from ._declare import declaration
@@ -393,9 +435,7 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
                     and diff.var_az not in extra["scalar_names"]):
                 extra["scalar_names"].append(diff.var_az)
     if getattr(config.data, "ncinput_eta", ""):
-        if "eta_path" not in inspect.signature(reader.open_dataset).parameters:
-            raise ValueError(f"data.ncinput_eta: the reader of mesh.type {config.mesh.type!r} takes "
-                             "no separate file for the sea surface height; remove the key")
+        _refuse_eta_file(reader, config)
         extra["eta_path"] = config.data.ncinput_eta
     if reads_az and "diffusion" in inspect.signature(reader.open_dataset).parameters:
         # the reader finds the files of the field from it (FESOM2: the
@@ -414,10 +454,21 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     extra.update(_dry_mask_kwargs(config))
     in_mode = ((*extra_vars, *passive_vars) if extra_vars and mesh.sides is not None
                else passive_vars)
-    ds = reader.open_dataset(config.data.ncinput,
-                             v_path=config.data.ncinput_v or None,
-                             w_path=config.data.ncinput_w or None,
-                             mode_cfg=_open_mode(config, extra=in_mode), **extra)
+    var_kh = kh_field(diff)
+    if var_kh is not None:
+        in_mode = (*in_mode, var_kh)
+    try:
+        ds = reader.open_dataset(config.data.ncinput,
+                                 v_path=config.data.ncinput_v or None,
+                                 w_path=config.data.ncinput_w or None,
+                                 mode_cfg=_open_mode(config, extra=in_mode), **extra)
+    except (ValueError, NotImplementedError) as exc:
+        if var_kh is None:                      # (a name for exc here would keep the files open)
+            raise
+        from ._kh import named_error
+        if (named := named_error(exc, var_kh)) is exc:
+            raise
+        raise named from exc
     try:
         ds = apply_time_options(ds, config.data, config.mesh.type)
     except Exception:
@@ -465,6 +516,23 @@ _TIME_UNIT_SECONDS = {
 }
 
 
+def refuse_dates_as_numbers(units, where: str = "the time axis of the data") -> None:
+    """Refuse a time whose numbers are dates (units like ``day as %Y%m%d.%f``, which
+    ``cdo -a`` writes): 20100201.0 is no count of days or seconds since a date.
+
+    ``units`` is the attribute of the time variable, ``where`` the start of the message.
+
+    Raises
+    ------
+    ValueError
+        The units hold ``as %``.
+    """
+    if " as %" in str(units):
+        raise ValueError(
+            f"{where} holds dates written as numbers (units {str(units)!r}), not a time since a "
+            "date; convert the files with 'cdo -r copy in.nc out.nc'")
+
+
 def extract_time_info(ds) -> Tuple[Optional[np.ndarray], Optional[float]]:
     """Extract time coordinate and compute file dt from a dataset.
 
@@ -480,11 +548,17 @@ def extract_time_info(ds) -> Tuple[Optional[np.ndarray], Optional[float]]:
         or None if the time coordinate cannot be interpreted.
         ``file_dt`` — time step between consecutive records in seconds,
         or None if there are fewer than 2 timesteps or times are irregular.
+
+    Raises
+    ------
+    ValueError
+        :func:`refuse_dates_as_numbers`.
     """
     if "time" not in ds.dims:
         return None, None
 
     time_var = ds["time"]
+    refuse_dates_as_numbers(time_var.attrs.get("units"))
     n = ds.sizes["time"]
 
     # Skip auto-generated integer indices (0, 1, 2, ...) — not real time —
@@ -751,7 +825,7 @@ def _time_option_kwargs(config) -> Dict[str, str]:
 
 #: mesh types whose reader opens only the variables a run consumes: the
 #: beaching dry mask is named to its ``open_dataset``
-_READER_OPENS_CONSUMED = ("fesom14",)
+_READER_OPENS_CONSUMED = ("fesom14", "fvcom")
 
 
 def _scalar_names(config, extra: Sequence[str] = (), *,
@@ -761,7 +835,8 @@ def _scalar_names(config, extra: Sequence[str] = (), *,
     the names of ``statistics.variables`` not among them (the read set of
     ``run_tracking``), then the names of ``passive`` not among them (the
     primary scalars the run's modules read once per step), then the names of
-    ``extra`` not among them (a pure-ice run's concentration).
+    ``extra`` not among them (a pure-ice run's concentration), then
+    ``diffusion.var_kh``.
 
     Parameters
     ----------
@@ -782,7 +857,8 @@ def _scalar_names(config, extra: Sequence[str] = (), *,
             and getattr(beach, "dry_mask_var", None)):
         names.append(str(beach.dry_mask_var))
     names.extend(str(n) for n in _added_read_vars(config))
-    for group in (passive, extra):
+    var_kh = kh_field(config.numerics.diffusion)
+    for group in (passive, extra, () if var_kh is None else (var_kh,)):
         names.extend(n for n in dict.fromkeys(str(n) for n in group) if n not in names)
     return names
 
@@ -866,7 +942,7 @@ def _open_mode(config, extra: Sequence[str] = ()):
 
 def _dry_mask_kwargs(config) -> Dict[str, str]:
     """``beaching.dry_mask_var`` as an ``open_dataset`` kwarg, for a reader
-    that opens only the consumed variables (``mesh.type: fesom14``).
+    that opens only the consumed variables (``mesh.type: fesom14``, ``fvcom``).
 
     Parameters
     ----------
@@ -1165,11 +1241,14 @@ def apply_time_options(ds, data_cfg, mesh_type: str) -> xr.Dataset:
         The rules of :func:`_check_time_options`; no ``time`` dimension; an
         axis without calendar dates (numeric, an index); a stamp off the
         convention, a gap, an overlap or a broken cadence (the messages
-        start with the label of :func:`_time_axis_label`).
+        start with the label of :func:`_time_axis_label`);
+        :func:`refuse_dates_as_numbers`.
     """
     opts = _check_time_options(data_cfg, mesh_type)
     if opts is None:
         return ds
+    if "time" in ds.variables:
+        refuse_dates_as_numbers(ds["time"].attrs.get("units"))
     from datetime import datetime
 
     import cftime
@@ -1477,35 +1556,39 @@ def _stamps_centred(config, ds) -> Optional[bool]:
         return None
 
 
-def missing_mean_text(ds) -> Optional[str]:
-    """The warning of the run's clock with ``time_averaging: mean``, which takes the interval to
-    the record before as the averaging window, on an interval more than 1.5 times the usual one (a
-    missing record; months and years differ by less); None without one, or where the files declare
-    the window."""
+def missing_record_text(ds, averaging: str) -> Optional[str]:
+    """The warning on an interval between records more than 1.5 times the usual one (a missing record;
+    months and years differ by less); None without one, or where the files declare the window.
+    ``averaging``: ``mean`` takes the interval to the record before as the averaging window,
+    ``instant`` a straight line in time between the two."""
     if declared_window(ds) is not None:
         return None
     times = extract_time_info(ds)[0]
     if times is None or len(times) < 3:
         return None
     gaps = np.diff(times)
-    usual = float(np.median(gaps))
+    usual = float(np.sort(gaps)[(gaps.size - 1) // 2])      # of two gaps the shorter
     wide = np.flatnonzero(gaps > 1.5 * usual)
     if not wide.size:
         return None
     k, epoch = int(wide[0]), time_axis_epoch(ds)
     more = f" ({wide.size} such intervals, this is the first)" if wide.size > 1 else ""
+    gap = (f"{gaps[k] / 86400.0:.6g} days lie between the stamps "
+           f"{_instant_text(float(times[k]), epoch)} and {_instant_text(float(times[k + 1]), epoch)}"
+           f"{more}, usually {usual / 86400.0:.6g}. Where a record is missing, ")
+    advice = ": complete the files, or run the parts before and after separately"
+    if averaging == "instant":
+        return (f"{gap}the current of the run is a straight line in time between the two (one record per "
+                f"step without numerics.temporal_interp){advice}")
     return (f"data.time_averaging is 'mean', which places each record half the interval to the "
-            f"record before it back, but {gaps[k] / 86400.0:.6g} days lie between the stamps "
-            f"{_instant_text(float(times[k]), epoch)} and {_instant_text(float(times[k + 1]), epoch)}"
-            f"{more}, usually {usual / 86400.0:.6g}. Where a record is missing, the one after it is "
-            "placed too early: complete the files, or run the parts before and after separately")
+            f"record before it back, but {gap}the one after it is placed too early{advice}")
 
 
 def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     """What ``kelp run`` and ``kelp info`` warn about ``data.time_averaging``, each text with
     its category: the key is not set, the ``cell_methods`` of U say the opposite, the stamps of
-    the means lie at the centre of their windows (:func:`centred_mean_text`), or a mean is missing
-    (:func:`missing_mean_text`).  Empty when the reader or the stamp options resolved the record
+    the means lie at the centre of their windows (:func:`centred_mean_text`), or a record is missing
+    (:func:`missing_record_text`).  Empty when the reader or the stamp options resolved the record
     times.
 
     Raises
@@ -1535,9 +1618,6 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
         elif "healpix" in mesh_type:
             hint = ("healpix products are typically daily means stamped at "
                     "the END of the averaging window (ng5 convention)")
-        elif "fesomc" in mesh_type:
-            hint = "FESOM-C typically writes instantaneous snapshots"
-            stamp_hint = ""
         else:
             hint = "The reader does not say how the model stamps its records"
         out.append((
@@ -1571,13 +1651,17 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
                     "data.time_stamp: centre and data.time_window (calendar_year, calendar_month, calendar_day or a "
                     "length such as '5 d')")
         for text in (centred_mean_text("data.", config.mesh.type, centred),
-                     missing_mean_text(ds)):
+                     missing_record_text(ds, averaging)):
             if text is not None:
                 out.append((text, RuntimeWarning))
     elif averaging == "mean" and declared.always_instant:
         out.append((f"data.time_averaging is 'mean', but {declared.time_stamp_hint[0]}. The one record "
                     "of these files stays at its stamp; several records would be placed half a window "
                     "early. Set data.time_averaging: instant", RuntimeWarning))
+    if averaging == "instant":
+        text = missing_record_text(ds, averaging)
+        if text is not None:
+            out.append((text, RuntimeWarning))
     return out
 
 
@@ -1611,6 +1695,37 @@ def run_auto_dt(file_dt: Optional[float],
     if file_dt is None and file_times is not None and len(file_times) > 1:
         return float(np.median(np.diff(file_times)))
     return file_dt
+
+
+def refuse_unknown_clock(dt: Optional[float], temporal_interp: bool,
+                         file_times: Optional[np.ndarray], file_dt: Optional[float]) -> None:
+    """Refuse a run whose clock the files do not give, before any output: one between the
+    records (``temporal_interp``) of unknown times, one without a step (``dt`` None) where
+    :func:`run_auto_dt` finds none.  ``file_times``, ``file_dt``: :func:`run_axis`.
+    ``run_tracking`` and ``kelp info`` call it."""
+    if temporal_interp and file_times is None:
+        raise ValueError(
+            "temporal_interp: true needs a physical time axis, but the "
+            "dataset's 'time' coordinate could not be decoded (missing, an "
+            "index 0..N-1 without units, or unparseable); set "
+            "numerics.file_dt to declare the snapshot interval, or set "
+            "temporal_interp: false")
+    if dt is None and run_auto_dt(file_dt, file_times) is None:
+        raise ValueError(
+            "Cannot auto-detect dt from file time coordinate. "
+            "Please set numerics.dt (and optionally numerics.file_dt) in the config."
+        )
+
+
+def run_axis(config, ds) -> Tuple[Optional[np.ndarray], Optional[float]]:
+    """``(file_times, file_dt)`` of :func:`run_record_axis` for a configured run on the
+    opened dataset ``ds`` (None: what the configuration alone says)."""
+    time_avg, _assumed = resolved_time_averaging(config)
+    times, file_dt = extract_time_info(ds) if ds is not None else (None, None)
+    n_time = int(ds.sizes.get("time", 0)) if ds is not None else 0
+    return run_record_axis(times, file_dt, n_time, time_averaging=time_avg,
+                           file_dt=config.numerics.file_dt,
+                           window=None if ds is None else declared_window(ds))
 
 
 def _iso_components(text: str):
@@ -1869,6 +1984,74 @@ def start_records(config, ds) -> List[int]:
                               else max(0, min(i, n_time - 1)) for i in every))
 
 
+def _levels_end(mesh) -> Optional[str]:
+    """The depth in words at which ``mode.max_levels`` ends the fields of ``mesh`` above the sea
+    floor, else None."""
+    full = mesh.metadata.get("sigma_full")
+    if full is not None and mesh.vertical_coord == "sigma":
+        if mesh.sigma[-1] > full[-1]:
+            return f"{1.0 - mesh.sigma[-1]:g} of the depth of the water"
+    elif full is not None and mesh.sigma[-1] < min(float(np.max(mesh.depth)), full[-1]):
+        return f"{mesh.sigma[-1]:g} m"
+    return None
+
+
+def check_scalars(reader, ds, mesh, mode, names: Sequence[str]) -> None:
+    """Refuse the scalars ``names`` that ``reader`` cannot read, by the names and dimensions
+    of ``ds``: its ``check_scalar_fields``, which its ``read_scalar_fields`` calls too.  No value
+    is read (a record in 3-D may be gigabytes), so ``kelp info`` asks here where a run
+    reads the start record.  A reader without that function refuses in ``open_dataset``."""
+    check = getattr(reader, "check_scalar_fields", None)
+    if check is not None and names:
+        check(ds, mesh, [str(n) for n in names], mode)
+
+
+def _statistics_variable_error(name: str, exc: Exception) -> ValueError:
+    """The refusal of a name of ``statistics.variables`` the reader refused with ``exc``."""
+    return ValueError(
+        f"statistics.variables: {name!r} cannot be read from the "
+        f"run's dataset at the start record ({exc}); valid: the "
+        "name of a scalar variable the dataset holds")
+
+
+def check_statistics_variables(reader, ds, mesh, config) -> None:
+    """:func:`check_scalars` for the names ``statistics.variables`` adds to the run, with the
+    text of the run (``tracking._statistics_variable_bytes``).  ``kelp info`` calls it."""
+    for name in _added_read_vars(config):
+        try:
+            check_scalars(reader, ds, mesh, config.mode, [name])
+        except (ValueError, KeyError) as exc:
+            raise _statistics_variable_error(name, exc) from exc
+
+
+def _refuse_beaching_inputs(config, ds) -> None:
+    """The refusals of a beaching configuration on the opened dataset:
+    ``beaching.use_eta`` without a sea-surface height.  ``run_tracking``,
+    ``kelp info`` and ``kelp.statistics.FlowSampler`` call it (beaching enabled)."""
+    beach_cfg = config.numerics.beaching
+    eta_names = ["ssh", "eta", "zos"]
+    cfg_eta = getattr(config.mode, "var_eta", None)
+    if cfg_eta:
+        eta_names.append(cfg_eta)
+    if (beach_cfg.use_eta and "fesom14_has_eta" in ds.attrs
+            and not int(ds.attrs["fesom14_has_eta"])):
+        # the FESOM 1.4 reader opened no sea-surface height: eta = 0
+        name = cfg_eta or "zos"
+        raise ValueError(
+            "beaching.use_eta: true needs the sea-surface height, but no "
+            f"file under data.ncinput holds {name!r} (FESOM 1.4 data "
+            "without it has eta = 0 everywhere, so eta never dries a "
+            f"node). Add the {name!r} files to data.ncinput (or set "
+            "mode.var_eta to the name the files use), or set "
+            "beaching.use_eta: false")
+    if beach_cfg.use_eta and not any(k in ds for k in eta_names):
+        raise ValueError(
+            "beaching.use_eta=true requires an ssh/eta/zos (or the "
+            "configured mode.var_eta) variable in the dataset (the "
+            "FESOM2 reader otherwise substitutes zeros, hiding all "
+            "eta-driven drying).")
+
+
 def check_az_source(config, reader, mesh, ds) -> None:
     """Refuse a run whose vertical kick (``numerics.diffusion.az_enabled``) has a source it
     cannot use.
@@ -1912,13 +2095,7 @@ def check_az_source(config, reader, mesh, ds) -> None:
     check = getattr(reader, "check_var_az", None)
     if check is not None:
         check(mesh, ds, var_az, start_records(config, ds))
-    full = mesh.metadata.get("sigma_full")
-    end = None
-    if full is not None and mesh.vertical_coord == "sigma":
-        if mesh.sigma[-1] > full[-1]:
-            end = f"{1.0 - mesh.sigma[-1]:g} of the depth of the water"
-    elif full is not None and mesh.sigma[-1] < min(float(np.max(mesh.depth)), full[-1]):
-        end = f"{mesh.sigma[-1]:g} m"
+    end = _levels_end(mesh)
     if end is not None:
         warnings.warn(
             f"mode.max_levels: {config.mode.max_levels} with diffusion.var_az: the field ends at "
@@ -2669,8 +2846,8 @@ def _read_kh_fields(ds, timestep, mesh, diffusion):
     """
     if diffusion is None:
         return None
-    if not getattr(diffusion, "enabled", False):
-        return None
+    if not getattr(diffusion, "enabled", False) or getattr(diffusion, "scheme", None) == "hastings1970":
+        return None                             # (hastings1970 has its one field, var_kh)
 
     name_x = _resolve_kh_var_name(
         ds, getattr(diffusion, "var_kh_zonal", None), _DEFAULT_KH_X_NAMES

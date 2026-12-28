@@ -9,7 +9,7 @@
 
 The horizontal velocity of a 3-D run sits at the **layer centres** (FESOM2
 `unod`/`vnod` on the nodes and `u`/`v` on the elements, the HEALPix `uo`/`vo`,
-FESOM-C `u`/`v` on the sigma layers: `K-1` rows; on C-grids the speeds on the cell sides). By default it is
+FESOM-C and FVCOM `u`/`v` on the sigma layers: `K-1` rows; on C-grids the speeds on the cell sides). By default it is
 **piecewise constant in depth**: every member of the interpolation stencil — a
 vertex, or an element — reads the row of the particle's layer (the layer of
 [layers.md](layers.md) §2, found in the nearest node's column; on a sigma mesh in the particle's own
@@ -66,7 +66,7 @@ the output file exists, and so it does on a mesh with ice-shelf cavities
 `linear` runs ([ice_shelves.md](ice_shelves.md) §6.3). A `max_levels` cut caps `last_e`
 at the last kept point; the bed stays.
 
-**Sigma columns** (FESOM-C, `vertical_coord == "sigma"`). A sigma column has
+**Sigma columns** (FESOM-C and FVCOM, `vertical_coord == "sigma"`). A sigma column with one level table has
 the same layers everywhere, stretched to its own height, so the coordinate of
 the rule is the **sigma fraction** `s = z / H_p` of the particle's column (0 at
 the surface, 1 at the bed; `H_p = max(d + η, D_min)` interpolated at the
@@ -93,9 +93,13 @@ last kept centre (the layer path stays in the last kept layer there). A NaN `s`
 is read as `+inf`: the bottom centre. "Exact" on a sigma mesh means **exact for
 a field linear in `s`**; on a flat bed that is also linear in `z`, but **on a
 sloping bed a field linear in `z` is not claimed**: sigma data cannot represent
-it exactly in either mode.
+it exactly in either mode. Where the sigma levels differ from node to node
+(FVCOM), each stage maps `clip(z_stage / H_p, 0, 1)` into the nominal equal-layer
+coordinate so that linear interpolation between the nominal layer centres matches
+linear interpolation between the blended layer centres at the particle
+(`integrators._sigma_uv_coord`, `sigma_nodes.nominal(..., centres=True)`).
 
-**Cell sides** (C-grids: NEMO `cgrid`, MITgcm, Oceananigans, ROMS, currents at cell centres). No table is built;
+**Cell sides** (C-grids: NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, currents at cell centres). No table is built;
 `mode.uv_vertical: linear` works on every side of a cell by itself. The speed follows straight lines between the centres of
 the layers of this side, with the thickness the side has in each layer (a partial lowest layer with its own). The place inside a
 layer is the fraction of the layer of the particle's cell: a thinner side is stretched over it, as with `layer`. At the interface between the layers `k-1` and `k`, of the thicknesses `h`, the speed is
@@ -260,7 +264,7 @@ node-layout u/v (FESOM2 `unod`/`vnod`, the HEALPix dual geometry, FESOM 1.4)
 with `numerics.uv_interp: barycentric`, and on FESOM2 element-layout u/v
 (`u`/`v`) with `leastsq`, `edge_leastsq` (either `edge_leastsq_bc`) or
 `barycentric`; the other element-layout geometry, the HEALPix pixel geometry,
-is 2-D only. On FESOM-C sigma meshes the same table of layouts and
+is 2-D only. On FESOM-C and FVCOM sigma meshes the same table of layouts and
 interpolators: element u/v (`u`/`v`) with `leastsq`, `edge_leastsq` or
 `barycentric`, node u/v with `barycentric` (no element bottoms needed). On C-grids,
 ROMS layers included, `uv_interp` is `side`. No mesh takes `linear` together with a module that adds a

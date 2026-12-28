@@ -20,6 +20,9 @@ Side-velocity meshes & core/side\_grid.py, readers/ (\_sides.py, \_raster.py, \_
 Structured grids and NEMO & readers/structured.py, readers/nemo/ (reader.py, \_declare.py, \_layout.py, \_mesh.py, \_vertical.py) & \cref{ch:mesh,ch:input} \\
 MITgcm reader & readers/mitgcm/ (reader.py, \_declare.py, \_grid.py) & \cref{sec:mesh-sources,sec:input-reader} \\
 Oceananigans reader & readers/oceananigans/ (reader.py, \_declare.py, \_grid.py) & \cref{sec:mesh-sources,sec:vert-moving,sec:input-reader} \\
+MOM6 reader & readers/mom6/ (reader.py, \_declare.py, \_grid.py) & \cref{sec:mesh-sources,sec:vert-moving,sec:input-reader} \\
+ICON-O reader & readers/icon/ (reader.py, \_declare.py, \_grid.py) & \cref{sec:mesh-sources,sec:input-reader} \\
+FVCOM reader & readers/fvcom/ (reader.py, \_mesh.py, \_declare.py), readers/\_sigma.py & \cref{sec:mesh-sources,sec:input-reader} \\
 ROMS and CROCO reader & readers/roms/ (reader.py, \_declare.py, \_grid.py) & \cref{sec:mesh-sources,sec:vert-moving,sec:input-reader} \\
 Currents at cell centres & readers/lonlat\_centre/ (reader.py, \_declare.py, \_grid.py), readers/\_lonlat.py & \cref{sec:mesh-sources,sec:input-reader} \\
 Water without vertical motion & readers/\_w\_source.py & \cref{sec:vert-wsign} \\
@@ -38,7 +41,7 @@ Coordinate frame / rotation & core/rotation.py, readers/fesom2.py, readers/healp
 Time integration & numerics/integrators.py & \cref{ch:integration} \\
 Fused kernels & numerics/integrators.py, numerics/interpolate.py & \cref{ch:fused} \\
 Temporal reconstruction & numerics/temporal\_reconstruct.py, core/io.py & \cref{ch:temporal} \\
-Stochastic diffusion & numerics/diffusion.py, numerics/az\_substeps.py, numerics/rng.py & \cref{ch:diffusion} \\
+Stochastic diffusion & numerics/diffusion.py, numerics/varying\_kh.py, numerics/az\_substeps.py, numerics/rng.py, readers/\_kh.py & \cref{ch:diffusion} \\
 Particle state, properties \& lifecycle & core/particles.py, core/properties.py, core/release.py & \cref{ch:lifecycle,sec:mod-output} \\
 Seeding helpers & core/particles\_gen.py & \cref{ch:lifecycle} \\
 Beaching & numerics/beaching.py, tracking.py & \cref{sec:life-beach} \\
@@ -96,7 +99,8 @@ check\_depth\_linear\_record, refuse\_elem\_cavities & numerics/vertical\_uv.py 
 \_interp\_bary\_elem\_core\_dl, \_dl\_elem\_wet\_mean & numerics/interpolate.py & \cref{sec:vert-uvdepth} \\
 \_check\_depth\_linear\_entry, \_sigma\_frac\_for\_uv & numerics/integrators.py & \cref{sec:vert-uvdepth} \\
 \_fused\_euler\_step\_3d\_dl, \_fused\_rk2\_step\_3d\_bary\_tinterp\_dl, \_fused\_rk2\_step\_3d\_bary\_pchip\_dl & numerics/integrators.py & \cref{sec:vert-uvdepth,sec:perf-schemes} \\
-\_check\_uv\_vertical\_option, \_validate\_uv\_compat, \_check\_linear\_element\_mesh, \_mark\_depth\_linear & tracking.py & \cref{sec:vert-uvdepth} \\
+\_check\_uv\_vertical\_option, \_validate\_uv\_compat, \_check\_linear\_element\_mesh & side\_checks.py & \cref{sec:vert-uvdepth} \\
+\_mark\_depth\_linear & tracking.py & \cref{sec:vert-uvdepth} \\
 \_validate\_restart\_uv\_vertical & tracking.py & \cref{sec:out-restart} \\
 \_elem\_level\_metadata & readers/fesom2.py & \cref{sec:mesh-elem-bottoms} \\
 Fesom14Reader (load\_mesh, open\_dataset, prepare, read\_velocities) & readers/fesom14/reader.py & \cref{sec:mesh-fesom14,sec:input-reader} \\
@@ -209,7 +213,7 @@ bind\_kernel, render\_sum\_driver, resolve\_generated\_dir, generated\_dir, buil
 HookLayout, layout\_of, InitDriver, UpdateDriver, AddDriver, LockDriver, FieldLockDriver, ColumnDriver, PostDriver, ResolveDriver, INT64\_GUARD, int64\_refused, check\_int64\_flags & backends/numba/\allowbreak hook\_drivers.py & \cref{sec:mod-drivers,sec:mod-output} \\
 DEFAULT\_BLOCK, FAMILIES, generic\_step, \_ocean\_2d, \_ocean\_euler\_3d, \_ocean\_rk2\_3d, \_combine, \_final, \_run\_twin & backends/numba/\allowbreak rk\_driver.py & \cref{sec:surf-rkdriver} \\
 DynamicWeights, check\_start\_values, quantise\_dynamic, check\_velocity\_terms, check\_weights\_property & statistics/ (weights.py, weights\_kernel.py, config.py) & \cref{sec:col-bgc-weights,sec:oil-stats-weights,sec:surf-limits} \\
-Buoyancy, SettlingLaw, w\_term, reentrain, resuspend, resuspend\_waves, resuspend\_sigma, resuspend\_waves\_sigma, Resuspension, BedWaves, critical\_stress\_\allowbreak soulsby\_whitehouse1997, init\_w\_constant, init\_w\_column, init\_w\_uniform, init\_w\_normal, init\_w\_lognormal, settle\_* & modules/buoyancy.py & \cref{sec:mod-buoyancy,sec:col-buoyancy} \\
+Buoyancy, SettlingLaw, w\_term, reentrain, resuspend, resuspend\_waves, resuspend\_sigma, resuspend\_waves\_sigma, resuspend\_terrain, resuspend\_waves\_terrain, Resuspension, BedWaves, critical\_stress\_\allowbreak soulsby\_whitehouse1997, init\_w\_constant, init\_w\_column, init\_w\_uniform, init\_w\_normal, init\_w\_lognormal, settle\_* & modules/buoyancy.py & \cref{sec:mod-buoyancy,sec:col-buoyancy} \\
 DielMigration, sin\_solar\_elevation, band\_velocity, richards\_tau, isolume\_band, chl\_attenuation, w\_solar\_switch, w\_isolume, w\_isolume\_field, w\_isolume\_field\_chl, w\_isolume\_solar\_chl, w\_fixed\_band, dvm\_phase\_of & modules/dvm.py & \cref{sec:mod-dvm} \\
 SeaIce, sea\_ice\_post, sea\_ice\_lock, sea\_ice\_init\_state, sea\_ice\_pure\_book, \_two\_state\_rules & modules/sea\_ice.py & \cref{ch:seaice} \\
 Windage, init\_wind\_factor, windage\_2d\_absolute, windage\_2d\_relative, windage\_taper\_absolute, windage\_taper\_relative, windage\_surface\_only\_absolute, windage\_surface\_only\_relative & modules/windage.py & \cref{sec:surf-windage} \\

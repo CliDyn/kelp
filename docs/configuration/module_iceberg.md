@@ -30,7 +30,7 @@ modules:
     thickness_m: {source: seed_column, column: 9}   # m, [1, 1000] (total thickness, not draft)
     scale:       {source: seed_column, column: 10}  # > 0; default 1.0
     temp_var: temp                       # ocean temperature (K or degC); needed with decay
-    salt_var: salt                       # needed with basal_gate: freezing, basal_law: three_equation
+    salt_var: salt                       # ocean salinity (not in kg/kg); needed with basal_gate: freezing, basal_law: three_equation
                                          # or side_melt: rackow2017
     atmos_stream: atmos                  # 10-m wind stream (u10, v10)
     ice_stream: ice                      # sea-ice stream (conc, u, v, volume); needed with lock
@@ -76,7 +76,7 @@ modules:
 ```
 
 - **Where it runs:** `fesom2` (node or element velocities), `healpix` (`dual`),
-  and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `lonlat_centre`),
+  and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `lonlat_centre`),
   2-D or 3-D z-levels, forward in
   time; `mesh.type: roms` in 2-D only. Sea ice (`ice_stream`) is read with `fesom2`, `healpix`, `nemo` and `mitgcm`; on
   the other meshes set `lock: false`. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`

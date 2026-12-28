@@ -1,0 +1,40 @@
+# ==========================================================================
+# kelp example — MOM6 output on levels in metres (axis z_l), regional grid,
+# 3-D (docs/mom6.md)
+# ==========================================================================
+# Needs the static file of the run, umo and vmo on all levels with z_i, and
+# ssh. w is computed from the transports through the sides. Seeds:
+# "lon lat depth_m" with depth positive down, from the moving surface.
+
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  sample_vars: [thetao, so]    # fields at the cell centres on z_l
+
+numerics:
+  dt: 1800.0
+  integrator: rk2
+  output_freq: 12
+  temporal_interp: true        # blend between records
+  prefetch_background: 1       # the next record is read while the steps run; one record more in memory, same results
+
+mesh:
+  type: mom6                   # numerics.uv_interp: side is set automatically
+  meshpath: path/to/ocean_static.nc
+  rho0: 1035.0                 # RHO_0 in MOM_parameter_doc.all of the run
+
+data:
+  ncinput:                     # files, globs or lists; every variable may have files of its own
+    - path/to/ocean_daily_z.*.nc     # umo, vmo, thetao, so
+    - path/to/ocean_daily.*.nc       # ssh
+  inicloud: particles_3d.dat
+  output_path: ./.tmp/mom6_tracks_3d.zarr
+  time_stamp: centre           # the model stamps means at the centre of their window
+  time_window: calendar_day    # calendar_month for monthly means; snapshots: time_averaging: instant in place of both
+  # ts_convention: teos10      # when the model runs with conservative temperature
+
+time:
+  start_time_idx: 0
+  n_steps: 1440
+  on_exhausted: stop

@@ -29,7 +29,7 @@ numerics:
 - **Do not take `AKv`.** It is the viscosity, the mixing of momentum. It lies at the same points, so the run accepts it, with a warning. In Hood Canal it is twice `AKs` (median).
 - The files need no change. The value at the bed is not read, there the mixing goes to 0.
 - Without such a variable in the files use a constant, `az_const`, in place of `var_az`. History files of ROMS hold `AKs` only if the output of it was switched on.
-- Mixing to the side: `kh_zonal` and `kh_meridional`, both with the same value.
+- Mixing to the side: `kh_zonal` and `kh_meridional` with the same value (`scheme: uniform`), or a spatially varying diffusivity field `var_kh` at the rho points (one value per column or per layer, from `data.ncinput` or `data.ncinput_scalars`) with `scheme: hastings1970` ([diffusion/varying_in_3d.md](../diffusion/varying_in_3d.md)).
 
 ### When you need it
 

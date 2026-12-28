@@ -27,8 +27,8 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import _detect_engine, register, set_meshpath
-from .._records import (cell_scalars, decode, files, held, is_time, join, open_raw_file, open_scalars,
-                        side_speeds, uneven_records, with_dims)
+from .._records import (cell_scalars, decode, decode_with_bounds, files, held, is_time, join, open_raw_file,
+                        open_scalars, side_speeds, uneven_records, with_dims)
 from .._sides import (SideStreams, layers_that_move, refuse_other_times, side_stretch,
                       stretch_of_height, velocity_names, vertical_velocity)
 from .._tiles import tile_dim, tiles_first
@@ -358,14 +358,7 @@ class MitgcmReader(SideStreams):
         the time dimension ``time`` and keep the bounds of the time.  ``"u"``, the run's
         velocity, goes by ``mode.var_u``, else by the names that U has in the files."""
         def opener(path, name):
-            raw = open_raw_file(path)
-            ds = decode(raw, name, _HEAD, TIME_DIMS)
-            time = ds["time"]
-            bounds = time.attrs.get("bounds") or time.encoding.get("bounds")
-            if bounds in raw.variables:
-                ds[bounds] = decode(raw, bounds, _HEAD, TIME_DIMS)[bounds]
-            ds.set_close(raw.close)
-            return ds
+            return decode_with_bounds(open_raw_file(path), name, _HEAD, TIME_DIMS)
 
         if var != "u" or config.mode.var_u:
             var = config.mode.var_u if var == "u" else var

@@ -45,7 +45,7 @@ Localization relies on a handful of `Mesh` fields
 - **`nodes_lon`, `nodes_lat`** `(N,)` — node coordinates in degrees. The
   nearest-node search works directly on these.
 - **`elem_nodes`** `(E, max_verts)` — element→node connectivity, **0-based and
-  `-1` padded**. FESOM2 elements are triangles (`max_verts = 3`); FESOM-C, HEALPix and the
+  `-1` padded**. FESOM2 and FVCOM elements are triangles (`max_verts = 3`); FESOM-C, HEALPix and the
   C-grids have quads (`max_verts = 4`), where a triangle is stored either with its fourth
   slot repeating the first node or set to `-1`. The containment test reads the
   vertex coordinates of a candidate element from here, after compacting away the
@@ -519,7 +519,7 @@ The table below follows `src/kelp/numerics/integrators.py:_fused_choice` (plus
 
 | Mesh and velocity layout | Dimension | Integrator | Interpolation | Whole-step compiled kernel | Better choice |
 |---|---|---|---|---|---|
-| Element layout (`fesom2` `u`/`v`, `fesomc` `u2d`/`v2d`) | 2-D | `euler`, `rk2`, `rk4` | `leastsq` (steady, linear, or PCHIP for `rk2`/`rk4`) | yes | `local` (`walk` is ignored and warns once) |
+| Element layout (`fesom2` `u`/`v`, `fesomc` `u2d`/`v2d`, `fvcom` `u`/`v`) | 2-D | `euler`, `rk2`, `rk4` | `leastsq` (steady, linear, or PCHIP for `rk2`/`rk4`) | yes | `local` (`walk` is ignored and warns once) |
 | Element layout | 2-D | `rk45` | `leastsq` | yes | `local` (`walk` is refused) |
 | Element layout | 2-D | `euler`, `rk2`, `rk4` | `barycentric`, `edge_leastsq` | no | `walk` |
 | Node layout (`fesom2` `unod`/`vnod`, `healpix`, `fesom14`, NEMO `tpoint`) | 2-D | `rk2`, `rk4` | `barycentric` (next snapshot present, linear in time) | yes | `local` (`walk` switches the kernel off) |
@@ -529,8 +529,8 @@ The table below follows `src/kelp/numerics/integrators.py:_fused_choice` (plus
 | Element layout | 3-D z-level | `euler` (`w_interp` `barycentric`/`idw`); `rk2`, `rk4` (any `w_interp`) | `barycentric`, `edge_leastsq`, `leastsq` | no (RK4 in 3-D has none) | `walk` (`leastsq` warns once and uses `walk` for the domain check only) |
 | Node layout | 3-D z-level | `rk2` | `barycentric` with `w_interp` `nearest` or `barycentric` (steady, linear, or PCHIP) | yes | `local` (`walk` switches the kernel off) |
 | Node layout | 3-D z-level | `rk4` (any `w_interp`); `euler`; `rk2` with `w_interp` `leastsq`/`idw` | `barycentric` | no (RK4 in 3-D has none) | `walk` |
-| Sigma (`fesomc`, element or node layout) | 3-D sigma | `euler`, `rk2`, `rk4` | any | no | `walk` (`leastsq` warns once and uses `walk` for the domain check only) |
-| Cell sides (NEMO `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `roms`, `lonlat_centre`, any `velocity_layout == "side"`) | 2-D and 3-D | `euler`, `rk2`, `rk4` | `side` (including diffusion, sea ice, icebergs) | no | `walk` (automatic default when unset or `null`) |
+| Sigma (`fesomc`, `fvcom`; element or node layout) | 3-D sigma | `euler`, `rk2`, `rk4` | any | no | `walk` (`leastsq` warns once and uses `walk` for the domain check only) |
+| Cell sides (NEMO `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre`, any `velocity_layout == "side"`) | 2-D and 3-D | `euler`, `rk2`, `rk4` | `side` (including diffusion, sea ice, icebergs) | no | `walk` (automatic default when unset or `null`) |
 
 **Measured speed** (1e6 particles, 4 threads, nanoseconds per particle and step):
 

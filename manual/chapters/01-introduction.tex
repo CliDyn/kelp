@@ -4,11 +4,13 @@
 unstructured and on structured meshes. It reads the output of
 \begin{itemize}
   \item the FESOM family: FESOM2 \citep{danilov2017fesom2} and its predecessor FESOM~1.4
-    \citep{wang2014fesom14} on triangular meshes, and the coastal model FESOM-C \citep{androsov2019fesomc} on meshes
+    \citep{wang2014fesom14} on triangular meshes, and the coastal models FVCOM \citep{chen2003fvcom} on triangular meshes and FESOM-C \citep{androsov2019fesomc} on meshes
     that mix triangles and quadrilaterals;
   \item any model whose fields were remapped to the HEALPix grid \citep{gorski2005healpix};
   \item the structured C-grid models NEMO \citep{madec2026nemo}, in regional and global configurations, and
-    MITgcm \citep{marshall1997mitgcm}, on longitude--latitude, curvilinear and tiled grids, and Oceananigans on longitude--latitude grids;
+    MITgcm \citep{marshall1997mitgcm}, on longitude--latitude, curvilinear and tiled grids, Oceananigans on longitude--latitude grids, and MOM6 \citep{adcroft2019om4} on regional
+    grids with levels in metres;
+  \item ICON-O \citep{korn2022icono}, a C-grid model on triangles;
   \item the regional models ROMS \citep{shchepetkin2005roms} and CROCO, whose layers follow the bottom;
   \item currents given at the cell centres of a longitude--latitude grid, as ocean services publish them.
 \end{itemize}
@@ -69,11 +71,10 @@ ocean models.
 
 The models differ in how they divide the ocean into cells. FESOM2 uses an unstructured triangular mesh and
 fixed depth levels. FESOM~1.4 uses the same kind of mesh and levels, but it is a finite-element model: all its fields
-are piecewise linear and live together on the levels at the nodes. FESOM-C mixes triangles and quadrilaterals and
-has a terrain-following vertical coordinate. The HEALPix grid divides the sphere into pixels of equal area. NEMO and
+are piecewise linear and live together on the levels at the nodes. FVCOM uses triangles and FESOM-C mixes triangles and quadrilaterals; both have a terrain-following vertical coordinate. The HEALPix grid divides the sphere into pixels of equal area. NEMO and
 MITgcm use structured grids, addressed by row and column, with the velocity components on the sides of the cells
 (the Arakawa C-grid). The arrangement itself is not tied to structured grids: ICON-O uses it on triangles and MPAS-Ocean on
-polygons. In this manual ``C-grid'' always means quadrilateral cells; the other two are not supported.
+polygons. In \textsf{KELP} a C-grid mesh always has quadrilateral cells: the triangles of ICON-O are cut into three of them each, and polygons are not supported.
 
 \textsf{KELP} brings all of them into one form: a list of nodes, and elements that are triangles or
 quadrilaterals. A HEALPix product becomes either a mesh whose nodes are the pixel centres (quadrilaterals, with
@@ -92,9 +93,9 @@ models store different quantities at different geometric locations. The
 horizontal velocity may be defined at the element vertices
 (``node-layout'' fields, such as the FESOM2 variables \conf{unod} and
 \conf{vnod}, the FESOM~1.4 velocities and the HEALPix pixel-centre mesh), at the element centroids
-(``element-layout'' fields, such as the FESOM2 variables \conf{u} and \conf{v} and the FESOM-C
+(``element-layout'' fields, such as the FESOM2 variables \conf{u} and \conf{v} and the FESOM-C and FVCOM
 velocities), or as one normal component on each side of a cell (``side-layout'' fields, the C-grids of NEMO,
-MITgcm, Oceananigans and ROMS). The
+MITgcm, Oceananigans, MOM6, ICON-O and ROMS). The
 vertical velocity and other interface quantities are defined at the vertical
 interfaces that bound the depth layers, while scalar fields such as temperature
 and salinity are defined at the nodes or, on a C-grid, for the whole cell. In the vertical, most producers store the three-dimensional
@@ -107,7 +108,7 @@ different interpolation stencil, a distinction that recurs throughout
 The engine ships with ready configurations that make these choices concrete: global two-dimensional
 runs on node velocities, a regional three-dimensional run with vertical velocity and sampled temperature
 and salinity, HEALPix runs, a three-dimensional run on level-wise FESOM~1.4
-output, its mesh recovered from the cell polygons of the data files, runs on the C-grids of NEMO, MITgcm, Oceananigans and ROMS, and a run on currents at cell centres. Where this manual quotes a size it is usually that of
+output, its mesh recovered from the cell polygons of the data files, runs on the C-grids of NEMO, MITgcm, Oceananigans, MOM6, ICON-O and ROMS, an FVCOM run, and a run on currents at cell centres. Where this manual quotes a size it is usually that of
 the FESOM2 \emph{core2} global mesh (\num{126858} nodes, 48 vertical interfaces reaching to about
 \SI{6250}{\metre}). The object of this document is the engine, not any experiment run with it.
 

@@ -25,9 +25,11 @@ al., 2015) with pressure `p [dbar] = z [m]` and dynamic viscosity `mu_w`
   salinity; `teos10`: Conservative Temperature and Absolute Salinity) selects
   the equation-of-state branch.
 - `temp_var` must carry a `units` attribute in kelvin (`K`, `kelvin`, `Kelvin`,
-  subtracting `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`,
+  subtracting `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`, `degrees_C`,
   `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, offset `0`).
-  Missing or unrecognised units are refused before output.
+  Missing or unrecognised units are refused before output. A `salt_var` whose
+  `units` attribute is in `kg/kg` (`kg/kg`, `kg kg-1`) is also refused before
+  output; practical salinity or `g/kg` is expected.
 - A sample is usable when temperature and salinity are finite and salinity is
   `>= 0`. On an unusable sample, evaporation skips the step, entrainment rate
   `Q` and rise speed `oil_w` are set to `0`, density and viscosity (with a

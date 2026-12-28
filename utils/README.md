@@ -267,7 +267,8 @@ python utils/seed_by_transport.py job.yaml [--force]
 
 Cuts a section into pieces and depth cells, splits each cell into `N × N` sub-cells
 (along the piece only in 2-D) so that no seed carries more than `max_transport`,
-and writes one seed per sub-cell centre with the weight `|T|`, the magnitude of
+and writes one seed per sub-cell centre (1 cm before the section, so that the run counts it
+when it crosses) with the weight `|T|`, the magnitude of
 the transport through the sub-cell computed from the velocity the run of `config`
 reads there at each release instant (`kelp.statistics.sample_velocity`). The sign
 of the transport is never in the weight: a run that reads the file with
@@ -288,8 +289,8 @@ refused):
 - **`max_piece_km`** (default `5.0`) — the longest piece of the section.
 - **`depth_edges`** (3-D, required there) — at least two depths ≥ 0, strictly
   increasing; each depth cell is clipped to the run's bed at each column. On a
-  FESOM-C sigma mesh that bed is the deepest interface the run keeps, so it follows
-  `mode.max_levels`.
+  sigma mesh (FESOM-C, FVCOM) that bed is the deepest interface the run keeps, so it follows
+  `mode.max_levels` where levels are shared.
 - **`thickness`** (2-D, required there) — the layer thickness in metres.
 - **`release_sec`** (required) — the release offsets, each a whole number of
   steps of `numerics.dt`, two never on one step, before the run's last step.

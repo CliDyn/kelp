@@ -77,10 +77,11 @@ Two more rules belong to the directory case:
   (not an error). A non-exact directory (e.g. `u.nc`/`v.nc`) is read by the prefix
   globs above. This path needs `dask` installed.
   *Limitation:* multi-year mode joins the velocities, eta, `mode.sample_vars`,
-  `statistics.variables`, the variables that physics modules read from the run's own output, and
-  `diffusion.var_az` (fesom2, active Az kick) —
-  `beaching.dry_mask_var` and spatial-diffusion Kh fields are not
-  joined over the years (use single-year or pre-concatenated input for those).
+  `statistics.variables`, the variables that physics modules read from the run's own output,
+  `diffusion.var_az` (fesom2, active Az kick), and `diffusion.var_kh`
+  (`scheme: hastings1970`) — `beaching.dry_mask_var` and the 2-D `em`/`m1` Kh
+  fields (`var_kh_zonal`, `var_kh_meridional`) are not joined over the years
+  (use single-year or pre-concatenated input for those).
 - **Mesh-diagnostic conventions.** The NetCDF mesh loader is convention-agnostic:
   it reads coordinates, element connectivity, and vertical levels by *variable
   name* across the known FESOM2 diag layouts — `lon`/`lat` + `elements` + `nz`;
@@ -135,7 +136,8 @@ along time per variable, and refuses `data.ncinput_w` (W is computed from side
 fluxes): [mitgcm/inputs.md](../mitgcm/inputs.md) §2 and [configuration/input_files.md](../configuration/input_files.md) §5.1. Oceananigans
 (`mesh.type: oceananigans`) and currents at cell centres (`mesh.type: lonlat_centre`)
 take paths, globs, or lists in the same keys; `lonlat_centre` also in
-`data.ncinput_w`: [oceananigans.md](../oceananigans.md) §3, [lonlat_centre.md](../lonlat_centre.md) §2. ROMS (`mesh.type: roms`) takes the same
+`data.ncinput_w`: [oceananigans.md](../oceananigans.md) §3, [lonlat_centre.md](../lonlat_centre.md) §2. MOM6 (`mesh.type: mom6`)
+takes the same keys as Oceananigans; its variables may lie in files of their own: [mom6.md](../mom6.md) §2; so does ICON-O (`mesh.type: icon`): [icon.md](../icon.md) §2. ROMS (`mesh.type: roms`) takes the same
 keys without `data.ncinput_w`, and leaves out a first record that repeats the last one of the file before:
 [roms/files.md](../roms/files.md) §2. HEALPix
 (`mesh.type: healpix`) takes one store per key: `ncinput` is u's store, and v,
@@ -183,6 +185,7 @@ rotate the geographic vectors into it.
   often **daily**, while element `u`/`v` may be **monthly**; the mesh is a
   FESOM2 `fesom.mesh.diag.nc` (core2/`.comp`/UGRID conventions auto-detected).
   *FESOM-C* is a single coastal NetCDF (sigma coordinates).
+  *FVCOM*: one or more files with all variables and the mesh ([fvcom.md](../fvcom.md) §1).
   *HEALPix twins* (validation-grade): combined one-year stores with daily node
   `uo/vo/wo/ssh/temp/salt`, self-contained incl. the vertical table; the tests that
   use them read the directory from `KELP_TEST_DATA` (see `tests/test_healpix_real_core2.py`).

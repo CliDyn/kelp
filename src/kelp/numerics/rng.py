@@ -40,7 +40,7 @@ __all__ = ["CORE_COMPONENTS", "MODULE_ID_MIN", "comp_code", "comp_code_py"]
 #: ``diffusion.COMP_HORIZONTAL``, ``diffusion.COMP_VERTICAL``,
 #: ``diffusion.COMP_VERTICAL_ACCEPT``, ``beaching.COMP_BEACH`` and
 #: ``beaching.COMP_RESUSP``.
-CORE_COMPONENTS = {"horizontal": 0, "vertical": 1, "vertical_accept": 2, "beach": 10,
+CORE_COMPONENTS = {"horizontal": 0, "vertical": 1, "vertical_accept": 2, "horizontal_accept": 3, "beach": 10,
                    "resuspend": 11}
 #: The smallest module id a physics module may use.
 MODULE_ID_MIN = 32

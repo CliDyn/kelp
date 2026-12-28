@@ -21,6 +21,7 @@
 - Fingas, M. F. (2004). Modeling evaporation using models that are not boundary-layer regulated. *Journal of Hazardous Materials*, 107(1-2), 27-36. https://doi.org/10.1016/j.jhazmat.2003.11.007
 - Fischer, R., Lobelle, D., Kooi, M., Koelmans, A., Onink, V., Laufkötter, C., Amaral-Zettler, L., Yool, A., & van Sebille, E. (2022). Modelling submerged biofouled microplastics and their vertical trajectories. *Biogeosciences*, 19, 2211-2234. https://doi.org/10.5194/bg-19-2211-2022
 - Fritsch, F. N., & Carlson, R. E. (1980). Monotone Piecewise Cubic Interpolation. *SIAM Journal on Numerical Analysis*, 17(2), 238-246. https://doi.org/10.1137/0717021
+- Hastings, W. K. (1970). Monte Carlo sampling methods using Markov chains and their applications. *Biometrika*, 57(1), 97-109. https://doi.org/10.1093/biomet/57.1.97
 - Johansen, Ø. (2000). DeepBlow – a Lagrangian plume model for deep water blowouts. *Spill Science & Technology Bulletin*, 6(2), 103-111. https://doi.org/10.1016/S1353-2561(00)00042-6
 - Johnsen, I. A., Fiksen, Ø., Sandvik, A. D., & Asplin, L. (2014). Vertical salmon lice behaviour as a response to environmental conditions and its influence on regional dispersion in a fjord system. *Aquaculture Environment Interactions*, 5(2), 127-141. https://doi.org/10.3354/aei00098
 - Kooi, M., van Nes, E. H., Scheffer, M., & Koelmans, A. A. (2017). Ups and downs in the ocean: effects of biofouling on vertical transport of microplastics. *Environmental Science & Technology*, 51, 7963-7971. https://doi.org/10.1021/acs.est.6b04702

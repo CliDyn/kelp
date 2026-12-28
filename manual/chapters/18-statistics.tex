@@ -290,7 +290,7 @@ after \code{expired} when \conf{time.max\_age\_days} is set):
     pre-step status is mobile (\code{ALIVE} or \code{SURFACED}) and whose post-hook status is neither
     \code{OUTSIDE} nor \code{NOT\_RELEASED}. In a run with \conf{modules.buoyancy.resuspend} a step begun
     \code{SETTLED} counts too. Such a particle moves only up and down: when it is lifted off the bed, and with a bed
-    whose depth changes with the sea level (moving layers, FESOM-C). In every other run a particle at rest makes no
+    whose depth changes with the sea level (moving layers, sigma meshes: FESOM-C and FVCOM). In every other run a particle at rest makes no
     crossing.
   \item \code{sums} stays restricted to \code{ALIVE} (both ends \code{ALIVE} for \code{delta\_<name>}):
     \code{SURFACED}, \code{SETTLED} and \code{RETIRED} particles are not summed.
@@ -729,15 +729,15 @@ way; a wrong choice biases $\sigma_2$ by about \SIrange{0.02}{0.17}{kg\,m^{-3}} 
 $\Theta=\SI{10}{\degreeCelsius}$ and $S_{\mathrm{A}}=\SI{35}{g\,kg^{-1}}$). The units of \conf{theta}
 come from the variable's \code{units} attribute: \code{K}, \code{kelvin} and \code{Kelvin} give the temperature
 minus 273.15 in \code{float64} (applied to potential temperature and Conservative Temperature alike);
-\code{degC}, \code{deg\_C}, \code{degree\_C}, \code{degree\_Celsius},
+\code{degC}, \code{deg\_C}, \code{degree\_C}, \code{degrees\_C}, \code{degree\_Celsius},
 \code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C} and
 \code{grad C} (written by FESOM-C) are taken as they are. Any other spelling, or no
 attribute, is refused before any output exists, and by \code{kelp info}, with a message such as
 \code{statistics.derived.sigma2.theta: variable thetao has units 'F'} followed by the valid spellings and
 \code{(a temperature in kelvin or in degrees Celsius:} \code{potential temperature, or Conservative Temperature}
 \code{with data.ts\_}\allowbreak\code{convention: teos10)}.
-The units of \conf{salinity} are not checked: under \code{eos80} it is taken as practical salinity, and under
-\code{teos10} it is taken as Absolute Salinity in \si{g\,kg^{-1}}.
+A \conf{salinity} whose \code{units} say \si{kg\,kg^{-1}} is refused; with any other text it is taken as practical
+salinity under \code{eos80}, and as Absolute Salinity in \si{g\,kg^{-1}} under \code{teos10}.
 
 \paragraph{The formula.} With $t$ and $S$ the endpoint samples of the two inputs (each blended in
 time by \cref{eq:stats-blend} before the formula is applied), the temperature in degrees Celsius is
@@ -2999,6 +2999,9 @@ $\bigl((i+\tfrac12)/N,(j+\tfrac12)/N\bigr)$, where the velocity is taken again, 
 \begin{equation}\label{eq:stats-seed-w}
   w_{ij}=\bigl|T\bigl(\tfrac{i+1/2}{N},\tfrac{j+1/2}{N}\bigr)\bigr|/N^2 .
 \end{equation}
+The seed is written \SI{1}{cm} before this point, along the normal of the piece, on the side its particle comes from (in a
+backward run on the other side): a particle that starts exactly on a line is counted only when it leaves to the west or
+south (\cref{sec:stats-lines}), and the crossings of the section would then miss one of the two directions.
 The weight is a magnitude, never negative: the volume flux the seed carries; the sense in which a particle crosses
 a line or a face gives its transport there a sign. \conf{direction} keeps the sub-cells whose transport goes toward
 the $+$ side (\code{positive}), away from it (\code{negative}) or both (\code{both}, the default), read from the
@@ -3014,8 +3017,8 @@ instant the rows, the sum of the weights and the net transport toward the $+$ si
 its wet part $[z_{\mathrm{lo}},\min(z_{\mathrm{hi}},b)]$ takes the place of the cell in \cref{eq:stats-seed-T}. $N$
 follows from the transport at the centre of the wet part at mid-piece, where the bed is read; each of the $N$
 columns along the piece then reads the bed at its own centre and splits its own wet part into $N$ layers. A column
-whose cell lies wholly below the bed gives no seed. On a FESOM-C sigma mesh the bed is the deepest interface the run
-keeps, so it follows \conf{mode.max\_levels}. On a uniform flow the weights add up to the transport of the
+whose cell lies wholly below the bed gives no seed. On a sigma mesh (FESOM-C, FVCOM) the bed is the deepest interface the run
+keeps, so it follows \conf{mode.max\_levels} where one table of levels holds for all nodes. On a uniform flow the weights add up to the transport of the
 wet thickness exactly where the bed is constant over each column. What remains is the midpoint error of a flow
 that varies across a cell and the quadrature along the piece where the bed changes along it, since each column
 takes the bed at its centre; and a cell whose mid-piece column lies below the bed is not split, so its wet parts
@@ -4148,8 +4151,8 @@ Five groups of tests carry the claims of this chapter:
   \item Under \conf{data.ts\_convention: eos80} the derived $\sigma_2$ uses Reference Salinity in place of
     Absolute Salinity (up to about \SI{0.007}{kg\,m^{-3}} in the Southern Ocean); under \code{teos10} it takes
     Conservative Temperature and Absolute Salinity directly. Either way it uses one equation of state for every
-    model and evaluates the 75-term polynomial outside its funnel without a warning; salinity units are not
-    checked, so \conf{data.ts\_convention} must be set from the model run's namelist or documentation
+    model and evaluates the 75-term polynomial outside its funnel without a warning; the units of the
+    salinity do not tell the convention, so \conf{data.ts\_convention} must be set from the model run's namelist or documentation
     (\cref{sec:stats-derived}).
   \item The interval state of \conf{log\_instants} and \conf{change\_sums} is dense: $(48+8\,n_{\mathrm{p}})\,E\,K$
     bytes per particle, twice with the checkpoint copy; a field of 17 entries with one level and two properties

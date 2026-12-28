@@ -200,7 +200,7 @@ def test_a_law_with_a_lift_in_a_cut_run(tmp_path):
 
 def test_capability(tmp_path):
     """Both waters have their row on sigma; a module without one is still refused there.
-    Mutant: the row placed after ``fesomc_sigma`` -> red."""
+    Mutant: the row placed after ``sigma_other`` -> red."""
     for water in (v3.FIELDS, v3.FIXED):
         m = registry.resolve_config(base._load(tmp_path, _section(water), mesh="fesomc")).modules[0]
         assert m.capability.row_id == "buoyancy_v3_sigma" and m.capability.allowed

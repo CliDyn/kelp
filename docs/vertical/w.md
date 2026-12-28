@@ -2,7 +2,7 @@
 
 > **Covers:** the sign and the meaning of `W` per reader, the sigma and zstar forms, its interpolation to the particle, and runs without it (`mode.w_source: zero`).
 > **Index of the guide:** [vertical.md](../vertical.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/numerics/vertical.py:interp_w_spatial`, `src/kelp/numerics/vertical_sigma.py:interp_w_sigma_spatial`, `src/kelp/numerics/vertical_sigma.py:sigma_column_height`, `src/kelp/readers/__init__.py:resolve_w_sign`, `src/kelp/readers/_w_source.py`.
+> **Code:** `src/kelp/numerics/vertical.py:interp_w_spatial`, `src/kelp/numerics/vertical_sigma.py:interp_w_sigma_spatial`, `src/kelp/numerics/vertical_sigma.py:sigma_column_height`, `src/kelp/numerics/sigma_nodes.py:carry`, `src/kelp/readers/__init__.py:resolve_w_sign`, `src/kelp/readers/_w_source.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 3. Vertical velocity `W` interpolation
@@ -20,8 +20,9 @@ converts once, at read time (`src/kelp/readers/__init__.py:resolve_w_sign`):
 | FESOM 1.4 (`fesom14`) | `wo` on the levels | positive up (published: `standard_name = upward_sea_water_velocity`; raw output: no attribute, the family default) | negated |
 | ng5 IFS-FESOM (`healpix`) | `avg_wo` | positive up ("Time-mean upward sea water velocity"; +2·10⁻⁵ m/s at 50 m in the equatorial Pacific) | negated |
 | FESOM-C (`fesomc`) | `w` (= `Wvel`) on `sigma` | positive **up**; the flux through the **sigma interfaces** per unit area, zero at the surface and the bottom (`fv_3D_vel.F90:vert_vel_sigma`) | negated; the step integrates the sigma fraction with it (below); `w_cart` is refused |
+| FVCOM (`fvcom`) | `omega` on `siglev` | positive **up**, m/s, the flow through the sigma levels, whatever the unit in the files says | as FESOM-C; `ww` is refused |
 | Currents at cell centres (`lonlat_centre`) | `wo` | positive up | negated |
-| C-grids (`nemo` `cgrid`, `mitgcm`, `oceananigans`, `roms`) | none is read | — | computed from the flow through the sides of the cells ([velocity_interpolation.md](../velocity_interpolation.md) §8), positive down from the start |
+| C-grids (`nemo` `cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`) | none is read | — | computed from the flow through the sides of the cells ([velocity_interpolation.md](../velocity_interpolation.md) §8), positive down from the start |
 | `utils/reconstruct_w.py` output | `w` | positive **down** (KELP internal), stamped `positive = "down"` | none |
 | `utils/reconstruct_w_healpix.py` output (`healpix`, `data.ncinput_w`) | `avg_wo` on `level_w` | positive up, stamped `positive = "up"` and `standard_name = upward_sea_water_velocity` (`w_reconstruction.md` §6) | negated |
 
@@ -69,9 +70,20 @@ flow + flux, Euler/RK2/RK4, forward/backward, uniform and stretched σ, to
 1e-9 relative); with a `σ̇` linear in `s` (an exponential exact solution) the
 schemes converge at orders 1/2/4 (`TestSigmaStepOrder`).
 
+Where the sigma levels differ from node to node (FVCOM), the continuous layer
+number `s` obeys `ds/dt = W / (H · Δp_k)`, with `Δp_k` the share of the water
+column that layer `k` occupies at the particle. Within a step it is carried as
+a share `q` of the column where the step began: `dq/dt = (W / H) · (Δp_{0,k} /
+Δp_k)`, where `Δp_{0,k}` and `Δp_k` are the shares of the stage's layer `k` at
+the start of the step and at the stage (`src/kelp/numerics/sigma_nodes.py:carry`).
+With `numerics.w_interp: barycentric`, the column height `H` comes from the
+same triangle as the blended levels; `nearest` and `idw` let a level jump
+between two nodes.
+
 W is sampled **along the sigma surfaces**: every neighbour column of the
 horizontal stencil is evaluated at the particle's σ, `z_j = (z/H_p)·H_j`
-(`numerics/vertical_sigma.py`); sampling at the particle's depth mixed sigma
+(`numerics/vertical_sigma.py`), or, where the levels differ from node to node,
+at the particle's layer number; sampling at the particle's depth mixes sigma
 levels on a sloping bottom. FESOM-C's other diagnostic, `w_cart`
 (`vert_vel_cart`), is **refused**: its flux term is `z_mid (Wvel_t − Wvel_b)`
 instead of `z_t Wvel_t − z_b Wvel_b`, so it lacks the dia-sigma part of the
@@ -153,7 +165,7 @@ What a particle without own motion then does depends on the mesh:
 - On z-levels with velocities at nodes or elements (FESOM2, FESOM 1.4, HEALPix) its depth stays the same, and it is held above a floor that rises.
 - With velocities on the cell sides (C-grids, `lonlat_centre`) it keeps its fractional level. In a cell whose lowest layer is thinner
   or thicker, its depth changes with it: metres on a shelf, 100 m and more in thick deep layers. With layers that move, it rises and falls with the sea surface.
-- On sigma levels (FESOM-C) it keeps its share of the water column, so it follows the bottom.
+- On sigma levels (FESOM-C, FVCOM) it keeps its place among the levels, so it follows the bottom as they do: with one table for all nodes that is its share of the water column.
 
 Everything else still acts: the speeds of the physics modules (settling, swimming), vertical mixing (`diffusion.az_const` or `var_az`) and the rules at
 the surface and the floor. The statistic `w` is then 0.
@@ -162,5 +174,5 @@ the surface and the floor. The statistic `w` is then 0.
 test of how much w matters. **When it does not fit:** upwelling, fronts, convection, the deep circulation. There, use output with w, or compute it
 where KELP can ([w_reconstruction.md](../w_reconstruction.md)). In a report say that w was set to zero.
 
-`file` is the opposite statement: w comes from the files. Readers that compute w from the flow (NEMO `cgrid`, MITgcm, Oceananigans, ROMS) refuse
+`file` is the opposite statement: w comes from the files. Readers that compute w from the flow (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS) refuse
 it. A resumed run must have the same `w_source` as the first one.

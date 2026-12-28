@@ -358,7 +358,7 @@ def _sigma_mesh(mesh):
     return out
 
 
-def test_run_level_refusals(tmp_path):
+def test_run_level_refusals(tmp_path, monkeypatch):
     from tests import _stats_synth as synth
 
     c2, c3 = synth.case_2d(), synth.case_3d()
@@ -393,6 +393,15 @@ def test_run_level_refusals(tmp_path):
     check_both(_path(extrema=["u", "w"]), c3,
                "statistics.items[0].extrema", "sigma mesh",
                mesh=_sigma_mesh(c3.mesh), mesh_type="fesomc")
+    # any reader that declares sigma layers; mutant: the name of one model asked for
+    from kelp import readers
+    from kelp.readers._declare import ReaderDeclaration
+    monkeypatch.setitem(readers._DECLARATIONS, "probe_sigma",
+                        ReaderDeclaration(vertical=lambda options: "sigma"))
+    monkeypatch.setitem(readers._READERS, "probe_sigma", object)
+    check_both(_path(extrema=["u", "w"]), c3,
+               "statistics.items[0].extrema", "sigma mesh",
+               mesh=_sigma_mesh(c3.mesh), mesh_type="probe_sigma")
     # a z-level 3-D mesh accepts w
     sec_w = _path(extrema=["u", "w"])
     sec_w.pop("windows", None)

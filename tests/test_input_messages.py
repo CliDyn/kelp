@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from tests._info_refusal import refusal
 from tests import _shelf_case as shelf
 from tests import _surface_drift_synth as sd
 from tests._shelf_case import kelp
@@ -48,7 +49,7 @@ def test_a_seed_file_that_is_no_table(flat, tmp_path, text, says):
     Red before: "could not convert string 'lon,lat,depth' to float64 at row 0, column 1"."""
     cfg = shelf.config(flat, tmp_path, [[0.5, 60.2, 5.0]])
     (tmp_path / "seeds.dat").write_text(text)
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         kelp("run", cfg)
     message = str(exc.value)
     assert message.startswith("seed file ") and "seeds.dat" in message
@@ -104,7 +105,7 @@ def test_a_wind_file_in_another_calendar(tmp_path):
     the file, and that call gives a file the run takes."""
     wind = _wind(tmp_path / "wind.nc", 8 * 24)
     cfg = _case(tmp_path, wind, calendar="noleap")
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         kelp("run", cfg)
     assert "calendar standard and the run's calendar noleap are of different classes" in str(
         exc.value)
@@ -135,7 +136,7 @@ def test_a_stream_that_starts_later(tmp_path):
     """The first possible start date in the message is one the run accepts."""
     wind = _wind(tmp_path / "wind.nc", 4 * 24, first=1.5 * DAY)
     cfg = _case(tmp_path, wind, calendar="standard")
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         kelp("run", cfg)
     assert ("a run starts at 2004-02-27T12:00:00 at the earliest and ends at 2004-03-02T12:00:00 "
             "at the latest (time.start_date, time.duration_days)") in str(exc.value)

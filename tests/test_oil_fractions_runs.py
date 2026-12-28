@@ -12,6 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from tests._info_refusal import refusal
 from tests import _oil_case as oc
 from tests import _oil_records as rec
 from tests import _oil_reference as ref
@@ -151,7 +152,7 @@ def test_resume_bit_for_bit(spill, storm, record_file, tmp_path):
     other = cfg.with_name("other.yaml")
     other.write_text(cfg.read_text())
     oc.edit(other, lambda doc: doc["modules"]["oil"].update(film_m=1e-3))
-    with pytest.raises(ValueError, match="film_m"):
+    with refusal(ValueError, match="film_m"):
         oc.kelp("run", other, "--resume")
     assert _legs(cfg, 13) == [75, 0]
     rh.assert_runs_equal(cfg.parent, spill.parent, label="three jobs")

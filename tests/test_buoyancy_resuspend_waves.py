@@ -12,6 +12,7 @@ one is red (the key is refused).
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -433,6 +434,22 @@ def test_the_depth_in_the_log(columns, tmp_path, capfd):
     d = {"grain_diameter_column": 8} if columns else {"grain_diameter_m": SAND}
     assert got == {f"buoyancy_resuspend_waves_{k}": v for k, v in {
         "stream": "waves", "period_kind": kind, **d}.items()}
+
+
+def test_the_depth_in_the_log_is_that_of_every_grain():
+    """The grain that waves lift from the deepest bed, and the one that needs the shallowest, may have
+    neither the smallest nor the largest critical stress or diameter.  Mutant: only the grains at the
+    ends of the two ranges -> red."""
+    grain = np.array([2.0e-5, 2.0e-3, 1.9e-3, 2.5e-5])
+    reach = np.array([10.0, 11.0, 15.0, 6.0])
+    stress = np.array([_tau(h, 1.0, 5.0, d) for h, d in zip(reach, grain)])
+    # the third and the fourth grain lie inside both ranges
+    assert all(set(np.argsort(v)[[0, -1]]) == {0, 1} for v in (stress, grain)), (stress, grain)
+    columns = {7: stress, 8: grain}
+    module = bu.Buoyancy.parse_config(base._section(1.0e-3, _block(
+        {"source": "seed_column", "column": 7}, d={"source": "seed_column", "column": 8})))
+    context = SimpleNamespace(n_particles=4, particle_offset=0, seed_column=columns.__getitem__)
+    assert module._wave_note(context, stress).endswith("lifts no grain below 6 to 15 m")
 
 
 def test_the_steps_without_waves_in_the_log():

@@ -33,6 +33,11 @@ returned when the spacing between records is regular to within a small tolerance
 file step exists. `cftime` axes are differenced in their own calendar (noleap,
 360_day, …), and `datetime64` keeps sub-second steps.
 
+Dates written as numbers (`units: day as %Y%m%d.%f`, where 20100201.5 is noon of 1 February 2010),
+which `cdo -a` writes, are no time since a date. They are refused, in the files of the currents and in
+those of an auxiliary stream; `cdo -r copy in.nc out.nc` converts them. The ICON reader reads the
+form with days itself ([icon.md](../icon.md)).
+
 When `temporal_interp` is requested and no physical axis can be decoded (and no
 `numerics.file_dt` declares the interval), the run stops before the output is
 created.
@@ -85,8 +90,9 @@ instant) skips the shift. If the key is left unset, the tracker warns and guesse
 a sensible default for the model family; `lonlat_centre` guesses nothing and requires
 `data.time_stamp` and `data.time_window`. In files of averages of Oceananigans the
 first record, a snapshot of the start, is left out ([oceananigans.md](../oceananigans.md) §5).
-ROMS and CROCO stamp an average at the centre of its window, so both their history files and their averages take
-`"instant"` ([roms/files.md](../roms/files.md) §2). The config keys are in
+ROMS, CROCO and MOM6 stamp an average at the centre of its window. The averages of ROMS and CROCO take `"instant"`, like their history files
+([roms/files.md](../roms/files.md) §2); those of MOM6 take `data.time_stamp: centre` with `data.time_window` ([mom6.md](../mom6.md) §5). ICON-O stamps an average at the end of its window (`"mean"`), but its files
+published for CMIP6 are stamped at the centre ([icon.md](../icon.md) §5). The config keys are in
 [configuration/time.md](../configuration/time.md) §6.
 
 The shift moves the time *values*, not the origin they are measured from: the

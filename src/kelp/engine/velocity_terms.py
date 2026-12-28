@@ -535,13 +535,14 @@ def column_stretch(vel, vel_next):
     return None if any(j is None for j in stretch) else stretch
 
 
-def column_table_of(tables: Dict[Tuple[str, int], Any], mesh, layout: str, n_layers: int):
-    """The :func:`~kelp.numerics.column_mean.column_table` of a layout and a number of layers,
-    built at its first use and kept in ``tables`` (one mapping per mesh)."""
+def column_table_of(tables: Dict[Tuple[str, int, bool], Any], mesh, layout: str, n_layers: int,
+                    *, depths: bool = True):
+    """The :func:`~kelp.numerics.column_mean.column_table` of a layout, a number of layers and
+    ``depths``, built at its first use and kept in ``tables`` (one mapping per mesh)."""
     from kelp.numerics.column_mean import column_table
-    key = (layout, int(n_layers))
+    key = (layout, int(n_layers), depths)
     if key not in tables:
-        tables[key] = column_table(mesh, *key)
+        tables[key] = column_table(mesh, layout, int(n_layers), depths=depths)
     return tables[key]
 
 
@@ -607,8 +608,9 @@ def sample_columns(fields, vel, mesh, state, *, tables,
             depth = (np.full(lon.shape[0], np.inf) if f.depth_from is None
                      else _float(state.extras[f.depth_from]))
             passes[key] = u, v, _, _, ok = column_uv(
-                mesh, column_table_of(tables, mesh, layout, arrays[0].shape[0]), layout, arrays,
-                alpha0, 0.0, lon, lat, depth, sel, at_depth=key[1],
+                mesh, column_table_of(tables, mesh, layout, arrays[0].shape[0],
+                                      depths=f.depth_from is not None),
+                layout, arrays, alpha0, 0.0, lon, lat, depth, sel, at_depth=key[1],
                 stretch=stretch)
             passes[None] = u, v, ok
         u, v, *anomaly, ok = passes[key]

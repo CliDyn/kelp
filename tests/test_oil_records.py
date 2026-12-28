@@ -26,7 +26,7 @@ from kelp.modules.oil_record import UNIT_FACTORS, read_record
 from tests import _oil_records as rec
 from tests import _oil_reference as ref
 from tests import _surface_drift_synth as sd
-from tests._info_refusal import info_error
+from tests._info_refusal import info_error, refusal
 
 VALUES = ("rho_a", "rho_b", "nu_a", "nu_k", "rho15", "mu15", "sigma_ow", "y_max", "f_bull",
           "pour_c", "pct_d")
@@ -671,7 +671,9 @@ def test_record_hash_and_resume(tmp_path):
     assert _main("run", cfg, "--resume", "--stop-every", "3")[0] == 75
     first = path.read_bytes()
     path.write_bytes(first + b" ")
-    text = refused(_main, "run", cfg, "--resume")
+    with refusal() as said:
+        _main("run", cfg, "--resume")
+    text = str(said.value)
     assert "differs from the checkpoint" in text and "modules.oil.config.record_sha256" in text
     path.write_bytes(first)
     assert _main("run", cfg, "--resume")[0] == 0

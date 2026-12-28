@@ -12,7 +12,7 @@
 
 | Module | 3-D | Note |
 |---|---|---|
-| `buoyancy` (a given speed or a settling law) | yes | run on real files, see below |
+| `buoyancy` (a given speed or a settling law) | yes | run on real files, see below; with `resuspend` (lift off the bed) also run on real files, without waves |
 | `dvm`, `bgc_traits` | yes | run on real files, see [validation.md](validation.md) §10 |
 | `biofouling`, `regulated_sinking` | yes | tested on synthetic files |
 | `windage`, `oil`, `stokes` | yes | `windage` and `oil` run on real files, `stokes` tested on synthetic files; wind and waves come from files on a regular longitude-latitude grid (`reader: cf_latlon`) or on HEALPix (`reader: healpix`, [aux_streams.md](../aux_streams.md)) |
@@ -29,7 +29,7 @@ the top layer, and this differs from cell to cell here. The run is refused witho
 ### What a module sees
 
 - **Bed**: the bed of the moment, `h + zeta` of the cell, less 1 mm. A settled grain stays on it, so its `z` rises and falls with the tide while `lon` and `lat` stand still.
-- **Layer**: the layer the particle is in, with its thickness of the moment. The lowest layer covers the whole bed. There is no wall below the floor of the next cell.
+- **Layer**: the layer the particle is in, with its thickness of the moment. The lowest layer covers the whole bed. There is no wall below the floor of the next cell. The lift off the bed takes the current of the lowest layer and half its thickness at the end of the step.
 - **`temp`, `salt` and others**: from the cell of the particle, linear in depth. `salt` of ROMS is practical salinity and `temp` potential temperature, so
   `data.ts_convention` keeps its default `eos80`.
 - The line `modules.buoyancy: ... particle-steps with |w_sink|*dt above 0.5 of the layer` counts steps in very thin layers. They are thin in shallow water (5 cm in Hood Canal at low water).
@@ -73,4 +73,4 @@ With 2000 grains released 1 m below the surface at the places of [hood_canal.md]
 `Particles at end` was `alive 46, outside (beyond the grid or no data there) 2, settled 1952`. For particles with one known speed use `w_sink: {source: constant, value: 0.001}` (m/s, positive down) in place of `law`
 and its keys ([buoyancy.md](../buoyancy.md)).
 
-A settled grain does not lift off again.
+Without `resuspend` a settled grain does not lift off again. With it the current and the waves lift it ([sediment.md](../sediment.md)); give `resuspend.roughness` (m), because the lowest layer has another thickness in every cell.

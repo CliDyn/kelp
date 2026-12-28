@@ -30,6 +30,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests._info_refusal import refusal
 from tests import _column_runs as cr
 
 GRID = {"g": {"lonlat": {"lon": [4.0, 6.0, 0.5], "lat": [4.0, 6.0, 0.5]}}}
@@ -64,7 +65,7 @@ def _run(wd: Path, tag: str, mesh, data, *, seeds=cr.SEEDS, modules=None, diffus
 
 
 def _refused(wd: Path, tag: str, mesh, data, **kw) -> str:
-    with pytest.raises(ValueError) as info:
+    with refusal(ValueError) as info:
         _run(wd, tag, mesh, data, **kw)
     folder = wd / tag
     made = sorted(p.name for p in folder.iterdir() if p.name.startswith("out"))

@@ -22,7 +22,7 @@ Setting `numerics.resume: auto` (or `--resume`), `numerics.max_wall_minutes` (or
 |---|---|
 | `0` | Run finished (step count reached, or forcing exhausted under `on_exhausted: stop`). With `--resume` (`numerics.resume: auto`), a further submission sees the completed checkpoint, prints one line and exits `0` without reading the mesh or forcing, leaving committed outputs untouched (any leftover `.tmp*` partial restart sibling may be removed). Without `--resume`, a repeat submission removes the old restart and starts fresh from step 0. |
 | `75` | Scheduled `--stop-every` multiple reached, emergency wall budget reached, or `SIGTERM` received (when `--max-wall` or `--stop-every` is set); a complete checkpoint was written. Submit again with `--resume` to continue. |
-| Other (`1`, `2`, …) | Failure (configuration/refusal error, bad CLI argument, or runtime error). |
+| Other (`1`, `2`, …) | Failure. A run that KELP refuses ends with `1` and one line `error: …` on stderr, the text of `kelp info`; a runtime error ends with `1` and its traceback; a configuration file that does not exist or a bad argument with `2`. |
 
 KELP uses **no lock file**: ensure **one job per shard at a time** through the scheduler (for example with Slurm `--dependency=singleton` below).
 

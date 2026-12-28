@@ -31,6 +31,7 @@ from kelp.core.particles import ParticleStatus as S
 from kelp.core.particles import StatusReason as R
 from kelp.engine import registry
 from kelp.modules import buoyancy as bu
+from tests._info_refusal import refusal
 from tests import _column_mesh as cm
 from tests import _column_runs as cr
 
@@ -452,7 +453,7 @@ def test_a_resumed_run_with_another_rate_is_refused(tmp_path):
     doc = yaml.safe_load(cfg.read_text())
     doc["modules"]["buoyancy"]["resuspend"]["rate"] = 2.0e-3
     cfg.write_text(yaml.safe_dump(doc))
-    with pytest.raises(ValueError, match=r"modules\.buoyancy\.config\.resuspend"):
+    with refusal(ValueError, match=r"modules\.buoyancy\.config\.resuspend"):
         main(["run", str(cfg), "--resume", "--stop-every", "2"])
 
 

@@ -12,7 +12,8 @@
   from the model's ASCII files or recovered from the cell polygons of its output.
 \item[Node] A vertex of the mesh. Node-layout fields (e.g.\ \code{unod}/\code{vnod},
   scalars, sea-surface height) are defined at nodes.
-\item[Element] A mesh face: a triangle (FESOM2) or a triangle or quadrilateral (FESOM-C, HEALPix, the cells of a C-grid). Element-layout velocities are defined at element centroids.
+\item[FVCOM] A coastal ocean model on triangles with sigma layers \citep{chen2003fvcom}.
+\item[Element] A mesh face: a triangle (FESOM2, FVCOM) or a triangle or quadrilateral (FESOM-C, HEALPix, the cells of a C-grid). Element-layout velocities are defined at element centroids.
 \item[Interface, layer] The vertical level boundaries (interfaces) and the volumes between
   them (layers); $K$ interfaces bound $K-1$ layers. The vertical velocity lives at
   interfaces, the three-dimensional horizontal velocity and scalars at mid-layers (in FESOM~1.4 every
@@ -34,10 +35,10 @@
 \item[z-level coordinate] A vertical coordinate with fixed interface depths, the same
   everywhere (FESOM2; most C-grid models, where the layers may move with the sea surface).
 \item[Sigma coordinate] A terrain-following vertical coordinate whose interface depths are
-  fractions of the local column thickness $H=\max(d+\eta,D_{\min})$ (FESOM-C). The layers of ROMS follow the bottom too,
+  fractions of the local column thickness $H=\max(d+\eta,D_{\min})$ (FESOM-C, FVCOM). The layers of ROMS follow the bottom too,
   each with its own table of depths in every cell.
 \item[Side-velocity mesh] A mesh of quadrilateral cells with the normal speeds on the cell sides: the C-grids of NEMO, MITgcm,
-  Oceananigans and ROMS, and currents at cell centres after their conversion (\cref{sec:mesh-sides}).
+  Oceananigans, MOM6, ICON-O and ROMS, and currents at cell centres after their conversion (\cref{sec:mesh-sides}).
 \item[Moving layers] Layers of a C-grid model that stretch and shrink with the sea surface (\cref{sec:vert-moving}).
 \item[Eddy-induced velocity] The part of the transport that a coarse model adds for eddies it does not resolve; read from
   FESOM2 files with \conf{data.eddy\_velocity} (\cref{sec:hvel-eddy}).

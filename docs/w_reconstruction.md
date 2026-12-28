@@ -333,7 +333,7 @@ The output is a Zarr store holding:
   NaN on land, below the bed and in wet columns without a sea-surface height;
 - `level_w`, int32 interface indices 1..K (the DestinE layout; the reader uses
   only the length of the axis), and `level_w_depth`, the interface table in m,
-  positive down;
+  positive down, which the reader compares with that of the run;
 - `time`, the source's full time axis with its values, units, calendar and dtype,
   so that it passes the reader's exact check against the main store; `crs`, copied
   from the source;
@@ -360,9 +360,9 @@ an error leaves its flag at 0 too, and a re-run resumes from there.
 
 A run takes the store through `data.ncinput_w`, with `data.ncinput` (and
 `mesh.meshpath`) on the source store or another store on the same time axis. The
-reader checks the length of the w axis against the run's interface table (the main
-store's `level_interfaces_m`, else `mesh.levels`), not the depths in
-`level_w_depth`, so give the run the table the tool used. A run that reaches a
+reader checks the length of the w axis and the depths in `level_w_depth` against the
+run's interface table (the main store's `level_interfaces_m`, else `mesh.levels`) and
+refuses other depths, so give the run the table the tool used. A run that reaches a
 record not yet written is refused at that record, not tracked with w = 0; a step
 also reads the next record, and PCHIP the next two, so reconstruct a margin around
 the period of the run. The tool refuses extracts, and the reader needs a separate

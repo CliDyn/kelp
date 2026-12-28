@@ -7,7 +7,7 @@
 ## readers/
 
 - **`readers/__init__.py`** — the registry (`get_reader("fesomc" | "fesom2" | "fesom14" |
-  "nemo" | "mitgcm" | "oceananigans" | "lonlat_centre" | "roms" | "healpix")`) and shared helpers: engine detection, the time axis and its
+  "fvcom" | "nemo" | "mitgcm" | "oceananigans" | "mom6" | "icon" | "lonlat_centre" | "roms" | "healpix")`) and shared helpers: engine detection, the time axis and its
   epoch, the sign rule for W in the file; the reader hook `prepare` (`_prepare_dataset`,
   which passes the run's mode to a hook that takes `mode_cfg`)
   and the stamp options with their rules (`_time_option_kwargs`; passed to a reader
@@ -57,6 +57,13 @@
   check-only `prepare(mesh, ds, *, mode_cfg=None)` hook refuses a 3-D run without
   W or with `w_cart` before any output and in `kelp info` (repeated in
   `read_velocities`); rejects `mesh.rotation`. Notes: [readers.md](../readers.md).
+- **`readers/fvcom/`** — FVCOM (a package: `_declare.py` with `DECLARATION`;
+  `_mesh.py` with `FvcomGrid`, `load`; `reader.py` with `FvcomReader`): triangular
+  mesh on sigma coordinates (including per-node levels via `Mesh.sigma_nodes`),
+  vertical velocity `omega`, vertical diffusivity `kh`, `dry_nodes` tidal-flat
+  mask, and projected velocity rotation to east/north; rejects `mesh.rotation` and
+  `crop_bbox`. Notes: [readers/fvcom.md](../readers/fvcom.md); user page
+  [../fvcom.md](../../fvcom.md).
 - **`readers/healpix.py`** — HEALPix stores (Zarr, NetCDF, kerchunk): the mesh is
   built from the data (dual or pixel geometry; the dual geometry has node-layout
   u/v and needs `uv_interp: barycentric`), regional extracts, rotation, 2-D and
@@ -98,9 +105,16 @@
   `ReaderDeclaration`, `declaration`, `declared_options`, `velocity_layout`,
   `resolve_mesh_options`, `split_mesh_section`, `record_mesh_section`) queried
   by `core/config.py`, `engine/capabilities.py`, `resume.py`, and `tracking.py`
-  without importing xarray or any reader; the declarations stand in `_fesom2_declare.py`, `_fesomc_declare.py`,
+  without importing xarray or any reader; the declarations stand in `_fesom14_declare.py`, `_fesom2_declare.py`, `_fesomc_declare.py`,
   `_healpix_declare.py` and the `_declare.py` of each package. Notes: [readers.md](../readers.md),
   [config.md](../config.md).
+- **`readers/_kh.py`** — pre-output checks and layer layout for 3-D horizontal
+  diffusivity fields (`numerics.diffusion.var_kh`): `named_error`, `kh_columns`,
+  `kh_layers`, `kh_check`, `first_records`, and `check_kh_source`. Notes:
+  [numerics/diffusion_and_beaching.md](../numerics/diffusion_and_beaching.md); user guide
+  [../diffusion/varying_in_3d.md](../../diffusion/varying_in_3d.md).
+- **`readers/_sigma.py`** — shared sigma-column helper `layer_mean` (thickness-weighted
+  mean over sigma layers) used by `readers/fesomc.py` and `readers/fvcom/reader.py`.
 - **`readers/_sides.py`** — model-agnostic helpers for C-grid readers:
   `compact_sides`, `gather`, `w_from_side_fluxes`, `az_at_interfaces`,
   `refuse_other_times`, `refuse_speeds_on_land`, those of moving layers (`cell_stretch`,
@@ -111,8 +125,8 @@
 - **`readers/_raster.py`** — `QuadGrid`, `QuadIds`, `build_quad_mesh`: the
   quadrilateral mesh with its `SideGrid` from single cells (wet cells, one ring of
   land cells); `RasterGrid`, `RasterIds`, `build_raster_mesh`: the same from a raster
-  of cell corners. Used by `readers/mitgcm/`, `readers/oceananigans/`,
-  `readers/lonlat_centre/` and `readers/roms/`. Notes:
+  of cell corners. Used by `readers/mitgcm/`, `readers/oceananigans/`, `readers/mom6/`,
+  `readers/lonlat_centre/` and `readers/roms/`; `readers/icon/` uses the first, with `signs`. Notes:
   [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/_tiles.py`** — grids stored as several tiles: `corners_from_sw`,
   `join_corners`, `sides_across`, `without_corner`, `tile_dim`, `tiles_first`. Used by
@@ -151,6 +165,14 @@
   `outer_flow`; `reader.py` with `OceananigansReader`): `LatitudeLongitudeGrid` with a floor, W from
   continuity, layers at rest or moving with eta. Notes: [readers/cgrid.md](../readers/cgrid.md); user page
   [../oceananigans.md](../../oceananigans.md).
+- **`readers/mom6/`** — MOM6 (a package: `_declare.py` with `DECLARATION`, option `rho0`; `_grid.py` with `Grid`,
+  `ReaderData`, `load_grid`, `build_mesh`, `lies`, `level_axis`; `reader.py` with `Mom6Reader`, `bring_above_the_floor`):
+  regional output on levels in metres, side speeds from mass transports, layers moving with `ssh`, W from continuity. Notes:
+  [readers/mom6.md](../readers/mom6.md); user page [../mom6.md](../../mom6.md).
+- **`readers/icon/`** — ICON-O (a package: `_declare.py` with `DECLARATION`; `_grid.py` with `Triangles`, `Transfer`, `ReaderData`,
+  `load_triangles`, `interfaces`, `build_mesh`; `reader.py` with `IconReader`): triangles cut into three quadrilaterals each, transports
+  through the edges from the speeds at the centres, layers at rest, W from continuity. Notes:
+  [readers/icon.md](../readers/icon.md); user page [../icon.md](../../icon.md).
 - **`readers/lonlat_centre/`** — currents at the cell centres of a lon-lat grid (a package: `_declare.py`
   with `DECLARATION`; `_grid.py` with `ReaderData`, `Currents`, `find_velocity`, `open_currents`, `load`;
   `reader.py` with `LonLatCentreReader`): side speeds as means of two centres, w from the files. Notes:

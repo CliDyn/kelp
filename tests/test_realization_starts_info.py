@@ -42,23 +42,20 @@ def _call(command, cfg):
     from kelp.cli.main import main
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            rc = main([command, str(cfg)])
-        except ValueError as exc:
-            rc = exc
+        rc = main([command, str(cfg)])
     return rc, out.getvalue(), err.getvalue()
 
 
 @pytest.mark.parametrize("modules", [MODULES, None], ids=["modules", "plain"])
 def test_later_start_off_the_records_is_refused_by_info_and_run(tmp_path, modules):
     """Realization 1 starts at index 8 of 8 records: ``kelp info`` prints the run's
-    message and exits 1, the run raises it and writes nothing. On the old source
+    message and exits 1, the run too, and writes nothing. On the old source
     ``kelp info`` clipped the start to index 7 and exited 0."""
     cfg = _config(tmp_path, modules, "stop")
     rc, _out, err = _call("info", cfg)
     assert rc == 1 and f"error: {REFUSAL}" in err.splitlines(), (rc, err)
-    rc, _out, _err = _call("run", cfg)
-    assert isinstance(rc, ValueError) and str(rc) == REFUSAL, rc
+    rc, _out, err = _call("run", cfg)
+    assert rc == 1 and err.splitlines()[-1] == f"error: {REFUSAL}", (rc, err)
     assert not list(cfg.parent.glob("out*")), sorted(p.name for p in cfg.parent.iterdir())
 
 

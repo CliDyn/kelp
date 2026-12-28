@@ -19,8 +19,8 @@ velocity. Each requested field is probe-read once at startup, before the output 
 field that is absent, or that is stored at element centres rather than nodes, raises a configuration
 error immediately rather than failing midway through a run. Each reader prepares the fields in its own
 way: the FESOM2 reader recognises mid-layer and interface fields by their vertical dimension and picks
-the tracked level in a two-dimensional run; the FESOM-C reader reduces sigma-layered fields to two
-dimensions with a node-aware reduction in a two-dimensional run; the FESOM~1.4 reader continues each column below the bed with its last value; the HEALPix reader compacts pixels to nodes and fills each
+the tracked level in a two-dimensional run; the FESOM-C and FVCOM readers reduce sigma-layered fields to two
+dimensions in a two-dimensional run (node-aware on FESOM-C); the FESOM~1.4 reader continues each column below the bed with its last value; the HEALPix reader compacts pixels to nodes and fills each
 column downward from its deepest valid value, so that the bottom clamp reads bottom water, never a
 missing value (pixel geometry does not support sampling); the NEMO reader samples T-point fields
 only, on the T-point path at the surface; on the C-grid path and on every other side-velocity mesh (\cref{sec:mesh-sides}) a value is taken
@@ -58,7 +58,7 @@ the layers, computed from the fixed interface depths on a z-level mesh or from t
 column geometry of \cref{eq:sigma} on a sigma mesh, and clamped to the first and last midpoint. On a
 z-level mesh each neighbour is evaluated no deeper than its own floor, as for the vertical velocity
 (\cref{sec:vert-whoriz}). On a sigma mesh each neighbour column is evaluated at the particle's
-\emph{depth}, capped at the column thickness, and not along the particle's sigma surface as the
+\emph{depth}, capped at the column thickness (using each neighbour's own levels where \code{Mesh.sigma\_nodes} is set), and not along the particle's sigma surface as the
 vertical velocity is; on a sloping bottom the sample therefore mixes neighbouring sigma levels, a
 limitation that remains to be removed. An interface field, with one value per interface per node, is
 handled by delegating to the vertical-velocity machinery of \cref{sec:vert-wprofile,sec:vert-whoriz},

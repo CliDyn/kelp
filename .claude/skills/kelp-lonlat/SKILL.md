@@ -9,7 +9,7 @@ The page is **`docs/lonlat_centre.md`**: download (§2), time stamps (§3), land
 do (§6), limits (§7). The run setup follows **kelp-run**, the YAML mechanics **kelp-config**. `numerics.uv_interp` becomes `side` by itself.
 
 **Is it this kind of data?** `ncdump -h FILE`: u and v have the same coordinates, and longitude and latitude are axes (1-D). Output of the
-model itself on a C-grid has its own reader: `kelp-nemo`, `kelp-mitgcm`, `kelp-oceananigans`, `kelp-roms`.
+model itself on a C-grid has its own reader: `kelp-nemo`, `kelp-mitgcm`, `kelp-oceananigans`, `kelp-mom6`, `kelp-icon`, `kelp-roms`.
 
 ## Input checklist
 
@@ -77,9 +77,10 @@ A 2-D run (`Fdrift2D: true`) uses the top level and needs neither `meshpath` nor
   the surface and in strong shear, `layer` for transports and volumes (`docs/vertical/uv_in_depth.md` §2.1). Refused with modules that add a velocity (`windage`, `stokes`, `oil`, `iceberg`).
 - **`field_type: daily_mean_centered_at_time_field`** in Mediterranean files does not speak against `time_stamp: start`: look at the stamps.
 - **The edge of the box is open.** Particles that reach it end as `OUTSIDE`. Take the box larger than the expected drift.
-- **`alive: ... are on land or below the floor`** at the end: steps that cut a corner. A few in 5000 are usual; more ask for a shorter `dt` (`docs/lonlat_centre.md` §6).
+- **`outside: ... left the water at the coast`** and **`alive: ... are below the floor`** at the end: steps that cut a corner of the coast or of the sea floor. A few in 5000 are usual; more ask for a shorter `dt` (`docs/lonlat_centre.md` §6).
 - **Global files** need tens of GB of memory: download the region that the particles can reach.
 - **Shallow water with tides**: the layers are at rest and the sea level is not used, so transports are off by about tide over depth.
+- **Mixing in 3-D**: horizontal `uniform` (equal `kh_zonal`/`kh_meridional`) or `hastings1970` with a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` (`docs/diffusion/varying_in_3d.md`); vertical `az_const` only, no `var_az`.
 - **Sea ice**: `modules.sea_ice` and the ice options of `oil` and `iceberg` do not run on this mesh.
 - **Credit**: "E.U. Copernicus Marine Service Information" and the DOI of the product go into every figure caption and text.
 

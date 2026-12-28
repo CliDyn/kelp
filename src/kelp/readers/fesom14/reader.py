@@ -180,6 +180,7 @@ class Fesom14Reader:
     """
 
     native_uv_vertical = "level"
+    one_path = "one file, a directory with the files, or a pattern such as output/*.nc"
 
     @staticmethod
     def load_mesh(mesh_cfg: "MeshConfig",

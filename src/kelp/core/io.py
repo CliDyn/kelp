@@ -401,6 +401,21 @@ class VelocityField:
         )
 
 
+def _probe_field(vel, name: str):
+    """The array ``name`` of a field, for its presence and shape only; never blends a
+    ``LazyLerpField``.
+
+    A blend has the shape of its parents, and is None where either of them lacks the field (as in
+    ``VelocityField.lerp``), so a lazy field answers with the array of its first parent."""
+    parent = getattr(vel, "vel_a", None)
+    if parent is None:
+        return getattr(vel, name)
+    a, b = _probe_field(parent, name), _probe_field(vel.vel_b, name)
+    if a is None or b is None or (name.startswith("kh_") and vel.kh_layout is None):
+        return None
+    return a
+
+
 class LazyLerpField:
     """A ``VelocityField`` view over ``(vel_a, vel_b, alpha)`` that blends
     each field on FIRST ACCESS and caches the result.
@@ -417,6 +432,10 @@ class LazyLerpField:
     ``VelocityField.lerp``, so values are bit-identical to the eager
     path.  ``.w`` answers ``None`` without any blend when either parent
     lacks it — the ``_is_3d()`` probe stays free in 2D runs.
+
+    A parent may be lazy itself (a later stage of a step between two records:
+    ``integrators._make_stage_vels(..., lazy=True)``); the checks read its
+    shapes without blending it.
     """
 
     #: array fields blended on demand (mirrors VelocityField.lerp)
@@ -441,37 +460,29 @@ class LazyLerpField:
         # shape guard below is a hard safety requirement of exposing
         # .vel_a/.vel_b to them).
         for fname in ("u", "v", "eta"):
-            fa, fb = getattr(vel_a, fname), getattr(vel_b, fname)
+            fa, fb = _probe_field(vel_a, fname), _probe_field(vel_b, fname)
             if fa.shape != fb.shape:
                 raise ValueError(
                     f"LazyLerpField: {fname} shape mismatch "
                     f"{fa.shape} vs {fb.shape}")
-        if (vel_a.w is not None and vel_b.w is not None
-                and vel_a.w.shape != vel_b.w.shape):
-            raise ValueError(
-                "LazyLerpField: w shape mismatch "
-                f"{vel_a.w.shape} vs {vel_b.w.shape}")
-        if (vel_a.az is not None and vel_b.az is not None
-                and vel_a.az.shape != vel_b.az.shape):
-            raise ValueError(
-                "LazyLerpField: az shape mismatch "
-                f"{vel_a.az.shape} vs {vel_b.az.shape}")
-        if (vel_a.stretch is not None and vel_b.stretch is not None
-                and vel_a.stretch.shape != vel_b.stretch.shape):
-            raise ValueError(
-                "LazyLerpField: stretch shape mismatch "
-                f"{vel_a.stretch.shape} vs {vel_b.stretch.shape}")
-        both_kh = vel_a.kh_zonal is not None and vel_b.kh_zonal is not None
+        for fname in ("w", "az", "stretch"):
+            fa, fb = _probe_field(vel_a, fname), _probe_field(vel_b, fname)
+            if fa is not None and fb is not None and fa.shape != fb.shape:
+                raise ValueError(
+                    f"LazyLerpField: {fname} shape mismatch "
+                    f"{fa.shape} vs {fb.shape}")
+        kh_a, kh_b = _probe_field(vel_a, "kh_zonal"), _probe_field(vel_b, "kh_zonal")
+        both_kh = kh_a is not None and kh_b is not None
         if both_kh:
-            if vel_a.kh_zonal.shape != vel_b.kh_zonal.shape:
+            if kh_a.shape != kh_b.shape:
                 raise ValueError(
                     "LazyLerpField: kh_zonal shape mismatch "
-                    f"{vel_a.kh_zonal.shape} vs {vel_b.kh_zonal.shape}")
+                    f"{kh_a.shape} vs {kh_b.shape}")
             if vel_a.kh_layout != vel_b.kh_layout:
                 raise ValueError(
                     "LazyLerpField: kh_layout mismatch "
                     f"{vel_a.kh_layout!r} vs {vel_b.kh_layout!r}")
-        sa, sb = vel_a.scalars, vel_b.scalars
+        sa, sb = _probe_field(vel_a, "scalars"), _probe_field(vel_b, "scalars")
         if sa is not None and sb is not None:
             if set(sa) != set(sb):
                 raise ValueError(

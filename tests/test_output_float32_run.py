@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 import yaml
 
+from tests._info_refusal import refusal
 from tests import _resume_helpers as rh
 from tests import _stats_synth as synth
 from tests._bitwise import assert_bitwise
@@ -273,7 +274,7 @@ def test_resume_flipped_key_refused(tmp_path, cut_with_key):
     cfg.write_text(yaml.safe_dump(doc, sort_keys=False))
     paths = [tmp_path / "out.zarr", tmp_path / "out_restart.nc"]
     before = _hashes(paths)
-    with pytest.raises(ValueError, match=r"outputs\.trajectory_dtype"):
+    with refusal(ValueError, match=r"outputs\.trajectory_dtype"):
         main(["run", str(cfg), "--resume"])
     assert _hashes(paths) == before
 

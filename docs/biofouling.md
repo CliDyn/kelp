@@ -222,8 +222,8 @@ KELP never guesses unknown biogeochemical or temperature units. Factors convert 
 |---|---|---|
 | `algae`, `npp_denom` | `mmol/m3`, `mmol m-3`, `mmol m**-3`, `mmol m^-3` (`1`); the same four spellings with `mol` (`1e3`) | `algae_units`: `mmol_m3` (`1`), `mol_m3` (`1e3`) |
 | `npp` | `mmol/m3/s`, `mmol m-3 s-1`, `mmol m**-3 s**-1` (`1`); the same three spellings with `mol`, and `molC/m3/s` (`1e3`) | `npp_units`: `mmol_m3_s` (`1`), `mol_m3_s` (`1e3`), `mmol_m3_d` (`1/86400`), `mol_m3_d` (`1e3/86400`), `mgC_m3_d` (`1/(12.011 * 86400)`, requires `basis: carbon`) |
-| `temp_var` | Kelvin: `K`, `kelvin`, `Kelvin` (offset `273.15`); Celsius: `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` (offset `0.0`) | None (missing or other `units` attribute is refused) |
-| `salt_var` | Not checked | Interpreted via `data.ts_convention` (`eos80` practical salinity vs `teos10` Absolute Salinity) |
+| `temp_var` | Kelvin: `K`, `kelvin`, `Kelvin` (offset `273.15`); Celsius: `degC`, `deg_C`, `degree_C`, `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` (offset `0.0`) | None (missing or other `units` attribute is refused) |
+| `salt_var` | Any but kg/kg (`kg/kg`, `kg kg-1`, …), which is refused | Interpreted via `data.ts_convention` (`eos80` practical salinity vs `teos10` Absolute Salinity) |
 
 Rules on units:
 
@@ -311,8 +311,8 @@ The state is `44` bytes per particle, all in the restarts. The module draws no r
 
 ## 8. Supported setups, module combinations, and backward runs
 
-- **3-D only, on z-levels or the layers of `roms`:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` or `lonlat_centre`, capability row `side_3d_biofouling`, with `roms` `side_terrain`, `docs/cgrid_modules.md`) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
-  - Refused in 2-D, on FESOM-C sigma meshes (capability rows `biofouling_2d` and `fesomc_sigma`), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
+- **3-D only, on z-levels or the layers of `roms`:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or `lonlat_centre`, capability row `side_3d_biofouling`, with `roms` `side_terrain`, `docs/cgrid_modules.md`) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
+  - Refused in 2-D, on sigma meshes (`fesomc`, `fvcom`; capability rows `biofouling_2d` and `sigma_other`), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
   - Refused with `numerics.integrator: rk45` (row `rk45`) and `numerics.temporal_reconstruction: pchip` (because primary passive `temp`/`salt` sampling is not defined with PCHIP).
   - `time.on_exhausted: cycle` is allowed, with BGC fields from the primary dataset or from `bgc_stream`, which repeats with the ocean ([aux_streams/repeating.md](aux_streams/repeating.md)); the seam counts as an interval between records.
 - **Incompatible modules:**

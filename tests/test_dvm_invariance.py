@@ -39,6 +39,7 @@ import yaml
 from kelp.core.config import load_config
 from kelp.engine import registry
 from kelp.engine.solar_time import days_since_j2000
+from tests._info_refusal import refusal
 from tests import _column_mesh as cm
 from tests import _column_runs as cr
 from tests import _resume_helpers as rh
@@ -225,7 +226,7 @@ def test_stop_every_across_a_switch(tmp_path, output):
     outs = [p for p in rh._discover_outputs(tmp_path / "changed") if p is not None]
     before = {str(p): p.stat().st_mtime_ns for p in outs}
     _edit(changed, lambda doc: doc["modules"]["dvm"].update(day_band=[90.0, 150.0]))
-    with pytest.raises(ValueError, match=r"modules\.dvm\.config\.day_band"):
+    with refusal(ValueError, match=r"modules\.dvm\.config\.day_band"):
         main(["run", str(changed), "--resume", "--stop-every", "40"])
     assert {str(p): p.stat().st_mtime_ns for p in outs} == before
 
@@ -647,10 +648,12 @@ def test_info_and_refusals_from_the_entry(tmp_path, capsys):
     from tests._info_refusal import info_error
     for name, mode, want in refusals:
         cfg = _config(tmp_path / name, case, mode=mode)
-        for call in (lambda: load_config(str(cfg)), lambda: main(["run", str(cfg)])):
-            with pytest.raises(ValueError) as exc:
-                call()
-            assert str(exc.value).endswith(want), (name, str(exc.value))
+        with pytest.raises(ValueError) as exc:
+            load_config(str(cfg))
+        with refusal() as run:
+            main(["run", str(cfg)])
+        for error in (exc, run):
+            assert str(error.value).endswith(want), (name, str(error.value))
         assert info_error(cfg).endswith(want), name
         _untouched(tmp_path / name)
 

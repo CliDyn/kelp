@@ -26,11 +26,11 @@ scope and the step length (`statistics.headroom` or the seed file, `statistics/m
   `depth_bins` on a `references` entry, or `down` or `vertical.depth_bins` on a
   `face_transports` item in a 2-D run (`mode.Fdrift3D: false`);
   likewise a `references` entry without `depth_bins` in a 3-D run;
-- `w` in `sums`, `log_properties` or `extrema` on a sigma mesh (`mesh.type: fesomc`,
+- `w` in `sums`, `log_properties` or `extrema` on a sigma mesh (`mesh.type: fesomc`, `fvcom`,
   where vertical velocity is a dia-sigma flux) and in a run whose layers move
   with the sea surface (there it is the flux through the moving layers;
   `mesh.moving_layers: off` allows it on
-  `nemo`, `mitgcm` and `oceananigans`; the layers of `roms` always move);
+  `nemo`, `mitgcm` and `oceananigans`; the layers of `roms`, and of `mom6` with `ssh`, always move);
 - in a run whose modules declare one of the statuses `surfaced`, `settled` and `retired`, any item type
   not extended for them (`field_events`, `field_excursions`,
   `regions`, `age_moments`, `along_path`, `pair_separation`);
@@ -63,9 +63,10 @@ scope and the step length (`statistics.headroom` or the seed file, `statistics/m
   an `age_moments` item whose `along` and `across` fields have different entry
   counts;
 - a variable in `statistics.variables` absent from the dataset (probed before any
-  writer opens), and the `theta` variable of a `statistics.derived` entry whose
+  writer opens, also by `kelp info`), and a `statistics.derived` entry whose `theta`
   `units` attribute is missing or not one of the accepted spellings
-  (`statistics.derived.<name>.theta: variable <v> has units '<u>'`, also by
+  (`statistics.derived.<name>.theta: variable <v> has units '<u>'`) or whose `salinity`
+  has units in kg/kg (`statistics.derived.<name>.salinity: ...`, both also by
   `kelp info` with the dataset);
 - a calendar window (`every: 1D` / `1M`), or any ISO `origin` / `every_steps_origin`, on
   a dataset whose time axis has no calendar epoch;

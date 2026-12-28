@@ -12,6 +12,7 @@ from kelp.cli.main import main as kelp
 from kelp.core.config import load_config
 from kelp.readers import (_open_run_dataset, _prepare_dataset, check_az_source, get_reader,
                           scalar_sources)
+from tests._info_refusal import refusal
 from tests import _mitgcm_files as mit
 from tests.test_mitgcm_reader import _same, _track, _uneven_flow, _yaml
 from tests.test_nemo_cgrid3d import D, DZ, K, NX, NY, ZW, _write_case
@@ -137,7 +138,7 @@ def _refused(case, path, capsys):
     capsys.readouterr()
     assert kelp(["info", str(path)]) == 1
     said = capsys.readouterr().err
-    with pytest.raises((ValueError, FileNotFoundError)) as err:
+    with refusal((ValueError, FileNotFoundError)) as err:
         kelp(["run", str(path)])
     assert str(err.value) in said
     assert not path.with_suffix(".zarr").exists()

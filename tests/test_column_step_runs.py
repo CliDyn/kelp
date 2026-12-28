@@ -146,7 +146,7 @@ def _sigma_plan(sandbox, tmp_path, dt, modules=None, diffusion=_KICK_1E3):
 
 @pytest.mark.parametrize("integrator", ["euler", "rk2"])
 def test_hand_over_identity_sigma(integrator, sandbox, tmp_path):
-    """On a sigma mesh (the FESOM-C case; the ``fesomc_sigma`` row refuses
+    """On a sigma mesh (the FESOM-C case; the ``sigma_other`` row refuses
     test modules in runs, so the column step is called directly): the
     post-step state of ``euler_step`` / ``rk2_step`` without the kick, moved
     by ``ColumnStep.step`` with the constant ``A_z``, equals the step
@@ -667,17 +667,14 @@ def test_kelp_info_lines(sandbox, tmp_path, capsys):
     in the output folder), and creates no folder; a config without modules,
     a ``probe`` config and a kick-free 3-D ``outcomes`` config print exactly
     the text of the module block before the preflight (no driver-folder
-    line); a ``sinker`` config whose step is unknown prints ``preflight:
-    needs numerics.dt`` in place of the preflight lines; a ``sinker`` config
-    without a seed file prints its lines.
+    line); a config whose step is unknown is refused as the run refuses it,
+    before the module block; a ``sinker`` config without a seed file prints
+    its lines.
 
     A module with run attributes and no kernel prints its attributes and
-    no driver-folder line; a ``probe`` config whose step is unknown prints
-    no ``preflight`` line.
+    no driver-folder line.
 
-    Mutants: the preflight lines for every module config (the gate
-    ``_needs_preflight_lines`` dropped) -> red (the ``probe`` config without
-    a step prints ``preflight: needs numerics.dt``); the folder line printed
+    Mutants: the folder line printed
     for every plan -> red (the attribute module); ``generated_dir`` in place
     of ``resolve_generated_dir`` -> red (the folder is created)."""
     from tests._module_column import Sinker
@@ -709,13 +706,9 @@ def test_kelp_info_lines(sandbox, tmp_path, capsys):
     c = cr.config(tmp_path / "one", mesh1, data1, modules={"sinker": {}}, n_steps=1,
                   numerics={"dt": None})
     rc, out, err = _info(c, capsys)
-    assert rc == 0, err
-    assert "  preflight: needs numerics.dt" in out and "Column step" not in out, out
-    c = cr.config(tmp_path / "one_probe", mesh1, data1, modules={"probe": {}}, n_steps=1,
-                  numerics={"dt": None})
-    rc, out, err = _info(c, capsys)
-    assert rc == 0, err
-    assert "preflight" not in out, out
+    assert rc == 1
+    assert err.startswith("error: Cannot auto-detect dt"), err
+    assert "Modules:" not in out and "Column step" not in out, out
 
     # run attributes, no kernel: the attributes, no driver folder
     _register(_attribute_module("tagged", 48, {"tagged_x": 1.5}))
@@ -932,7 +925,7 @@ def test_preflight_refusals_from_the_configured_entry(name, change, message, san
     trajectory store, no ``kelp_generated/``) and, through ``kelp info``,
     one line ``error: <message>`` with one ``modules`` prefix, exit code 1 and no
     traceback.  (An ``A_z`` field on a sigma mesh cannot reach a configured
-    run with a test module: the ``fesomc_sigma`` capability row refuses the
+    run with a test module: the ``sigma_other`` capability row refuses the
     module first.)
 
     Mutant: the ``try`` around the module block of ``kelp info`` dropped ->

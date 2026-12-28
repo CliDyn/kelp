@@ -84,7 +84,7 @@ _Z0_MIN = 1.0
 class DiffusionStepArgs(NamedTuple):
     """Per-step diffusion configuration consumed by the integrator wrappers.
 
-    ``scheme`` is one of ``"uniform" | "em" | "m1"``.  ``composition``
+    ``scheme`` is one of ``"uniform" | "em" | "m1" | "hastings1970"``.  ``composition``
     is one of ``"split" | "combined" | "split_rk"`` (auto-resolved by
     the tracking layer; see the composition rules).  ``kh_x`` and
     ``kh_y`` are scalar diffusivities for the uniform scheme; for
@@ -136,6 +136,16 @@ class DiffusionStepArgs(NamedTuple):
     # (tracking._step_mobile).  Read by the kicks on cell sides only: they hold
     # such a particle at the surface.  None = no particle is SURFACED.
     surfaced: Optional[np.ndarray] = None
+    # Scheme ``hastings1970`` with a field: its name in ``VelocityField.scalars``, and the first and
+    # the last wet layer of every node or cell (readers._kh.kh_columns).  None = ``kh_x`` everywhere.
+    var_kh: Optional[str] = None
+    kh_columns: Optional[tuple] = None
+
+    @property
+    def has_horizontal_kick(self) -> bool:
+        """Whether these arguments ask for a horizontal kick with a number or a field of their own
+        (the fields of ``em`` / ``m1`` ride in the velocity)."""
+        return self.var_kh is not None or self.kh_x > 0.0 or self.kh_y > 0.0
 
 
 # Scheme-id constants — Numba kernels switch on int rather than string
@@ -183,6 +193,7 @@ _SQRT2 = math.sqrt(2.0)
 COMP_HORIZONTAL = 0  # zonal+meridional pair (uniform / EM / M1)
 COMP_VERTICAL = 1    # vertical Az kick (TODO 2.2b)
 COMP_VERTICAL_ACCEPT = 2  # whether the vertical kick of an Az FIELD is done
+COMP_HORIZONTAL_ACCEPT = 3  # whether the horizontal kick of a varying Kh is done
 
 #: The largest drift of a kick in an Az field, in standard deviations of its
 #: normal: it grows without bound towards a wall with Az = 0.  Of 0.35, 0.7 and
@@ -628,6 +639,63 @@ def _loop_az_kick_sigma(z, alive, H_col, az_const,
                                       np.uint64(i) + np.uint64(pid_offset),
                                       step_i)
         z_out[i] = reflect_depth(z[i] + dz, 0.0, bot)
+
+
+# ===========================================================================
+# A horizontal diffusivity that varies in space (Hastings 1970)
+# ===========================================================================
+
+@njit(cache=True)
+def hastings_ratio(k_x: float, k_y: float, r2: float, h: float) -> float:
+    """The ratio with which a horizontal kick from ``x`` to ``y`` is accepted.
+
+    The kick is drawn with the diffusivity ``k_x`` at its start, so ``y`` has the density
+    ``q(x, y) = exp(-r2 / (4 k_x h)) / (4 pi k_x h)``, ``r2`` the squared length of the kick (m2)
+    and ``h`` the step (s, > 0).  Accepted with the probability ``min(1, q(y, x) / q(x, y))``
+    (Hastings 1970, https://doi.org/10.1093/biomet/57.1.97), otherwise the particle stays: an even
+    cloud then stays even, for every ``K`` and every ``h``, and no derivative of ``K`` is needed.
+    0 where ``k_y`` is not above zero: no kick leads back from there.
+    """
+    if not k_y > 0.0:
+        return 0.0
+    return k_x / k_y * math.exp(-0.25 * r2 / h * (1.0 / k_y - 1.0 / k_x))
+
+
+@njit(cache=True)
+def horizontal_kick_accepted(k_x: float, k_y: float, r2: float, h: float, seed: np.uint64,
+                             real_id: np.uint64, particle_i: np.uint64, step_i: np.uint64) -> bool:
+    """Whether the kick of :func:`hastings_ratio` is done.
+
+    The uniform number has the key of the kick with the component ``COMP_HORIZONTAL_ACCEPT``, so
+    the kicks themselves are those of the scheme ``uniform``.
+    """
+    ratio = hastings_ratio(k_x, k_y, r2, h)
+    if ratio >= 1.0:
+        return True
+    u, _ = _uint64_to_two_uniforms(_philox_uint64(seed, real_id, particle_i, step_i,
+                                                  np.uint64(COMP_HORIZONTAL_ACCEPT)))
+    return u < ratio
+
+
+@njit(cache=True)
+def scan_kh(field, first, last):
+    """``(largest value, layer, column)`` of a diffusivity ``(layers, columns)`` in the wet layers
+    ``first`` to ``last`` of every column (``last < first``: a dry one); one layer stands for the
+    whole column.  The place is that of the first value that is missing, infinite or negative, else
+    -1, -1."""
+    most = 0.0
+    for i in range(field.shape[1]):
+        lo, hi = first[i], last[i]
+        if hi < lo:
+            continue
+        if field.shape[0] == 1:
+            lo = hi = 0
+        for k in range(lo, hi + 1):
+            v = field[k, i]
+            if not (v >= 0.0 and v < math.inf):
+                return most, k, i
+            most = max(most, v)
+    return most, -1, -1
 
 
 @njit(parallel=True, cache=True)

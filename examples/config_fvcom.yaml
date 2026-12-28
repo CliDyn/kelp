@@ -1,0 +1,37 @@
+# FVCOM output, 3-D: particles that drift with the tide, mixed in the vertical by the model's own
+# diffusivity, temperature along the tracks. Guide: docs/fvcom.md
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  sample_vars: [temp]
+
+numerics:
+  dt: 300.0                       # about a tenth of a triangle at the strong currents
+  integrator: rk2
+  w_interp: barycentric
+  temporal_interp: true
+  output_freq: 12                 # a record every hour
+  # Dmin: 0.05                    # tidal flats: MIN_DEPTH of the model, and z0b_min below it
+  # z0b_min: 0.02
+  diffusion:
+    enabled: true
+    scheme: uniform
+    kh_zonal: 0.0                 # no horizontal walk
+    kh_meridional: 0.0
+    az_enabled: true
+    var_az: kh
+    seed: 1
+
+mesh:
+  type: fvcom
+  meshpath: fvcom_0001.nc         # one output file: it holds the mesh and the sigma levels
+
+data:
+  ncinput: fvcom_*.nc             # file, pattern or list
+  inicloud: seeds.dat             # lon lat depth_m (below the moving surface)
+  output_path: tracks.zarr
+  time_averaging: instant         # snapshots; mean for files of averages
+
+time:
+  start_time_idx: 0
+  n_steps: 288                    # one day

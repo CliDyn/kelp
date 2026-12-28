@@ -29,10 +29,9 @@ scheme ``dxi/dt = Uflux/Vol``, ``dzeta/dt = Wflux/Vol``, and a side
 crossing keeps ``s`` (the same flux per unit ``zeta`` on both sides), so a
 crossing into a thinner partial bottom cell at the same level lands inside it,
 above its floor.  A side that is closed at the particle's level (a neighbour
-with fewer levels) carries no flux, but a large step can overshoot it like a
-coast in 2-D and end below that column's floor: in the flow alone the particle
-stays there, ALIVE, with zero velocity (land is not handled in the code; such
-particles are filtered post hoc).  ``state.z`` stays metres everywhere else:
+with fewer levels) carries no flux, but a large step can overshoot it: below that
+column's floor the particle stays, in the flow alone, ALIVE with zero velocity; on
+land the run ends it (``tracking._end_on_land``).  ``state.z`` stays metres everywhere else:
 ``z`` -> ``s`` with the start cell, ``s`` -> ``z`` with the end cell (an unchanged
 ``s`` in an unchanged cell keeps ``z``).  The metres are measured on the layers of
 the cell (:class:`kelp.core.side_grid.SideLayers`), a diagnostic of ``s``: the dynamics use
@@ -90,6 +89,7 @@ except ImportError:
         return range(*args)
 
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT, clamp_lat, wrap_lon
+from ..core.io import LazyLerpField, _probe_field
 from ..core.mesh import (_find_containing_element_local, find_containing_elements,
                          find_containing_elements_walk, find_nearest_nodes)
 from ..core.particles import FailureReason, ParticleState, ParticleStatus
@@ -117,18 +117,33 @@ def _layer_thickness(zw, partial, own, table, i, k):
 
 
 @njit(cache=True)
+def _at(f, i):
+    """Value ``i`` of a field ``f = (a, b, alpha, d, c)`` of flat arrays: ``a``, blended with
+    ``b`` at ``alpha``, that blended with ``d`` at ``c``; an empty ``b`` or ``d`` leaves its blend
+    out.  The arithmetic is that of :func:`kelp.core.io._blend`: the same bits as in the field
+    blended whole."""
+    a, b, alpha, d, c = f
+    x = float(a[i])
+    if b.shape[0] > 0:
+        x = (1.0 - alpha) * x + alpha * float(b[i])
+    if d.shape[0] > 0:
+        x = (1.0 - c) * x + c * float(d[i])
+    return x
+
+
+@njit(cache=True)
 def _side_speed(u_f, n_sides, zw, side_kb, side_e3, side_h, side_levels, i, k, zeta):
     """Speed of side ``i`` at the fraction ``zeta`` of its level ``k``, on the straight lines
     between the centres of its own layers: ``u_k`` at the centre, and at the interface to the next
     layer ``j`` the value ``(u_j h_k + u_k h_j) / (h_j + h_k)``, ``h`` the thickness of the side.
     Constant above the first centre and below the last (``side_levels``: the open levels)."""
-    u = float(u_f[k * n_sides + i])
+    u = _at(u_f, k * n_sides + i)
     j = k - 1 if zeta < 0.5 else k + 1
     if j < 0 or max(j, k) >= side_levels[i]:
         return u
     h = _layer_thickness(zw, side_kb[i], side_e3, side_h, i, k)
     hj = _layer_thickness(zw, side_kb[i], side_e3, side_h, i, j)
-    return u + (u_f[j * n_sides + i] - u) * (abs(1.0 - 2.0 * zeta) * h / (h + hj))
+    return u + (_at(u_f, j * n_sides + i) - u) * (abs(1.0 - 2.0 * zeta) * h / (h + hj))
 
 
 @njit(cache=True)
@@ -137,8 +152,8 @@ def _interp_side_core(xp, yp, zp, nn_node, elem_hint, time_dir,
                       nodes_lon, nodes_lat, cell_sides, cell_side_sign, cell_levels,
                       n_sides, side_width, cell_area, zw, cell_bottom_e3, side_kb, side_e3,
                       cell_h, side_h, side_levels, u_f, w_f):
-    """u/v(/w) at one point; ``u_f`` is ``(S,)``, one speed per side, or
-    ``(K*S,)`` layer-wise with ``zw`` (K+1 interfaces) given.
+    """u/v(/w) at one point; ``u_f`` holds the values (:func:`_at`) of ``(S,)``, one speed per
+    side, or ``(K*S,)`` layer-wise with ``zw`` (K+1 interfaces) given; so does ``w_f``.
 
     3-D (``zw`` non-empty): ``zp`` is the FRACTIONAL LEVEL ``s = k + zeta``
     (level ``k = floor(s)``, ``zeta`` the fraction within the containing
@@ -200,10 +215,10 @@ def _interp_side_core(xp, yp, zp, nn_node, elem_hint, time_dir,
         vN = cell_side_sign[e, N] * _side_speed(*line, iN, kz, zp - kz)
     else:
         ko = kz * n_sides
-        uW = cell_side_sign[e, W] * u_f[ko + iW]
-        uE = cell_side_sign[e, E] * u_f[ko + iE]
-        vS = cell_side_sign[e, S] * u_f[ko + iS]
-        vN = cell_side_sign[e, N] * u_f[ko + iN]
+        uW = cell_side_sign[e, W] * _at(u_f, ko + iW)
+        uE = cell_side_sign[e, E] * _at(u_f, ko + iE)
+        vS = cell_side_sign[e, S] * _at(u_f, ko + iS)
+        vN = cell_side_sign[e, N] * _at(u_f, ko + iN)
     M = METERS_PER_DEG_LAT
     cosl = np.cos(yp * DEG2RAD)
     px = np.empty(4); py = np.empty(4)
@@ -270,11 +285,11 @@ def _interp_side_core(xp, yp, zp, nn_node, elem_hint, time_dir,
     U = dxdxi * dxi + dxdeta * deta
     V = dydxi * dxi + dydeta * deta
     ds = 0.0
-    if w_f.shape[0] > 0:
+    if w_f[0].shape[0] > 0:
         n_elem = cell_levels.shape[0]
         zeta = min(max(zp - kz, 0.0), 1.0)
-        ds = ((1.0 - zeta) * w_f[kz * n_elem + e]
-              + zeta * w_f[(kz + 1) * n_elem + e]) * cell_area[e] / (adet * e3c)
+        ds = ((1.0 - zeta) * _at(w_f, kz * n_elem + e)
+              + zeta * _at(w_f, (kz + 1) * n_elem + e)) * cell_area[e] / (adet * e3c)
     return time_dir * U, time_dir * V, time_dir * ds, True
 
 
@@ -304,6 +319,36 @@ _FLAT = ZLevelSides(_ABSENT, _ABSENT, np.empty(0, np.int32), _ABSENT, "shrunk").
 _ALL_LEVELS = np.empty(0, np.int32)     # no ``side_levels``: constant in the layers
 
 
+@njit(cache=True)
+def one_record(a):
+    """The flat array ``a`` as a field of :func:`_at` without a blend.  Its own empty part stands for the
+    records that are not there: one type for Numba, so the kernels are compiled once."""
+    return a, a[:0], 0.0, a[:0], 0.0
+
+
+def _point_values(vel, name):
+    """The array ``name`` (``u`` or ``w``) of ``vel`` for :func:`_at`; an absent one is empty.
+
+    A :class:`~kelp.core.io.LazyLerpField` gives the arrays of its records, also where its first
+    parent is lazy (a later stage of a step between two records), so that a step costs by the
+    particles and not by the mesh.  A blend that exists already is taken as it is."""
+    def flat(x):
+        return np.ascontiguousarray(x).reshape(-1)
+
+    def blends(x):
+        return isinstance(x, LazyLerpField) and name not in vars(x)
+
+    if _probe_field(vel, name) is None:
+        return one_record(_ABSENT)
+    if not blends(vel) or blends(vel.vel_b):
+        return one_record(flat(getattr(vel, name)))
+    start, last = vel.vel_a, flat(getattr(vel.vel_b, name))
+    if not blends(start):
+        return flat(getattr(start, name)), last, vel.alpha, last[:0], 0.0
+    a, b = (flat(getattr(x, name)) for x in (start.vel_a, start.vel_b))
+    return a, b, start.alpha, last, vel.alpha
+
+
 def _side_mesh_args(mesh, three_d, linear=False):
     """The mesh arguments of :func:`_interp_side_core`.  A 2-D evaluation
     (``three_d`` false: the record has no layers) gets an empty ``zw``, so it never
@@ -330,11 +375,12 @@ def _side_args(mesh, vel, three_d):
             f"uv_interp 'side' needs uv_layout='side', got {vel.uv_layout!r}")
     n_if = 0 if sides.vertical is None else sides.vertical.n_layers + 1
     n_sides, n_elem = sides.n_sides, mesh.n_elements
-    if not (vel.u.shape == (n_if - 1, n_sides) and vel.w.shape == (n_if, n_elem) if three_d
-            else vel.u.shape[-1] == n_sides):
+    u, w = _probe_field(vel, "u"), _probe_field(vel, "w")
+    if not (u.shape == (n_if - 1, n_sides) and w.shape == (n_if, n_elem) if three_d
+            else u.shape[-1] == n_sides):
         raise ValueError(
-            f"the record does not fit the mesh: u {vel.u.shape}"
-            + (f", w {vel.w.shape}" if three_d else "")
+            f"the record does not fit the mesh: u {u.shape}"
+            + (f", w {w.shape}" if three_d else "")
             + f" for {n_sides} sides, {n_elem} cells and {n_if} interfaces")
     return _side_mesh_args(mesh, three_d,
                            three_d and getattr(vel, "uv_vertical", "layer") == "layer_linear")
@@ -371,7 +417,7 @@ def interp_side_single(xp: float, yp: float, layer: int, mesh, vel, node_idx: in
     """
     a = _side_args(mesh, vel, False)
     U, V, _W, ok = _interp_side_core(xp, yp, 0.0, int(node_idx), int(elem),
-                                     time_dir, *a, vel.u, _ABSENT)
+                                     time_dir, *a, _point_values(vel, "u"), one_record(_ABSENT))
     return U, V, ok
 
 
@@ -395,6 +441,7 @@ def interp_side_velocity_3d(lon, lat, z, mask, mesh, vel, nn_nodes, time_dir=1.0
         ``u`` on the sides, ``(S,)`` or ``(K, S)``, and in 3-D ``w`` ``(K+1, E)``
         on the level interfaces of the cells.  Checked against the mesh.  In 3-D its
         ``uv_vertical`` says how ``u`` runs in depth: ``"layer"`` or ``"layer_linear"``.
+        Of a :class:`~kelp.core.io.LazyLerpField` only the values the particles read are blended.
     nn_nodes : ndarray of int (P,) or None
         Nearest-node hints for the containment search; None where ``elems`` names the
         element of every ``mask`` particle.
@@ -412,8 +459,7 @@ def interp_side_velocity_3d(lon, lat, z, mask, mesh, vel, nn_nodes, time_dir=1.0
     ok : ndarray of bool (P,)
         False for a point outside every element, or beyond the dry ring.
     """
-    w_f = _ABSENT if vel.w is None else np.ascontiguousarray(vel.w).reshape(-1)
-    a = _side_args(mesh, vel, w_f.shape[0] > 0)
+    a = _side_args(mesh, vel, _probe_field(vel, "w") is not None)
     P = lon.shape[0]
     U = np.zeros(P); V = np.zeros(P); W = np.zeros(P)
     ok = np.zeros(P, dtype=bool)
@@ -421,9 +467,8 @@ def interp_side_velocity_3d(lon, lat, z, mask, mesh, vel, nn_nodes, time_dir=1.0
           else np.asarray(elems, dtype=np.int32))
     if nn_nodes is None:
         nn_nodes = el                            # not read
-    uf = np.ascontiguousarray(vel.u).reshape(-1)
     _loop_interp_side(P, mask, lon, lat, np.asarray(z, dtype=np.float64), nn_nodes, el,
-                      time_dir, *a, uf, w_f, U, V, W, ok)
+                      time_dir, *a, _point_values(vel, "u"), _point_values(vel, "w"), U, V, W, ok)
     return U, V, W, ok
 
 
@@ -583,8 +628,8 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     Raises
     ------
     NotImplementedError
-        ``kwargs`` carries PCHIP reconstruction, or diffusion other than the uniform
-        scheme with one ``Kh`` for both axes.
+        ``kwargs`` carries PCHIP reconstruction, or diffusion other than the schemes
+        ``uniform`` and ``hastings1970`` with one ``Kh`` for both axes.
     ValueError
         ``em`` / ``m1`` together with the ``A_z`` kick.
     """
@@ -595,17 +640,18 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     diffusion = kwargs.get("diffusion")
     if diffusion is not None:
         I._reject_em_m1_az(diffusion)
-        if diffusion.scheme != "uniform" or diffusion.kh_x != diffusion.kh_y:
+        if (diffusion.scheme not in ("uniform", "hastings1970")
+                or diffusion.kh_x != diffusion.kh_y):
             raise NotImplementedError(
-                "the 3-D step on cell sides supports diffusion of the scheme 'uniform' with "
-                f"kh_x == kh_y only; got {diffusion.scheme!r}, {diffusion.kh_x} and "
+                "the 3-D step on cell sides supports diffusion of the scheme 'uniform' or "
+                f"'hastings1970' with kh_x == kh_y only; got {diffusion.scheme!r}, {diffusion.kh_x} and "
                 f"{diffusion.kh_y}")
     alive = state.alive_mask
     if not alive.any():
         return I._zero_dead_velocity(state)
     a, b = _BUTCHER[scheme]
     stages = I._make_stage_vels(vel, kwargs.get("vel_next"),
-                                kwargs.get("dt_to_next"), dt, a)
+                                kwargs.get("dt_to_next"), dt, a, lazy=True)
     ok = alive.copy()
     walk = state.elem is not None
     # start cell: s0 and stage 1; from a fresh nearest node, a carried one may be stale (-1)
@@ -765,7 +811,8 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
     not done: the particle keeps the end of the flow.  Land at the border of the raster has no
     cells: a kick out of the mesh whose line comes to a closed side first is one onto land.  Any
     other kick out of the mesh ends the particle at the start of the step, as the flow does.
-    The vertical ``A_z`` kick then folds at the surface and the bed of the cell the particle is
+    The kick of the scheme ``hastings1970`` is that of :func:`.varying_kh.cell_kick`, which ends no
+    particle.  The vertical ``A_z`` kick then folds at the surface and the bed of the cell the particle is
     in now; SURFACED particles get none.  On land nothing moves.
 
     Parameters
@@ -777,7 +824,7 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
     mesh, vel, dt, time_dir
         As for :func:`side_step_3d`.
     diffusion : DiffusionStepArgs
-        Scheme ``uniform``, ``kh_x == kh_y``.
+        Scheme ``uniform`` or ``hastings1970``, ``kh_x == kh_y``.
     e, ok : ndarray (P,)
         The cell of every particle at the end of the flow, and whether one was found.
     stretch_end : ndarray (E,) or None
@@ -790,8 +837,7 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
         ``post_det`` itself without a source (``Kh`` = 0 and no ``A_z``).
     """
     from . import integrators as I
-    kh = float(diffusion.kh_x)
-    if not kh > 0.0 and I._az_source(diffusion, vel) is None:
+    if not diffusion.has_horizontal_kick and I._az_source(diffusion, vel) is None:
         return post_det
     z_top = float(mesh.sides.vertical.nominal[0])
     stretch = _stretch_at_end(vel, stretch_end)
@@ -800,7 +846,10 @@ def apply_side_kicks(start: ParticleState, post_det: ParticleState, mesh, vel, d
     if diffusion.surfaced is not None:
         z = np.where(column.wet & diffusion.surfaced, z_top, z)
     out = post_det.replace(z=z)
-    if kh > 0.0:
+    if diffusion.scheme == "hastings1970":
+        from .varying_kh import cell_kick
+        out, column = cell_kick(out, mesh, dt, diffusion, vel, column, z_top, stretch)
+    elif diffusion.has_horizontal_kick:
         out, column = _horizontal_side_kick(start, out, mesh, dt, diffusion, column, z_top,
                                             stretch)
     return I._apply_split_az_kick(start, out, mesh, dt, diffusion, vel, time_dir=time_dir,
@@ -882,6 +931,20 @@ def module_bed(mesh, lon, lat, nearest, mask, z_top, stretch=None) -> np.ndarray
         Depths, float64; ``z_top`` outside ``mask``, in a dry cell and outside every cell.
     """
     return side_column_at(mesh, lon, lat, nearest, mask, z_top, stretch).bed
+
+
+def module_bed_layer(mesh, lon, lat, nearest, mask, stretch=None) -> np.ndarray:
+    """The thickness (m) of the lowest wet layer of the cell that contains a particle
+    (:func:`cell_thickness`); the arguments are those of :func:`module_bed`.  Float64, 0 outside
+    ``mask``, in a dry cell and outside every cell."""
+    out = np.zeros(len(lon))
+    idx = np.flatnonzero(mask)
+    if idx.size:
+        e, ok = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
+        levels = np.where(ok, mesh.sides.cell_levels[np.where(ok, e, 0)], 0)
+        thick = cell_thickness(mesh, e, ok, np.maximum(levels - 1, 0), stretch)[1]
+        out[idx] = np.where(levels > 0, thick, 0.0)
+    return out
 
 
 def module_layer(mesh, lon, lat, z, nearest, mask, stretch=None) -> Tuple[np.ndarray, np.ndarray]:
@@ -1023,6 +1086,7 @@ __all__ = [
     "into_column",
     "level_coord",
     "module_bed",
+    "module_bed_layer",
     "module_layer",
     "sample_side_cells",
     "side_column",

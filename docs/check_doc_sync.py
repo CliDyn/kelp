@@ -23,7 +23,8 @@ import yaml
 
 def load_map(path) -> dict:
     """Parse doc_map.yaml into {subsystem: {doc, code, verified_at}}."""
-    data = yaml.safe_load(pathlib.Path(path).read_text()) or {}
+    # BaseLoader: every value stays text, also a commit without a letter (1234567)
+    data = yaml.load(pathlib.Path(path).read_text(), Loader=yaml.BaseLoader) or {}
     return data
 
 

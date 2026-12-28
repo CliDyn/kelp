@@ -25,7 +25,8 @@ Configuration (``modules.buoyancy``)::
     #   rate: 1.0e-3              # s-1, > 0: at twice the critical stress
     #   height: 1.0               # m, > 0
     #   drag_coefficient: 0.0025  # > 0
-    #   # roughness: 4.0e-4       # m, > 0; sigma meshes only, in place of drag_coefficient
+    #   # roughness: 4.0e-4       # m, > 0; layers that follow the bottom, in place of
+    #   #                         # drag_coefficient
     #   waves:                    # optional; the stress of waves and current together
     #     stream: waves           # a data.aux_streams entry with the roles hs and the period
     #     period_kind: tm02       # tm02 | tp
@@ -104,6 +105,11 @@ at the end of the step.  One of the two keys has to be given there.  In a dry
 column, one no deeper than ``numerics.Dmin``, no grain is lifted.  The depth of
 the water that the waves see is the whole column, not the bed at
 ``numerics.z0b_min`` above its floor.
+
+The same two keys, and the same formula, serve cells with velocities on their sides whose
+layers follow the bottom.  There ``z_b`` is half the thickness of the lowest layer of the cell that
+contains the grain, at the end of the step: every cell has a thickness of its own, which moves
+with the sea surface.
 
 With ``resuspend.waves`` the stress is that of waves and current together.
 The significant height ``hs`` (at most 0.6 of the depth ``h`` of the water,
@@ -192,7 +198,8 @@ from kelp.api.preflight import START_DEPTH_TEXT
 __all__ = ["Buoyancy", "KERNEL_FUNCTIONS", "LAWS", "LAW_PARAMETERS", "MODULE_ID", "RHO_WATER",
            "critical_stress_soulsby_whitehouse1997", "init_w_column", "init_w_constant",
            "init_w_lognormal", "init_w_normal", "init_w_uniform", "reentrain", "resuspend",
-           "resuspend_sigma", "resuspend_waves", "resuspend_waves_sigma", "settle_cheng1997",
+           "resuspend_sigma", "resuspend_terrain", "resuspend_waves", "resuspend_waves_sigma",
+           "resuspend_waves_terrain", "settle_cheng1997",
            "settle_cheng1997_bed", "settle_cheng1997_fixed", "settle_cheng2009",
            "settle_cheng2009_bed", "settle_cheng2009_fixed", "settle_dietrich1982",
            "settle_dietrich1982_bed", "settle_dietrich1982_fixed", "settle_francalanci2021",
@@ -372,45 +379,78 @@ def resuspend_waves(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, 
                           pid, g, module_id)
 
 
-def _sigma_drag(z_bot, cd_rho, roughness, bed_share, z0b_min, z_dry):
+def _sigma_drag(z_bot, cd_rho, roughness, bed_layer_share, z0b_min, z_dry):
     """``(wet, cd_rho, depth)`` of a column of a sigma mesh whose grains rest at ``z_bot``.
 
     The ``depth`` of the water is ``z_bot + z0b_min``; the column is wet where ``z_bot`` lies
     below ``z_dry``, the bed of one that is ``Dmin`` deep.  With a ``roughness`` above 0 (m) the
-    stress per squared speed is ``rho (kappa / ln(1 + z_b/roughness))^2`` at the height ``z_b =
-    bed_share * depth``, the middle of the lowest layer (Soulsby 1997), else the given one.
+    stress per squared speed is ``rho (kappa / ln(1 + z_b/roughness))^2`` at the height ``z_b`` of
+    the middle of the lowest layer, which has the share ``bed_layer_share`` of the water (Soulsby
+    1997), else the given one.
     """
     depth = z_bot + z0b_min
     wet = (z_bot > z_dry) & (depth > 0.0)
     rough = roughness > 0.0
-    log = ops.log(1.0 + ops.select(wet, bed_share * depth, 1.0)
+    log = ops.log(1.0 + ops.select(wet, 0.5 * bed_layer_share * depth, 1.0)
                   / ops.select(rough, roughness, 1.0))
     return wet, ops.select(rough, RHO_WATER * (KAPPA / log) * (KAPPA / log), cd_rho), depth
 
 
 def resuspend_sigma(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok, tau_c,
-                    lift_rate, lift_height, cd_rho, roughness, bed_share, z0b_min, z_dry, w_sink,
-                    n_lifts, seed, real_id, pid, g, module_id):
+                    lift_rate, lift_height, cd_rho, roughness, bed_layer_share, z0b_min, z_dry,
+                    w_sink, n_lifts, seed, real_id, pid, g, module_id):
     """:func:`resuspend` in a column of a sigma mesh: the drag is that of :func:`_sigma_drag`, and
     in a dry column no grain is lifted."""
-    wet, drag, _depth = _sigma_drag(z_bot, cd_rho, roughness, bed_share, z0b_min, z_dry)
+    wet, drag, _depth = _sigma_drag(z_bot, cd_rho, roughness, bed_layer_share, z0b_min, z_dry)
     return resuspend(status0, reason0, z_top, z_bot, dt, u_bed, v_bed,
                      ops.select(wet, u_bed_ok, 0.0), v_bed_ok, tau_c, lift_rate, lift_height, drag,
                      w_sink, n_lifts, seed, real_id, pid, g, module_id)
 
 
 def resuspend_waves_sigma(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok,
-                          tau_c, lift_rate, lift_height, cd_rho, roughness, bed_share, z0b_min,
-                          z_dry, w_sink, n_lifts, hs, hs_ok, period, period_ok, period_ratio,
-                          grain, n_no_waves, seed, real_id, pid, g, module_id):
+                          tau_c, lift_rate, lift_height, cd_rho, roughness, bed_layer_share,
+                          z0b_min, z_dry, w_sink, n_lifts, hs, hs_ok, period, period_ok,
+                          period_ratio, grain, n_no_waves, seed, real_id, pid, g, module_id):
     """:func:`resuspend_waves` in a column of a sigma mesh: the drag of the current is that of
     :func:`_sigma_drag`, the waves see the whole depth of the water, and in a dry column no grain
     is lifted."""
-    wet, drag, depth = _sigma_drag(z_bot, cd_rho, roughness, bed_share, z0b_min, z_dry)
+    wet, drag, depth = _sigma_drag(z_bot, cd_rho, roughness, bed_layer_share, z0b_min, z_dry)
     return _lift_in_waves(status0, reason0, z_top, z_bot, depth, dt, u_bed, v_bed,
                           ops.select(wet, u_bed_ok, 0.0), v_bed_ok, tau_c, lift_rate, lift_height,
                           drag, w_sink, n_lifts, hs, hs_ok, period, period_ok, period_ratio, grain,
                           n_no_waves, seed, real_id, pid, g, module_id)
+
+
+def _layer_drag(bed_layer_dz, roughness):
+    """The stress per squared speed of the lowest layer, ``rho (kappa / ln(1 + z_b/roughness))^2``
+    at the height ``z_b`` of the middle of this layer, which is ``bed_layer_dz`` (m) thick (Soulsby
+    1997)."""
+    # outside every cell the thickness is 0, and so is the velocity
+    log = ops.log(1.0 + 0.5 * ops.select(bed_layer_dz > 0.0, bed_layer_dz, 1.0) / roughness)
+    return RHO_WATER * (KAPPA / log) * (KAPPA / log)
+
+
+def resuspend_terrain(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok, tau_c,
+                      lift_rate, lift_height, bed_layer_dz, roughness, w_sink, n_lifts, seed,
+                      real_id, pid, g, module_id):
+    """:func:`resuspend` in a cell whose lowest layer is ``bed_layer_dz`` thick over a bed of the
+    ``roughness``: the drag is that of :func:`_layer_drag`."""
+    return resuspend(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok, tau_c,
+                     lift_rate, lift_height, _layer_drag(bed_layer_dz, roughness), w_sink, n_lifts,
+                     seed, real_id, pid, g, module_id)
+
+
+def resuspend_waves_terrain(status0, reason0, z_top, z_bot, dt, u_bed, v_bed, u_bed_ok, v_bed_ok,
+                            tau_c, lift_rate, lift_height, bed_layer_dz, roughness, w_sink,
+                            n_lifts, hs, hs_ok, period, period_ok, period_ratio, grain, n_no_waves,
+                            seed, real_id, pid, g, module_id):
+    """:func:`resuspend_waves` in a cell whose lowest layer is ``bed_layer_dz`` thick: the drag of
+    the current is that of :func:`_layer_drag`, the depth of the water is ``z_bot``."""
+    return _lift_in_waves(status0, reason0, z_top, z_bot, z_bot, dt, u_bed, v_bed, u_bed_ok,
+                          v_bed_ok, tau_c, lift_rate, lift_height,
+                          _layer_drag(bed_layer_dz, roughness), w_sink, n_lifts, hs, hs_ok, period,
+                          period_ok, period_ratio, grain, n_no_waves, seed, real_id, pid, g,
+                          module_id)
 
 
 def _water(temp, temp_ok, salt, salt_ok, z, rho_p, teos10, temp_offset):
@@ -680,6 +720,7 @@ def settle_waldschlager2019_original_bed(status, w_before, temp, temp_ok, salt, 
 KERNEL_FUNCTIONS = (init_w_constant, init_w_column, init_w_uniform, init_w_normal,
                     init_w_lognormal, w_term, reentrain, resuspend, resuspend_waves,
                     resuspend_sigma, resuspend_waves_sigma,
+                    resuspend_terrain, resuspend_waves_terrain,
                     settle_stokes, settle_stokes_fixed,
                     settle_cheng1997, settle_cheng1997_fixed,
                     settle_cheng2009, settle_cheng2009_fixed,
@@ -1039,8 +1080,8 @@ class BedWaves:
 class Resuspension:
     """The settings of ``resuspend``: the critical stress (N m-2) or the seed column that holds
     it, the rate (s-1) at twice that stress, the height (m), the drag coefficient (None: not
-    given), the waves (None: the current alone) and the roughness length of the bed (m, sigma
-    meshes, None: a drag coefficient)."""
+    given), the waves (None: the current alone) and the roughness length of the bed (m, where the
+    layers follow the bottom, None: a drag coefficient)."""
     critical_stress: Optional[float]
     column: Optional[int]
     rate: float
@@ -1296,6 +1337,8 @@ class Buoyancy:
         self._dz_min = math.nan
         #: the run is on a sigma mesh (:meth:`for_run`)
         self._sigma = False
+        #: the layers of its cells follow the bottom (:meth:`for_run`)
+        self._terrain = False
 
     # --- the configuration ---------------------------------------------------------------------
 
@@ -1325,18 +1368,21 @@ class Buoyancy:
         """The module of a run of this shape; refuses the way to the stress of ``resuspend`` that
         the mesh does not have."""
         lift, sigma = self.resuspend, shape.vertical == "sigma"
+        terrain = shape.vertical == "terrain"
         if lift is not None and shape.vertical == "z_level" and lift.roughness is not None:
             raise ValueError("resuspend.roughness: the stress from the roughness of the bed runs "
-                             "on sigma meshes only in this version; valid: "
-                             "resuspend.drag_coefficient")
-        if lift is not None and sigma and lift.roughness is None and lift.drag_coefficient is None:
-            raise ValueError("resuspend: on a sigma mesh the lowest layer is thick or thin with "
+                             "only on sigma meshes and on layers that follow the bottom in this "
+                             "version; valid: resuspend.drag_coefficient")
+        if (lift is not None and (sigma or terrain) and lift.roughness is None
+                and lift.drag_coefficient is None):
+            where = "a sigma mesh" if sigma else "layers that follow the bottom"
+            raise ValueError(f"resuspend: on {where} the lowest layer is thick or thin with "
                              "the depth of the water, so no drag coefficient is assumed; valid: "
                              "resuspend.roughness (m), or resuspend.drag_coefficient")
-        if not sigma:
+        if not (sigma or terrain):
             return self
         out = copy.copy(self)
-        out._sigma = True
+        out._sigma, out._terrain = sigma, terrain
         return out
 
     def canonical_config(self) -> Dict[str, Any]:
@@ -1400,13 +1446,13 @@ class Buoyancy:
 
     def _lift_properties(self) -> Tuple[PropertySpec, ...]:
         """With ``resuspend``: the depth at which the velocity at the bed is sampled (below every
-        bed: the lowest wet layer; none on a sigma mesh), the critical stress of a seed column, the
-        number of lifts; with ``waves`` the grain diameter of a seed column and the steps without a
-        wave."""
+        bed: the lowest wet layer; none where the layers follow the bottom), the critical stress of
+        a seed column, the number of lifts; with ``waves`` the grain diameter of a seed column and
+        the steps without a wave."""
         if self.resuspend is None:
             return ()
         out: Tuple[PropertySpec, ...] = ()
-        if not self._sigma:
+        if not (self._sigma or self._terrain):
             out = (PropertySpec(_BED_PROBE, "float64", initial=_BELOW_EVERY_BED, to_write=False,
                                 units="m"),)
         if self.resuspend.column is not None:
@@ -1437,7 +1483,7 @@ class Buoyancy:
                         for role, name in (("temp", self.settling.temp_var),
                                            ("salt", self.settling.salt_var)))
         if self.resuspend is not None:
-            lowest = ({"evaluator": "column_bottom"} if self._sigma
+            lowest = ({"evaluator": "column_bottom"} if self._sigma or self._terrain
                       else {"evaluator": "column_at", "depth_from": _BED_PROBE})
             out += (FieldRequirement("primary", "u_bed", "passive_step", north="v_bed",
                                      warn_interval_s=_STRESS_WARN_INTERVAL_S, **lowest),)
@@ -1510,11 +1556,16 @@ class Buoyancy:
             out += (KernelSpec("post_step", reentrain, _REENTRAIN_INPUTS, _REENTRAIN_OUTPUTS),)
         return out + self._lift_kernels()
 
+    def _rough_layers(self) -> bool:
+        """The drag follows from ``roughness`` and the thickness of the lowest layer of the cell."""
+        return self._terrain and self.resuspend.roughness is not None
+
     def _lift_kernels(self) -> Tuple[KernelSpec, ...]:
         """With ``resuspend``: the ``post_step`` kernel :func:`resuspend`, or
         :func:`resuspend_waves` with ``waves`` (on a sigma mesh :func:`resuspend_sigma` and
-        :func:`resuspend_waves_sigma`), after the init kernels of the critical stress and the grain
-        diameter where a seed column gives them."""
+        :func:`resuspend_waves_sigma`, with ``roughness`` in cells whose layers follow the bottom
+        :func:`resuspend_terrain` and :func:`resuspend_waves_terrain`), after the init kernels of
+        the critical stress and the grain diameter where a seed column gives them."""
         if self.resuspend is None:
             return ()
         out, tau_c = (), "const.tau_c"
@@ -1524,16 +1575,22 @@ class Buoyancy:
                               (f"seed_column_{self.resuspend.column}",), (tau_c,)),)
         inputs = ("status0", "reason0", "z_top", "z_bot", "dt", "field.u_bed", "field.v_bed",
                   "field_ok.u_bed", "field_ok.v_bed", tau_c, "const.lift_rate",
-                  "const.lift_height", "const.cd_rho")
+                  "const.lift_height")
+        lift, in_waves = resuspend, resuspend_waves
+        if self._rough_layers():
+            lift, in_waves = resuspend_terrain, resuspend_waves_terrain
+            inputs += ("bed_layer_dz", "const.roughness")
+        else:
+            inputs += ("const.cd_rho",)
         if self._sigma:
-            inputs += ("const.roughness", "const.bed_share", "const.z0b_min", "const.z_dry")
+            lift, in_waves = resuspend_sigma, resuspend_waves_sigma
+            inputs += ("const.roughness", "bed_layer_share", "const.z0b_min", "const.z_dry")
         inputs += ("w_sink", _N_LIFTS)
         keys = ("seed", "real_id", "pid", "g", "module_id")
         outputs = ("status", "reason", "z", _N_LIFTS)
         waves = self.resuspend.waves
         if waves is None:
-            return out + (KernelSpec("post_step", resuspend_sigma if self._sigma else resuspend,
-                                     inputs + keys, outputs),)
+            return out + (KernelSpec("post_step", lift, inputs + keys, outputs),)
         grain, period = "const.grain_diameter", waves.period_kind
         if waves.column is not None:
             grain = _GRAIN_DIAMETER
@@ -1541,9 +1598,8 @@ class Buoyancy:
                                (grain,)),)
         inputs += ("field.hs", "field_ok.hs", f"field.{period}", f"field_ok.{period}",
                    "const.period_ratio", grain, _N_NO_WAVES)
-        return out + (KernelSpec("post_step",
-                                 resuspend_waves_sigma if self._sigma else resuspend_waves,
-                                 inputs + keys, outputs + (_N_NO_WAVES,)),)
+        return out + (KernelSpec("post_step", in_waves, inputs + keys,
+                                 outputs + (_N_NO_WAVES,)),)
 
     def _settling_kernels(self) -> Tuple[KernelSpec, ...]:
         """An init kernel per parameter of a seed column, the kernel of the law, which sets
@@ -1604,7 +1660,9 @@ class Buoyancy:
         lift = self.resuspend
         if lift is None:
             return {}
-        out = {"lift_rate": lift.rate, "lift_height": lift.height, "cd_rho": lift.cd_rho}
+        out = {"lift_rate": lift.rate, "lift_height": lift.height}
+        out.update({"roughness": lift.roughness} if self._rough_layers()
+                   else {"cd_rho": lift.cd_rho})
         if lift.column is None:
             out["tau_c"] = lift.critical_stress
         if lift.waves is not None:
@@ -1614,8 +1672,8 @@ class Buoyancy:
         if self._sigma:
             # the depth of a column of Dmin comes out of an interpolation with round-off
             dry = max(float(context.Dmin) - float(context.z0b_min), 0.0) * (1.0 + 1.0e-9)
-            out.update(roughness=lift.roughness or 0.0, bed_share=self._bed_share(context),
-                       z0b_min=float(context.z0b_min), z_dry=dry)
+            self._bed_share(context)
+            out.update(roughness=lift.roughness or 0.0, z0b_min=float(context.z0b_min), z_dry=dry)
         return out
 
     def w_sink_values(self, context) -> np.ndarray:
@@ -1724,8 +1782,8 @@ class Buoyancy:
 
     def _lift_notes(self, context) -> Tuple[str, ...]:
         """Checks the seed columns of ``resuspend``; the line with the threshold as a speed of the
-        current in the lowest layer, ``sqrt(critical_stress / (rho C_d))``, with ``roughness`` in
-        a column of the median depth, on a sigma mesh with the depth up to which the bed counts as
+        current in the lowest layer, ``sqrt(critical_stress / (rho C_d))``, with ``roughness``
+        that of :meth:`_rough_drag`, on a sigma mesh with the depth up to which the bed counts as
         dry, and with ``waves`` that of :meth:`_wave_note`."""
         lift = self.resuspend
         if lift is None:
@@ -1749,30 +1807,49 @@ class Buoyancy:
 
     def _rough_drag(self, context) -> Tuple[float, str]:
         """The stress per squared speed that ``roughness`` gives in a column of the median depth
-        of the wet nodes, and its text; warns where the middle of the lowest layer there is
-        higher above the bed than the logarithmic profile reaches."""
-        rough, depth = self.resuspend.roughness, np.asarray(context.depth, dtype=np.float64)
+        of the wet nodes (where the lowest layer of every cell, or node, has a thickness of its own,
+        in that with the median one, with the range over them), and its text; warns where the middle of the lowest
+        layer there is higher above the bed than the logarithmic profile reaches."""
+        rough = self.resuspend.roughness
         if rough > _ROUGH_MAX:
             warnings.warn(f"modules.buoyancy: resuspend.roughness {rough:g} m is more than that of "
                           "any sand or mud (rippled sand 6e-3 m, flat sand 4e-4 m); it is in "
                           "metres, not millimetres", UserWarning, stacklevel=4)
-        wet = depth[depth > 0.0]
-        depth = max(float(np.median(wet)) if wet.size else 0.0, float(context.Dmin))
-        z_b = self._bed_share(context) * depth
+        each = "cell" if self._terrain else None if context.bed_layer is None else "node"
+        if each:
+            half = 0.5 * np.asarray(context.bed_layer, dtype=np.float64)
+            z_b, low, high = (float(f(half)) for f in (np.median, np.min, np.max))
+            place = f"in the median {each}"
+        else:
+            depth = np.asarray(context.depth, dtype=np.float64)
+            wet = depth[depth > 0.0]
+            depth = max(float(np.median(wet)) if wet.size else 0.0, float(context.Dmin))
+            z_b = self._bed_share(context) * depth
+            place = f"at the median depth ({depth:.3g} m)"
         if z_b > _LOG_LAYER:
             warnings.warn(f"modules.buoyancy: the middle of the lowest layer is {z_b:.3g} m above "
-                          f"the bed at the median depth ({depth:.3g} m); the logarithmic profile "
+                          f"the bed {place}; the logarithmic profile "
                           "behind resuspend.roughness holds for a few metres above the bed, so the "
                           "stress there is uncertain", UserWarning, stacklevel=4)
-        cd = (KAPPA / math.log(1.0 + z_b / rough)) ** 2
+
+        def drag(height: float) -> float:
+            return (KAPPA / math.log(1.0 + height / rough)) ** 2
+
+        cd = drag(z_b)
+        if each:
+            spread = "" if f"{low:.3g}" == f"{high:.3g}" else (
+                f"; {drag(high):.3g} to {drag(low):.3g} over the {each}s of the mesh, "
+                f"{high:.3g} to {low:.3g} m above it")
+            return RHO_WATER * cd, (
+                f"roughness {rough:g} m: drag coefficient {cd:.3g} in the median {each}, where the "
+                f"middle of that layer is {z_b:.3g} m above the bed{spread}")
         return RHO_WATER * cd, (f"roughness {rough:g} m: drag coefficient {cd:.3g} at the median "
                                 f"depth {depth:.3g} m, where the middle of that layer is {z_b:.3g} "
                                 "m above the bed")
 
     def _wave_note(self, context, stress: np.ndarray) -> str:
         """The line with the stream, the period and the depth below which a wave of 1 m and 5 s
-        alone lifts nothing; with seed columns the range over the grains with the smallest and
-        the largest critical stress and diameter."""
+        alone lifts nothing; with seed columns the range over all grains."""
         waves = self.resuspend.waves
         grain = self._lift_values(context, "waves.grain_diameter", waves.grain_diameter,
                                   waves.column, "m")
@@ -1780,7 +1857,11 @@ class Buoyancy:
         if not (stress.size and grain.size):
             return note + "no particles, so no depth down to which waves lift them"
         stress, grain = np.broadcast_arrays(stress, grain)
-        picked = {int(find(v)) for v in (stress, grain) for find in (np.argmin, np.argmax)}
+        # every grain up to 100 of them, else in 100 groups of like diameter those at the ends
+        picked = set()
+        for group in np.array_split(np.argsort(grain, kind="stable"), min(grain.size, 100)):
+            picked |= {int(group[k]) for k in (0, -1, np.argmin(stress[group]),
+                                               np.argmax(stress[group]))}
         t_z = 5.0 / PERIOD_RATIOS[waves.period_kind]
         depths = []
         for i in picked:
@@ -1911,6 +1992,7 @@ class Buoyancy:
         constants.update(self._lift_constants(context))
         constants["teos10"] = 1.0 if context.ts_convention == "teos10" else 0.0
         if law.fixed_water is None:
+            seawater.check_salinity(context.field_units("primary", "salt"), law.salt_var)
             units = context.field_units("primary", "temp")
             try:
                 constants["temp_offset"] = seawater.temp_offset(units)

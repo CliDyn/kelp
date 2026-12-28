@@ -22,7 +22,7 @@ numerics:
   # Optional 3-D horizontal and vertical mixing (requires nemo_partial_cells: shrunk):
   # diffusion:
   #   enabled: true
-  #   scheme: uniform          # uniform only on C-grid; kh_zonal must equal kh_meridional in 3-D
+  #   scheme: uniform          # uniform or hastings1970 (with var_kh) in 3-D; kh_zonal must equal kh_meridional in 3-D
   #   kh_zonal: 10.0           # m^2/s (set both to 0.0 for vertical mixing alone)
   #   kh_meridional: 10.0      # m^2/s
   #   az_enabled: true         # vertical mixing in [z_top, bed]

@@ -239,7 +239,7 @@ def test_sampled_statuses_and_tables(tmp_path):
     got = sample_columns([_field("column_mean", "u", north="v"),
                           _field("column_at", "k", north="l"),
                           _field("column_mean", "t", source_var="temp")], vel, mesh, state, **kw)
-    assert list(tables) == [("node", 6)]
+    assert list(tables) == [("node", 6, True)]
     live = np.array([1.0, 0.0, 1.0, 1.0, 1.0, 0.0])
     for samples, role, value in ((top, "a", 0.3), (got, "u", MEAN_70), (got, "k", 0.1),
                                  (got, "t", 225.0 / 70.0)):
@@ -276,9 +276,9 @@ def test_tables_built_once_a_run(tmp_path, monkeypatch, layout, probe, two_d, bu
     seen = []
     real = column_mean.column_table
 
-    def table(mesh, layout, n_layers):
+    def table(mesh, layout, n_layers, **kw):
         seen.append(layout)
-        return real(mesh, layout, n_layers)
+        return real(mesh, layout, n_layers, **kw)
 
     monkeypatch.setattr(column_mean, "column_table", table)
     t = P.run(P.case(tmp_path, seeds=[(4.0, 4.6, 70.0)], dt=6 * HOUR, n_steps=3, u=SHEAR,

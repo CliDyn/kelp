@@ -70,8 +70,10 @@ class ReaderDeclaration:
         the cell sides (``mesh.sides``), else None.
     vertical : callable
         The mesh options -> the form of the layers of a 3-D run, as in the capability table:
-        ``"z_level"``, or ``"terrain"`` where they follow the bottom
-        (:func:`kelp.readers._sides.follow_the_bottom`).
+        ``"z_level"``; ``"terrain"`` where they follow the bottom
+        (:func:`kelp.readers._sides.follow_the_bottom`); ``"sigma"`` where they are the same
+        shares of the water column everywhere, or shares that differ from node to node
+        (``mesh.sigma_nodes``; both ``mesh.vertical_coord == "sigma"``).
     normalise_yaml : callable, optional
         The mapping of a configuration file -> the same mapping with older
         spellings replaced.
@@ -96,6 +98,12 @@ class ReaderDeclaration:
         The mesh options -> None when the reader reads a field of the vertical
         diffusivity (``diffusion.var_az``), else a sentence that says why not.  None:
         it reads no such field.
+    var_kh : callable, optional
+        The mesh options -> None when the reader reads a field of the horizontal diffusivity
+        (``diffusion.var_kh``), one value per node or cell, per column or per layer, else a
+        sentence that says why not.  None: it reads no such field.  ``read_scalar_fields``
+        delivers it: ``(columns,)``, or a row for each layer of the run; a field on the
+        interfaces is refused there or has one row more.
     scalar_files : callable
         The mesh options -> True when the reader takes its scalars from files of
         their own (``data.ncinput_scalars``).
@@ -116,6 +124,7 @@ class ReaderDeclaration:
     stamps_centred: bool = False
     always_instant: bool = False
     var_az: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
+    var_kh: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
     scalar_files: Callable[[Mapping[str, Any]], bool] = lambda options: False
     computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False
     eddy_velocity: Optional[EddyVelocityNames] = None

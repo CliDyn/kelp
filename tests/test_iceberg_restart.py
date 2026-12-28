@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from tests._info_refusal import refusal
 from tests import _iceberg_case as ic
 from tests import _oil_case as oc
 from tests import _resume_helpers as rh
@@ -121,7 +122,7 @@ def test_another_law_of_the_basal_melt(whole, tmp_path):
                               ("side_factor", 1.0, "side_factor"),
                               ("heat_transfer", 2e-3, "heat_transfer")):
         _again(whole, two, **{**kw, "berg": {**law, key: value}})
-        with pytest.raises(ValueError, match=rf" at modules\.iceberg\.config\.{named}: "):
+        with refusal(ValueError, match=rf" at modules\.iceberg\.config\.{named}: "):
             oc.kelp("run", cfg, "--resume")
     _again(whole, two, **kw)
     assert oc.kelp("run", cfg, "--resume")[0] == 0
@@ -154,7 +155,7 @@ def test_another_breakup(whole, tmp_path):
         other = [("breakup_yield_stress", {**whole.berg, "breakup_yield_stress": 2e5})]
     for key, berg in other:
         _again(whole, tmp_path, **kw, berg=berg)
-        with pytest.raises(ValueError, match=rf" at modules\.iceberg\.config\.{key}: "):
+        with refusal(ValueError, match=rf" at modules\.iceberg\.config\.{key}: "):
             oc.kelp("run", cfg, "--resume")
 
 
@@ -178,7 +179,7 @@ def test_another_limit_of_the_ice_lock(whole, tmp_path):
     assert oc.kelp("run", cfg, "--resume", "--stop-every", 5)[0] == 75
     for berg in ({"lock_max_length_m": 899.6}, {}):
         _again(whole, two, **{**kw, "berg": berg})
-        with pytest.raises(ValueError, match=r" at modules\.iceberg\.config\.lock_max_length_m: "):
+        with refusal(ValueError, match=r" at modules\.iceberg\.config\.lock_max_length_m: "):
             oc.kelp("run", cfg, "--resume")
     _again(whole, two, **kw)
     assert oc.kelp("run", cfg, "--resume")[0] == 0

@@ -300,9 +300,8 @@ class TestCliInfo:
         captured = capsys.readouterr()
         assert captured.err == f"error: {msg}\n"
         assert captured.out == ""
-        # kelp run keeps raising the refusal
-        with pytest.raises(ValueError, match="^" + msg[:20]):
-            cli_main(["run", str(cfg)])
+        assert cli_main(["run", str(cfg)]) == 1             # as kelp run says it
+        assert capsys.readouterr().err.splitlines()[-1] == f"error: {msg}"
 
     def test_info_config_refusal_prints_no_traceback(self, tmp_path):
         """In a fresh interpreter, ``kelp info`` on a refused config exits
@@ -569,3 +568,14 @@ time:
         bad_data.write_text("not a dataset")
         assert cli_main(["info", str(cfg)]) == 1
         assert capsys.readouterr().err.startswith(f"error: could not open dataset {str(bad_data)!r}: ")
+
+
+def test_the_log_is_written_line_by_line(monkeypatch, tmp_path):
+    """In a file the text stayed in memory until the end, and a stopped job left an empty log."""
+    import io
+    import sys
+    log = io.TextIOWrapper(io.BytesIO())
+    monkeypatch.setattr(sys, "stdout", log)
+    with pytest.raises((SystemExit, FileNotFoundError)):
+        raise SystemExit(cli_main(["info", str(tmp_path / "none.yaml")]))
+    assert log.line_buffering

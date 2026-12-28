@@ -289,6 +289,8 @@ class PreflightContext:
     sigma : ndarray or None
         The sigma interfaces the run reads, 1 at the surface and 0 at the bed (above 0 at the
         last one where ``mode.max_levels`` cuts the lowest layers off); None on other meshes.
+        Where the levels differ from node to node equal layers, to be read for their number and the
+        ends only: :meth:`dz_min` and ``bed_layer`` know the true ones.
     w_interp : str
         ``numerics.w_interp``: on a sigma mesh also the way the depth of the water at a particle is
         taken from the nodes.
@@ -358,6 +360,10 @@ class PreflightContext:
         The depths of the run are metres of water.  False where a partial bottom cell is counted on
         the full thickness of its layer (``cell_metres = "porous"``): there ``depth``, ``z_bot`` and
         the ``z`` of a particle in that cell are deeper than the water.
+    bed_layer : ndarray or None
+        The thickness of the lowest layer at rest, m, of the cells of ``depth``, with velocities on
+        the cell sides and levels; of the wet nodes on a sigma mesh whose levels differ from node to
+        node; None on other meshes.
 
     :meth:`statistics_weights` gives the settings of ``statistics.weights``.
     Seven methods call what the engine supplied: :meth:`seed_column`
@@ -422,10 +428,11 @@ class PreflightContext:
     w_interp: str = "leastsq"
     under_ice: bool = False
     depth_is_water: bool = True
+    bed_layer: Optional[np.ndarray] = None
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step", "release_z", "z_levels_full",
-                     "sigma"):
+                     "sigma", "bed_layer"):
             object.__setattr__(self, name, _read_only(getattr(self, name)))
         object.__setattr__(self, "modules", MappingProxyType(dict(self.modules)))
         object.__setattr__(self, "stream_fields", MappingProxyType(dict(self.stream_fields)))

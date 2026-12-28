@@ -240,7 +240,7 @@ def test_periodic_fold_uses_the_fresh_anchor(sandbox, tmp_path):
 
 
 def test_sigma_bounds(sandbox, tmp_path):
-    """A direct call of ``PostStep.step`` (the ``fesomc_sigma`` capability row
+    """A direct call of ``PostStep.step`` (the ``sigma_other`` capability row
     refuses the test modules in a run on a sigma mesh): over a 20 m FESOM-C
     column whose surface goes from 1.5 m to -1.0 m in the step, a
     ``SURFACED`` particle with ``depth = 30`` re-enters at the bed of the

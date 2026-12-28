@@ -563,9 +563,9 @@ def _H_idw_single(xp, yp, node_idx, node_depths, eta_nodes, Dmin,
 
 
 @njit(cache=True)
-def _bary_locate(xp, yp, node_idx, nodes_lon, nodes_lat, node_to_elems,
-                 node_to_elems_count, elem_nodes):
-    """Containing element among the nearest node's elements, with vertex
+def _bary_locate_ring(xp, yp, node_idx, nodes_lon, nodes_lat, node_to_elems,
+                      node_to_elems_count, elem_nodes):
+    """Containing element among the elements of ``node_idx``, with vertex
     weights: ``(verts, weights, n_valid)``; ``n_valid == 0`` = not found.
     Tris: the fan barycentric weights; quads: product-form Wachspress."""
     DEG2R = 0.017453292519943295
@@ -630,6 +630,23 @@ def _bary_locate(xp, yp, node_idx, nodes_lon, nodes_lat, node_to_elems,
                     wts[t + 2] = w3
                 return verts, wts, n_valid
     return verts, wts, 0
+
+
+@njit(cache=True)
+def _bary_locate(xp, yp, node_idx, nodes_lon, nodes_lat, node_to_elems,
+                 node_to_elems_count, elem_nodes):
+    """:func:`_bary_locate_ring` around the nearest node, then around the other nodes of its elements:
+    beside the long side of an obtuse triangle the nearest node is no corner of it."""
+    found = _bary_locate_ring(xp, yp, node_idx, nodes_lon, nodes_lat, node_to_elems,
+                              node_to_elems_count, elem_nodes)
+    for k in range(node_to_elems_count[node_idx]):
+        for node in elem_nodes[node_to_elems[node_idx, k]]:
+            if found[2] > 0:
+                return found
+            if node >= 0 and node != node_idx:
+                found = _bary_locate_ring(xp, yp, node, nodes_lon, nodes_lat, node_to_elems,
+                                          node_to_elems_count, elem_nodes)
+    return found
 
 
 @njit(cache=True)
@@ -785,8 +802,8 @@ def _interp_w_sigma_barycentric_single(
     element (tris: barycentric weights, quads: Wachspress).  Each vertex
     column is sampled at the particle's SIGMA, ``z_v = (z / H_p) H_v`` with
     ``H_p`` the column height blended with the same weights
-    (sigma-following, 2026-09-23); outside every element of the nearest
-    node the own column is used at ``min(z, H)``."""
+    (sigma-following, 2026-09-23); outside every element near the nearest
+    node its own column is used at ``min(z, H)``."""
     verts, wts, n_valid = _bary_locate(
         xp, yp, node_idx, nodes_lon, nodes_lat, node_to_elems,
         node_to_elems_count, elem_nodes)

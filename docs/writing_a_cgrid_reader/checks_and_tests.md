@@ -36,7 +36,7 @@ Only integration tests against flows with known analytic solutions (such as soli
 `kelp.side_checks.refuse_run(config, reader, mesh)` (called before any output by `run_tracking`, `kelp info`, and `FlowSampler`) enforces the allow-list for `numerics.uv_interp: side`:
 
 - **Integrators & time:** only `euler`, `rk2`, `rk4`, and `temporal_reconstruction: linear` (`rk45` and `pchip` are refused).
-- **Diffusion:** `uniform` horizontal diffusion (isotropic in 3-D with `cell_metres != "porous"`, rejecting kicks onto or across land or below the bed via `stopped_on_the_way`) and 3-D `A_z` (`az_const` always; `var_az` per `ReaderDeclaration.var_az`). Refused: `em`, `m1`, unequal 3-D `Kh`, 3-D diffusion with `porous` ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) section 4b, [beaching.md](../beaching.md) section 7).
+- **Diffusion:** `uniform` horizontal diffusion (isotropic in 3-D with `cell_metres != "porous"`, rejecting kicks onto or across land or below the bed via `stopped_on_the_way`), 3-D `hastings1970` (with `var_kh` per `ReaderDeclaration.var_kh` or isotropic constant `Kh`, ending no particle), and 3-D `A_z` (`az_const` always; `var_az` per `ReaderDeclaration.var_az`). Refused: `em`, `m1`, unequal 3-D `Kh`, 3-D diffusion with `porous` ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) section 4b, [beaching.md](../beaching.md) section 7).
 - **Beaching:** requires `on_failure` in `criteria` (with optional `coastal_element`/`stochastic`); refuses `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` ([beaching.md](../beaching.md) §6; coastal flags come from `SideGrid.closed_sides`).
 - **Search, vertical, levels:** refuses 3-D `mode.max_levels` below the number of interfaces, and 3-D runs without `sides.vertical`; on layers that follow the bottom also `mode.sigma_layer` and `mode.sigma_mean`. `uv_interp` is set to `"side"` automatically; any other value is refused. `elem_search: walk` runs in both 2-D and 3-D ([localization.md](../localization.md) section 7). `mode.uv_vertical: linear` runs in 3-D for every reader, from `sides.vertical` alone ([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1, *Cell sides*).
 - **Physics modules:** inherited automatically via the capability table and `tracking._end_on_land` / `engine/coast.py` (with non-ice fields refused on `SideStreams`, [aux_streams.md](../aux_streams.md) §3). For the full 2-D and 3-D module table, bed/coast behaviour, and module-specific refusals, see [cgrid_modules.md](../cgrid_modules.md).
@@ -71,3 +71,25 @@ Run both the contract suite and the import boundary test (which checks that no m
 ```bash
 python -m pytest tests/test_side_reader_contract.py tests/test_import_boundaries.py
 ```
+
+## 16. Files to test a reader with
+
+The contract test knows the flow and hands it to the core. The files of a model add mistakes of their own, and one tidy test file does not show them. Write these small files too, each with
+the answer known in advance:
+
+| File | Mistake it shows |
+|---|---|
+| Water everywhere, no land at the surface | a land mask taken from the first field that has missing values, or an edge of the box taken for a coast |
+| Water that flows to the east alone, `v` = 0 everywhere; the same to the north | a zero speed taken for land or for "no value" |
+| `0` on land and below the sea floor in place of missing values; missing values | a sea floor in the wrong place, or land with water in it |
+| Water at rest in one column or one layer of the first record, that moves in a later one | a mask made from the speeds of one record |
+| A value missing in a later record where the first one has a number | a hole that enters the speeds without a word. Refuse it, with the name of the variable and the record |
+| Longitudes of 0 to 360, a box over 180 degrees, latitudes from north to south | cells at the wrong place, or turned over |
+| Records in several files, one of them twice, one missing | a record used twice, or a gap that is bridged |
+| Calendars without leap days and with 360 days, a time axis without the attribute `calendar` | dates that drift away from those of the model |
+| Speeds in `cm s-1`, or without `units` | tracks 100 times too long |
+| Speeds that are packed (`scale_factor`) or stored as float32 | rounded or unscaled speeds |
+| A cell with a missing corner, a grid without its last row | a side without a partner that nobody notices |
+
+Then read one real file of the model, and compare: the speeds at the start of the tracks (`vel_u`, `vel_v`) with those of the file, the sampled temperature with the value of the cell, the
+places of the coast with a map, and a run forward and back with its start. A test that passes at once proves little: put the mistake into the reader and see the test fail.

@@ -29,7 +29,7 @@ the blend of the two records around that instant (``time.on_exhausted:
 cycle`` wraps it as the run does).  In discrete mode it is the record
 ``start + r * direction`` (modulo the records under ``cycle``).  With
 ``numerics.temporal_reconstruction: pchip`` the field is still the linear
-blend of the two bracketing records.  On a sigma mesh (FESOM-C) the layer
+blend of the two bracketing records.  On a sigma mesh the layer
 is taken from the surface at the instant, as the run's step does at its
 start.  The sample equals the start velocity of the run's step at the
 release step bit for bit (with PCHIP: on a record).
@@ -85,6 +85,7 @@ import numpy as np
 from ..core.mesh import (apply_grid_hash_cell_rule, find_containing_elements,
                          find_nearest_nodes, set_exact_nearest, set_grid_hash_cell)
 from ..core.particles import make_state
+from ..readers._kh import check_kh_source
 from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
                        _resolve_start_date, _shift_to_midpoints, _time_option_kwargs,
                        averaging_warnings, check_az_source, declared_window,
@@ -105,15 +106,14 @@ from ..core.release import resolve_max_age_steps
 from ..numerics.ceiling import ceiling_of, tops_at
 from ..numerics.integrators import _sigma_col_H, _sigma_stage_field
 from ..numerics.side_velocity import cell_floor
-from ..side_checks import refuse_run
+from ..side_checks import (_check_uv_vertical_option, _uv_vertical_option, _validate_uv_compat, refuse_run,
+                           refuse_run_options)
 from ..tracking import (_apply_periodic_wrap, _build_vel_payload, _check_discrete_dt,
-                        _check_uv_vertical_option, _eta_at_time, _index_to_sim_time,
-                        _maybe_rotate_seeds, _probe_scalars, _refuse_beaching_inputs,
-                        _refuse_discrete_exact_cycle, _refuse_run_options,
+                        _eta_at_time, _index_to_sim_time, _maybe_rotate_seeds,
+                        _probe_scalars, _refuse_beaching_inputs, _refuse_discrete_exact_cycle,
                         _refuse_run_starts, _release_date_offsets, _resolve_composition,
                         _resolve_recon_stencil, _resolve_time_bracket, _snapshot_band,
-                        _step_end_on_record, _uv_vertical_option, _validate_uv_compat,
-                        _VelCache)
+                        _step_end_on_record, _VelCache)
 from .base import Bracket, StepFields
 from .sampler import EndpointSampler
 
@@ -248,6 +248,7 @@ class FlowSampler:
         try:
             _prepare_dataset(reader, mesh, ds, mode)
             check_az_source(cfg, reader, mesh, ds)
+            check_kh_source(cfg, reader, mesh, ds)
             # 3. the record times
             for text, category in averaging_warnings(cfg, ds):
                 warnings.warn(text, category, stacklevel=2)
@@ -295,7 +296,7 @@ class FlowSampler:
             if mode.sample_vars:
                 _probe_scalars(reader, ds, mesh, mode, start_idx, n_time,
                                list(mode.sample_vars))
-            _refuse_run_options(cfg, reader, mesh, ds)
+            refuse_run_options(cfg, reader, mesh, ds)
             beach = getattr(num, "beaching", None)
             if beach is not None and beach.enabled:
                 _refuse_beaching_inputs(cfg, ds)
@@ -575,7 +576,7 @@ class FlowSampler:
         on a z-level mesh (FESOM2, HEALPix, FESOM 1.4) the bottom depth of the
         node nearest to the point (``mesh.depth``), and never below the
         deepest level of the mesh, where the layers of the data end; on a
-        sigma mesh (FESOM-C) the column height ``H = max(depth + eta, Dmin)``
+        sigma mesh the column height ``H = max(depth + eta, Dmin)``
         at the point and the release instant, interpolated as the run's step
         interpolates it (``numerics.w_interp``), times ``1 - sigma[-1]``: the
         depth of the deepest interface of the mesh (``H`` itself unless

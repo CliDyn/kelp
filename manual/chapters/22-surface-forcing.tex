@@ -1269,10 +1269,10 @@ summarizes every allowed and refused axis.
 \toprule
 Axis & Allowed & Refused before output \\
 \midrule
-Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}, \code{oceananigans}, \code{roms}, \code{lonlat\_centre}) in 2-D and 3-D; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}), HEALPix \code{pixel} geometry. \\
+Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (\code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}, \code{oceananigans}, \code{mom6}, \code{icon}, \code{roms}, \code{lonlat\_centre}) in 2-D and 3-D; any \conf{mesh.rotation} & \code{fesomc}, \code{fvcom}, \code{fesom14}, \code{nemo} (\code{tpoint}), HEALPix \code{pixel} geometry. \\
 Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level on \code{fesom2}, \code{healpix} (\code{dual}), and side-velocity meshes, and on the layers of ROMS, with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
 Integrator / time & \code{euler}, \code{rk2}, \code{rk4}; \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted} \code{stop} or \code{cycle}; forward or backward & \code{rk45}; \code{pchip}. \\
-Diffusion & Off, \code{split} (\code{uniform}; isotropic in 3-D on side-velocity meshes), \code{split\_rk} (2-D RK2/RK4 \code{em}/\code{m1} on \code{fesom2}/\code{healpix}), vertical $A_z$ kick (3-D) & \code{composition: combined}; non-\code{uniform} diffusion on side-velocity meshes; unequal $K_h$ or porous partial cells in 3-D on side-velocity meshes. \\
+Diffusion & Off, \code{split} (\code{uniform}, or \code{hastings1970} in 3-D; isotropic in 3-D on side-velocity meshes), \code{split\_rk} (2-D RK2/RK4 \code{em}/\code{m1} on \code{fesom2}/\code{healpix}), vertical $A_z$ kick (3-D) & \code{composition: combined}; \code{em}/\code{m1} on side-velocity meshes or in 3-D; unequal $K_h$ or porous partial cells in 3-D on side-velocity meshes. \\
 Other modules & \code{stokes (waves)} + \code{windage} (with \conf{stokes\_attribution}), \code{stokes (waves)} + \code{oil}, \code{buoyancy}, \code{dvm}, \code{sea\_ice (two\_state)}, \code{bgc\_traits}, \code{biofouling}, \code{regulated\_sinking} & \code{stokes (wind\_fraction)} + \code{windage} or \code{oil}; either with \code{sea\_ice (pure)} (\code{masked\_primary\_add}); \code{windage} + \code{oil} (\code{oil\_windage}); either with \code{iceberg} (\code{iceberg\_windage}, \code{iceberg\_stokes}). \\
 In-run statistics & Every item and quantity that takes no horizontal velocity (\code{w} and scalars included) & Every consumer of horizontal velocity (\code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy}, \code{change\_u/v}, \conf{references}, \code{age\_moments} \code{velocity}/\code{davis}, \conf{log\_properties} or \conf{along\_path.extrema} naming \code{u}/\code{v}, and \fn{FlowSampler}/\fn{sample\_velocity}). \\
 \bottomrule
@@ -1293,7 +1293,7 @@ locked.
 \paragraph{Side-velocity (C-grid) meshes and the coast rule.} On a side-velocity mesh
 (\cref{sec:mesh-sides}), \conf{windage} and \conf{stokes} execute in 2-D on the unfused path
 of \fn{generic\_step} and in 3-D (\conf{stokes} with \code{source: waves}) through \fn{side\_step\_3d} with
-\code{cf\_latlon} or \code{healpix} auxiliary streams and optional \code{uniform} horizontal diffusion (isotropic in 3-D) and
+\code{cf\_latlon} or \code{healpix} auxiliary streams and optional horizontal diffusion (\code{uniform}, isotropic in 3-D, or \code{hastings1970} in 3-D) and
 vertical $A_z$ mixing; \code{nemo} and \code{mitgcm} auxiliary streams carry sea ice on the run's own mesh
 alone (\cref{sec:ice-cgrid}) and refuse plain wind or wave fields. In 3-D, the depth
 $d$ is measured below the sea surface (at rest on fixed z-levels, the moving one where the layers move with it) in the cell containing each stage (including partial

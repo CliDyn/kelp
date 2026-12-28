@@ -23,6 +23,7 @@ from kelp.api import PropertySpec
 from kelp.core.particles import ParticleStatus
 from kelp.core.properties import build_extras, check_property_specs
 from kelp.core.release import build_release_state
+from tests._info_refusal import refusal
 from tests import _column_runs as cr
 from tests import _weight_probe as wp
 from tests._bitwise import assert_bitwise
@@ -236,7 +237,7 @@ def test_resumed_call_keeps_restart_values(tmp_path, case, monkeypatch):
     traj, _stats, restart = rh._discover_outputs(folder)
     before = cr.traj_arrays(traj), Path(restart).read_bytes()
     _write_seeds(folder / "seeds.dat", _seeds([2.0 * w for w in WEIGHTS]))
-    with pytest.raises(ValueError, match=r"data_stat\.data\.inicloud"):
+    with refusal(ValueError, match=r"data_stat\.data\.inicloud"):
         _main(cfg, *args)
     cr.assert_same(cr.traj_arrays(traj), before[0], "refused resume")
     assert Path(restart).read_bytes() == before[1]
@@ -355,7 +356,7 @@ def test_groups_fingerprint_covers_weight_column(tmp_path, case):
     one = run("one", {}, WEIGHTS)
     assert one.attrs["release_fingerprint"] != PLAIN_FINGERPRINT
     groups = groups_of(one, "groups")
-    with pytest.raises(ValueError, match="release fingerprint.*seed column 5") as info:
+    with refusal(ValueError, match="release fingerprint.*seed column 5") as info:
         run("changed", {}, other, groups)
     assert "statistics.groups" in str(info.value)
     assert _outputs(tmp_path / "changed") == []

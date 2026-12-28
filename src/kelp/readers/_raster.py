@@ -48,6 +48,9 @@ class QuadGrid:
     area: np.ndarray            #: (C,) m2
     zw: Optional[np.ndarray]    #: (K+1,) interfaces of the layers (m, down); None = no levels
     place: Callable[[int], str]  #: how a message names a cell
+    #: (C, 4) +1 / -1, for a grid without such axes: -1 where the stored speed is positive against
+    #: the axis of the cell; None = +1 everywhere
+    signs: Optional[np.ndarray] = None
 
 
 @dataclass(frozen=True)
@@ -146,7 +149,8 @@ def build_quad_mesh(grid: QuadGrid, name: str, head: str, columns: Callable,
     lon, lat = lon[nodes], lat[nodes]
     validate_quad_convexity(elem, lon, lat, source=head)
     points = grid.points[wet]
-    cell_sides, sign, used = compact_sides(points, np.ones_like(points), cells.size - n_wet)
+    cell_sides, sign, used = compact_sides(
+        points, np.ones_like(points) if grid.signs is None else grid.signs[wet], cells.size - n_wet)
     (levels, bottom), (side_levels, side_e3) = columns(cells, used)
     vertical, floor = None, bottom[:n_wet]
     if grid.zw is not None:

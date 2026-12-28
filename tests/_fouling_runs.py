@@ -22,6 +22,7 @@ import yaml
 
 from kelp.core.config import load_config
 from kelp.core.particles import ParticleStatus
+from tests._info_refusal import refusal
 from tests import _column_mesh as cm
 
 REPO = Path(__file__).resolve().parents[1]
@@ -218,7 +219,7 @@ def refused_backward(cfg: Path) -> str:
     from tests._info_refusal import info_error
     before = sorted(f.name for f in cfg.parent.iterdir())
     shown = info_error(cfg)
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         cli("run", cfg)
     assert shown.endswith(str(exc.value)), (shown, str(exc.value))
     assert sorted(f.name for f in cfg.parent.iterdir()) == before

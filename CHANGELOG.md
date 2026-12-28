@@ -5,6 +5,85 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [1.7.0] - 2026-12-28
+
+Finish a chain of jobs with the version that began it.
+
+### Added
+
+- **A horizontal diffusivity that varies in space, in 3-D** (`numerics.diffusion.scheme: hastings1970`, `var_kh`; `docs/diffusion/varying_in_3d.md`), on FESOM2, FESOM 1.4 (one value per column), HEALPix (`dual`), NEMO (`cgrid`), MITgcm, Oceananigans, MOM6, ICON-O, ROMS/CROCO and files on cell centres (Hastings, 1970). Each horizontal kick is accepted or rejected with the Hastings probability at constant depth, needing no derivative of `K`, keeping evenly filled water even at any time step and beside coasts, slopes and ice shelves; kicks over coasts or open edges are rejected, so the walk ends no particle. Refused on sigma layers (`fesomc`, `fvcom`), in 2-D and with periodic windows.
+- **Lift-off of sediment on layers that follow the bottom (`mesh.type: roms`, ROMS and CROCO)** (`modules.buoyancy.resuspend`, with `roughness` or `drag_coefficient`; `docs/sediment.md` §3, `docs/roms/modules.md` §7): grains settled on the bed return to the water under current and wave stress, with one of `roughness` (m) or `drag_coefficient` required; with `roughness` the drag follows from the logarithmic profile (Soulsby, 1997) and half the thickness of each cell's lowest wet layer at the end of the step.
+- **ICON-O output (`mesh.type: icon`)** (`docs/icon.md`): tracks on the triangles of the model, global or a region, in 2-D and in 3-D, forward and backward, also on the files
+  published for CMIP6. The transports through the edges are those of the model, and the vertical velocity follows from them. Example: `examples/config_icon.yaml`; skill: `kelp-icon`.
+- **MOM6 output (`mesh.type: mom6`)** (`docs/mom6.md`): tracks through regional output on levels in metres, in 2-D and in 3-D, forward and backward. The
+  flow comes from the transports `umo`, `vmo`, so the eddy transports of the model are in it, or from the speeds; the vertical velocity follows from them. Layers move with `ssh`.
+  New key: `mesh.rho0`. Example: `examples/config_mom6.yaml`; skill: `kelp-mom6`.
+- **FVCOM output (`mesh.type: fvcom`)** (`docs/fvcom.md`): tracks on the triangles of the model, in 2-D and in 3-D with its
+  sigma layers (also where the levels differ from node to node) and its vertical velocity `omega`, forward and backward, with its vertical diffusivity `kh`, with fields along the tracks, and with settling, lift off
+  the bed and diel vertical migration. Speeds along the axes of a projection are turned to east and north. The mask
+  `dry_nodes` holds particles on tidal flats while these are dry. Example: `examples/config_fvcom.yaml`; skill:
+  `kelp-fvcom`.
+
+### Changed
+
+- **3-D steps on C-grids no longer cost by the size of the mesh** (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`; `docs/performance.md` §1). With
+  `temporal_interp: true` a step blended the two records over all cells; now it blends the values its particles read. With 10,000 particles on 750,000 cells and 64 levels a step takes
+  7 ms in place of 0.48 s (16 threads, RK2); with a million it takes 0.7 s in place of 1.1 s. The tracks are the same.
+- **A particle on land ends as `outside` in every run on a C-grid** (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`;
+  `docs/cgrid_modules.md` §3), as on the other meshes and as in runs with physics modules. A long step can cut a corner of the coast, and a random walk in 2-D can lead over it. Without a
+  physics module such a particle stood on land with speed 0 and the status `alive`, and in a random walk it could come back to the water. Now it ends where that step began, and the end of the run
+  counts it. On published monthly means of ICON-O, 21 of 5000 particles released beside the coast end so in 30 days with a step of one hour, 5 with 15 minutes. The tracks of all other
+  particles are the same. `numerics.beaching` with `on_failure` strands it as before.
+- **A run that KELP refuses ends with one line** `error: ...` and exit status 1, as `kelp info` does, in place of a Python
+  traceback (`docs/running.md`). A failure keeps its traceback, and `run_tracking` called from Python raises as before.
+- **`kelp info` refuses options that do not go with the mesh or the layout of u and v** as a run does, with the same text,
+  for example currents on the nodes with the default `numerics.uv_interp`. `rk45` on HEALPix pixels with
+  `mesh.exact_nearest: false` is refused before the output file is made. It also refuses a variable of `mode.sample_vars`,
+  `statistics.variables` or `beaching.dry_mask_var` that is missing or cannot be sampled (a mistyped name was found by the run only, on FESOM2, FESOM-C,
+  HEALPix and NEMO), `beaching.use_eta` without a sea surface height, `temporal_interp` without a time axis, and a run whose
+  `dt` cannot be found.
+- **Temperature in `degrees_C`**, the spelling of FVCOM, is accepted as Celsius wherever a unit is read (settling laws,
+  biofouling, oil, icebergs, mortality, `sigma2`).
+- **`kelp run` and `kelp info` warn about a missing record among snapshots** too (`time_averaging: instant`), as they did for means: a forgotten file of an hourly
+  forecast left only the word "irregular" in the log.
+  A gap between only three records is found as well.
+- The output of `kelp run` in a log file grows line by line, also without `python -u`.
+- An FVCOM file with `mesh.type: fesomc` is refused by name.
+
+### Fixed
+
+- **The depth of the water beside an obtuse triangle** on sigma layers (`mesh.type: fesomc`, `fvcom`) with `numerics.w_interp: barycentric`: where the nearest node is no corner of the triangle that contains the particle, KELP took the depth and
+  the vertical velocity of that node. A grain could then come to rest metres above or below the bed. They are now blended in the triangle. On the mesh of the Gulf of Maine hindcast this
+  concerns 0.02 % of the area; the tracks of particles that never pass such a place are the same.
+- **`utils/seed_by_transport.py`: the weighted crossings of the release section are its transport** (`docs/statistics/velocity_and_seeds.md` §6.19). The seeds stood exactly on
+  the section, and a particle that starts on a line crosses it only when it leaves to the west or south. So `crossings` on the release section missed the water that went to the
+  east or north; with `mesh.rotation` the rounding decided. Each seed now stands 1 cm before the section, on the side it comes from. Crossings of other lines were right, and
+  the weights are the same. Write the seed file again when you count on the release section itself.
+- **Times written as dates** (`units: day as %Y%m%d.%f`, from `cdo -a`) were passed over without a word in a run record by
+  record. They are refused now, with the command that converts them (`cdo -r copy`), in the files of the currents and of an auxiliary
+  stream, also where `numerics.file_dt` gives the interval or, for Oceananigans, `start_date` or `mesh.time_origin` gives the
+  date of second 0. ICON-O files are read as before (`docs/io_and_time/time_axis.md`).
+- **Salinity in kg/kg** (0.035 in place of 35, told by its `units`) gave wrong densities, viscosities and freezing points without a
+  word in settling laws, `biofouling`, `oil`, `iceberg` and `sigma2` of `statistics.derived`. It is refused there; storing it along
+  the tracks is still allowed.
+- **HEALPix: a separate store of v, w or scalars on other levels** than the run was read at wrong depths. Where the store carries its
+  interface depths, other depths than those of the run are refused (`docs/healpix.md` §2), also in 2-D with `mode.max_levels: 1`.
+- **FESOM2: `mode.var_v: vnod` with a file of its own in `data.ncinput_v`** stopped at the first record with a `KeyError`; it runs now.
+- **FESOM2: v in `data.ncinput` and in another file `data.ncinput_v`**: the second file was passed over without a word. The run is
+  refused now, with the variable and both files, and so is a `data.ncinput_v` that does not exist. The same holds where the
+  second file has v under another name: name it in `mode.var_v`.
+- **A list in `data.ncinput`, `ncinput_v`, `ncinput_w` or `ncinput_eta`** for FESOM2, FESOM-C, FESOM 1.4 and HEALPix, which take one
+  path, is refused with the key and what is valid.
+- **FESOM-C: `mode.sigma_mean: true` with a `mode.max_levels` that cuts the column** stopped a 2-D run after the output file was
+  made, with an unclear message. It is now refused before, also by `kelp info`: the mean is taken over all layers.
+- **The depth down to which waves lift grains**, in the lines of `kelp info` and of a run with `resuspend.waves` and a
+  critical stress or diameter per seed, looked at a few grains and could be too small; it is that of all grains now.
+  The lifts themselves were right.
+- **Random walk with wind, waves, oil or sea ice in 3-D on C-grid meshes** (`scheme: uniform` with `modules.windage`, `stokes`, `oil`,
+  `sea_ice`): particles that went round a cape within one step could end at it, because the way of the step was looked at together with the random
+  kick. The way of the flow is now looked at alone, and the kick by itself, as `docs/beaching.md` §7 says. In a test with
+  steps of a day and kicks of 40 km, 9 of 400 particles ended so in three steps. Tracks far from coasts are the same.
+
 ## [1.6.0] - 2026-12-27
 
 ### Added

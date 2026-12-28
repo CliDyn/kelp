@@ -56,7 +56,7 @@
    Such a refusal is the same from either side of a face, so even water stays even. The part along the face does not have this
    property: beside a corner the first face on the line differs with the start, and the water there is thinned out
    (-11 % in one step). Following a step of the base does not have it either, because no kick leads back up. The flow and
-   the kick each have their own line for `crossed_land`. A 3-D run has the scheme `uniform` only, so flow and kick can always be
+   the kick each have their own line for `crossed_land`. A 3-D run uses the `split` composition (`uniform` via `kick_beside_ice`, or `hastings1970` via `kick_after` / `split_kicks`), so flow and kick can always be
    told apart; icebergs are refused together with diffusion.
 6. **The `A_z` kick** is taken out of the step function on such a mesh (`hand_over_kick`, as for the column step) and
    made after `keep_below` by `_apply_split_az_kick(..., tops=)`, or by the column driver when a column step runs.

@@ -8,6 +8,7 @@ import pytest
 import xarray as xr
 
 from kelp.readers import _apply_max_levels, get_reader
+from tests._info_refusal import refusal
 from tests import _cavity_case as cavity
 from tests import _shelf_case as case
 from tests._cavity_case import FRONT, LEVELS, RAMP
@@ -178,7 +179,7 @@ def test_scalar_just_below_the_ice(tmp_path):
 
 def _refused(cfg, *parts):
     """``kelp run`` stops and ``kelp info`` returns 1 with the same text; nothing is written."""
-    with pytest.raises(ValueError) as stopped:
+    with refusal(ValueError) as stopped:
         case.kelp("run", cfg)
     told = case.kelp("info", cfg)
     assert told.code == 1, told.out
@@ -256,6 +257,7 @@ def test_icebergs_alone_read_the_files_as_they_are(tmp_path):
     from below the ice for the sea before it.  With another module beside them the rules hold.
 
     Old source: filled, and refused.  Mutant: the layers filled for icebergs too."""
+    from kelp.core.config import DiffusionConfig
     from kelp.readers import load_run_mesh
     from kelp.side_checks import refuse_run, refuse_under_ice
     c = cavity.build(tmp_path, FRONT, u=1.0, scalars={"temp": 3.0})
@@ -270,7 +272,7 @@ def test_icebergs_alone_read_the_files_as_they_are(tmp_path):
             mesh=SimpleNamespace(meshpath=str(c.shelf.mesh), type="fesom2", options=None),
             modules=modules, mode=mode, data=SimpleNamespace(eddy_velocity=None), statistics=None,
             numerics=SimpleNamespace(w_interp="leastsq", uv_interp="leastsq",
-                                     sample_interp="leastsq"))
+                                     sample_interp="leastsq", diffusion=DiffusionConfig()))
         mesh = load_run_mesh(reader, config)
         vel = reader.read_velocities(ds, 0, mesh, mode, sample_vars=["temp"])
         np.testing.assert_array_equal(vel.u, np.where(ice & alone, 0.0, 1.0))
@@ -402,7 +404,7 @@ def test_a_gap_of_the_ice_is_not_to_be_filled(tmp_path):
 
     Old source: "fill the gap in the file" alone."""
     c = _without_levels(cavity.build(tmp_path, FRONT))
-    with pytest.raises(ValueError, match="no value inside the water") as told:
+    with refusal(ValueError, match="no value inside the water") as told:
         case.kelp("run", case.config(c.shelf, tmp_path / "r", [[*OPEN, 50.0]]))
     for part in ("ice shelf, do not fill the gap", "no ulevels and ulevels_nod2D"):
         assert part in str(told.value)
@@ -415,7 +417,7 @@ def test_a_gap_of_the_ice_is_not_to_be_filled(tmp_path):
         ds["unod"][:, row, 40] = np.nan
         path.unlink()
         ds.to_netcdf(path, encoding={"time": {"units": "seconds since 2010-01-01"}})
-        with pytest.raises(ValueError, match="no value inside the water") as told:
+        with refusal(ValueError, match="no value inside the water") as told:
             case.kelp("run", case.config(shelf, tmp_path / name / "r", [[*OPEN, 50.0]]))
         assert "ice shelf" not in str(told.value)
 

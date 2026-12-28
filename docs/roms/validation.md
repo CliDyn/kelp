@@ -2,7 +2,7 @@
 
 > **Covers:** the comparison with independent tracks and with the vertical velocity of the model on real files, the checks of mixing and settling, the length of a degree, what was not tried.
 > **Index of the guide:** [roms.md](../roms.md); the sections keep their numbers over all its pages.
-> **Code:** `tests/test_roms_reader.py`, `tests/_roms_files.py`, `tests/test_terrain_layers.py`, `tests/test_terrain_modules.py`.
+> **Code:** `tests/test_roms_reader.py`, `tests/_roms_files.py`, `tests/test_terrain_layers.py`, `tests/test_terrain_modules.py`, `tests/test_buoyancy_resuspend_terrain.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 10. What was checked
@@ -82,7 +82,7 @@ from the files, by the area of the cell in its own degrees.) In general expect 0
 ### Synthetic files
 
 `tests/test_roms_reader.py` writes files in the form of four families (Rutgers, UCLA, CROCO of today, ROMS-AGRIF) and compares the thickness of the layers, the fluxes, the vertical flow and whole runs with a calculation from the
-source of the model. The four forms give the same tracks. The physics modules on layers over a slope with a tide are in `tests/test_terrain_modules.py`.
+source of the model. The four forms give the same tracks. The physics modules on layers over a slope with a tide are in `tests/test_terrain_modules.py`. The lift off the bed is in `tests/test_buoyancy_resuspend_terrain.py`: which grains the current lifts, step by step, against a calculation in plain Python.
 
 ### Not tried
 

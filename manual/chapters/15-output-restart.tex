@@ -340,7 +340,8 @@ invocation without \code{--resume} removes the old restart and starts fresh from
     \code{--resume} to continue); normal completion marks \code{restart\_run\_complete} and exits \code{0} (with
     \code{--resume}, a later submission checks the checkpoint without reading the mesh or forcing, prints one line
     and exits \code{0} leaving committed outputs untouched, though a leftover \code{.tmp*} partial sibling may be
-    removed); any other exit code signals an error.
+    removed); any other exit code signals an error (\code{1} with one line \code{error: \dots} for a run that KELP
+    refuses, with a traceback for a failure).
   \item \emph{Reopen, truncation and same-run check.} Before writing, a resumed job checks the canonical run record
     stored in the restart and on the trajectory store (\code{kelp\_run\_record}, which includes a \code{modules}
     section recording each module's name, identifier, version and canonical settings whenever \conf{modules} is

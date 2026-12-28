@@ -22,6 +22,7 @@ from kelp.readers.mitgcm._grid import build_mesh, load_grid
 from kelp.readers.mitgcm.reader import MitgcmReader
 from kelp.statistics import FlowSampler, open_statistics
 from kelp.writers import load_trajectories
+from tests._info_refusal import refusal
 from tests import _surface_drift_synth as sd
 from tests._interval_warning import interval_warnings
 from tests._mitgcm_files import DZ, FORMS, M, ZW, around, box, cell_mark, make, save, uniform, write
@@ -73,9 +74,8 @@ def _refused(path, capsys, *texts):
     capsys.readouterr()
     assert kelp(["info", str(path)]) == 1
     said = capsys.readouterr().err
-    with pytest.raises(Exception) as err:
+    with refusal(Exception) as err:
         kelp(["run", str(path)])
-        raise SystemExit("the run was not refused")
     for text in texts:
         assert text in said and text in str(err.value)
     assert not path.with_suffix(".zarr").exists()
@@ -1015,14 +1015,14 @@ def test_a_gap_at_an_open_side_is_refused(tmp_path, regional, capsys):
         if record == 0:
             _refused(path, capsys, text)
         else:
-            with pytest.raises(ValueError, match=text):
+            with refusal(ValueError, match=text):
                 kelp(["run", str(path)])
 
 
 @pytest.mark.parametrize("three_d", [False, True])
 def test_the_end_counts_the_particles_at_rest(tmp_path, regional, capsys, three_d):
-    """One seed in the water, one on an island and, in 3-D, one below the floor; those outside
-    the mesh are not among them."""
+    """One seed in the water, one on an island, which ends as outside, and, in 3-D, one below the
+    floor; those outside the mesh are not among them."""
     write(tmp_path, "xmitgcm", uniform(0.1, 0.0), regional)
     mesh = _mesh(tmp_path)
     land = int(np.flatnonzero(mesh.sides.cell_levels == 0)[0])
@@ -1031,11 +1031,11 @@ def test_the_end_counts_the_particles_at_rest(tmp_path, regional, capsys, three_
     with pytest.warns(UserWarning):
         _track(_yaml(tmp_path, seeds, three_d=three_d, n_steps=2))
     said = capsys.readouterr().out
-    n = 2 if three_d else 1
-    assert (f"    alive: {n} are on land or below the floor of their cell, "
-            "where the velocity is zero\n") in said
+    assert "1 started in a land cell of the mesh\n" in said
+    assert ("    alive: 1 are below the floor of their cell, where the velocity is zero\n" in said
+            ) == three_d
     _track(_yaml(tmp_path, seeds[:1], tag="wet", three_d=three_d, n_steps=2))
-    assert "are on land" not in capsys.readouterr().out
+    assert "    alive:" not in capsys.readouterr().out
 
 
 def test_what_info_and_the_output_say(tmp_path, regional, capsys):

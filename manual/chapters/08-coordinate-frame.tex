@@ -8,8 +8,8 @@ the coordinate singularity. This chapter describes how the engine supports such 
 rotation itself, the distinction between rotating points and rotating vectors, what is and is not
 affected, the contract that keeps the rotation invisible to the user, and the accuracy it achieves. The
 facility is available on FESOM2, FESOM~1.4 and HEALPix meshes and on all paths with velocities on the cell sides (NEMO C-grid,
-MITgcm, Oceananigans, ROMS, \code{lonlat\_centre}), which need no vector rotation (their velocities are built from the cell geometry in the rotated frame);
-FESOM-C meshes and the NEMO T-point path reject a non-null \conf{mesh.rotation} with a configuration
+MITgcm, Oceananigans, MOM6, ICON-O, ROMS, \code{lonlat\_centre}), which need no vector rotation (their velocities are built from the cell geometry in the rotated frame);
+FESOM-C and FVCOM meshes and the NEMO T-point path reject a non-null \conf{mesh.rotation} with a configuration
 error.
 
 \section{The rotated frame}\label{sec:frame-rotation}
@@ -120,8 +120,8 @@ discretizations of a chaotic flow; their statistics, not their individual paths,
 
 Rotation becomes necessary only when the mesh carries wet points close to a geographic pole. The
 FESOM2 reader warns, and suggests the \conf{fesom2} setting, when a mesh extends beyond about
-$\pm 88^{\circ}$ without a rotation, and warns about a node exactly at a pole when rotated; the FESOM-C
-reader warns without the suggestion; the HEALPix reader warns as described in \cref{sec:frame-healpix}. The
+$\pm 88^{\circ}$ without a rotation, and warns about a node exactly at a pole when rotated; the FESOM-C and FVCOM
+readers warn without the suggestion; the HEALPix reader warns as described in \cref{sec:frame-healpix}. The
 readers of FESOM~1.4 and of the NEMO C-grid warn as the FESOM2 reader does. The other C-grid readers refuse a wet cell at a pole of the run's frame and
 name the \conf{fesom2} setting.
 For regional domains away from the poles the geographic frame is appropriate and is the default.

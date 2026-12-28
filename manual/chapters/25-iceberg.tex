@@ -798,7 +798,7 @@ Key & Units & Default & Valid range and rules \\
 \conf{thickness\_m} & \si{\metre} & required & Finite in $[1, 1000]$, or seed column $k \ge 7$. Total thickness, not draft. \\
 \conf{scale} & $1$ & $1.0$ & Finite $> 0$, or seed column $k \ge 7$. \\
 \conf{temp\_var} & --- & req.\ (\conf{decay}) & Temperature variable of the run's own output (\code{units} kelvin or Celsius). \\
-\conf{salt\_var} & --- & req.\ (gate/three eq./rackow2017) & Salinity variable of the run's own output; needed with \conf{basal\_gate: freezing}, \conf{basal\_law: three\_equation} or \conf{side\_melt: rackow2017}. \\
+\conf{salt\_var} & --- & req.\ (gate/three eq./rackow2017) & Salinity variable of the run's own output (\code{units} in \si{kg\,kg^{-1}} refused); needed with \conf{basal\_gate: freezing}, \conf{basal\_law: three\_equation} or \conf{side\_melt: rackow2017}. \\
 \conf{atmos\_stream} & --- & required & \conf{data.aux\_streams} name with the 10-m wind, roles \code{u10}, \code{v10}. \\
 \conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm} matching the mesh) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
 \conf{current} & --- & \code{draft\_mean} & \code{draft\_mean} (3-D only) or \code{surface}. \\

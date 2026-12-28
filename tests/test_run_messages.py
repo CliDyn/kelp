@@ -17,6 +17,7 @@ import yaml
 from kelp import seedcheck
 from kelp.core.config import AppConfig, load_config, unknown_keys
 from kelp.core.particles import ParticleStatus as S, StatusReason as R, describe_statuses
+from tests._info_refusal import refusal
 from tests import _shelf_case as shelf
 from tests._shelf_case import kelp, line
 
@@ -45,7 +46,7 @@ def _about(warned, word):
 
 def test_negative_depths_are_refused_before_any_output(flat, tmp_path):
     cfg = shelf.config(flat, tmp_path, [[*IN, 5.0], [*IN, -20.0], [*IN, -30.0]])
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         kelp("run", cfg)
     text = str(exc.value)
     assert "2 of 3 release depths are negative, the first in row 2 (-20 m)" in text
@@ -155,7 +156,7 @@ def test_sigma_bed_is_the_still_water_depth(sloping):
 
 
 def test_nemo_cells_without_water():
-    """NEMO C-grid: a seed on land or below the floor of its cell never moves."""
+    """NEMO C-grid: a seed on land ends as outside, one below the floor of its cell never moves."""
     from tests.test_nemo_cgrid3d import DZ, NX, NY, _box, _elem
     nlev = np.full((NY, NX), 2)
     nlev[3, 3] = 0
@@ -166,10 +167,15 @@ def test_nemo_cells_without_water():
     check = seedcheck.check_seeds(mesh, lon, lat, z, three_d=True)
     assert (check.outside, check.below, check.first_below) == (0, 2, 1)
     text, = seedcheck.seed_warnings(check, lon, lat, z)
-    assert "2 of 3 seeds lie on land or below the floor" in text and "never move" in text
+    assert "2 of 3 seeds lie on land or below the floor" in text
+    assert "Those on land end as outside in their first step" in text and "never move" in text
     flat2d = seedcheck.check_seeds(mesh, lon, lat, 0.0 * z, three_d=False)
     assert (flat2d.below, flat2d.first_below) == (1, 2)
     assert seedcheck.seeds_line(flat2d).endswith("3, of them 0 outside the mesh, 1 on land")
+    text, = seedcheck.seed_warnings(flat2d, lon, lat, 0.0 * z)
+    assert "1 of 3 seeds lie on land, the first in row 3 (lon " in text
+    assert "end as outside in their first step" in text
+    assert "floor" not in text and "depth" not in text and " m)" not in text
 
 
 # ---------------------------------------------------------------------------
@@ -445,7 +451,7 @@ def test_info_refuses_the_clock_and_the_seeds_of_the_run(flat, tmp_path, case):
         doc = yaml.safe_load(cfg.read_text())
         del doc["time"]["start_time_idx"]
         cfg.write_text(yaml.safe_dump(doc))
-    with pytest.raises((ValueError, OSError)) as exc:
+    with refusal((ValueError, OSError)) as exc:
         kelp("run", cfg)
     assert want in str(exc.value)
     info = kelp("info", cfg)
@@ -462,7 +468,7 @@ def test_a_start_in_the_first_half_window(flat, tmp_path, on_exhausted):
     doc = yaml.safe_load(cfg.read_text())
     del doc["time"]["start_time_idx"]
     cfg.write_text(yaml.safe_dump(doc))
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         kelp("run", cfg)
     text = str(exc.value)
     assert "time_averaging" not in text
@@ -729,6 +735,15 @@ def test_a_mean_stamped_at_the_centre_of_its_bounds(tmp_path, stamp, width, warn
     assert info.err.splitlines() == [f"warning: {text}"]
 
 
+@pytest.mark.parametrize("days, warns", [((0, 1, 3), True), ((0, 31, 59), False)])
+def test_a_gap_between_three_records(days, warns):
+    """Two intervals only: the shorter one is the usual one.  Mutant: the median of the two -> red."""
+    from kelp.readers import missing_record_text
+    ds = xr.Dataset(coords={"time": np.datetime64("2001-01-01", "s") + 86400 * np.array(days)})
+    text = missing_record_text(ds, "instant")
+    assert ("2 days lie between" in text and "usually 1." in text) if warns else text is None, text
+
+
 @pytest.mark.parametrize("missing, warns", [((3,), True), ((), False), ((0,), False)])
 def test_a_mean_after_a_missing_one(tmp_path, missing, warns):
     """The window of a mean is taken from the stamp before; after a gap that is too long."""
@@ -768,7 +783,7 @@ def test_a_section_line_round_the_earth_in_one_edge(flat, tmp_path):
     items = [{"name": "s60", "type": "crossings", "by": ["line"],
               "lines": {"inline": [{"name": "ring", "coords": [[-180, -60], [180, -60]]}]}}]
     cfg = shelf.config(flat, tmp_path, [[*IN, 5.0]], top={"statistics": {"items": items}})
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         kelp("run", cfg)
     info = kelp("info", cfg)
     assert info.code == 1 and info.err.strip() == f"error: statistics: {exc.value}"

@@ -37,6 +37,7 @@ import numpy as np
 import pytest
 import yaml
 
+from tests._info_refusal import refusal
 from tests import _column_mesh as cm
 from tests import _column_runs as cr
 from tests import _resume_helpers as rh
@@ -290,7 +291,7 @@ def test_resume_of_a_store_without_the_variable_refused(ext, past, tmp_path):
             "'w_sink'; it was written by a run that did not write this property (another "
             "version of KELP, or the property not written); valid: start the run again in "
             "a new output folder")
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         main(["run", str(cfg), "--resume", "--stop-every", "10"])
     after = _vars(traj)
     n_after = after["lon"][1].shape[1]

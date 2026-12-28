@@ -16,9 +16,9 @@ sample — temperature, salinity, or another node-based model variable — is li
 under `statistics.variables` (names must match `[A-Za-z][A-Za-z0-9_]*` without
 `__`). Those variables are appended to the run's internal read set (alongside
 `mode.sample_vars` and any beaching dry mask), opened through the reader (on HEALPix,
-NEMO `cgrid`, MITgcm, Oceananigans, ROMS and `lonlat_centre` also from the separate
-files of `data.ncinput_scalars`), probed before any writer exists, and read with
-every snapshot, without being written to the trajectory file unless also listed in
+NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre` also from the separate
+files of `data.ncinput_scalars`), probed before any writer exists (a mistyped name is
+refused, by `kelp info` too), and read with every snapshot, without being written to the trajectory file unless also listed in
 `mode.sample_vars`. Velocities (`u`, `v`, `w`) need no entry in `variables:`: the
 run reads them already. Direct callers of `run_single_realization` (such as a leg
 driver) pass `StatisticsSet.read_vars()` in `sample_vars` on every leg.
@@ -53,7 +53,7 @@ instant alone (returning `NaN` outside the mask):
   (where vertical velocity is a dia-sigma flux), where the layers move with the sea
   surface ([limits.md](limits.md)) and in 2-D runs. On side-velocity
   meshes (`uv_interp: side`: NEMO with `mesh.nemo_grid: cgrid`, MITgcm, Oceananigans,
-  ROMS, `lonlat_centre`), 2-D runs
+  MOM6, ICON-O, ROMS, `lonlat_centre`), 2-D runs
   evaluate surface side fluxes, 3-D runs evaluate the fractional level coordinate,
   the 3-D side fluxes and `w = (ds/dt)·Δz` (m s⁻¹ positive down, only on the
   masked particles; points outside wet cells return NaN), and scalars use
@@ -214,16 +214,17 @@ fallbacks give the same bits. What to know before using it:
   2000 dbar lies near or outside it.
 - **Units of theta.** The `units` attribute of the theta variable decides:
   `K`, `kelvin`, `Kelvin` (the value minus 273.15, applied to potential temperature
-  and Conservative Temperature alike) or `degC`, `deg_C`, `degree_C`,
+  and Conservative Temperature alike) or `degC`, `deg_C`, `degree_C`, `degrees_C`,
   `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` (as is). Any other
   spelling, or no attribute, is refused before any output, and by `kelp info`
   with the dataset, naming the variable and what it found
   (`statistics.derived.<name>.theta: variable <v> has units '<u>'` or
   `has no units attribute`, followed by the valid spellings and
   `(a temperature in kelvin or in degrees Celsius: potential temperature, or Conservative Temperature with data.ts_convention: teos10)`).
-- **Units of salinity are not read.** Salinity units are not checked: under `eos80`
-  the variable is taken as practical salinity (whether `units` is `1e-3`, `psu` or
-  absent), and under `teos10` it is taken as Absolute Salinity in `g/kg`.
+- **Units of salinity.** A salinity whose `units` say kg/kg (values near 0.035) is
+  refused: multiply it by 1000. Any other text passes: under `eos80` the variable is
+  taken as practical salinity (whether `units` is `1e-3`, `psu` or absent), and under
+  `teos10` as Absolute Salinity in `g/kg`.
 - **NaN.** A temperature or salinity that is not finite gives NaN, and so does any
   negative salinity (practical or Absolute).
 

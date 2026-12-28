@@ -16,6 +16,7 @@
 | `rk45`, `temporal_reconstruction` other than linear, `em`/`m1` diffusion | `side_checks.refuse_run` (also in `kelp info`) |
 | `kh_zonal != kh_meridional` in 3-D (`"kh_zonal != kh_meridional in 3-D (...; give both the same value)"`), 3-D diffusion with `nemo_partial_cells: porous` (`"diffusion in 3-D with the depth of partial cells on the full layer (cell_metres 'porous')"`), `beaching.criteria` without `on_failure` or with `depth` (`"beaching.criteria ... (give on_failure, which strands a step that ends on land, alone or with coastal_element or stochastic; the criterion depth is for cells that fall dry, which these runs do not have)"`), `beaching.use_eta` / `dry_mask_var` / `zone_depth` (`"beaching.use_eta, dry_mask_var and zone_depth (no cell falls dry in these runs)"`) | same |
 | `diffusion.var_az` with `nemo_grid: tpoint` (`"diffusion.var_az: mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the constant az_const"`), `diffusion.az_enabled` in 2-D, `var_az` absent from dataset, `var_az` not on W points (`"diffusion.var_az='...' ...; A_z must be given at the layer interfaces (the W points: votkeavt, avt, difvho)"`), or missing values at wet interfaces above the sea floor (`"diffusion.var_az='...': <n> wet cells have no value at an interface above their sea floor in ..."`) | `readers.check_az_source` / `NemoReader.check_var_az` (also in `kelp info` and `FlowSampler`) |
+| `diffusion.var_kh` with `nemo_grid: tpoint`, or on non-T points / interfaces / with missing or negative wet values (`scheme: hastings1970`, [diffusion/varying_in_3d.md](../diffusion/varying_in_3d.md)) | `readers._kh.check_kh_source` (also in `kelp info` and `FlowSampler`) |
 | `data.ncinput_scalars` with `nemo_grid: tpoint` (`"data.ncinput_scalars: the reader of mesh.type 'nemo' with nemo_grid 'tpoint' takes no separate files for scalars"`), or scalar files whose horizontal size or timestamps differ from grid_U | `readers._open_run_dataset` / `NemoReader.open_dataset` |
 | `data.ncinput_w`, `mode.w_source: file` (W is computed), `mode.sigma_mean: true`, `mode.sigma_layer` other than `null` or 0 | reader, `side_checks.refuse_run` |
 | velocities whose longitudes and latitudes are 1-D axes (cell-centre currents: `mesh.type: lonlat_centre`) | reader |
@@ -53,8 +54,8 @@ and an unset `data.time_averaging` (`instant` is assumed, [running.md](../runnin
   `criteria: [on_failure]` and `resuspension: auto` hold particles at the shore
   in 2-D, [beaching.md](../beaching.md) §6; in 3-D, horizontal kicks into land or below the bed
   are rejected, [vertical_and_mixing.md](vertical_and_mixing.md) §4b).
-- In-kernel time blend for time-aware runs (the blend is a whole-field blend
-  per stage) and region crops of the rasters in the loop.
+- In-kernel time blend for 2-D time-aware runs (3-D steps blend only the values
+  each particle reads, [performance.md](../performance.md) §1) and region crops of the rasters in the loop.
 - AGRIF nests, s-coordinates, ice-shelf cavities, ORCA grids whose land
   processors were eliminated.
 - A halo-free F-pivot layout has synthetic tests only.

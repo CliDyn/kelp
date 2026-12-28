@@ -77,18 +77,16 @@ def _yaml(tmp_path, modules):
 
 def _resolve_refusals(tmp_path, modules):
     """The messages of the refusal of ``modules`` by ``load_config``, ``kelp info`` and
-    ``kelp run`` (``load_config`` and ``kelp run`` raise the resolution's ValueError,
-    ``kelp info`` prints it as one error line and exits with status 1)."""
+    ``kelp run`` (``load_config`` raises the resolution's ValueError, both commands print it
+    as one error line and exit with status 1)."""
     from kelp.cli.main import main
-    from tests._info_refusal import info_error
+    from tests._info_refusal import info_error, refusal
     cfg = _yaml(tmp_path, modules)
-    messages = []
-    for call in (lambda: load_config(cfg), lambda: main(["run", cfg])):
-        with pytest.raises(ValueError) as exc:
-            call()
-        messages.append(str(exc.value))
-    messages.insert(1, info_error(cfg))
-    return messages
+    with pytest.raises(ValueError) as exc:
+        load_config(cfg)
+    with refusal() as run:
+        main(["run", cfg])
+    return [str(exc.value), info_error(cfg), str(run.value)]
 
 
 def _run(cfg: Path) -> None:
@@ -149,7 +147,7 @@ def test_hook_vocabulary_and_kernel_flag():
     assert {"lon_geo", "lat_geo"} <= set(api.HOOK_INPUTS["post_step"])
     assert "n_j2000" not in api.HOOK_INPUTS["post_step"]
     assert len(api.HOOK_INPUTS["init_particles"]) == 13
-    assert len(api.HOOK_INPUTS["post_step"]) == 44
+    assert len(api.HOOK_INPUTS["post_step"]) == 46
     assert KernelSpec("vertical_velocity", kern).needs_geo_pos is False
     assert [f.name for f in dataclasses.fields(KernelSpec)][4] == "needs_geo_pos"
     # positional construction of the four older fields is unchanged

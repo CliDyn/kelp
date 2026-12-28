@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests._info_refusal import refusal
 from tests import _ice_strip as strip
 from tests import _oil_case as oc
 from tests import _surface_drift_synth as sd
@@ -430,7 +431,7 @@ def test_run_without_any_ice(tmp_path):
     def case(name, **kw):
         return strip.strip_case(tmp_path / name, x0=600.0, n_steps=8, ocean_u=0.1, conc=0.0,
                                 ice_u=0.1, **kw)
-    with pytest.raises(ValueError, match="no record with ice") as exc:
+    with refusal(ValueError, match="no record with ice") as exc:
         _kelp("run", case("refused"))
     assert 'conc: {name: a_ice, units: "1"} (fraction) or "%"' in str(exc.value)
     for units, word in (("1", "fraction"), ("%", "percent")):
@@ -443,7 +444,7 @@ def test_run_without_any_ice(tmp_path):
             f"{word} (declared; no record of ")
 
     pure = dict(x0=600.0, n_steps=8, u=0.1, conc=0.0)
-    with pytest.raises(ValueError, match="no record with ice") as exc:
+    with refusal(ValueError, match="no record with ice") as exc:
         _kelp("run", strip.pure_case(tmp_path / "pure_refused", **pure))
     assert 'valid: modules.sea_ice.conc_units: "1" (fraction) or "%"' in str(exc.value)
     cfg = strip.pure_case(tmp_path / "pure", module={"conc_units": "1"}, **pure)

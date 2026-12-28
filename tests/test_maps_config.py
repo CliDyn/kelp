@@ -17,6 +17,7 @@ import yaml
 
 from kelp.core.config import (AppConfig, DataConfig, MapConfig, NumericsConfig, _resolve_paths,
                               load_config, parse_maps)
+from tests._info_refusal import refusal
 
 KEYS = "path, variable, positive, units, lon_name, lat_name"
 UNREAD = "data.maps.bed is read by no module; remove it"
@@ -127,7 +128,7 @@ def test_unread_without_modules(tmp_path, modules):
     with redirect_stderr(err):
         assert cli_main(["info", str(path)]) == 1
     assert err.getvalue() == f"error: {UNREAD}\n"
-    with pytest.raises(ValueError) as exc:
+    with refusal(ValueError) as exc:
         cli_main(["run", str(path)])
     assert str(exc.value) == UNREAD
     with pytest.raises(ValueError) as exc:

@@ -27,7 +27,7 @@ LAWS = ("dietrich1982", "stokes", "cheng2009")
 GROWTHS = {"none": {"growth": "none"}, "npp": {}, "npp_denom": {"npp_denom_vars": ["PhyC"]}}
 NOT_FINITE = "; valid: a finite number"
 STREAM_NAME = "the name of a stream of data.aux_streams"
-TEMP_VALID = ("K, kelvin, Kelvin, degC, deg_C, degree_C, degree_Celsius, degrees_Celsius, celsius, "
+TEMP_VALID = ("K, kelvin, Kelvin, degC, deg_C, degree_C, degrees_C, degree_Celsius, degrees_Celsius, celsius, "
               "Celsius, C, grad C")
 
 
@@ -602,7 +602,7 @@ def test_mesh_and_integrator_scope(module, tmp_path):
             "run; valid: mode.Fdrift3D true")
     assert refusal(head="modules: ", three_d=False).endswith(flat)
     assert refusal(head="modules: ", mesh={"type": "fesomc"}).endswith(
-        "row 'fesomc_sigma': no other module supports sigma coordinates in this version")
+        "row 'sigma_other': no other module supports sigma coordinates in this version")
     pixel = {"type": "healpix", "healpix_geometry": "pixel"}
     assert refusal(head="modules: ", three_d=False, mesh=pixel).endswith(flat)
     pchip = refusal(numerics={"temporal_reconstruction": "pchip"})

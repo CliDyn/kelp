@@ -21,9 +21,12 @@
 - **`side_checks.py`** — pre-output checks for side-velocity runs (`refuse_run`
   allow-list + optional `reader.check_run`, `check_layout` checking agreement of
   declaration, `mesh.sides`, `probe_uv_layout`, and 3-D `mesh.sigma` vs
-  `sides.vertical.nominal`), shared by `run_tracking`, `kelp info`, and `FlowSampler`
-  without importing `tracking` or `integrators`; `long_step_text`, the warning about a step
-  over whole cells, shared by the run and `kelp info`. Notes: [tracking.md](../tracking.md).
+  `sides.vertical.nominal`) and general option/layout/periodic-window/rk45 checks
+  (`refuse_run_options`, `_check_uv_vertical_option`, `_validate_uv_compat`), shared
+  by `run_tracking`, `kelp info`, and `FlowSampler` without importing `tracking` or
+  `integrators`; `long_step_text` (step over whole cells) and `kick_size_line`
+  (`hastings1970` kick length), shared by the run and `kelp info`. Notes:
+  [tracking.md](../tracking.md).
 - **`tracking.py`** — orchestration: `run_tracking` (config → mesh → reader →
   realizations → writer), `run_single_realization`, `track_particles`; the record
   clock, the lazy temporal-interp payload, the beaching, sampling, rotation and

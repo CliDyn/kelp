@@ -26,6 +26,11 @@ it ends in `.zarr` or is a directory containing a `.zattrs` (Zarr v2) or
 - Variables are then resolved by name inside the merged dataset (see
   `mode.var_*` in [§2](mode.md)).
 
+**FVCOM (`mesh.type: fvcom`; user page [fvcom.md](../fvcom.md))** — no directory scanning. `ncinput` is a file, a
+glob or a list, in any order; the files are joined along time, and the first record of a file that repeats the
+last one of the file before is left out. `ncinput_v` and `ncinput_w` are refused: the files hold all variables.
+`mesh.meshpath` is one output file.
+
 **NEMO (`mesh.type: nemo`; user page [nemo.md](../nemo.md))** — no directory scanning. `ncinput`, `ncinput_u`,
 `ncinput_v` each take a file, a glob or a list of files per grid;
 several files of one grid are joined along time (each decoded on its own epoch;
@@ -61,6 +66,16 @@ along time. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused; `eta` is rea
 averages the first record, a snapshot of the start, is left out and the run says so. `mesh.meshpath` is one output
 file with the grid.
 
+**MOM6 (`mesh.type: mom6`; user page [mom6.md](../mom6.md))** — no directory scanning. `ncinput`, `ncinput_v` and
+`ncinput_scalars` take a file, a glob, or a list; every variable may have files of its own; `ssh`
+is read from `ncinput`. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused. `mesh.meshpath` is the static file of the run, with the
+same rows and columns as the output.
+
+**ICON-O (`mesh.type: icon`; user page [icon.md](../icon.md))** — no directory scanning. `ncinput`, `ncinput_v` and
+`ncinput_scalars` take a file, a glob, or a list; every variable may have files of its own, with the same cells in the same
+order. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused. `mesh.meshpath` is the grid file of the ocean, or an output file
+that holds the corners of the triangles.
+
 **ROMS and CROCO (`mesh.type: roms`; user pages [roms.md](../roms.md))** — no directory scanning. `ncinput`, `ncinput_v` and
 `ncinput_scalars` take a file, a glob, or a list, joined along time in the order of the times. A file whose first record repeats the
 last one of the file before is joined without it. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused; `zeta` is read from `ncinput`.
@@ -94,7 +109,7 @@ detected from the path:
   attributes, and the same cells (`healpix_index` in both and equal, or in
   neither). Its variable is joined to the dataset (replacing one of the same
   name in `ncinput`; a vertical dimension of another size is renamed, e.g. to
-  `level_w`) and its level axis is checked against the interface table like
+  `level_w`), a store with other interface depths of its own is refused, and its level axis is checked against the interface table like
   any other. A joined variable that has no data at a record the run reaches is
   refused at that record, not zeroed. `kelp info` names the store of every
   variable the run reads. `mesh.meshpath` may be u's store without v (the wet
@@ -122,9 +137,11 @@ never by their names:
   writer, the CMIP6 names, others). Other variables and files are ignored.
 - Consumed: `mode.var_u` / `var_v` (`uo` / `vo`), in 3-D `var_w` (`wo`), the
   sea-surface height `var_eta` (`zos`) when some file holds it, every
-  `mode.sample_vars` entry (`thetao`, `so`, …) and, with beaching enabled,
-  `beaching.dry_mask_var`. A required variable that no file holds is refused,
-  listing the variables the files hold.
+  `mode.sample_vars` entry (`thetao`, `so`, …), `numerics.diffusion.var_kh`
+  (with `scheme: hastings1970` in 3-D: one value per column; a field with a
+  depth lies on the levels and is refused; [diffusion/varying_in_3d.md](../diffusion/varying_in_3d.md)),
+  and, with beaching enabled, `beaching.dry_mask_var`. A required variable that
+  no file holds is refused, listing the variables the files hold.
 - Each variable's time axis is decoded file by file (each file's own epoch and
   calendar) and resolved (the `fesom14` part of the `data.time_stamp` row of
   [§5](data.md)); then every consumed
@@ -151,12 +168,19 @@ never by their names:
   is more (float32 coordinates near 180°: 3.05e-5°, still far below the
   distance between two nodes).
 
-**FESOM2 (`mesh.type: fesom2`), `ncinput` is a file or Zarr store:**
+**FESOM2 (`mesh.type: fesom2`), `ncinput` is a file or Zarr store** (one
+path; a list is refused, as on FESOM-C, HEALPix and FESOM 1.4)**:**
 
 - The file is opened directly; aliases `ua`/`u_vel` → `u`, `va`/`v_vel` → `v`
   are renamed when the standard name is absent.
-- `ncinput_v`, when set and `v` is not already present: its `v` variable (or,
-  failing that, its **first data variable, whatever it is**) becomes `v`.
+- `ncinput_v`, when set and `v` is not already present: the variable that
+  `mode.var_v` names (e.g. `vnod`; refused when the file has none), under that
+  name. Without `mode.var_v` its `v` variable (or, failing that, its **first
+  data variable, whatever it is**) becomes `v`. When that variable (`v`, `va`,
+  `v_vel` without `mode.var_v`) stands in `ncinput` and `ncinput_v` is another
+  file, the run is refused, since `ncinput_v` would not be read: remove it, name
+  its variable in `mode.var_v`, or give an `ncinput` without v. The same file in
+  both keys is read as one.
 - `ncinput_w`, when set and `w` absent: same rule (`w` or first data variable).
 - An attached `ncinput_v` / `ncinput_w` is matched to `ncinput` record by
   record, by instant (datetime64 and standard-calendar cftime compare equal;
@@ -243,7 +267,7 @@ data:
 file — pin those too with `mode.var_u/var_v/var_w/var_eta` if non-standard.
 With explicit files on FESOM2 there is no way to attach extra `sample_vars`
 files; sampling variables must live in one of the three files, or use directory
-mode with a clean directory. HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, ROMS and
+mode with a clean directory. HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and
 `lonlat_centre` take separate scalar files from `ncinput_scalars`.)
 
 `kelp info config.yaml` prints the mesh statistics and the time range of
@@ -251,25 +275,29 @@ whatever was actually opened -- use it to verify a config before running. It
 prints the `Run:` line of the run ([running.md](../running.md)) and refuses, with the message
 of the run and exit status 1, a seed file that does not exist, a `start_date`
 outside the records, a `dt` unlike the records in discrete mode and one that
-misses them in an interpolated RK run. It
+misses them in an interpolated RK run, and options that do not go with the mesh or with the
+layout of u and v (`uv_interp`, `uv_vertical`, `integrator`). It
 opens the data as a run does, through the same helper: `ncinput` with
 `ncinput_v`/`ncinput_w`, `ncinput_eta`, `ncinput_scalars` (HEALPix, NEMO
-`cgrid`, MITgcm, Oceananigans, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_az` on
+`cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_kh` with `hastings1970` and `var_az` on
 NEMO `cgrid` and ROMS), the diffusion block when it reads a `var_az` field (FESOM2,
-NEMO `cgrid` and ROMS), the `data.time_*` stamp options (passed to the `fesom14` reader,
-applied to the opened dataset for every other one) and, for `fesom14` with
+FVCOM, NEMO `cgrid` and ROMS), the `data.time_*` stamp options (passed to the `fesom14` reader,
+applied to the opened dataset for every other one) and, for `fesom14` and `fvcom` with
 beaching enabled, `beaching.dry_mask_var`; it cuts
 `mode.max_levels` from the levels (the `sigma:` line shows the file's count),
-runs the reader's checks against the mesh on the kept levels, and runs
+runs the reader's checks against the mesh on the kept levels, runs
 `readers.check_az_source` (refusing unsupported `var_az` readers, 2-D `A_z`,
 missing variables, wrong layouts, and missing wet values in starting records
-even without `dt`). For `fesom14`, and for
+even without `dt`), and runs `readers._kh.check_kh_source` for `hastings1970`
+(refusing unsupported readers, missing or wrong-layout `var_kh`, and missing or
+negative wet values in the records of the first steps, and printing the
+`Horizontal kicks:` line). For `fesom14`, and for
 any other mesh type with `data.time_stamp` / `time_window` set, it also prints what
 resolved the record times and the first and last resolved instant. For HEALPix
 with separate stores it prints a `Separate stores:` block, one line per variable
 the run reads with the store it comes from, and `wet mask: finite u` when
 `mesh.meshpath` holds no v ([healpix.md](../healpix.md) Section 2). When a reader attaches
-`scalar_sources` from `data.ncinput_scalars` (NEMO `cgrid`, MITgcm, Oceananigans, ROMS, `lonlat_centre`), it
+`scalar_sources` from `data.ncinput_scalars` (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`), it
 prints a `Separate files:` block listing each variable and its files. The stamp-option
 rules (`time_averaging` next to the options, the offset alone, and `on_exhausted: cycle`
 with snapshots on a calendar month or year cadence, the last for `fesom14` too) are

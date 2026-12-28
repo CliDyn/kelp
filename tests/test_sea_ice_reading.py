@@ -262,16 +262,16 @@ def test_pure_ice_layout_refused_before_glob(tmp_path):
 
 def test_separate_v_file_attached_as_var_v(tmp_path):
     """A single FESOM2 file with ``uice``, ``a_ice`` (and, in a second case, an
-    ocean ``v`` too) and ``data.ncinput_v`` holding ``vice`` = 0.07: a
-    pure-ice open (``extra_vars=("a_ice",)``) attaches ``vice`` with the
-    values of the v file in both cases; a v file in the model's rotated frame
-    is refused by the frame rule; a v file without ``vice`` is refused naming
-    it and its variables; an ocean open (``extra_vars=()``) gives ``v`` as
-    before (the v file's variable when the u file has no ``v``, else the u
-    file's own ``v``) and no ``vice``.
+    ocean ``v`` too) and ``data.ncinput_v`` holding ``vice`` = 0.07, with
+    ``mode.var_v: vice``: a pure-ice open (``extra_vars=("a_ice",)``) and an
+    open without ``extra_vars`` attach ``vice`` under its own name with the
+    values of the v file in both cases, and the ocean ``v`` stays as it is (no
+    variable stands in both files, so nothing is refused); a v file in the
+    model's rotated frame is refused by the frame rule; a v file without
+    ``vice`` is refused naming it and its variables.
 
-    Mutant: the separate file attached as ``v`` in the pure-ice branch ->
-    red (``vice`` missing)."""
+    Mutant: the separate file attached as ``v`` (in the pure-ice branch, or
+    without ``extra_vars``) -> red (``vice`` missing)."""
     from kelp.readers.fesom2 import Fesom2Reader
     n = _small_mesh().n_nodes
     u1 = write_fesom2_single(tmp_path / "ice.nc", {"uice": 0.1, "a_ice": 0.9},
@@ -279,26 +279,19 @@ def test_separate_v_file_attached_as_var_v(tmp_path):
     u2 = write_fesom2_single(tmp_path / "ice_v.nc", {"uice": 0.1, "a_ice": 0.9, "v": -0.3},
                              n_nodes=n, n_records=3)
     vf = write_fesom2_single(tmp_path / "vice.nc", {"vice": 0.07}, n_nodes=n, n_records=3)
-    for uf in (u1, u2):
-        ds = Fesom2Reader.open_dataset(str(uf), v_path=str(vf), mode_cfg=_mode(),
-                                       extra_vars=("a_ice",))
-        try:
-            np.testing.assert_allclose(np.asarray(ds["vice"].values, float), 0.07, atol=1e-7)
-            assert ds["vice"].dims == ("time", "nod2")
-        finally:
-            ds.close()
-    ds = Fesom2Reader.open_dataset(str(u1), v_path=str(vf), mode_cfg=_mode())
-    try:
-        assert "vice" not in ds.data_vars
-        np.testing.assert_allclose(np.asarray(ds["v"].values, float), 0.07, atol=1e-7)
-    finally:
-        ds.close()
-    ds = Fesom2Reader.open_dataset(str(u2), v_path=str(vf), mode_cfg=_mode())
-    try:
-        assert "vice" not in ds.data_vars
-        np.testing.assert_allclose(np.asarray(ds["v"].values, float), -0.3, atol=1e-7)
-    finally:
-        ds.close()
+    for extra in (("a_ice",), ()):
+        for uf, ocean_v in ((u1, None), (u2, -0.3)):
+            ds = Fesom2Reader.open_dataset(str(uf), v_path=str(vf), mode_cfg=_mode(),
+                                           extra_vars=extra)
+            try:
+                assert "vice" in ds.data_vars, (extra, ocean_v)
+                np.testing.assert_allclose(np.asarray(ds["vice"].values, float), 0.07, atol=1e-7)
+                assert ds["vice"].dims == ("time", "nod2")
+                assert ("v" in ds.data_vars) == (ocean_v is not None)
+                if ocean_v is not None:
+                    np.testing.assert_allclose(np.asarray(ds["v"].values, float), ocean_v, atol=1e-7)
+            finally:
+                ds.close()
 
     rot = write_fesom2_single(tmp_path / "vice_rot.nc", {"vice": 0.07}, n_nodes=n,
                               n_records=3, attrs={"FESOM_autorotate_back_to_geo": 0,

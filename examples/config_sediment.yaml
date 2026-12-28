@@ -44,7 +44,7 @@ numerics:
     seed: 1
 
 mesh:
-  type: fesom2                  # also healpix (dual), nemo with nemo_grid: cgrid, mitgcm, oceananigans, lonlat_centre
+  type: fesom2                  # also healpix (dual), nemo with nemo_grid: cgrid, mitgcm, oceananigans, mom6, icon, roms, lonlat_centre, fesomc, fvcom
   meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
   rotation: fesom2
 
@@ -77,7 +77,7 @@ modules:
       rate: 1.0e-3                                      # s-1, at twice the critical stress
       height: 1.0                                       # m above the bed
       drag_coefficient: 0.0025                          # default; better that of the ocean model
-      # roughness: 4.0e-4                               # m, FESOM-C only, in place of drag_coefficient
+      # roughness: 4.0e-4                               # m, FESOM-C, FVCOM and ROMS only, in place of drag_coefficient
       # waves:                              # needs the stream above
       #   stream: waves
       #   period_kind: tm02                 # tm02 | tp

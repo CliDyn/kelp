@@ -31,6 +31,7 @@ import yaml
 
 from kelp.core.particles import ParticleStatus as S
 from kelp.core.particles import StatusReason as R
+from tests._info_refusal import refusal
 from tests import _primary_probe as pp
 from tests import _resume_helpers as rh
 from tests._bitwise import assert_bitwise
@@ -576,7 +577,7 @@ def test_b1_backward(tmp_path):
     _assert_same_tracks(out, _outputs(tmp_path / "without"))
 
     cfg = _case(tmp_path / "refused", RETIRING, seeds, **back)
-    with pytest.raises(ValueError, match="modules.bgc_traits: the status proposals "
+    with refusal(ValueError, match="modules.bgc_traits: the status proposals "
                                          "retired/mortality cannot run backward"):
         _run(cfg)
     assert not (tmp_path / "refused" / "out.zarr").exists()
@@ -663,7 +664,7 @@ def test_zero_quanta_accepted_in_run(tmp_path):
     assert counts["count"].values[held].tolist() == [1, 1]
     assert counts["weight"].values[held].tolist() == [0, 2] and counts["weight"].sum() == 2
     static = {"quantum": 1, "units": "individuals"}
-    with pytest.raises(ValueError, match="rounds to 0"):
+    with refusal(ValueError, match="rounds to 0"):
         _run(_few(tmp_path / "b", {"m0": 0.0}, [0.4, 2.0], weights_section=static))
 
 

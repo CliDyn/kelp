@@ -50,7 +50,7 @@ mode:
   # (FESOM2 and FESOM-C u/v), leastsq, edge_leastsq or barycentric — FESOM2
   # with a mesh diagnostic that has nlevels or zbar_e_bottom (no ice-shelf
   # cavities).  On C-grids with levels (nemo_grid: cgrid, mitgcm, oceananigans,
-  # roms, lonlat_centre) the speed of every cell side is linear between the
+  # mom6, icon, roms, lonlat_centre) the speed of every cell side is linear between the
   # centres of its layers.  The output then has the attribute
   # uv_vertical = "linear" (a misspelled key has no effect; the run and
   # `kelp info` list it in one warning).
@@ -145,7 +145,7 @@ numerics:
 # --- Mesh source ----------------------------------------------------------
 mesh:
   type: fesomc                # [REQUIRED] fesomc / fesom2 / fesom14 / healpix / nemo / mitgcm /
-                              #   oceananigans / roms / lonlat_centre; the keys that belong to one
+                              #   oceananigans / mom6 / icon / roms / lonlat_centre; the keys that belong to one
                               #   model only stand in its example (examples/README.md) and in
                               #   docs/configuration/mesh.md
   meshpath: path/to/mesh.nc   # [REQUIRED] fesom2: mesh-diag .nc, .zarr store,
@@ -157,6 +157,8 @@ mesh:
                               #   hFacC/W/S, dxG, dyG, drF, rA/rAc (may be data file);
                               # nemo: mesh_mask.nc or domain_cfg.nc; healpix: the data store;
                               # oceananigans, roms: an output file with the grid;
+                              # mom6: the static file of the run;
+                               # icon: the grid file, or output with the corners of the triangles;
                               # lonlat_centre: the static file with deptho (3D)
   # input_rotation: [50.0, 15.0, -90.0]  # fesom14 only: Euler angles of the rotated frame
                               #   an ASCII mesh is STORED in (rotated back on load)
@@ -180,7 +182,7 @@ data:
   ncinput: path/to/u.nc       # [REQUIRED] velocity file (or u-file if split)
   # ncinput_v: path/to/v.nc   # separate v file
   # ncinput_w: path/to/w.nc   # separate w file (3D; refused where w is computed from
-                              #   the flow: nemo, mitgcm, oceananigans, roms)
+                              #   the flow: nemo, mitgcm, oceananigans, mom6, icon, roms)
   # ncinput_scalars: path/to/ts.nc  # temperature, salinity and other sampled variables in
                               #   files of their own (HEALPix and all C-grids)
   inicloud: particles.dat     # [REQUIRED] seeds: "lon lat [depth] [release_sec] [weight] [cluster]"

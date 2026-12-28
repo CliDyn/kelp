@@ -61,7 +61,7 @@ stop` (`two_state` also `cycle`: the ice repeats with the ocean), and a calendar
   read by the reader of the run's own mesh (`fesom2`, `healpix`, `nemo`, or
   `mitgcm`, carrying `u`, `v`, `conc`, and optional `thickness` or
   `volume`; `cf_latlon` streams are refused). Horizontal diffusion may be off
-  or `uniform` with `split` (isotropic in 3-D on C-grids with `nemo_partial_cells: shrunk`),
+  or `uniform` / 3-D `hastings1970` with `split` (isotropic in 3-D on C-grids with `nemo_partial_cells: shrunk`),
   in 2-D RK2/RK4 runs on `fesom2`/`healpix` also `em`/`m1` with `split_rk`
   (suppressed while locked via `kh_scale = 0`, `combined`
   refused); `windage` and `stokes` are allowed (discarded while locked);

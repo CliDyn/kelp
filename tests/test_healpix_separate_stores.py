@@ -34,7 +34,7 @@ from kelp.core.config import (AppConfig, DataConfig, MeshConfig,  # noqa: E402
 import kelp.readers.healpix as hx  # noqa: E402
 from kelp.readers.healpix import HealpixReader  # noqa: E402
 from tests.test_healpix_vertical_axes import (  # noqa: E402
-    FRAG_W, K, MODE_3D, NPIX, SEEDS, _cfg, _mesh, _put, _run, _same, _vstore,
+    FRAG_W, K, LEV, MODE_3D, NPIX, SEEDS, _cfg, _mesh, _put, _run, _same, _vstore,
     _yaml)
 
 #: the variables of each store ``_split`` writes (``crs`` goes into every one)
@@ -530,3 +530,104 @@ def test_unused_scalar_stores_warning_names_the_statistics_variables(tmp_path):
     ds.close()
     text = [str(w.message) for w in caught if "reads no scalar" in str(w.message)]
     assert len(text) == 1 and "statistics.variables" in text[0], text
+
+
+# ---------------------------------------------------------------------------
+# the depths a separate store carries
+# ---------------------------------------------------------------------------
+
+def _table(shift=0.0, name="level_interfaces_m", dtype=np.float64, n=K, sign=1.0):
+    """An edit that gives a store its own ``n`` interface depths, the third one ``shift`` m deeper;
+    ``level_w_depth`` as ``utils/reconstruct_w_healpix.py`` writes it.  ``sign`` -1: heights."""
+    depths = np.asarray([*LEV, 500.0], dtype=dtype)[:n]
+    depths[2] += shift
+    depths *= sign
+
+    def edit(ds):
+        if name == "level_w_depth":
+            return ds.assign_coords(level_w_depth=("level_w", depths))
+        ds[name] = (("level_interface",), depths)
+        return ds
+    return edit
+
+
+def _run_info_refused(tmp_path, s, frags, **over):
+    """``kelp info`` and a run refuse the split stores ``s`` before any output."""
+    from tests._info_refusal import info_error
+    hx._WARNED.clear()
+    cfg = _cfg(tmp_path, s["main"], "T", **{**_split_kw(s), **over})
+    said = info_error(_yaml(tmp_path, cfg))
+    with pytest.raises(ValueError) as exc:
+        _run(tmp_path, s["main"], "T", **{**_split_kw(s), **over})
+    assert str(exc.value) in said
+    for frag in frags:
+        assert frag in said, said
+    assert not list(tmp_path.glob("traj_T*.nc"))
+
+
+@pytest.mark.parametrize("name", ["level_interfaces_m", "level_w_depth"])
+def test_w_on_other_depths_refused(tmp_path, name):
+    s = _split(tmp_path, _vstore(tmp_path / "C.nc"),
+               edits=dict(main=_table(), wst=_table(7.0, name)))
+    _run_info_refused(tmp_path, s, [s["wst"], "'avg_wo'", f"other depths ({name})",
+                                    "the store's level_interfaces_m",
+                                    f"interface 3 is at {LEV[2] + 7.0:g} m there and at {LEV[2]:g} m"])
+
+
+def test_w_on_other_depths_than_mesh_levels_refused(tmp_path):
+    """The main store carries no table: that of ``mesh.levels`` counts."""
+    s = _split(tmp_path, _vstore(tmp_path / "C.nc"), edits=dict(wst=_table(7.0, "level_w_depth")))
+    _run_info_refused(tmp_path, s, [s["wst"], "than the run (mesh.levels)"])
+
+
+def test_scalars_on_other_depths_refused(tmp_path):
+    s = _split(tmp_path, _vstore(tmp_path / "C.nc"), edits=dict(main=_table(), sst=_table(7.0)))
+    _run_info_refused(tmp_path, s, [s["sst"], "'avg_thetao'"])
+
+
+def test_v_on_other_depths_refused_in_2d(tmp_path):
+    s = _split(tmp_path, _vstore(tmp_path / "C.nc"), edits=dict(main=_table(), vst=_table(7.0)))
+    _run_info_refused(tmp_path, s, [s["vst"], "'avg_von'"], **TWO_D)
+
+
+def test_v_on_other_depths_refused_in_2d_with_one_level(tmp_path):
+    """``mode.max_levels: 1`` leaves one interface of the table; the store is compared with all."""
+    s = _split(tmp_path, _vstore(tmp_path / "C.nc"), edits=dict(main=_table(), vst=_table(7.0)))
+    _run_info_refused(tmp_path, s, [s["vst"], "'avg_von'", "interface 3 is at 37 m there and at 30 m"],
+                      **{**TWO_D, "sigma_layer": None}, max_levels=1)
+
+
+@pytest.mark.parametrize("n", [K - 1, K + 1])
+def test_table_of_another_length_refused(tmp_path, n):
+    s = _split(tmp_path, _vstore(tmp_path / "C.nc"), edits=dict(main=_table(), wst=_table(n=n)))
+    _run_info_refused(tmp_path, s, [s["wst"], f"it has {n} interfaces, the run {K}"])
+
+
+def test_heights_are_depths(tmp_path):
+    """A table that counts upwards (0, -10, ...) names the same interfaces."""
+    combined = _vstore(tmp_path / "C.nc")
+    s = _split(tmp_path, combined, edits=dict(main=_table(), sst=_table(sign=-1.0),
+                                              wst=_table(name="level_w_depth", sign=-1.0)))
+    out = _run(tmp_path, s["main"], "S", levels=None, **_split_kw(s))
+    assert np.isfinite(out["vel_w"]).any()
+
+
+def test_table_beside_a_scalar_without_levels(tmp_path):
+    """The depths of a store say nothing about its variable at the surface."""
+    def ice(ds):
+        ds["a_ice"] = ("time", "value"), np.full((3, NPIX), 0.5)
+    combined = _vstore(tmp_path / "C.nc", edit=ice)
+    s = _split(tmp_path, combined, parts={"sst": ("a_ice",)}, edits=dict(main=_table(), sst=_table(7.0)))
+    out = _run(tmp_path, s["main"], "S", levels=None, sample=("a_ice",), **_split_kw(s))
+    np.testing.assert_allclose(out["a_ice"], 0.5, rtol=1e-12)
+
+
+def test_the_same_depths_in_float32_run(tmp_path):
+    """Tables that differ by the rounding of float32, and a run cut by ``mode.max_levels``."""
+    combined = _vstore(tmp_path / "C.nc")
+    third = 1.0 / 3.0
+    s = _split(tmp_path, combined, edits=dict(
+        main=_table(third), wst=_table(third, "level_w_depth", np.float32),
+        sst=_table(third, dtype=np.float32)))
+    out = _run(tmp_path, s["main"], "S", levels=None, max_levels=K - 1, **_split_kw(s))
+    assert np.isfinite(out["vel_w"]).any()

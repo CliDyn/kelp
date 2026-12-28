@@ -20,6 +20,7 @@ from kelp.cli.main import main
 from kelp.core.config import AppConfig, DataConfig, MeshConfig, load_config
 from kelp.readers._declare import ReaderDeclaration, declaration
 from kelp.tracking import run_tracking
+from tests._info_refusal import refusal
 from tests.test_nemo_cgrid3d import D, DZ, K, NX, NY, _write_case
 
 SRC = Path(kelp.__file__).resolve().parents[1]
@@ -63,11 +64,11 @@ def _yaml(tmp_path, *, three_d=True, mode=None, data=None, case=None, partial_ce
 def _refusals(path, capsys):
     """The refusal of ``kelp run``, ``kelp info`` and ``FlowSampler``; no output is left."""
     from kelp.statistics import FlowSampler
-    said = []
-    for call in (lambda: main(["run", str(path)]), lambda: FlowSampler(str(path))):
-        with pytest.raises((ValueError, NotImplementedError)) as err:
-            call()
-        said.append(str(err.value))
+    with refusal((ValueError, NotImplementedError)) as run:
+        main(["run", str(path)])
+    with pytest.raises((ValueError, NotImplementedError)) as sampler:
+        FlowSampler(str(path))
+    said = [str(run.value), str(sampler.value)]
     capsys.readouterr()
     assert main(["info", str(path)]) == 1
     said.append(capsys.readouterr().err.strip().splitlines()[-1].removeprefix("error: "))
@@ -89,7 +90,7 @@ EM_TEXT = "numerics.diffusion.scheme 'em' (valid: 'uniform')"
     (False, _beach("on_failure", "stochastic", zone_depth=20.0), HEAD + DRY),
     (False, {"integrator": "euler", "diffusion": EM}, HEAD + EM_TEXT),
     (False, {"diffusion": EM}, HEAD + EM_TEXT),
-    (True, {"diffusion": EM}, HEAD + EM_TEXT),
+    (True, {"diffusion": EM}, HEAD + EM_TEXT[:-1] + ", 'hastings1970')"),
     (True, {"diffusion": {**UNIFORM, "kh_meridional": 2.5}},
      HEAD + "kh_zonal != kh_meridional in 3-D (1 and 2.5 m2/s; give both the same value)"),
     (True, {"diffusion": UNIFORM, "partial_cells": "porous"},

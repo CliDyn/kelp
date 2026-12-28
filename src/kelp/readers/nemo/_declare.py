@@ -51,6 +51,8 @@ DECLARATION = ReaderDeclaration(
     computes_w=is_cgrid,
     var_az=lambda options: None if is_cgrid(options) else (
         "mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the constant az_const"),
+    var_kh=lambda options: None if is_cgrid(options) else (
+        "mesh.type 'nemo' reads a diffusivity with nemo_grid: cgrid only"),
     time_averaging_default="instant",
     time_stamp_hint=("NEMO (XIOS) stamps a mean at the CENTRE of its averaging window, which needs "
                      "no midpoint shift",

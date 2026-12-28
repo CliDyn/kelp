@@ -55,7 +55,7 @@ modules:
 - **Temperature units, missing samples, primary scalars, and scope:**
   - When `q10 != 1`, temperature `units` (from the primary dataset variable or
     auxiliary stream override) must be kelvin (`K`, `kelvin`, `Kelvin`,
-    subtracting `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`,
+    subtracting `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`, `degrees_C`,
     `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, offset
     `0.0`); missing or unknown units are refused before any output.
   - A rate field's factor comes from `rate_units` only. If the field (primary
@@ -76,9 +76,9 @@ modules:
     refused with `temporal_reconstruction: pchip` and on HEALPix pixel
     geometry (`docs/bgc_traits.md` §3).
   - Runs in 2-D and 3-D on `fesom2`, `fesom14`, `healpix` dual, and C-grid
-    meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `roms` / `lonlat_centre`; capability row `side_3d_bgc_traits`, with `roms` `side_terrain`, in
-    3-D, [cgrid_modules.md](../cgrid_modules.md)), and in 2-D on `nemo` T-point and `fesomc`; refused on
-    FESOM-C sigma and with `rk45`. Backward runs freeze `bgc_n` at start values
+    meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `icon` / `roms` / `lonlat_centre`; capability row `side_3d_bgc_traits`, with `roms` `side_terrain`, in
+    3-D, [cgrid_modules.md](../cgrid_modules.md)), and in 2-D on `nemo` T-point, `fesomc` and `fvcom`; refused on
+    3-D sigma meshes (`fesomc`, `fvcom`) and with `rk45`. Backward runs freeze `bgc_n` at start values
     (`BackwardPolicy.FREEZE_STATE`, `backward_frozen_modules`) when
     `retire_below` is unset, and are refused when `retire_below` is set.
     Combines freely with `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `sea_ice`, `windage`, and `stokes`.

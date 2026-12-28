@@ -7,7 +7,7 @@ containing a particle is found, how the horizontal velocity is read in depth ---
 between its data points --- how $\Wvel$ is interpolated to the particle in the vertical and then
 in the horizontal, how a step advances the depth on a terrain-following mesh, and how a particle is
 held within the water column. On meshes with velocities at nodes or elements there are two families: the fixed depth levels (z-levels) of FESOM2, FESOM~1.4
-and the HEALPix products, and the terrain-following sigma coordinate of FESOM-C; they are implemented by
+and the HEALPix products, and the terrain-following sigma coordinate of FESOM-C and FVCOM; they are implemented by
 \emph{separate} routines throughout, and we give each explicitly. On C-grids the step runs in the layers of the cell, which may move with the
 sea surface or follow the bottom (\cref{sec:vert-moving}). Depth $\depx$ and vertical velocity
 $\Wvel$ are positive downward (\cref{sec:intro-conv}). On a z-level mesh the vertical position update
@@ -44,7 +44,7 @@ calibration and its limits are described in \srcfile{docs/w\_reconstruction.md},
 \paragraph{Water without vertical motion.} Many archives hold no vertical velocity. \conf{mode.w\_source: zero} runs them in three
 dimensions with every reader: no vertical velocity is looked for or computed, and the water does not move relative to the layers. On
 z-levels with velocities at nodes or elements a particle without own motion keeps its depth, on a side-velocity mesh its fractional
-level, and on sigma levels its share of the water column. Settling, swimming and vertical mixing act as before. The setting fits particles that
+level, and on sigma levels its place among the levels (with one table for all nodes, its share of the water column). Settling, swimming and vertical mixing act as before. The setting fits particles that
 sink or rise much faster than the water, and short runs near the surface; it does not fit upwelling, fronts or the deep circulation.
 \conf{file} states the opposite, that the velocity comes from the files, and is refused where the reader computes it. Unset, every
 reader works as described above. The output carries the attribute \code{w\_source} when the key is set.
@@ -62,6 +62,7 @@ producer (reader) & variable & file convention & conversion \\
 \midrule
 FESOM2 (\code{fesom2}) & \code{w} & positive up; in the zstar coordinate the velocity \emph{through} the moving interfaces & negated \\
 HEALPix products (\code{healpix}) & \code{wo}, \code{avg\_wo} & positive up (``upward sea water velocity'') & negated \\
+FVCOM (\code{fvcom}) & \code{omega} & positive up; the flow through the sigma levels in m\,s$^{-1}$; \code{ww} is refused & negated \\
 FESOM-C (\code{fesomc}) & \code{w} & positive up; the flux through the sigma interfaces per unit area, zero at the surface and the bottom & negated \\
 FESOM~1.4 (\code{fesom14}) & \code{wo} & positive up & negated \\
 currents at cell centres (\code{lonlat\_centre}) & \code{wo} & positive up & negated \\
@@ -99,15 +100,15 @@ be strictly increasing --- or from the table the store carries (\code{level\_int
 example by the region-extraction tool), which takes precedence; a \conf{mesh.levels} that differs from it is
 refused (\cref{sec:vert-healpix-axes}). Its per-node floor comes from
 a bathymetry variable when the store has one, otherwise from the deepest level with finite data. For
-the terrain-following \emph{sigma} family of FESOM-C the interface depths are reconstructed per water
-column from a fixed set of fractions $\sigma_k$ and the local column thickness $H$,
+the terrain-following \emph{sigma} family of FESOM-C and FVCOM the interface depths are reconstructed per water
+column from a set of fractions $\sigma_k$ (one table for all nodes, or per-node levels in \code{Mesh.sigma\_nodes} on FVCOM where they differ between nodes) and the local column thickness $H$,
 \begin{equation}\label{eq:sigma}
   H = \max(d+\eta,\,D_{\min}), \qquad z_k = (1-\sigma_k)\,H,
 \end{equation}
 where $d$ is the still-water depth, $\eta$ the sea-surface height, and $D_{\min}$ a configurable minimum
 thickness (default \SI{0.5}{\metre}). With this convention $\sigma=1$ maps to $z=0$ (the surface) and
 $\sigma=0$ maps to $z=H$ (the floor). The key \conf{mode.max\_levels} keeps the top
-\conf{max\_levels} interfaces of either family, at least two in three dimensions. On side-velocity meshes a cut below all interfaces is refused
+\conf{max\_levels} interfaces of either family, at least two in three dimensions. On side-velocity meshes, and on FVCOM sigma meshes whose levels differ from node to node (\code{Mesh.sigma\_nodes}), a cut below all interfaces is refused
 in three dimensions.
 
 \paragraph{The vertical axes of a HEALPix store.}\label{sec:vert-healpix-axes} The HEALPix reader finds the
@@ -162,7 +163,7 @@ The horizontal velocity of a three-dimensional run is stored at a few discrete d
 and the engine offers two rules for reading it in between, selected by \conf{mode.uv\_vertical}.
 Most producers write $u$ and $v$ once per layer, at the layer centre: the FESOM2 node fields
 \code{unod}/\code{vnod} and element fields \code{u}/\code{v}, the HEALPix \code{uo}/\code{vo}, and the
-FESOM-C \code{u}/\code{v} on its sigma layers, $K-1$ rows each; on side-velocity meshes the speeds through the cell sides are
+FESOM-C and FVCOM \code{u}/\code{v} on their sigma layers, $K-1$ rows each; on side-velocity meshes the speeds through the cell sides are
 stored per layer too. Under the default, \conf{layer}, the
 velocity is \emph{piecewise constant in depth}: every member of the horizontal stencil of \cref{ch:hvel}
 --- a vertex or an element --- reads the row of the particle's layer, found by the rule of
@@ -388,7 +389,7 @@ cores \fn{\_interp\_barycentric\_core\_tinterp\_dl} and \fn{\_interp\_barycentri
 Element-layout RK2 and RK4 run unfused, as in layer mode.}
 
 \paragraph{Sigma meshes.} A sigma column has the same layers everywhere, stretched to its own height, so
-on a FESOM-C mesh the coordinate of the rule is the particle's \emph{sigma fraction} rather than its
+on a sigma mesh (FESOM-C, FVCOM) the coordinate of the rule is the particle's \emph{sigma fraction} rather than its
 depth --- the fraction of \cref{eq:vert-sigma-frac}, written $s$ here as in the code --- and the data points
 are the layer centres in that fraction:
 \begin{equation}\label{eq:vert-uv-sigma}
@@ -402,7 +403,7 @@ the record check below requires every layer of every column to be finite. Every 
 particle's $s$, that is, along the sigma surface through the particle --- as the vertical velocity is
 (\cref{fig:vert-sigma}) and as layer mode reads every member in the row of the particle's sigma layer.
 Each Runge--Kutta stage takes its $s$ from its own position, time and column: the integrators hand the
-interpolator $s=\min(\max(z_{\text{stage}}/H_p(\pos_{\text{stage}},t_{\text{stage}}),0),1)$, with $H_p$
+interpolator $s=\min(\max(z_{\text{stage}}/H_p(\pos_{\text{stage}},t_{\text{stage}}),0),1)$ (where levels differ from node to node in \code{Mesh.sigma\_nodes}, mapped to its place among the local layer centres by \fn{\_sigma\_uv\_coord}), with $H_p$
 interpolated at the stage position from the stage's surface elevation (Euler at the entry, RK2 at the
 entry and the midpoint, RK4 at all four stages), and keep metres for the vertical velocity, its layers
 and the depth clamp. A NaN fraction is read as $+\infty$, that is, the bottom centre, and a
@@ -432,7 +433,7 @@ velocity of FESOM~1.4 is also stored on the levels, which serve as the interface
 \cref{sec:vert-wprofile}.
 
 \paragraph{Cell sides.} On side-velocity meshes with levels (\cref{sec:mesh-sides}: NEMO \conf{cgrid}, MITgcm,
-Oceananigans, ROMS, currents at cell centres) no table is built; \conf{linear} works on every side of a cell by itself. The
+Oceananigans, MOM6, ICON-O, ROMS, currents at cell centres) no table is built; \conf{linear} works on every side of a cell by itself. The
 speed through a side follows straight lines between the centres of the layers of this side, with the thickness $h_k$ that
 the side has in layer $k$; a partial lowest layer counts with its own thickness. At the interface between the layers
 $k-1$ and $k$ the speed is
@@ -492,7 +493,7 @@ on a HEALPix mesh loaded without it (no declaration) is refused at its first rec
 with the run's mode configuration, as \fn{run\_tracking} and the command line do.
 
 \codeanchor{\raggedright The key is validated in \srcfile{core/config.py}; \fn{\_check\_uv\_vertical\_option} (after the mesh load), \fn{\_validate\_uv\_compat} and
-\fn{\_check\_linear\_element\_mesh} (the pre-writer probe), and \fn{\_mark\_depth\_linear}, which marks
+\fn{\_check\_linear\_element\_mesh} (the pre-writer probe) in \srcfile{side\_checks.py}, and \fn{\_mark\_depth\_linear}, which marks
 every field the velocity cache stores, in \srcfile{tracking.py}; \fn{refuse\_elem\_cavities} and
 \fn{check\_depth\_linear\_record} in \srcfile{numerics/vertical\_uv.py}; the step-entry gate
 \fn{\_check\_depth\_linear\_entry} in \srcfile{numerics/integrators.py}.}
@@ -593,7 +594,9 @@ particle's fraction of its column
 \begin{equation}\label{eq:vert-sigma-frac}
   \xi = \min\bigl(\max(\depx/H_p,\,0),\,1\bigr),
 \end{equation}
-neighbour $j$ is evaluated at $\depx_j=\xi\,H_j$, $H_j=\max(d_j+\eta_j,D_{\min})$. The particle column
+neighbour $j$ is evaluated at $\depx_j=\xi\,H_j$, $H_j=\max(d_j+\eta_j,D_{\min})$ (where the levels
+differ from node to node, the kernels receive the nominal depth on equal layers so each neighbour is
+evaluated at the particle's layer number). The particle column
 $H_p$ is interpolated by the same method --- a least-squares plane (floored at $D_{\min}$), the
 barycentric weights of the containing element, or inverse-distance weights --- which makes it exact for
 a linearly sloping bottom under \conf{leastsq} and \conf{barycentric}; \conf{nearest} uses the nearest
@@ -639,13 +642,18 @@ per-method helpers \fn{\_H\_leastsq\_single}, \fn{\_H\_bary\_single} and \fn{\_H
 
 \section{The step on a sigma mesh}\label{sec:vert-sigma-step}
 
-FESOM-C's vertical velocity is a flux through the sigma interfaces, not the rate of the particle's
+On FESOM-C and FVCOM the vertical velocity is a flux through the sigma interfaces, not the rate of the particle's
 depth: with the surface rising and falling and the floor sloping, a particle at rest on its sigma
 surface still changes depth. The step therefore integrates the particle's fraction of the water column,
 \begin{equation}\label{eq:vert-sigma-ode}
   \xi = \frac{\depx}{H_p}, \qquad \frac{d\xi}{dt}=\frac{\Wvel}{H_p},
 \end{equation}
-with $\Wvel$ the negated file value of \cref{tab:vert-wsign} (including the direction factor). With
+with $\Wvel$ the negated file value of \cref{tab:vert-wsign} (including the direction factor). Where the
+levels differ from node to node (\code{Mesh.sigma\_nodes}), $\xi$ is the share of the column in which
+the step began, and the rate at each stage is multiplied by $\Delta p_{0,k}/\Delta p_k$, the ratio of
+the thickness (as a share of the water column) that the stage's layer $k$ has in the starting column to
+its thickness at the stage; at each stage and at the end of the step $\xi$ is mapped to the same layer
+and fraction in the local column (\srcfile{numerics/sigma\_nodes.py}). With
 $\xi_0=\depx_n/H_p(\mathbf{x}_0,t_0)$ and $f_k=\Wvel_k/H_{p,k}$ evaluated at stage $k$,
 \begin{align}
   \text{Euler:}\quad & \xi_{n+1}=\xi_0+\dt\,f_1, \label{eq:vert-sigma-euler}\\
@@ -665,8 +673,9 @@ the same column $H_p$. The recorded vertical velocity on a sigma mesh is $\Wvel$
 flux, not the rate of the particle's depth.
 
 \codeanchor{The sigma branches of \fn{\_euler\_step\_unfused}, \fn{\_rk2\_step\_unfused} and
-\fn{\_rk4\_step\_unfused} with the helpers \fn{\_sigma\_col\_H} and \fn{\_sigma\_end\_eta}
-(\srcfile{numerics/integrators.py}); the surface at the step boundaries is \fn{\_eta\_at\_time}
+\fn{\_rk4\_step\_unfused} with the helpers \fn{\_sigma\_col\_H}, \fn{\_sigma\_columns}, \fn{\_sigma\_carry}
+and \fn{\_sigma\_end\_eta} (\srcfile{numerics/integrators.py}), and per-node sigma levels in
+\srcfile{numerics/sigma\_nodes.py}; the surface at the step boundaries is \fn{\_eta\_at\_time}
 (\srcfile{tracking.py}). Sigma meshes always take the unfused path (\cref{ch:fused}).}
 
 \section{Layers that move with the sea surface}\label{sec:vert-moving}
@@ -715,6 +724,9 @@ model output: \srcfile{docs/nemo/moving\_layers.md}, \srcfile{docs/nemo/validati
 hold \code{eta}: $J=1+\eta/H_0$, and a side is stretched by the plain mean of $\eta$ in its two cells over its own depth, the rule of
 that model. Without \code{eta} the layers stay at rest, with a warning (\srcfile{docs/oceananigans.md}, section~4).
 
+\paragraph{MOM6.} The levels of its output stretch by $J=1+\eta/H_0$, with $\eta$ from \code{ssh}. The files hold transports, so no rule for the
+thickness of the sides is needed (\srcfile{docs/mom6.md}, section~4).
+
 \paragraph{MITgcm.} With \conf{mesh.moving\_layers: rstar} the layers of an MITgcm run stretch by $J=1+\eta/H_0$, with $\eta$ from
 \code{ETAN}, as in the $r^*$ coordinate of the model \citep{adcroft2004rescaled}. No file tells how the layers of a run moved, so there is no
 \conf{auto}: the user takes the value from the namelist of the model (\conf{rstar} for \code{select\_rStar} above 0, else \conf{off}). The
@@ -736,7 +748,7 @@ serves them, with a table of thicknesses for each cell in place of one for all. 
 files do not name the transform, \conf{mesh.vertical\_transform} must. The depth of a particle counts from the moving surface, and a seed deeper than
 $h+\zeta$ lies below the bed. The variable \code{w} of the files is refused: it holds the motion along the sloping layers, which the particle
 has already by staying in its layer. In the output of a tidal fjord that would be an error of 44 to 81\,\% of \code{w} (rms). The computed flow through the
-layers together with the motion of the layers gives \code{w} of the files to 1 to 3\,\% (\srcfile{docs/roms/layers.md}). The statistic \code{w}, three-dimensional icebergs and the lift-off of grains from the bed are
+layers together with the motion of the layers gives \code{w} of the files to 1 to 3\,\% (\srcfile{docs/roms/layers.md}). The statistic \code{w} and three-dimensional icebergs are
 refused on such layers.
 
 \codeanchor{The decision is \fn{\_decide\_moving\_layers} (\srcfile{readers/nemo/reader.py}); \fn{cell\_stretch},

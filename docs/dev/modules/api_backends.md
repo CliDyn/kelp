@@ -21,11 +21,12 @@
 - **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
   names to permanent 16-bit module ids (`{"buoyancy": 32, "dvm": 33, "sea_ice": 34, "windage": 35, "stokes": 36, "oil": 37, "bgc_traits": 38, "biofouling": 39, "regulated_sinking": 40, "iceberg": 41}`);
   standard library only. Notes: [engine.md](../engine.md).
-- **`api/specs.py`** — plain frozen data types (`FieldRequirement` incl. `depth_from`, `offset_const`, `cadence_key`, and primary evaluators `column_anomaly`, `column_mean`, `column_at`, `column_top`,
+- **`api/specs.py`** — plain frozen data types (`FieldRequirement` incl. `depth_from`, `offset_const`, `cadence_key`, and primary evaluators `column_anomaly`, `column_mean`, `column_at`, `column_bottom`, `column_top`,
   `KernelSpec` with `needs_geo_pos: bool = False`, `write_when: Tuple[Tuple[str, str], ...] = ()`, `statuses=("ALIVE",)`, and `vel_lock_kind=None`, `Resources`, `RunShape(vertical, sigma_layer=None, sigma_mean=False, uv_vertical="layer")`),
   `BackwardPolicy` enum (`allow`, `freeze_state`, `refuse`), and vocabularies
   `KNOWN_HOOKS`, `HOOK_INPUTS` (with `lon_geo`, `lat_geo`, and `n_j2000` on
   `vertical_velocity`, `lon_geo`, `lat_geo`, `ice_*`, `coastal`, `depth_nn`,
+  `bed_layer_dz`, `bed_layer_share`, `depth_map_ok`,
   `cal_*`, `u_start`, `v_start`, `eta_nn`, `held`, and `slid` on `post_step`, and the
   ten stage/field inputs incl. `lock_thick`, `lock_thick_ok` on
   `velocity_lock`), and `FIELD_ROLES`; standard library only. Notes:
@@ -36,7 +37,7 @@
   `PreflightContext` incl. `ts_convention`, `release_z`,
   `statistics_weights()`, `field_units`, `field_has_depth`, `mesh_cut`,
   `beaching_enabled`, `z_levels_full`, `bed_stepped`, `depth_is_water`,
-  and `mesh_share()`);
+  `bed_layer`, and `mesh_share()`);
   imports only the standard library and NumPy. Notes:
   [engine.md](../engine.md).
 - **`api/module.py`** — `Module` (incl. optional `for_run(shape)`, `preflight`,
@@ -52,7 +53,7 @@
   specific-volume and potential-enthalpy polynomials shared with
   `statistics/eos.py`, Sharqawy viscosity, `state`, `ts_valid`, `excess_density`,
   `d_equi`, `csf`, nine published settling laws `w_<law>`, `KERNEL_NAMES`,
-  `KERNEL_CONSTANTS`, and host-only `temp_offset` / `TEMP_KELVIN` /
+  `KERNEL_CONSTANTS`, and host-only `check_salinity` / `temp_offset` / `TEMP_KELVIN` /
   `TEMP_CELSIUS`); imports only `kelp.api.ops` and is enrolled in
   `tests/test_physics_ast.py`. Trap: editing the polynomials requires wiping
   `src/**/__pycache__` and `NUMBA_CACHE_DIR` because `statistics/eos.py`'s

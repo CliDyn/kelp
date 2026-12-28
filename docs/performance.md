@@ -18,6 +18,11 @@ is general.
 Two facts (in the source) explain the whole cost structure:
 - **Interpolation is local** (containing element / nearest-node ring; O(1) grid-hash localization)
   → **kernel cost ∝ number of ALIVE tracers**, independent of mesh size or where the tracers are.
+  *Exception:* 3-D RK4 on node and element meshes and all steps on sigma layers (FESOM-C, FVCOM), with `temporal_interp: true`, blend the two
+  records over the **whole field** in every step. With few particles on a large mesh this is the whole cost, so there use many particles and a step no
+  shorter than the current needs, or cut out the region. 3-D steps on C-grid meshes blend only the values a particle reads (`tests/test_side_point_blend.py`): on 750,000 cells and
+  64 levels, 16 threads, RK2, a step takes 0.7 ms with 100 particles, 7 ms with 10,000 and 0.7 s with a million. What a run reads as a whole field is
+  still blended whole: a field sampled along the tracks at each output record, and in every step a diffusivity that varies in space (`var_az`; `var_kh` in 3-D).
 - **The snapshot read is full-field** (`ds[var].isel(time=t).values` loads all nodes) → **I/O ∝
   mesh/field size and number of days, NOT tracer count or location**.
 
@@ -478,7 +483,8 @@ other meshes, and real forcing archives.
   for benchmarks). One node is enough: the kernel scales within a single node's core count (up to
   128 threads), and how far each mode actually benefits is set out in §2.
 - **Judge progress by the OUTPUT growing** — `stat -c %s out.nc`, or the Zarr record count from
-  `time/zarr.json` shape — **NOT** by the slurm log (often block-buffered / empty mid-run) or
+  `time/zarr.json` shape — **NOT** by the slurm log (silent while numba JIT-compiles; `kelp run`
+  line-buffers its output, while direct Python calls may still block-buffer) or
   `sacct TotalCPU` (under-reports `--wrap` jobs). To tell *running vs hung*, check CPU on the node
   (`top`/`sstat`).
 - **"Looks hung" ≠ hung**: a run can sit with an empty log while numba **JIT-compiles**, and a

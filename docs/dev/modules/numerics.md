@@ -19,7 +19,7 @@
   kernels with a Python fallback. Node-layout u/v need `barycentric` (the fail-fast
   is in [tracking.md](../tracking.md)); so does a depth-linear node field
   (`uv_vertical` `"level"`/`"layer_linear"`), while a depth-linear element field
-  (`"layer_linear"`, FESOM2 or FESOM-C `u`/`v`) is read by `leastsq`,
+  (`"layer_linear"`, FESOM2, FESOM-C or FVCOM `u`/`v`) is read by `leastsq`,
   `edge_leastsq` and `barycentric`; a stencil member dry at the particle depth
   is a wall (on a sigma mesh every member is wet: the fields are read in the
   sigma fraction that the integrators hand them). Trap: the
@@ -50,22 +50,30 @@
 - **`numerics/ceiling.py`** — base of the ice per element (`Ceiling`, `ceiling_of`, `tops_at`)
   and `fill_above`, by which a node reads water above its base. Trap: ask
   `ceiling_of`, never the metadata keys. Notes: [engine/ice_shelves.md](../engine/ice_shelves.md).
-- **`numerics/vertical_sigma.py`** — sigma-coordinate (FESOM-C) column geometry,
+- **`numerics/vertical_sigma.py`** — sigma-coordinate (FESOM-C, FVCOM) column geometry,
   layers, and W sampled along the particle's sigma level. Notes:
   [numerics.md](../numerics.md); the sigma step itself in [readers.md](../readers.md)
   (the `fesomc.py` 3-D W bullet).
+- **`numerics/sigma_nodes.py`** — sigma levels that differ from node to node
+  (`Mesh.sigma_nodes`, FVCOM): two-ring triangle lookup (`columns_at`), nominal
+  equal-layer table (`nominal_table`, `nominal` with `s / n` and `centres=True`
+  for depth-linear u/v), step-carry share and layer-thickness ratio (`carry`),
+  and layer lookup (`layer`). Notes: [numerics/vertical.md](../numerics/vertical.md),
+  [readers/fvcom.md](../readers/fvcom.md).
 - **`numerics/temporal_reconstruct.py`** — 4-snapshot PCHIP (Fritsch–Carlson) blend
   in time, opt-in via `numerics.temporal_reconstruction: pchip`. Notes: inside the
   integrators section, [integrators.md](../integrators.md).
 - **`numerics/rng.py`** — 64-bit component codes of the counter-based random
   draws (`comp_code`, `comp_code_py`, `CORE_COMPONENTS`, `MODULE_ID_MIN = 32`):
   module id in bits 0–15, stream id in bits 16–31, sub-step in bits 32–63;
-  built-in draws keep ids 0, 1, 2 (`vertical_accept`), 10, 11 (stream 0,
+  built-in draws keep ids 0, 1, 2 (`vertical_accept`), 3 (`horizontal_accept`), 10, 11 (stream 0,
   sub-step 0); the modules draw with `ops.comp_code`, which gives the same
   codes. Notes: [numerics.md](../numerics.md).
 - **`numerics/diffusion.py`** — stochastic diffusion: the counter-based RNG (every
   draw fixed by seed, realization, particle, step and component — independent of
-  thread order and restarts), the uniform, Euler–Maruyama and Milstein kernels, Kh
+  thread order and restarts), the uniform, Euler–Maruyama and Milstein kernels,
+  the Hastings acceptance helpers (`hastings_ratio`, `horizontal_kick_accepted`,
+  `scan_kh`), Kh
   interpolation and gradients, and the vertical Az kick (constant Brownian kick or
   Metropolis-adjusted Langevin kick `az_field_kick` in transformed coordinate `s`
   for field `A_z`). Trap: the particle key is the
@@ -74,8 +82,15 @@
   the Kh and Az fields are read in [readers.md](../readers.md) and carried in
   [core.md](../core.md) (`VelocityField`); the `--seed` override in
   [tracking.md](../tracking.md) (`cli/main.py`).
+- **`numerics/varying_kh.py`** — 3-D horizontal kicks with a spatially varying
+  diffusivity (`scheme: hastings1970`; Hastings, 1970): `node_kick` on node meshes
+  and `cell_kick` on C-grid meshes (`Mesh.sides`), accepting each kick at constant
+  depth with the Hastings ratio and rejecting kicks onto land, across open edges,
+  into ice shelves, or below the bed so the walk ends no particle. Notes:
+  [numerics/diffusion_and_beaching.md](../numerics/diffusion_and_beaching.md); user guide
+  [../diffusion/varying_in_3d.md](../../diffusion/varying_in_3d.md).
 - **`numerics/az_substeps.py`** — the step of the vertical Az kick: `az_columns`
-  (interface depths and floors on node and C-grid meshes; `1 - sigma` and 1 on sigma meshes), `az_dt_sub_max`
+  (interface depths and floors on node and C-grid meshes; `1 - sigma` or `(K, N)` `1 - sigma_nodes` and 1 on sigma meshes), `az_dt_sub_max`
   (effective cap: configured value, else `300.0` s with `var_az`, else `None`),
   `az_sub_steps`, and `sub_steps_text`, shared by the column step of the physics
   modules and the core kick. Imports nothing of Numba at import. Notes:
@@ -150,7 +165,7 @@
   Euler / RK2 / RK4 step on the fractional level coordinate (`side_step_3d`,
   called from the integrators' 3-D dispatch via `_is_side_3d`), the vertical
   helpers (`level_coord`, `cell_thickness`, `cell_floor`), the physics-module
-  column helpers (`BED_GAP`, `module_bed`, `module_layer`), and cell scalar
+  column helpers (`BED_GAP`, `module_bed`, `module_bed_layer`, `module_layer`), and cell scalar
   sampling (`sample_side_cells`, with `hold_bed=True` and multi-field batching
   for `stream_sampling.sample_primary`, and dispatched by
   `sampling.sample_field`). Notes:

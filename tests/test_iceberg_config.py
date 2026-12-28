@@ -653,7 +653,7 @@ def test_backward_refused():
      "iceberg_side_diffusion", "diffusion"),
 ])
 def test_capability_rows(facts, row, reason):
-    """Mutants: the rows after ``fesomc_sigma``; the row of the diffusion on cell sides after
+    """Mutants: the rows after ``sigma_other``; the row of the diffusion on cell sides after
     ``side_3d`` -> red."""
     facts = RunFacts(**{**dict(backend="numba", mesh="fesom2", vertical="z_level", integrator="rk2",
                                diffusion="off", composition=None, time_dir=1.0), **facts})
@@ -936,7 +936,7 @@ def test_salinity_with_layers():
 def test_temperature_units(units, has):
     assert refused(check, module(), units=units) == (
         f"the temperature variable temp has {has}; valid: K, kelvin, Kelvin, degC, deg_C, "
-        "degree_C, degree_Celsius, degrees_Celsius, celsius, Celsius, C, grad C")
+        "degree_C, degrees_C, degree_Celsius, degrees_Celsius, celsius, Celsius, C, grad C")
     check(module(decay=False), units=units)
 
 

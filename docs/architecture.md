@@ -40,10 +40,10 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    the model family named in the config — `"fesom2"` (z-level
    coordinates), `"fesom14"` (FESOM 1.4: z-levels, u/v/w on the levels, the mesh
    from ASCII files or from the data's cell polygons; the reader resolves each
-   record's time), `"fesomc"` (sigma coordinates), `"healpix"` (HEALPix products,
+   record's time), `"fesomc"` and `"fvcom"` (sigma coordinates), `"healpix"` (HEALPix products,
    the mesh built from the data store; 2-D and 3-D — `healpix.md`), `"nemo"`
    (NEMO: exact C-grid, or a 2-D T-point path — `nemo.md`), `"mitgcm"`
-   (`mitgcm.md`), `"oceananigans"`, `"roms"`, or `"lonlat_centre"` (each `<name>.md`). The reader is a small set of
+   (`mitgcm.md`), `"oceananigans"`, `"mom6"`, `"icon"`, `"roms"`, or `"lonlat_centre"` (each `<name>.md`). The reader is a small set of
    static functions that know how to turn that model's files into the generic
    structures the rest of the code consumes, so no domain-specific knowledge
    leaks past this boundary.
@@ -548,7 +548,8 @@ particle is in.
 | `elem_nodes` | `(E, max_verts)` int | element→node connectivity, **0-based, -1 padded** (FESOM2 max_verts=3; FESOM-C 4) |
 | `elem_center_lon`, `elem_center_lat` | `(E,)` | element centre coordinates |
 | `node_to_elems`, `node_to_elems_count` | `(N, max_conn)`, `(N,)` | node→element adjacency (the local stencil) |
-| `sigma` | `(K,)` | vertical interfaces — physical depths for z-level meshes, sigma values for sigma meshes, a nominal axis for layers that follow the bottom on a C-grid; empty for 2D |
+| `sigma` | `(K,)` | vertical interfaces — physical depths for z-level meshes, sigma values for sigma meshes, a nominal axis for layers that follow the bottom on a C-grid or with `sigma_nodes`; empty for 2D |
+| `sigma_nodes` | `(K, N)` or `None` | per-node sigma levels (1 to 0) where they differ from node to node (`fvcom`); `None` where `sigma` holds for all |
 | `vertical_coord` | `"zlevel"` / `"sigma"` / `"terrain"` | selects the vertical-geometry backend (`"terrain"`: a C-grid whose layers follow the bottom, ROMS) |
 | `sides` | `SideGrid` or `None` | C-grid meshes (`cgrid_modules.md`): the sides of the cells, their neighbours, the wet layers of each cell and the layers (`src/kelp/core/side_grid.py`); `None` when the velocity sits on elements or nodes |
 | `rotation_angles` | `(α,β,γ)` or `None` | the Euler frame the coordinates live in; `None` = geographic |
@@ -584,7 +585,7 @@ produced by `reader.read_velocities`.
 | `kh_layout` | `"node"` / `"element"` or `None` | mesh location of the Kh fields |
 | `scalars` | `dict` or `None` | optional scalar fields for sampling, on the nodes, or in the cells for `"side"` |
 | `az` | `(K, N)`, `(M, E)`, or `None` | vertical diffusivity at interfaces (`diffusion.var_az`): `(K, N)` on node meshes, `(M, E)` on `SideGrid.az_columns` on side-velocity meshes |
-| `stretch` | `(E,)` or `None` | layer thickness now / at rest on a C-grid (`nemo/moving_layers.md`, `mitgcm/moving_layers.md`, `oceananigans.md`, `roms/layers.md`); `None`: at rest |
+| `stretch` | `(E,)` or `None` | layer thickness now / at rest on a C-grid (`nemo/moving_layers.md`, `mitgcm/moving_layers.md`, `oceananigans.md`, `mom6.md`, `roms/layers.md`); `None`: at rest |
 
 The constructor checks the placement against the shapes: a 2-D field (`u`
 1-D) is always `"layer"`; `"level"` needs node layout, with or without `w`,

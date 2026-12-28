@@ -69,7 +69,7 @@ modules:
 |---|---|---|
 | `record` | *(unset)* | Path to an `adios_db`-schema JSON oil record file (resolved relative to the config folder via `PATH_KEYS`; tilde expanded). KELP bundles no records; download one from the NOAA ADIOS Oil Database and check its licence. Refused alongside `rho_kgm3`, `mu_pas`, or `sigma_ow`. |
 | `rho_kgm3`, `mu_pas`, `sigma_ow` | *(required without `record`)* | Fixed oil density in `(600, 1100)` kg m-3, dynamic viscosity `> 0` Pa s, and interfacial tension in `(0.001, 0.1)` N m-1. Refused when `record` is set. |
-| `temp_var`, `salt_var` | *(required)* | Variable names in the run's own ocean dataset (sampled once per step; `temp_var` requires kelvin or Celsius `units`; respects `data.ts_convention`). |
+| `temp_var`, `salt_var` | *(required)* | Variable names in the run's own ocean dataset (sampled once per step; `temp_var` requires kelvin or Celsius `units`, `salt_var` in kg/kg is refused; respects `data.ts_convention`). |
 | `evaporation` | `fingas_log` | `fingas_log` (Fingas logarithmic law), `medslik` (wind-driven bulk law), `fractions` (seven boiling-point fractions from a record's distillation cuts; requires `record`, `film_m`, and `atmos_stream`), or `none`. Choice between laws: `docs/oil/physics.md` §2.2. |
 | `pct_d` | from `record` (required for `fingas_log` without `record`) | Mass percentage distilled at 180 degC in `[0, 100]`. Overrides a record's distillation cuts when set. Refused with `evaporation: fractions`. |
 | `f_max` | *(required with `fingas_log` and `medslik`)* | Maximum evaporable mass fraction in `(0, 1]`. Refused with `evaporation: fractions`. |
@@ -100,14 +100,14 @@ modules:
 
 - **Scope, combinations, beaching, and statistics:**
   - Runs on `fesom2`, `healpix` (`dual` geometry), and C-grid side-velocity
-    meshes (`nemo` with `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `roms` and `lonlat_centre`; capability rows
+    meshes (`nemo` with `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre`; capability rows
     `oil_side_2d` in 2-D, `side_3d_oil` and, for `roms`, `side_terrain` in 3-D, `docs/oil/setup.md` §6.5) in
     2-D (`vertical: false`, `mode.sigma_layer` null or `0`, `mode.sigma_mean:
     false`) and 3-D, on z-levels or the layers of `roms` (`mode.uv_vertical: layer`), with
     `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or
-    `split`/`split_rk` (`uniform` only on C-grid meshes, isotropic in 3-D with
+    `split`/`split_rk` (`uniform`, or `hastings1970` in 3-D, on C-grid meshes, isotropic in 3-D with
     `nemo_partial_cells: shrunk`; `combined` refused); `time.on_exhausted`
-    `stop` or `cycle` (the streams repeat with the ocean). Refused on `fesomc`, `fesom14`, `nemo` (`tpoint`),
+    `stop` or `cycle` (the streams repeat with the ocean). Refused on `fesomc`, `fvcom`, `fesom14`, `nemo` (`tpoint`),
     HEALPix `pixel`, `rk45`, and `pchip`.
   - Release depth must be `0` on every seed row. With `numerics.beaching.enabled:
     true`, `resuspension` must be `never` (refused at load otherwise).

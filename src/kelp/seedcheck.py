@@ -95,8 +95,8 @@ def _at_rest(mesh: Mesh, elem, inside, z, three_d: bool,
 
 
 def count_at_rest(mesh: Mesh, state: ParticleState, *, three_d: bool, stretch=None) -> int:
-    """How many ``ALIVE`` particles of ``state``, on a mesh with ``sides``, are on
-    land or below the floor of their cell: one containing-element search.  ``stretch``:
+    """How many ``ALIVE`` particles of ``state``, on a mesh with ``sides``, are below
+    the floor of their cell (or on land, where a run leaves none): one containing-element search.  ``stretch``:
     moving layers, ``VelocityField.stretch`` at the instant of ``state``."""
     i = np.flatnonzero(state.status == ParticleStatus.ALIVE)
     if not i.size:
@@ -256,14 +256,18 @@ def seed_warnings(check: SeedCheck, lon: np.ndarray, lat: np.ndarray, z: np.ndar
         else:
             when = "" if not check.moving else (
                 " with the layers at rest" if check.lowered is None else " in the first record")
+            at = f"the first in row {i + 1} (lon {float(lon[i]):g}, lat {float(lat[i]):g}"
+            if not check.three_d:
+                out.append(f"{check.below} of {check.n} seeds lie on land, {at}); they end as "
+                           "outside in their first step: take them out of the seed file")
+                return out
             text = (
                 f"{check.below} of {check.n} seeds lie on land or below the floor of their cell"
-                f"{when}, the first in row {i + 1} "
-                f"(lon {float(lon[i]):g}, lat {float(lat[i]):g}, {float(z[i]):g} m); the "
-                "velocity is zero there and without a physics module and without diffusion they "
-                "never move (with a module or beaching, those on land end as outside; a module "
-                "brings those below the floor back to it or above it when it moves them): take "
-                "them out of the seed file, or correct their depth")
+                f"{when}, {at}, {float(z[i]):g} m); the "
+                "velocity is zero there. Those on land end as outside in their first step; those "
+                "below the floor stay alive, and without a physics module and without diffusion "
+                "they never move (a module brings them back to the floor or above it when it moves "
+                "them): take them out of the seed file, or correct their depth")
             if check.lowered:
                 text += (f". {check.lowered} of them lie at the floor at rest or above it: the "
                          "sea surface stands lower in that record")

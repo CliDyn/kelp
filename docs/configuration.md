@@ -120,8 +120,8 @@ the same flag.
 
 ## 10. Quick checklist for writing a config
 
-1. Pick `mesh.type` (`fesom2`, `fesom14`, `fesomc`, `healpix`, `nemo`, `mitgcm`,
-   `oceananigans`, `roms` or `lonlat_centre`) — this fixes the
+1. Pick `mesh.type` (`fesom2`, `fesom14`, `fesomc`, `fvcom`, `healpix`, `nemo`, `mitgcm`,
+   `oceananigans`, `mom6`, `icon`, `roms` or `lonlat_centre`) — this fixes the
    vertical coordinate, the default variable names, and the file-discovery rules.
 2. Point `mesh.meshpath` at the mesh; prefer NetCDF mesh-diag or Zarr for
    large FESOM2 meshes.
@@ -137,11 +137,11 @@ the same flag.
    unset; the reader resolves the record times from the files (time bounds or
    the raw writer's schedule), and `data.time_stamp` + `data.time_window` say
    what the stamps mean when the files cannot.
-5. 3-D run (FESOM2 `unod`/`vnod` or `u`/`v`, HEALPix, FESOM-C)?
+5. 3-D run (FESOM2 `unod`/`vnod` or `u`/`v`, HEALPix, FESOM-C, FVCOM)?
    Decide `mode.uv_vertical`: `layer` (default) or `linear` in depth (node
    u/v: `uv_interp: barycentric`; element u/v: `leastsq`, `edge_leastsq` or
    `barycentric`, on FESOM2 with a mesh diagnostic that has `nlevels` or
-   `zbar_e_bottom`; on FESOM-C linear in the sigma fraction; C-grids with levels: no
+   `zbar_e_bottom`; on FESOM-C and FVCOM linear in the sigma fraction; C-grids with levels: no
    `uv_interp` to set); check the output's `uv_vertical` attribute. Which one
    to take: [vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1, *Cell sides*.
    (`fesom14`: its u/v are on the levels and always linear in depth — leave the

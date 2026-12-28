@@ -20,7 +20,7 @@ are refused with specific guidance.
 | `mu_pas` | `Pa s` | *(required without `record`)* | Finite `> 0`. Refused with `record`. |
 | `sigma_ow` | `N m-1` | *(required without `record`)* | Finite in `(0.001, 0.1)`. Refused with `record`. |
 | `temp_var` | — | *(required)* | Non-empty variable name of temperature in the run's own output (must have kelvin or Celsius `units`). |
-| `salt_var` | — | *(required)* | Non-empty variable name of salinity in the run's own output. |
+| `salt_var` | — | *(required)* | Non-empty variable name of salinity in the run's own output (`units` in `kg/kg` are refused before output). |
 | `evaporation` | — | `fingas_log` | `fingas_log`, `medslik`, `fractions` (requires `record` with distillation cuts and `atmos_stream`), or `none`. Choice between laws: [physics.md](physics.md) §2.2. |
 | `pct_d` | `%` | from `record`; required for `fingas_log` without `record` | Finite in `[0, 100]`. Mass percentage distilled at 180 degC; overrides a record's distillation cuts. Refused with `evaporation: fractions`. |
 | `f_max` | `1` | *(required with `fingas_log` and `medslik`)* | Finite in `(0, 1]`. Maximum evaporable mass fraction. Refused with `evaporation: fractions`. |
@@ -149,12 +149,12 @@ output records the value for wind and waves.
 - `mesh.type: healpix` with `mesh.healpix_geometry: dual` (`oil_healpix_2d`,
   `oil_healpix_z`), and
 - meshes with velocities on the cell sides: `mesh.type: nemo` with
-  `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `roms` and `lonlat_centre` (`oil_side_2d` in 2-D,
+  `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre` (`oil_side_2d` in 2-D,
   `side_3d_oil` in 3-D, with `roms` `side_terrain`),
 
 with `euler`, `rk2`, or `rk4`, `numerics.temporal_reconstruction: linear`, and
 horizontal diffusion off or `split`/`split_rk` (on C-grid meshes, `scheme:
-uniform` only, isotropic `kh_zonal == kh_meridional` with `nemo_partial_cells:
+uniform` or 3-D `hastings1970`, isotropic `kh_zonal == kh_meridional` with `nemo_partial_cells:
 shrunk` in 3-D, and optional vertical `A_z` mixing; see [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md)
 §4b and [mitgcm/vertical_and_sampling.md](../mitgcm/vertical_and_sampling.md) §4). Under `time.on_exhausted: cycle` the
 streams (`atmos_stream`, `waves_stream`, `ice_stream`, and those of the `stokes` module)
@@ -162,7 +162,7 @@ repeat with the ocean ([aux_streams/repeating.md](../aux_streams/repeating.md)).
 
 The following are refused before any output and in `kelp info`:
 
-- `fesomc`, `fesom14`, and `nemo` with `nemo_grid: tpoint` (capability row
+- `fesomc`, `fvcom`, `fesom14`, and `nemo` with `nemo_grid: tpoint` (capability row
   `oil_other`: `"oil runs on fesom2, on healpix or on meshes with velocities on
   the cell sides in this version"`);
 - HEALPix `pixel` geometry (`"modules.oil: a once-per-step sample of '<var>'
@@ -212,7 +212,7 @@ The following are refused before any output and in `kelp info`:
 ### 6.5 C-grid meshes
 
 On meshes with velocities on the cell sides (`mesh.type: nemo` with
-`mesh.nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `roms`, `lonlat_centre`),
+`mesh.nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre`),
 `numerics.uv_interp` is set to `side` automatically and `oil` reads each field as follows:
 
 - **Temperature and salinity (`temp_var`, `salt_var`):** the value of the

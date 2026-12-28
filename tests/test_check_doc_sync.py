@@ -254,6 +254,14 @@ def test_run_report_finds_drift_from_any_working_directory(tmp_path, monkeypatch
     assert "DRIFT" in out and "src/a.py" in out
 
 
+@pytest.mark.parametrize("stamp", ["1234567", "0123456", "12345e7"])
+def test_a_commit_that_looks_like_a_number_stays_text(tmp_path, stamp):
+    """One short hash in thirty has no letter; YAML made a number of it, and the report stopped."""
+    p = tmp_path / "doc_map.yaml"
+    p.write_text(f"x:\n  doc: x.md\n  code: [a.py]\n  verified_at: {stamp}\n")
+    assert cds.load_map(p)["x"]["verified_at"] == stamp
+
+
 def test_bless_stamps_the_repository_head_not_the_cwd(tmp_path, monkeypatch):
     import subprocess as sp
     repo = tmp_path / "repo"
