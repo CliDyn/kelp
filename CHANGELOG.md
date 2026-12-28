@@ -47,6 +47,7 @@ Finish a chain of jobs with the version that began it.
 
 - **`kelp run` and `kelp info` warn about a missing record among snapshots** too (`time_averaging: instant`), as they did for means: a forgotten file of an hourly
   forecast left only the word "irregular" in the log.
+  A gap between only three records is found as well.
 - The output of `kelp run` in a log file grows line by line, also without `python -u`.
 - An FVCOM file with `mesh.type: fesomc` is refused by name.
 

@@ -1567,7 +1567,7 @@ def missing_record_text(ds, averaging: str) -> Optional[str]:
     if times is None or len(times) < 3:
         return None
     gaps = np.diff(times)
-    usual = float(np.median(gaps))
+    usual = float(np.sort(gaps)[(gaps.size - 1) // 2])      # of two gaps the shorter
     wide = np.flatnonzero(gaps > 1.5 * usual)
     if not wide.size:
         return None

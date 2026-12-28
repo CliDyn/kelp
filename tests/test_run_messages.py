@@ -735,6 +735,15 @@ def test_a_mean_stamped_at_the_centre_of_its_bounds(tmp_path, stamp, width, warn
     assert info.err.splitlines() == [f"warning: {text}"]
 
 
+@pytest.mark.parametrize("days, warns", [((0, 1, 3), True), ((0, 31, 59), False)])
+def test_a_gap_between_three_records(days, warns):
+    """Two intervals only: the shorter one is the usual one.  Mutant: the median of the two -> red."""
+    from kelp.readers import missing_record_text
+    ds = xr.Dataset(coords={"time": np.datetime64("2001-01-01", "s") + 86400 * np.array(days)})
+    text = missing_record_text(ds, "instant")
+    assert ("2 days lie between" in text and "usually 1." in text) if warns else text is None, text
+
+
 @pytest.mark.parametrize("missing, warns", [((3,), True), ((), False), ((0,), False)])
 def test_a_mean_after_a_missing_one(tmp_path, missing, warns):
     """The window of a mean is taken from the stamp before; after a gap that is too long."""
