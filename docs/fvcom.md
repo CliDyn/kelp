@@ -152,8 +152,9 @@ numerics:
     `u`, `v` taken as east and north it is 0.989, with one table of levels for all nodes 0.69.
   - *Even mixture:* 200,000 particles spread evenly over the volume, 48 hours, half of them moved more than 16 km. Off the coast, in water shallower than 200 m, each fifth of the column
     keeps its share within 3 %, with the mixing of the model (`kh`) as well.
-  - *The coast gathers particles.* In the triangles at the shore, where the water is less than 20 m deep, there are 1.5 times as many after 48 hours as in an even mixture, and still more later. The speed that the model writes for these triangles has a part across the
-    shore (0.06 m/s, against 0.34 m/s along it). With `uv_interp: edge_leastsq` nothing gathers (0.96), but 1.4 % of the particles leave the mesh at the shore in place of 0.3 %. So do not read a
+  - *The coast gathers particles.* In the triangles at the shore, where the water is less than 20 m deep, there are 1.5 times as many after 48 hours as in an even mixture, and still more later. The speeds in these
+    files do not balance the water at the nodes: what flows to a node differs from the rise of its surface, and particles gather where more water comes than the surface rises. A shorter time step does
+    not help. In the Lake Erie files the balance is much better and nothing gathers. With `uv_interp: edge_leastsq` nothing gathers here either, but 1.4 % of the particles leave the mesh at the shore in place of 0.3 %. So do not read a
     concentration in the last triangle.
   - *Levels without flow through them* (`mode.w_source: zero`): the particles keep their layer to 1e-11 layers (99 %) while their depth changes by 10 m (median).
   - *There and back:* 0.3 mm (median), 3 m (90 %), 1 km (99 %) from the start after 48 hours each way.
