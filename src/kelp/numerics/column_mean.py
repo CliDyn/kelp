@@ -57,8 +57,8 @@ from .ice_drift import _stencil
 from .integrators import _exact_nearest_on, _fused_site_anchor, _mesh_gh_args
 from .interpolate import _leastsq_plane, _tinterp_point_uv
 from .sampling import _last_wet_layer
-from .side_velocity import (_ABSENT, _interp_side_core, _side_mesh_args, cell_floor,
-                            locate_cells)
+from .side_velocity import (_ABSENT, _interp_side_core, _side_mesh_args, cell_floor, locate_cells,
+                            one_record)
 
 
 class ColumnTable(NamedTuple):
@@ -281,7 +281,7 @@ def _side_layers(x, y, e, side, u, ends, out_u, out_v):
         if ends and 0 < k < out_u.shape[0] - 1:
             continue
         out_u[k, 0], out_v[k, 0], _, _ = _interp_side_core(x, y, float(k), 0, e, 1.0, *side,
-                                                           u, _ABSENT)
+                                                           one_record(u), one_record(_ABSENT))
 
 
 @njit(parallel=True, cache=True)

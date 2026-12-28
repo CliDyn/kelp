@@ -45,7 +45,7 @@ except ImportError:
         return range(*args)
 
 from ..core.geometry import METERS_PER_DEG_LAT, DEG2RAD, wrap_lon, clamp_lat
-from ..core.io import _require_same_uv_vertical
+from ..core.io import LazyLerpField, _probe_field, _require_same_uv_vertical
 from .interpolate import (
     interp_leastsq, interp_leastsq_single, VelocityField,
     _interp_leastsq_core, _interp_leastsq_core_tinterp,
@@ -1241,23 +1241,6 @@ def _validate_time_aware_kwargs(vel_next, dt_to_next):
         )
 
 
-def _probe_field(vel, name):
-    """Presence/shape probe that never materializes a LazyLerpField.
-
-    For a lazy field the blend preserves the parents' shape, and a field
-    is None iff EITHER parent lacks it (mirroring VelocityField.lerp) —
-    so probing the parents answers shape questions for free.
-    """
-    parent_a = getattr(vel, "vel_a", None)
-    if parent_a is None:
-        return getattr(vel, name)
-    fa = getattr(parent_a, name)
-    fb = getattr(vel.vel_b, name)
-    if fa is None or fb is None:
-        return None
-    return fa
-
-
 def _validate_time_aware_inputs(vel, vel_next, dt_to_next, dt):
     """No-allocation validation of time-aware RK inputs.
 
@@ -1448,7 +1431,7 @@ def _check_depth_linear_entry(vel, mesh, uv_interp: str, integrator: str, *,
 
 def _make_stage_vels(vel: VelocityField, vel_next: Optional[VelocityField],
                      dt_to_next: Optional[float], dt: float,
-                     c_coeffs: tuple) -> list:
+                     c_coeffs: tuple, lazy: bool = False) -> list:
     """Build per-RK-stage VelocityFields with intra-substep time interpolation.
 
     Parameters
@@ -1470,6 +1453,9 @@ def _make_stage_vels(vel: VelocityField, vel_next: Optional[VelocityField],
     c_coeffs : tuple of float
         RK stage time fractions, e.g. (0, 0.5, 0.5, 1) for RK4 or
         (0, 0.5) for RK2 (midpoint), (0,) for Euler.
+    lazy : bool
+        A stage between ``vel`` and ``vel_next`` is a ``LazyLerpField`` of the
+        two, which blends only the fields that are read.
 
     Returns
     -------
@@ -1494,6 +1480,8 @@ def _make_stage_vels(vel: VelocityField, vel_next: Optional[VelocityField],
             out.append(vel)
         elif alpha > 1.0 - 1e-12:
             out.append(vel_next)
+        elif lazy:
+            out.append(LazyLerpField(vel, vel_next, alpha))
         else:
             out.append(vel.lerp(vel_next, alpha))
     return out
