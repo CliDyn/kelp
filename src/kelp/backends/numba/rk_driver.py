@@ -37,7 +37,9 @@ terms as the stage hook.
 
 **Unfused** (``"unfused"``): the matching unfused function of
 :mod:`kelp.numerics.integrators` with ``stage_hook = terms.stage`` (whole
-arrays) and no ``final_hook``.
+arrays) and no ``final_hook``.  The depth-linear 3-D families
+(:data:`kelp.numerics.integrators.UNFUSED_WITH_TERMS`) run this way too: the
+unfused functions read ``u, v`` at the depth of each stage.
 
 **The 3-D step on cell sides** (``"side_3d"``):
 :func:`kelp.numerics.side_velocity.side_step_3d` with the same stage hook (whole
@@ -915,8 +917,9 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
     ----------
     family : str
         The family :func:`kelp.numerics.integrators._fused_choice` names for
-        this step: a name of :data:`FAMILIES` (the fused twins), ``"unfused"``,
-        ``"side_3d"``, or a refused family.
+        this step: a name of :data:`FAMILIES` (the fused twins), ``"unfused"``
+        or a family of :data:`kelp.numerics.integrators.UNFUSED_WITH_TERMS`
+        (the same step), ``"side_3d"``, or a refused family.
     state, vel, mesh, dt, time_dir, layer
         The step function's arguments (``dt`` the step length, > 0).
     terms : VelocityTerms
@@ -979,11 +982,12 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
             hooks = _LockHooks(terms, mesh, dt, time_dir, state.alive_mask)
             kwargs.update(hooks.keywords(), stage_hook=hooks.stage, kh_scale=lock.kh_scale)
         return side_step_3d(state, vel, mesh, dt, time_dir, _NAMES[kind], kwargs)
-    if family == "unfused":
+    if family == "unfused" or family in _ig.UNFUSED_WITH_TERMS:
         return _unfused(kind, state, vel, mesh, dt, time_dir, layer, terms, kwargs)
     if family not in FAMILIES:
         raise ValueError(f"unknown integrator family {family!r}; valid: "
-                         f"{', '.join(sorted(FAMILIES))}, unfused")
+                         f"{', '.join(sorted((*FAMILIES, *_ig.UNFUSED_WITH_TERMS)))}, "
+                         "side_3d, unfused")
     fam_kind, geometry, _core = FAMILIES[family]
     if fam_kind != kind:
         raise ValueError(f"the family {family!r} is a {_NAMES[fam_kind]} family; the velocity "

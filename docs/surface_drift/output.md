@@ -93,7 +93,7 @@ prints the `Modules:`, `Auxiliary streams`, `Velocity terms:`, and
       reads:         none
       backward:      allow
       capability:    allowed (row default)
-  Velocity terms:    stokes, windage through the generic RK driver (the family is chosen per step as without terms; fused families in blocks of 16384, unfused paths on the whole array)
+  Velocity terms:    stokes, windage through the generic RK driver (the family is chosen per step; fused families in blocks of 16384, unfused paths on the whole array)
 ```
 
 Parse and run-shape refusals exit with status `1` and print

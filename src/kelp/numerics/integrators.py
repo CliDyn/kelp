@@ -5543,13 +5543,16 @@ FUSED_TWIN_FAMILIES = (
     "rk4_2d_ls", "rk4_2d_ls_tinterp", "rk4_2d_bary_tinterp",
 )
 
+#: Families of :func:`_fused_choice` whose step with velocity terms is that of
+#: the unfused function: the depth-linear kernels linear in time.
+UNFUSED_WITH_TERMS = ("euler_3d_dl", "rk2_3d_bary_tinterp_dl")
+
 #: Families of :func:`_fused_choice` the generic RK driver refuses: the PCHIP
-#: kernels, the depth-linear kernels and the combined Euler-Maruyama step.
+#: kernels and the combined Euler-Maruyama step.
 REFUSED_FAMILIES = (
-    "euler_combined_em", "euler_3d_dl",
+    "euler_combined_em",
     "pchip_rk2_2d", "pchip_rk4_2d",
     "pchip_rk2_3d_bary", "pchip_rk2_3d_bary_dl",
-    "rk2_3d_bary_tinterp_dl",
 )
 
 
@@ -5580,10 +5583,10 @@ def _fused_choice(state, vel, vel_next, mesh, integrator: str,
     Returns
     -------
     str
-        ``"unfused"``, ``"side_3d"``, a name of :data:`FUSED_TWIN_FAMILIES`
-        or of :data:`REFUSED_FAMILIES`.  The ``_dl`` names follow the step
-        field's ``uv_vertical`` (anything but ``"layer"``), as the fused 3-D
-        runners pick their depth-linear kernel.
+        ``"unfused"``, ``"side_3d"``, a name of :data:`FUSED_TWIN_FAMILIES`,
+        of :data:`UNFUSED_WITH_TERMS` or of :data:`REFUSED_FAMILIES`.  The
+        ``_dl`` names follow the step field's ``uv_vertical`` (anything but
+        ``"layer"``), as the fused 3-D runners pick their depth-linear kernel.
 
     Notes
     -----
@@ -5664,10 +5667,12 @@ def _run_generic(family, state, vel, mesh, dt, time_dir, layer, terms, **kwargs)
     driver (:func:`kelp.backends.numba.rk_driver.generic_step`, imported here
     and only here, lazily); ``kwargs`` are the step function's keyword
     arguments without ``diffusion`` (its kicks run on the result; kept for
-    ``"side_3d"``, whose step makes them) and with ``integrator``.
-    ``terms.on_family`` (when set) is told ``family`` first (the run's family
-    log)."""
+    ``"side_3d"``, whose step makes them) and with ``integrator``.  A family of
+    :data:`UNFUSED_WITH_TERMS` becomes ``"unfused"``.  ``terms.on_family`` (when
+    set) is told the family that runs first (the run's family log)."""
     from kelp.backends.numba.rk_driver import generic_step
+    if family in UNFUSED_WITH_TERMS:
+        family = "unfused"
     on_family = getattr(terms, "on_family", None)
     if on_family is not None:
         on_family(family)
@@ -5713,7 +5718,8 @@ def euler_step(
         with its velocities zeroed.  ``None`` (the default) changes nothing.
     terms : VelocityTerms, optional (keyword)
         The step's velocity terms: the generic RK driver runs the family's twin
-        (:func:`kelp.backends.numba.rk_driver.generic_step`).  With a velocity
+        or the unfused step (:func:`kelp.backends.numba.rk_driver.generic_step`);
+        the depth-linear 3-D step is always the unfused one.  With a velocity
         lock whose ``kh_scale`` is set (``terms.lock.kh_scale``), the horizontal
         diffusion kick runs on every moving particle and is then taken back where
         ``kh_scale == 0`` (:func:`_restore_locked_kick`), before the ``A_z`` kick.
@@ -5786,7 +5792,7 @@ def euler_step(
     # velocity (documented in _euler_step_unfused); on sigma meshes they
     # give the column's surface at the end of the step.
     if terms is not None:
-        # velocity terms: the generic RK driver runs the twin of this family
+        # velocity terms: the generic RK driver runs this family's step
         result = _run_generic(family, state, vel, mesh, dt, time_dir, layer, terms,
                               integrator="euler", **kwargs)
     elif family in ("euler_3d", "euler_3d_dl"):
@@ -6269,7 +6275,7 @@ def rk2_step(
                            uv_interp=uv_interp, w_interp=w_interp,
                            recon=recon, diffusion=diffusion)
     if terms is not None:
-        # velocity terms: the generic RK driver runs the twin of this family
+        # velocity terms: the generic RK driver runs this family's step
         result = _run_generic(family, state, vel, mesh, dt, time_dir, layer, terms,
                               integrator="rk2", **kwargs)
     elif family == "pchip_rk2_2d":
@@ -6778,7 +6784,7 @@ def rk4_step(
                            uv_interp=uv_interp, w_interp=w_interp,
                            recon=recon, diffusion=diffusion)
     if terms is not None:
-        # velocity terms: the generic RK driver runs the twin of this family
+        # velocity terms: the generic RK driver runs this family's step
         result = _run_generic(family, state, vel, mesh, dt, time_dir, layer, terms,
                               integrator="rk4", **kwargs)
     elif family == "pchip_rk4_2d":

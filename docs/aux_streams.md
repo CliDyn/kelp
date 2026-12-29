@@ -502,7 +502,7 @@ When a run includes a `velocity_add` module, `kelp info` and the run summary
 also print:
 
 ```text
-  Velocity terms:    <modules> through the generic RK driver (the family is chosen per step as without terms; fused families in blocks of 16384, unfused paths on the whole array)
+  Velocity terms:    <modules> through the generic RK driver (the family is chosen per step; fused families in blocks of 16384, unfused paths on the whole array)
 ```
 
 Stream refusals print as `error: data.aux_streams.<name>: <message>` on stderr

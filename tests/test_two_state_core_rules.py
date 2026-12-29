@@ -530,9 +530,6 @@ _SCOPE = {
     "pchip": (dict(pchip=True),
               "modules.locker: the PCHIP reconstruction is not supported with velocity terms "
               "in this version; valid: numerics.temporal_reconstruction: linear"),
-    "uv_linear": (dict(vertical="z_level", uv_vertical="linear"),
-                  "modules.locker: depth-linear u/v is not supported with velocity terms in "
-                  "this version; valid: mode.uv_vertical: layer"),
     "pixel": (dict(mesh="healpix", healpix_geometry="pixel"),
               "modules.locker: velocity terms on a HEALPix mesh need the dual geometry "
               "(mesh.healpix_geometry pixel); valid: mesh.healpix_geometry: dual"),
@@ -541,7 +538,7 @@ _SCOPE = {
 
 @pytest.mark.parametrize("case", sorted(_SCOPE))
 def test_velocity_lock_scope(sandbox, case):
-    """A lock writer on an rk45, PCHIP, depth-linear u/v or HEALPix pixel-geometry run is
+    """A lock writer on an rk45, PCHIP or HEALPix pixel-geometry run is
     refused with the velocity-term messages, naming the writer.
 
     Mutant: the scope applied to ``velocity_add`` writers only -> red (the lock resolves to

@@ -442,21 +442,24 @@ def test_dispatch_matches_runners(cell, tmp_path, monkeypatch):
 
 
 def test_family_sets():
-    """The ten families with a twin and the refused ones are disjoint and
-    together with ``"unfused"`` and ``"side_3d"``, which take the terms as a
-    stage hook, cover every family the dispatch names."""
+    """The ten families with a twin, the two whose step with terms is the unfused
+    one and the refused ones are disjoint and together with ``"unfused"`` and
+    ``"side_3d"``, which take the terms as a stage hook, cover every family the
+    dispatch names."""
     twins = set(integ.FUSED_TWIN_FAMILIES)
     refused = set(integ.REFUSED_FAMILIES)
+    linear = set(integ.UNFUSED_WITH_TERMS)
     assert len(integ.FUSED_TWIN_FAMILIES) == 10
     assert twins == {
         "euler_2d_ls", "euler_2d_ls_pair", "euler_3d", "rk2_2d_ls",
         "rk2_2d_ls_tinterp", "rk2_2d_bary_tinterp", "rk2_3d_bary_tinterp",
         "rk4_2d_ls", "rk4_2d_ls_tinterp", "rk4_2d_bary_tinterp"}
-    assert not twins & refused
-    assert set(FAMILY_OF.values()) <= twins | refused | {"unfused"}
-    assert {"euler_combined_em", "euler_3d_dl",
+    assert not twins & refused and not linear & (twins | refused)
+    assert set(FAMILY_OF.values()) <= twins | linear | refused | {"unfused"}
+    assert linear == {"euler_3d_dl", "rk2_3d_bary_tinterp_dl"}
+    assert {"euler_combined_em",
             "pchip_rk2_2d", "pchip_rk4_2d", "pchip_rk2_3d_bary",
-            "pchip_rk2_3d_bary_dl", "rk2_3d_bary_tinterp_dl"} == refused
+            "pchip_rk2_3d_bary_dl"} == refused
 
 
 def test_fused_choice_side_and_unknown():

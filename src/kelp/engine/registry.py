@@ -1915,7 +1915,7 @@ def _check_velocity_terms(resolved, facts: RunFacts) -> None:
     one); refuses (ValueError, naming the first writer) the first that does not hold, in
     this order: a mesh whose reader does not declare ``velocity_terms`` and that has no velocities on
     the cell sides, the HEALPix pixel geometry, the adaptive RK45 step, the PCHIP
-    reconstruction in time, depth-linear u/v, the combined diffusion composition, and a writer that also holds the masked primary field
+    reconstruction in time, the combined diffusion composition, and a writer that also holds the masked primary field
     (``resolved.primary_mask``; a masked primary field in another module is the pair rule
     ``masked_primary_add`` or ``masked_primary_lock`` of
     :data:`kelp.engine.resources.PAIR_RULES`).  A ``velocity_lock`` writer is a velocity
@@ -1944,9 +1944,6 @@ def _check_velocity_terms(resolved, facts: RunFacts) -> None:
         raise ValueError(f"modules.{m}: the PCHIP reconstruction is not supported with velocity "
                          "terms in this version; valid: numerics.temporal_reconstruction: "
                          "linear")
-    if facts.uv_vertical == "linear":
-        raise ValueError(f"modules.{m}: depth-linear u/v is not supported with velocity terms "
-                         "in this version; valid: mode.uv_vertical: layer")
     if facts.composition == "combined":
         raise ValueError(f"modules.{m}: the combined composition adds the diffusion kick inside "
                          "the Euler step, where velocity terms are not composed in this "
@@ -1969,7 +1966,7 @@ def velocity_terms_line(resolved) -> Optional[str]:
     if not writers:
         return None
     return (f"  {'Velocity terms:':<19}" + ", ".join(writers) + " through the generic RK driver "
-            "(the family is chosen per step as without terms; fused families in blocks of "
+            "(the family is chosen per step; fused families in blocks of "
             "16384, unfused paths on the whole array)")
 
 

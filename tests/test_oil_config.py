@@ -501,11 +501,10 @@ def test_init_kernels_and_order(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_for_run_refusals(tmp_path):
-    """Droplets in 2-D, a 2-D run of another level than the surface, depth-linear u/v,
-    ``entrainment`` without droplets: refused at the load of the configuration.
+    """Droplets in 2-D, a 2-D run of another level than the surface, ``entrainment`` without
+    droplets: refused at the load of the configuration.
 
-    Mutants: ``sigma_mean`` not looked at -> red; ``uv_vertical`` not looked at -> red (the generic
-    text of the velocity terms, or none with ``windage: 0``)."""
+    Mutant: ``sigma_mean`` not looked at -> red."""
     p = "modules.oil: "
     flat = section(waves_stream=None)
     assert refused_at_load(tmp_path, section(vertical=True), three_d=False) == (
@@ -518,11 +517,20 @@ def test_for_run_refusals(tmp_path):
             "(mode.sigma_mean: true); valid: mode.sigma_mean false")
     assert refused_at_load(tmp_path, section(entrainment=True), three_d=False) == (
         p + "entrainment needs vertical: true (droplets in the water column)")
-    for raw in (section(), section(**BARE)):
-        assert refused_at_load(tmp_path, raw, mode={"uv_vertical": "linear"}) == (
-            p + "mode.uv_vertical: linear; valid: layer (the generic driver of the slick's wind "
-                "and ice terms)")
     load_config(str(written(tmp_path, flat, three_d=False, mode={"sigma_layer": 0})))
+
+
+def test_a_current_linear_in_depth(tmp_path):
+    """``mode.uv_vertical: linear`` changes nothing in the module: the same configuration and the
+    same kernels, with the wind, the ice and the droplets; a run without wind loads.
+
+    Mutant: the refusal of ``uv_vertical`` in ``for_run`` put back -> red."""
+    linear = RunShape("z_level", uv_vertical="linear")
+    for change in ({}, ICE, BARE):
+        layer, line = shaped(**change), shaped(linear, **change)
+        assert line.settings == layer.settings
+        assert [k.hook for k in line.kernels()] == [k.hook for k in layer.kernels()]
+    load_config(str(written(tmp_path, section(**BARE), mode={"uv_vertical": "linear"})))
 
 
 def test_scope():

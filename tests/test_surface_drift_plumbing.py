@@ -667,7 +667,7 @@ INFO_MODULES = """\
       capability:    allowed (row default)
 """
 INFO_TERMS = ("  Velocity terms:    stokes, windage through the generic RK driver (the family is "
-              "chosen per step as without terms; fused families in blocks of 16384, unfused "
+              "chosen per step; fused families in blocks of 16384, unfused "
               "paths on the whole array)")
 
 
