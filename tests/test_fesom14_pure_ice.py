@@ -12,7 +12,7 @@ import yaml  # noqa: E402
 
 from tests import test_fesom14_tracking as ft  # noqa: E402
 from tests._shelf_case import kelp  # noqa: E402
-from tests.test_fesom14_streams import SEA, _east, _file  # noqa: E402
+from tests.test_fesom14_streams import LEV, SEA, _east, _file  # noqa: E402
 
 ONE = np.ones((12, 25))
 
@@ -47,6 +47,22 @@ def test_ice_with_the_clock_of_the_files(tmp_path, monkeypatch):
     with netCDF4.Dataset(str(tmp_path / "tracks.nc")) as nc:
         out = {n: np.ma.filled(nc[n][:], np.nan) for n in ("lon", "lat")}
     np.testing.assert_allclose(_east(out), 0.1, rtol=1e-3)
+
+
+def test_the_temperature_under_the_ice(tmp_path, monkeypatch):
+    """A field on the levels of the ocean, in files of its own beside the ice, is sampled at its first level.
+    Mutant: every field on levels asked for in the layout of the speeds."""
+    cfg = _case(tmp_path, monkeypatch, mode={"sample_vars": ["thetao"]})
+    level = np.arange(4)[:, None]
+    warm = np.broadcast_to(np.where(level < ft.NCOL, 1.0 + 2.0 * level, np.nan), (12, 4, 25))
+    _file(tmp_path / "ice" / "thetao.nc", {"thetao": (LEV, warm)}, days=np.arange(1.0, 13.0), epoch="2000-01-01",
+          calendar="proleptic_gregorian")
+    info = kelp("info", cfg)
+    assert info.code == 0, info.err
+    done = kelp("run", cfg)
+    assert done.code == 0, done.err
+    with netCDF4.Dataset(str(tmp_path / "tracks.nc")) as nc:
+        np.testing.assert_allclose(np.ma.filled(nc["thetao"][0], np.nan), 1.0, rtol=1e-6)
 
 
 def test_open_water_ends_a_particle(tmp_path, monkeypatch):

@@ -219,6 +219,16 @@ def test_a_field_missing_in_the_water(tmp_path, capsys):
     assert "valid: a variable with values wherever u and v have them" in text
 
 
+def test_a_field_missing_below_the_first_layer(tmp_path, capsys):
+    """Written for the upper ocean alone: whole at the first interface, missing at the next in half of the
+    columns.  Mutant: only the interface below the first layer looked at."""
+    kv = _kv()
+    kv[:, 2, _layers() == 3] = np.nan
+    text = _refused(tmp_path, capsys, _store(tmp_path, kv=kv))
+    assert text.startswith("diffusion.var_az='Kv' has no value in ")
+    assert "of the" in text and "points above the bed" in text
+
+
 def test_every_starting_record_is_looked_at(tmp_path):
     """The field ends with the second record, at which another realization starts."""
     kv = _kv()

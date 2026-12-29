@@ -2153,6 +2153,24 @@ def _check_az_plane(row, ds, mesh, name, record: int) -> None:
     _warn_once(("nan-az", name), f"{what}{missing} of the {row.size} node columns: no mixing there")
 
 
+def _check_az_below(az, ds, mesh, name, record: int) -> None:
+    """The rule of :func:`_check_az_plane` for the interfaces further down: ``az`` ``(K, N)``, looked at above
+    the bed of every column."""
+    missing = points = 0
+    for k in range(2, int(mesh.sigma.size)):
+        row = az[k][mesh.depth > mesh.sigma[k]]
+        points += row.size
+        missing += int(np.count_nonzero(~np.isfinite(row)))
+    if not missing:
+        return
+    what = f"diffusion.var_az={name!r} has no value in {missing} of the {points} points above the bed, below " \
+           "the second interface, at "
+    if missing > 0.05 * points:
+        raise ValueError(f"{what}{_record_label(ds, record)}; valid: a variable with values wherever u and v "
+                         f"have them{_source_text(ds, name)}")
+    _warn_once(("nan-az-below", name), f"{what}{_record_label(ds, record)}: no mixing there")
+
+
 def _last_plane_count(plane, mesh) -> int:
     """The data values (any non-NaN, 0.0 and inf too) of a ``(ncells,)``
     plane at the tracked node columns."""
@@ -3020,7 +3038,7 @@ class HealpixReader:
     def check_var_az(mesh, ds, var_az: str, records: Sequence[int], mode_cfg=None) -> None:
         """Refuse a field of the vertical diffusivity the reader cannot take: not on the
         interfaces (:func:`_check_az_axis`, :func:`_refuse_padded_az`), or missing in the water at
-        one of the starting ``records`` (:func:`_check_az_plane`).  Reads a few planes.
+        one of the starting ``records`` (:func:`_check_az_plane`, :func:`_check_az_below`), which are read.
 
         Warns
         -----
@@ -3035,8 +3053,10 @@ class HealpixReader:
                           "momentum. Particles are mixed like salt and heat: take the diffusivity "
                           "of a tracer where the store holds one", RuntimeWarning, stacklevel=2)
         for record in dict.fromkeys(records):
-            plane = np.asarray(_record(ds[var_az], record).isel({lev_dim: 1}).values).reshape(-1)
-            _check_az_plane(plane[mesh._healpix_data_idx], ds, mesh, var_az, record)
+            az = _compact_3d(_record(ds[var_az], record), mesh, var_az, int(mesh.sigma.size), family="interfaces",
+                             table=_table_label(ds), record=_record_label(ds, record), ds=ds)
+            _check_az_plane(az[1], ds, mesh, var_az, record)
+            _check_az_below(az, ds, mesh, var_az, record)
         _refuse_padded_az(ds, mesh, var_az, lev_dim, mode_cfg, records[0])
 
     @staticmethod

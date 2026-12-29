@@ -1631,9 +1631,11 @@ def _check_layouts(roles: List[_Role],
     pu, dau, form = first[u]
     for r in roles[1:]:
         p, da, lay = first[r.name]
-        if (lay == "2d" and r.kind != "v") or (r.kind == "az" and lay == "nodes3d"):
+        if ((lay == "2d" and r.kind != "v") or (r.kind == "az" and lay == "nodes3d")
+                or (form == "2d" and r.kind in _SCALAR_KINDS)):
             # the model writes the diffusivity over the 3-D nodes also beside
-            # level-wise velocities; prepare compares its size with the mesh
+            # level-wise velocities, and speeds at the surface (the ice) say nothing
+            # of the levels; prepare compares the sizes with the mesh
             continue
         if da.dims != dau.dims or da.shape[1:] != dau.shape[1:]:
             raise ValueError(
@@ -1671,7 +1673,7 @@ def _check_levels(roles: List[_Role],
                   files: Dict[str, List[Tuple[_Head, xr.Dataset]]]
                   ) -> Optional[Tuple[str, np.ndarray, dict]]:
     """Every file of every level-wise 3-D variable is on the levels of the
-    first u file. Returns (dimension, levels, attributes) or None."""
+    first file with levels (that of u, unless u is a surface field). Returns (dimension, levels, attributes) or None."""
     ref = None
     for r in roles:
         for h, ds in files[r.name]:
@@ -1686,9 +1688,9 @@ def _check_levels(roles: List[_Role],
                     "level depths (m, positive down) of every file")
             z = np.asarray(ds[zdim].values, dtype=np.float64)
             if ref is None:
-                ref = (r.name, h.path, z, dict(ds[zdim].attrs))
+                ref = (r.name, h.path, z, dict(ds[zdim].attrs), zdim)
                 continue
-            name0, p0, z0, _ = ref
+            name0, p0, z0 = ref[:3]
             off = np.flatnonzero(~(np.abs(z - z0) <= _LEVEL_TOL))
             if off.size:
                 k = int(off[0])
@@ -1701,8 +1703,7 @@ def _check_levels(roles: List[_Role],
                     "run or mesh")
     if ref is None:
         return None
-    zdim = files[roles[0].name][0][1][roles[0].name].dims[1]
-    return zdim, ref[2], ref[3]
+    return ref[4], ref[2], ref[3]
 
 
 @dataclass(frozen=True)
