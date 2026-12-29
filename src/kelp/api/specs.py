@@ -79,7 +79,7 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: "lon_geo", "lat_geo" the geographic step-start position (with needs_geo_pos); "n_j2000" the solar
 #: time argument at "t"; "layer", "layer_dz" the step-start layer index of the run's 3-D step and the
 #: full thickness of that layer (3-D runs only), "on_bed" 1 where the step-start depth is at or
-#: below the bed at which the column step holds a particle, else 0 (3-D z-level runs only); "pid",
+#: below the bed at which the column step holds a particle, else 0 (3-D runs only); "pid",
 #: "release_g", "seed", "real_id", "module_id" the keys of the random draws, as in post_step.
 #: Outputs: properties of the module and write masks (KernelSpec.write_when).
 #: velocity_add (at every integrator stage k, for the particles the integrator moves): "t" the

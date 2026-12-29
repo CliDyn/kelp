@@ -135,14 +135,16 @@ Horizontal diffusion in 3-D uses `uniform` on every mesh, or `hastings1970` (one
 | oil_healpix_2d | numba | healpix | 2d | any | any | oil | yes | oil on the HEALPix dual mesh |
 | oil_healpix_z | numba | healpix | z_level | any | any | oil | yes | oil on the HEALPix dual mesh |
 | oil_side_2d | numba | side | 2d | any | any | oil | yes | oil with the water and the ice of the containing cell |
-| oil_other | any | any | any | any | any | oil | no | oil runs on fesom2, on healpix or on meshes with velocities on the cell sides in this version |
+| oil_nodes | numba | nodes | any | any | any | oil | yes | oil with the water of the nodes around it, also on sigma layers |
+| oil_other | any | any | any | any | any | oil | no | oil does not run on this mesh in this version |
 | iceberg_fesom2 | numba | fesom2 | any | any | off | iceberg | yes | icebergs on the FESOM2 mesh |
 | iceberg_healpix | numba | healpix | any | any | off | iceberg | yes | icebergs on the HEALPix dual mesh |
 | iceberg_other | any | any | any | any | off | iceberg | no | icebergs run on fesom2, on healpix or on meshes with velocities on the cell sides (z-levels in 3-D) in this version |
 | iceberg_diffusion | any | any | any | any | any | iceberg | no | numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false |
 | biofouling_2d | any | any | 2d | any | any | biofouling | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
 | regulated_sinking_2d | any | any | 2d | any | any | regulated_sinking | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
-| sigma_other | numba | any | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
+| sigma_nodes | numba | nodes | sigma | any | any | biofouling, regulated_sinking, bgc_traits, windage, stokes | yes | the surface, the bed and the layer of the sigma column of the particle |
+| sigma_other | numba | any | sigma | any | any | any | no | on sigma layers a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes and oil in this version |
 | sea_ice_two_state_fesom2 | numba | fesom2 | any | any | any | sea_ice/two_state | yes | two-state ice on the FESOM2 node mesh |
 | sea_ice_two_state_healpix | numba | healpix | any | any | any | sea_ice/two_state | yes | two-state ice on the HEALPix dual mesh |
 | sea_ice_two_state_side | numba | side | 2d | any | any | sea_ice/two_state | yes | two-state ice of the containing cell |

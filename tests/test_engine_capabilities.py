@@ -179,8 +179,8 @@ def test_side_3d_modules(name):
 
 @pytest.mark.parametrize("name", ["sea_ice", "probe"])
 def test_sigma_refused_in_this_version(name):
-    """FESOM-C in 3-D refuses every module but buoyancy in this version; buoyancy
-    has its own row for sigma coordinates, placed before this one."""
+    """Sea ice and a module of somebody else are refused on sigma layers; the modules with a row of
+    their own there are placed before this one."""
     with pytest.raises(ValueError, match="row 'sigma_other'"):
         check_capabilities(_facts(mesh="fesomc", vertical="sigma"), [name])
     got = check_capabilities(_facts(mesh="fesomc", vertical="sigma"), ["buoyancy"])

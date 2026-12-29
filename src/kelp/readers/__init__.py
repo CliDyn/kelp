@@ -2723,7 +2723,7 @@ _ELEM_DIM_HINTS = frozenset(
 # Vertical / time dims that carry no horizontal location info; stripped
 # before a metadata-only spatial-dim classification.
 _VERTICAL_DIM_HINTS = frozenset(
-    ("time", "nz1", "nz", "sigma", "sigmam1", "sigma_lay", "depth", "level")
+    ("time", "nz1", "nz", "sigma", "sigmam1", "sigma_lay", "siglay", "siglev", "depth", "level")
 )
 
 

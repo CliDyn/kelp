@@ -49,7 +49,7 @@ A run whose modules have an ``update_state`` kernel runs Stage 2 of the step
 (:class:`UpdateStep`) after activation, expiry and the init pass, before the
 integrator: each kernel, in module order, for the particles of its
 ``KernelSpec.statuses``, with the step-start inputs (``t``, ``age``, the
-position, ``status``, ``reason``, ``layer``/``layer_dz``/``on_bed`` of a 3-D z-level run, the solar
+position, ``status``, ``reason``, ``layer``/``layer_dz``/``on_bed`` of a 3-D run, the solar
 time ``n_j2000`` at ``t``) and the held samples of the passive fields
 (:func:`kelp.engine.velocity_terms.sample_passive`); its property writes come
 back as arrays the loop puts into the state, with one "stored this step"
@@ -1228,7 +1228,8 @@ class UpdateStep:
         The run's mesh: the levels and the bed of ``layer`` / ``layer_dz`` / ``on_bed``,
         the rotation of ``lon_geo`` / ``lat_geo``.
     numerics : NumericsConfig
-        ``w_interp`` and ``Dmin``, which give the depth of the water on a sigma mesh.
+        ``w_interp``, ``Dmin`` and ``z0b_min``, which give the depth of the water and the bed on a
+        sigma mesh.
     folder : Path or None
         The folder of the generated drivers (None: ``generated_dir()``).
     constants : float64 array
@@ -1293,13 +1294,22 @@ class UpdateStep:
         return mask, nn
 
     def _bed_array(self, state: ParticleState, mask: np.ndarray, nn: np.ndarray,
-                   stretch=None) -> np.ndarray:
+                   stretch=None, eta=None) -> np.ndarray:
         """``on_bed``: 1 where the step-start depth is at or below the bed of the column step.
 
         The comparison is exact: the column step gives a particle it clamps the depth of the bed
         itself, after the horizontal move of the step, and the next step starts from that position
         and nearest node, so :func:`_zlevel_bed` returns the same number: also where the layers
-        move, since the stretch at the end of a step and at the start of the next is one array."""
+        move, since the stretch at the end of a step and at the start of the next is one array.
+        On a sigma mesh the height of the water is interpolated anew, with a rounding error: there a
+        particle less than ``_BED_ROUNDING_M`` above the bed lies on it."""
+        if self._mesh.vertical_coord == "sigma":
+            from ..numerics.integrators import _BED_ROUNDING_M, _sigma_col_H
+            H = _sigma_col_H(self._mesh, state.lon, state.lat, nn, np.asarray(eta, dtype=np.float64), mask,
+                             self._numerics.w_interp, float(self._numerics.Dmin))
+            bed = np.maximum(H - float(self._numerics.z0b_min), 0.0)
+            return np.ascontiguousarray(mask & (np.asarray(state.z) >= bed - _BED_ROUNDING_M),
+                                        dtype=np.float64)
         bed = _zlevel_bed(self._mesh, state, nn, mask, _surface_depth(self._mesh), stretch)
         return np.ascontiguousarray(mask & (np.asarray(state.z) >= bed), dtype=np.float64)
 
@@ -1373,7 +1383,7 @@ class UpdateStep:
             ``layer_dz`` and ``on_bed``.
         eta : float64 array (N,), optional
             Sigma meshes: the elevation of the surface at the nodes at the start of the step,
-            for ``layer`` and ``layer_dz``.
+            for ``layer``, ``layer_dz`` and ``on_bed``.
         under_ice : bool array of length ``P``, optional
             The input of that name; needed when a kernel reads it.
 
@@ -1395,7 +1405,7 @@ class UpdateStep:
             if self._layers:
                 extra |= self._layer_arrays(state, mask, nn, stretch, eta)
             if self._on_bed:
-                extra[_ON_BED] = self._bed_array(state, mask, nn, stretch)
+                extra[_ON_BED] = self._bed_array(state, mask, nn, stretch, eta)
         if self._reason:
             # untracked reasons (no module of the run gives one): 0
             extra["reason"] = (np.zeros(n) if state.failure_reason is None else

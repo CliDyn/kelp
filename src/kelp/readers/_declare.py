@@ -113,6 +113,10 @@ class ReaderDeclaration:
     eddy_velocity : EddyVelocityNames, optional
         The reader adds the eddy-induced velocity of the model to the current
         (``data.eddy_velocity``) and finds it under these names; None: it adds none.
+    velocity_terms : bool
+        The mesh has its scalars on the nodes and u, v on the nodes or the elements, and the reader is
+        checked with modules that add a velocity (wind, waves, oil, ...).  Velocities on the cell sides
+        have their own way and need no word here.
     """
     mesh_options: Tuple[MeshOption, ...] = ()
     velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
@@ -128,6 +132,7 @@ class ReaderDeclaration:
     scalar_files: Callable[[Mapping[str, Any]], bool] = lambda options: False
     computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False
     eddy_velocity: Optional[EddyVelocityNames] = None
+    velocity_terms: bool = False
 
 
 def origin_as_text(raw: dict) -> dict:
@@ -165,6 +170,13 @@ def eddy_velocity_types() -> Tuple[str, ...]:
     from . import _DECLARATIONS, _KNOWN_READERS
     return tuple(name for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
                  if declaration(name).eddy_velocity is not None)
+
+
+def velocity_term_types() -> Tuple[str, ...]:
+    """The mesh types that declare ``velocity_terms``."""
+    from . import _DECLARATIONS, _KNOWN_READERS
+    return tuple(name for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
+                 if declaration(name).velocity_terms)
 
 
 def _owners(option: str) -> str:

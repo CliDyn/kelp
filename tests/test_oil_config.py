@@ -542,10 +542,11 @@ def test_scope():
         for raw in (section(), quiet):
             got = resolve(raw, vertical, mesh="side", uv_interp="side")
             assert got.modules[0].capability.row_id == row
-    end = ("row 'oil_other': oil runs on fesom2, on healpix or on meshes with velocities on the "
-           "cell sides in this version")
-    for mesh, vertical in (("fesom14", "z_level"), ("fesom14", "2d"), ("nemo", "2d"),
-                           ("fesomc", "sigma"), ("fesomc", "2d")):
+    for mesh, vertical in (("fesomc", "sigma"), ("fesomc", "2d"), ("fvcom", "sigma"), ("fvcom", "2d")):
+        for raw in (section(), quiet):
+            assert resolve(raw, vertical, mesh=mesh).modules[0].capability.row_id == "oil_nodes"
+    end = "row 'oil_other': oil does not run on this mesh in this version"
+    for mesh, vertical in (("fesom14", "z_level"), ("fesom14", "2d"), ("nemo", "2d")):
         for raw in (section(), quiet):
             assert refused(resolve, raw, vertical, mesh=mesh).endswith(end), (mesh, vertical)
     assert refused(resolve, section(), integrator="rk45").endswith(

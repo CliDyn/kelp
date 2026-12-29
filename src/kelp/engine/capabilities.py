@@ -184,7 +184,8 @@ def _stream_facts(streams) -> Tuple[Tuple[str, str, Tuple[str, ...]], ...]:
 @dataclass(frozen=True)
 class CapabilityRow:
     """One row of the capability matrix; ``"*"`` matches any value.  ``module`` names one module or
-    several, with commas between them."""
+    several, with commas between them.  ``mesh`` ``"nodes"`` stands for every mesh whose reader declares
+    ``velocity_terms``: scalars on the nodes, u and v on the nodes or the elements."""
     row_id: str
     backend: str
     mesh: str
@@ -197,7 +198,11 @@ class CapabilityRow:
 
     def matches(self, facts: RunFacts, module_name: str) -> bool:
         """Whether every column of the row matches the run and the module."""
-        pairs = ((self.backend, facts.backend), (self.mesh, facts.mesh),
+        mesh = self.mesh
+        if mesh == "nodes":
+            from ..readers._declare import velocity_term_types
+            mesh = facts.mesh if facts.mesh in velocity_term_types() else mesh
+        pairs = ((self.backend, facts.backend), (mesh, facts.mesh),
                  (self.vertical, facts.vertical), (self.integrator, facts.integrator),
                  (self.diffusion, facts.diffusion))
         return (all(want == "*" or want == got for want, got in pairs)
@@ -279,9 +284,10 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "oil on the HEALPix dual mesh"),
     CapabilityRow("oil_side_2d", "numba", "side", "2d", "*", "*", "oil", True,
                   "oil with the water and the ice of the containing cell"),
+    CapabilityRow("oil_nodes", "numba", "nodes", "*", "*", "*", "oil", True,
+                  "oil with the water of the nodes around it, also on sigma layers"),
     CapabilityRow("oil_other", "*", "*", "*", "*", "*", "oil", False,
-                  "oil runs on fesom2, on healpix or on meshes with velocities on the cell sides "
-                  "in this version"),
+                  "oil does not run on this mesh in this version"),
     CapabilityRow("iceberg_fesom2", "numba", "fesom2", "*", "*", "off", "iceberg", True,
                   "icebergs on the FESOM2 mesh"),
     CapabilityRow("iceberg_healpix", "numba", "healpix", "*", "*", "off", "iceberg", True,
@@ -297,8 +303,12 @@ ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("regulated_sinking_2d", "*", "*", "2d", "*", "*", "regulated_sinking", False,
                   "the module moves particles in the vertical and needs a 3-D run; valid: "
                   "mode.Fdrift3D true"),
+    CapabilityRow("sigma_nodes", "numba", "nodes", "sigma", "*", "*",
+                  "biofouling, regulated_sinking, bgc_traits, windage, stokes", True,
+                  "the surface, the bed and the layer of the sigma column of the particle"),
     CapabilityRow("sigma_other", "numba", "*", "sigma", "*", "*", "*", False,
-                  "no other module supports sigma coordinates in this version"),
+                  "on sigma layers a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, "
+                  "bgc_traits, windage, stokes and oil in this version"),
     CapabilityRow("sea_ice_two_state_fesom2", "numba", "fesom2", "*", "*", "*",
                   "sea_ice/two_state", True, "two-state ice on the FESOM2 node mesh"),
     CapabilityRow("sea_ice_two_state_healpix", "numba", "healpix", "*", "*", "*",
