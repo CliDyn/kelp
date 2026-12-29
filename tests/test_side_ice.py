@@ -126,7 +126,7 @@ def test_the_ice_step_is_the_ocean_step(tmp_path, order, start, time_dir):
     a, b = (_with_ice(v, _on_water(mesh, 1.0)) for v in vels)
     lazy = LazyLerpField(a, b, 0.4)
     vel, kw = {"one": (a, {}), "record": (a, dict(vel_next=b, dt_to_next=GAP)),
-               "between": (lazy, dict(vel_next=b, dt_to_next=0.6 * GAP)),
+               "between": (lazy, dict(vel_next=b if time_dir > 0 else a, dt_to_next=0.6 * GAP)),
                "discrete": (a, dict(vel_next=b, dt_to_next=DT))}[start]
     ocean, ocean_kw = (b, {}) if start == "discrete" else (vel, kw)
     lon, lat = _cloud(rng, edge=23.95)
@@ -230,6 +230,37 @@ def test_ice_that_comes_or_goes_between_two_records(tmp_path):
             np.testing.assert_allclose(got.conc, 0.4)
     both = side_ice(mesh, _records([a, b], [full, full], (0.0, GAP)), 0.5 * GAP, 1.0, lon, lat, on)
     np.testing.assert_allclose(both.u, 2.0 * one.u, rtol=1e-12)
+
+
+@pytest.mark.parametrize("order", (1, 2, 4))
+@pytest.mark.parametrize("time_dir", (1.0, -1.0))
+def test_the_step_between_two_records_reads_both(tmp_path, order, time_dir):
+    """A run hands the step the field of its start, blended from the two records around it.  Where the ice goes
+    from one of them to the other, the step and the inputs of its end have the speed of the record with ice.
+    Mutant: the blended field taken as a record of its own (half the speed, or none)."""
+    mesh, (vel,) = _load(tmp_path, Flow.uniform(0.1, 0.05), amp=(1.0,), flat=True)
+    lon, lat = ((g.ravel() + 0.4) * H for g in np.mgrid[-3:4, -3:4].astype(float))
+    n = lon.size
+    state = make_state(lon, lat, np.zeros(n))
+    iced = _with_ice(vel, _on_water(mesh, 0.8))
+
+    def ran(start, ahead, left):
+        ice = IceStepArgs.make(n, "conc", 0.01, 1.0, False)
+        out = _step(order, state, start, mesh, time_dir=time_dir, ice=ice, vel_next=ahead, dt_to_next=left)
+        end = post_eval(out, mesh, start, ahead, left, DT, time_dir, ice, np.ones(n, dtype=bool))
+        return out, ice, end
+    want, _, end = ran(iced, None, None)
+    for gap in (0.0, np.nan):
+        u = np.where(vel.u == 0, 0.0, gap) if np.isnan(gap) else 0.0 * vel.u
+        gone = _with_ice(dataclasses.replace(vel, u=u), _on_water(mesh, 0.0))
+        for a, b in ((iced, gone), (gone, iced)):
+            out, ice, late = ran(LazyLerpField(a, b, 0.5), b if time_dir > 0 else a, GAP)
+            assert not ice.all_masked.any()
+            np.testing.assert_allclose([out.lon, out.lat], [want.lon, want.lat], rtol=1e-12)
+            np.testing.assert_allclose(ice.conc0, 0.4, rtol=1e-12)
+            np.testing.assert_allclose(late["ice_speed"], end["ice_speed"], rtol=1e-9)
+            later = 0.5 + time_dir * 0.5 * DT / GAP                      # the share of b at the end of the step
+            np.testing.assert_allclose(late["ice_conc"], 0.8 * (1 - later if a is iced else later), rtol=1e-9)
 
 
 def test_along_the_coast(tmp_path, monkeypatch):

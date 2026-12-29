@@ -22,7 +22,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..core.io import VelocityField
+from ..core.io import LazyLerpField, VelocityField
 from ..core.mesh import build_boundary_info
 from ..core.particles import ParticleStatus
 from . import integrators as _ig
@@ -170,12 +170,18 @@ def side_step_records(ice, vel, vel_next, dt_to_next, dt: float,
     ice : IceStepArgs
         Names the concentration and the thickness among the scalars of the fields.
     vel, vel_next, dt_to_next, dt, time_dir
-        As for the step functions.
+        As for the step functions.  Without ``vel_next`` the records are for the start of the step alone.
     """
-    if vel_next is None:
-        fields = [(0.0, vel)]
-    elif ice.discrete:
+    if ice.discrete and vel_next is not None:
         fields = [(0.0, vel_next)]
+    elif isinstance(vel, LazyLerpField) and not ice.discrete:
+        # a step that starts between two records: the records themselves, the blend of their speeds is that
+        # of no ice where the cell has ice in one of them alone
+        ahead = vel.alpha if time_dir < 0 else 1.0 - vel.alpha
+        gap = float(dt_to_next) / ahead if vel_next is not None else 1.0e3 * max(abs(float(dt)), 1.0)
+        fields = [(-vel.alpha * gap, vel.vel_a), ((1.0 - vel.alpha) * gap, vel.vel_b)]
+    elif vel_next is None:
+        fields = [(0.0, vel)]
     else:
         fields = sorted([(0.0, vel), (float(time_dir) * float(dt_to_next), vel_next)],
                         key=lambda f: f[0])

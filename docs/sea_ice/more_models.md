@@ -114,6 +114,9 @@ modules:
     thickness_source: volume
 ```
 
+**ICON-O, drift with the ice alone.** The mesh is made of the cells with a number in the files of the ice. Files that hold no missing values at all, or leave out water without ice too, are refused: land could not be told from
+open water. Take the currents for the run then and the ice as a stream (`mode: two_state`).
+
 **A sharp edge of the ice.** The cover is one number per cell. On a coarse grid a cell with 70 % may lie beside one without ice, and at such an edge the ice often moves out while the water moves in. A particle there freezes in, leaves with the ice, comes free in the empty cell and is
 carried back, many times. In ICON-ESM-LR (cells of about 40 km), with all particles released beside the edge, half of them froze in once in 15 days, but one in ten nine times or more. Before you count entries or releases set `N_res_water` and `N_res_ice` to about a day of steps.
 
@@ -134,7 +137,7 @@ A few particles end kilometres apart: at the edge of the ice and beside the coas
 
 The spacing `pm`, `pn` of the ROMS grid is 0.5 % smaller than the distances between its points on the sphere of KELP. That slows its tracks by 0.9 %, about 1 km here, and is taken into account in the table ([roms/validation.md](../roms/validation.md) §10).
 
-Freezing in and coming free (`mode: two_state`) ran on the same files in 2-D and in 3-D (the currents of ICON-O and MOM6 are monthly means). While they are frozen in, particles move with the speed of the ice in their cell: the means agree within 0.5 %, the correlation is 0.996 or more.
+Freezing in and coming free (`mode: two_state`) ran on the same files in 2-D and in 3-D (the currents of ICON-O and MOM6 are monthly means). While they are frozen in, particles move with the speed of the ice in their cell: the means agree within 0.5 %, the correlation is 0.995 or more.
 
 These runs show that KELP follows the ice of the files. They do not compare it with buoys.
 

@@ -337,6 +337,14 @@ class IconReader(SideStreams):
                              "cannot be told apart, and the ice cannot be the velocity of the run: take files with "
                              "missing values on land, or the currents for the run and the ice from data.aux_streams "
                              "(modules.sea_ice.mode: two_state)")
+        if keep_gaps:
+            given = [np.isfinite(_numbers(ds["u"].isel(time=k))) for k in uneven_records(ds.sizes["time"])]
+            moved = int(np.count_nonzero(np.any(given, axis=0) & ~np.all(given, axis=0)))
+            if moved:
+                raise ValueError(f"{HEAD}: {moved} cells have a speed of the ice in one record and none in another: the "
+                                 "files leave out water without ice, which cannot be told from land, and the ice "
+                                 "cannot be the velocity of the run: take the currents for the run and the ice from "
+                                 "data.aux_streams (modules.sea_ice.mode: two_state)")
         IconReader.read_velocities(ds, 0, mesh, mode_cfg, keep_gaps=keep_gaps)
 
     check_var_az = staticmethod(check_az)

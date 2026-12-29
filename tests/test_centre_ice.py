@@ -254,6 +254,23 @@ def test_a_run_on_the_ice_of_triangles(tmp_path):
         reader.prepare(mesh, ds, mode_cfg=mode, keep_gaps=True)
 
 
+def test_ice_of_triangles_with_gaps_in_open_water(tmp_path):
+    """Files with no number where a cell has no ice: the mesh would end at the ice of the first record.  Mutant: the
+    first record alone looked at."""
+    f, reader = _triangles(tmp_path, "model"), get_reader("icon")
+    with xr.open_dataset(tmp_path / "ice.nc", decode_times=False) as raw:
+        one = raw.load()
+    gone = one.where(one.siconc > 0).assign_coords(time=one.time + 1.0)
+    paths = {"after": (one, gone), "before": (gone.assign_coords(time=one.time), one.assign_coords(time=one.time + 1.0))}
+    for name, records in paths.items():
+        path = tmp_path / f"{name}.nc"
+        xr.concat(records, "time", data_vars="minimal").to_netcdf(path)
+        mesh, mode = _triangle_mesh(f, path, var_u="siu", var_v="siv")
+        ds = reader.open_dataset(str(path), mode_cfg=mode, mesh=mesh)
+        with pytest.raises(ValueError, match="have a speed of the ice in one record and none in another"):
+            reader.prepare(mesh, ds, mode_cfg=mode, keep_gaps=True)
+
+
 # ---------------------------------------------------------------------------
 # MOM6: at the centres (siu, siv) or on the sides (UI, VI), along the axes of the grid
 # ---------------------------------------------------------------------------

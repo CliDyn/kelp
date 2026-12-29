@@ -321,6 +321,7 @@ def info_text(cfg: Path) -> str:
     for label in ("Seeds:", "Run:", "Velocity:"):
         out, n = re.subn(rf"^ *{label} .*\n", "", out, flags=re.MULTILINE)
         assert n == 1, (label, out)
+    out = re.sub(r"^ *Diffusion: .*\n", "", out, flags=re.MULTILINE)      # of a run with diffusion, later than 63ed0ab
     return _ELAPSED.sub("(<s>)", _sub_work(out, Path(cfg).parent))
 
 
