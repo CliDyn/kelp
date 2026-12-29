@@ -24,7 +24,7 @@ CELLS = ("y", "x")
 #: what lies on the sides; everything else lies at the centres
 _ON_U, _ON_V = ("uo", "umo"), ("vo", "vmo")
 #: radius of the Earth in the model (m), for lengths and areas the archive does not hold
-RADIUS = 6.371e6
+RADIUS = 6.378e6
 
 
 def open_file(path) -> xr.Dataset:
@@ -98,7 +98,7 @@ def static_of(raw: xr.Dataset, joints: Callable) -> xr.Dataset:
     area = raw["areacello"].values.astype(np.float64) if given else _triangle(sw, se, ne) + _triangle(sw, ne, nw)
     q_lon, q_lat = np.rad2deg(np.arctan2(ne[..., 1], ne[..., 0])), np.rad2deg(np.arcsin(np.clip(ne[..., 2], -1.0, 1.0)))
     # around the Earth the last cell has the first one behind it, at the fold the same row the other way round
-    wrap, fold = joints(lon, q_lon, q_lat, 1)
+    wrap, fold = joints(lon, q_lon, lat, q_lat, 1)
     at_u = np.concatenate([wet[:, 1:], wet[:, :1] if wrap else wet[:, -1:]], axis=1)
     at_v = np.concatenate([wet[1:], wet[-1:] if fold is None else wet[-1:, ::-1]])
     h, u, v, q = ("yh", "xh"), ("yh", "xq"), ("yq", "xh"), ("yq", "xq")

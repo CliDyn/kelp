@@ -60,7 +60,7 @@ no key for it. `mesh layout:` says what was found:
 mesh layout: 1080 x 1440 cells (rows x columns), not symmetric (corner [j, i] north-east of cell [j, i]), closed around the Earth, folded in the north, 35 levels, 0 open sides at the edge
 ```
 
-- The reader tells it from the places of the points: the first and the last column of cells are neighbours, and the corners of the last row lie in pairs at the same place.
+- The reader tells it from the places of the points: the first and the last column of cells touch, and the corners of the last row lie in pairs at the same place.
 - Set `mesh.rotation: fesom2`. The grid of the GFDL models has a corner at the North Pole itself, and near the Pole degrees of longitude are no measure.
 - Files cut to all columns but not to the last row are closed around the Earth and open in the north. Files cut in longitude are a region: at the edge, and at the fold of such a cut, the water
   does not pass from one side to the other. Keep the seeds away from there.
@@ -78,7 +78,7 @@ Files of a model with MOM6 on the grid of the model itself, `gn` in the name; tr
 
 - **Where the speeds lie.** The files give all variables on `(y, x)` and name the places of the cell centres, also for `uo` and `vo`. The values are those of the east and the north sides of the cells, and the
   reader takes them there. The speeds of the sea ice (`siu`, `siv`) do lie at the centres.
-- **The grid** comes from the corners of the cells in the file of `deptho` (`lon_bnds`, `lat_bnds`). Lengths and areas are worked out from them on a sphere of 6371 km.
+- **The grid** comes from the corners of the cells in the file of `deptho` (`lon_bnds`, `lat_bnds`). Lengths and areas are worked out from them on a sphere of 6378 km, the one of MOM6 (areas of GFDL-CM4: 0.03 % from those of its `areacello`).
 - **The sea surface** cannot be had from `zos` (its mean over the area was taken away). The run warns, and the layers stay at rest: in the open ocean an error of the speeds well below 0.1 %.
 - **Monthly means** have no eddies in them (§5).
 
@@ -86,7 +86,7 @@ Files of a model with MOM6 on the grid of the model itself, `gn` in the name; tr
 
 | Variable | Why | Where |
 |---|---|---|
-| `geolon`, `geolat`, `geolon_c`, `geolat_c`, `deptho` (or `depth_ocean`), `areacello` (or `area_t`), `dyCu`, `dxCv`, `wet_u`, `wet_v` | the grid | the static file (`ocean_static.nc`) |
+| `geolon`, `geolat`, `geolon_c`, `geolat_c`, `deptho` (or `depth_ocean`), `areacello` (or `area_t`), `dyCu`, `dxCv` (or `dyCuo`, `dxCvo`, the open widths, which are taken first), `wet_u`, `wet_v` | the grid | the static file (`ocean_static.nc`) |
 | `umo`, `vmo` on `z_l`, with `z_i` | the flow of a 3-D run | module `ocean_model_z` of the `diag_table` |
 | `ssh` | the layers move with the sea surface | module `ocean_model` |
 | `ssu`, `ssv` | the flow of a 2-D run at the surface | module `ocean_model` |

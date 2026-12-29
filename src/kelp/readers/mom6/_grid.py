@@ -108,13 +108,22 @@ def _corner_shift(lon_q, lat_q, lon, lat, wet, path) -> int:
     return int(share > 0.5)
 
 
-def _joints(lon, lon_q, lat_q, shift: int) -> Tuple[bool, Optional[int]]:
+def _joints(lon, lon_q, lat, lat_q, shift: int) -> Tuple[bool, Optional[int]]:
     """Whether the last column of cells borders the first one, and ``RasterGrid.fold`` where the last row of
-    corners is folded: each corner there lies at the place of another one."""
-    nx = lon.shape[1]
-    step = np.abs((np.diff(lon, axis=1) + 180.0) % 360.0 - 180.0)
-    seam = np.abs((lon[:, 0] - lon[:, -1] + 180.0) % 360.0 - 180.0)
-    if nx < 4 or not np.nanmedian(seam) < 1.5 * np.nanmedian(step):
+    corners is folded: each corner there lies at the place of another one.
+
+    The columns are neighbours where their centres are as far apart as half the width of both, each half the way
+    from a centre to the middle between the two corners of one of its sides."""
+    ny, nx = lon.shape
+    if nx < 4:
+        return False, None
+    corner = _xyz(lon_q[:, [0, -1]], lat_q[:, [0, -1]])
+    rows = slice(None) if len(lon_q) > ny else slice(1, None) if shift else slice(None, -1)
+    centre = _xyz(lon[rows][:, [0, -1]], lat[rows][:, [0, -1]])
+    half = np.linalg.norm(centre - 0.5 * (corner[:, 1:] + corner[:, :-1]), axis=0).sum(axis=1)
+    apart = np.linalg.norm(centre[..., 0] - centre[..., 1], axis=0)
+    seen = np.isfinite(apart) & np.isfinite(half)
+    if not seen.any() or np.median(apart[seen]) > 1.25 * np.median(half[seen]):
         return False, None
     fold = nx - 2 if shift else 0
     if nx % 2:
@@ -206,7 +215,8 @@ def load_grid(path, zw: Optional[np.ndarray] = None) -> Grid:
         wet = values("wet", needed=False)
         depth = np.where((depth > 0) & (True if wet is None else np.nan_to_num(wet) > 0.5), depth, 0.0)
         shift = _corner_shift(lon_q, lat_q, lon, lat, depth > 0, path)
-        wrap, fold = _joints(lon, lon_q, lat_q, shift)
+        wrap, fold = _joints(lon, lon_q, lat, lat_q, shift)
+        # the water of a strait narrower than its cell passes through the open width
         width_u, width_v = (np.nan_to_num(values(*n)) for n in (("dyCuo", "dyCu"), ("dxCvo", "dxCv")))
         # they say which sides of the edge and of masked cells let water in
         open_u, open_v = (np.nan_to_num(values(n)) > 0.5 for n in ("wet_u", "wet_v"))

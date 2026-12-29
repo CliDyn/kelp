@@ -143,6 +143,23 @@ def test_speeds_give_the_same_as_transports(tmp_path):
     np.testing.assert_allclose(two, one, rtol=1e-9, atol=1e-12)
 
 
+def test_the_open_width_of_a_strait(tmp_path):
+    """In a strait narrower than its cell the water passes through the open width of the side, ``dyCuo``, ``dxCvo``.
+    Mutant: always ``dyCu``, ``dxCv``."""
+    c = Case(FLOOR, ZW)
+    u, v = _speeds(c)
+    (tmp_path / "strait").mkdir()
+    full = write(tmp_path, c, u, v, speeds=True, transports=False)
+    a = _open(*full, warn=True, rho0=None)
+
+    def strait(st):
+        return st.assign(dyCuo=0.25 * st.dyCu, dxCvo=st.dxCv)
+    b = _open(*write(tmp_path / "strait", c, u, v, speeds=True, transports=False, change_static=strait), warn=True, rho0=None)
+    (one, two) = (Reader.read_velocities(ds, 0, mesh, mode) for mesh, ds, mode in (a, b))
+    for side, share in ((E, 0.25), (N, 1.0)):
+        np.testing.assert_allclose(_through(b[0], two.u, 0, side), share * _through(a[0], one.u, 0, side), rtol=1e-9)
+
+
 def test_a_wrong_density_is_seen_by_the_speeds(tmp_path):
     """Files with transports and speeds tell the density.  Mutant: no comparison."""
     c = Case(FLOOR, ZW)

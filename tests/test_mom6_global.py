@@ -12,6 +12,7 @@ from kelp.core.config import AppConfig, DataConfig, MeshConfig, ModeConfig
 from kelp.core.rotation import euler_matrix, rotate_lonlat
 from kelp.core.side_grid import E, N, S, W
 from kelp.readers import _open_run_dataset, load_run_mesh
+from kelp.readers.mom6._grid import _joints
 from kelp.readers.mom6.reader import Mom6Reader as Reader
 from kelp.tracking import track_particles
 from tests._mom6_files import LAYOUTS, Case, write
@@ -239,8 +240,8 @@ def test_files_of_a_cmip6_archive(tmp_path):
     np.testing.assert_array_equal(a.reader_data.cells, b.reader_data.cells)
     x, y = (Reader.read_velocities(d, 0, m, mode) for d, m in ((da, a), (db, b)))
     np.testing.assert_allclose(y.u, x.u, atol=1e-12)
-    # lengths and areas from the corners on the sphere of the model, 6371 km
-    ratio = 6.371e6 / R
+    # lengths and areas from the corners on the sphere of the model, 6378 km
+    ratio = 6.378e6 / R
     np.testing.assert_allclose(b.sides.side_width, ratio * a.sides.side_width, rtol=1e-9)
     n = a.sides.n_wet
     np.testing.assert_allclose(b.sides.cell_area[:n], ratio ** 2 * a.sides.cell_area[:n], rtol=1e-9)
@@ -258,3 +259,20 @@ def test_speeds_of_an_archive_at_the_cell_centres(tmp_path):
     full.to_netcdf(tmp_path / "centres.nc")
     with pytest.raises(ValueError, match="have no number at any level"):
         _open(static, tmp_path / "centres.nc")
+
+
+@pytest.mark.parametrize("shift", [0, 1])
+def test_the_seam_is_told_by_the_cells_beside_it(shift):
+    """Columns of unequal width: a closed grid whose widest columns lie at the seam is closed, a grid with narrow
+    columns there that lacks one of them is not.  Mutant: the gap at the seam against the usual step."""
+    def closed(width, drop):
+        q = np.concatenate([[0.0], np.cumsum(width)])
+        lon_q, lat_q = np.meshgrid(q[1:] if shift else q, np.arange(-10.0, 11.0, 2.0)[shift:])
+        lon, lat = np.meshgrid(0.5 * (q[1:] + q[:-1]), np.arange(-9.0, 10.0, 2.0))
+        last = lon_q.shape[1] - drop
+        return _joints(lon[:, :lon.shape[1] - drop], lon_q[:, :last], lat[:, :lon.shape[1] - drop], lat_q[:, :last], shift)
+    wide_at_the_seam = np.r_[20.0, np.full(40, 8.0), 20.0]
+    narrow_at_the_seam = np.r_[np.full(5, 3.0), np.full(33, 10.0), np.full(5, 3.0)]
+    assert wide_at_the_seam.sum() == narrow_at_the_seam.sum() == 360.0
+    assert [closed(wide_at_the_seam, 0)[0], closed(narrow_at_the_seam, 0)[0]] == [True, True]
+    assert closed(narrow_at_the_seam, 1) == (False, None)
