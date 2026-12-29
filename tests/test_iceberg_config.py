@@ -669,7 +669,7 @@ def test_a_run_without_icebergs_is_told_first():
     """What no setting can repair comes before the demands of the module; a module with an allowed form
     is asked for its settings first.  Mutant: the check after ``parse_config``."""
     facts = dict(backend="numba", integrator="rk2", diffusion="off", composition=None, time_dir=1.0)
-    deep = RunFacts(mesh="side", vertical="terrain", **facts)
+    deep = RunFacts(mesh="nemo", vertical="z_level", **facts)
     node = RunFacts(mesh="fesom2", vertical="z_level", **facts)
     for name, run, text in (("iceberg", deep, "module 'iceberg' is not supported"),
                             ("sea_ice", deep, "conc_var is required"),

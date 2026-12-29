@@ -407,12 +407,6 @@ def test_droplets_between_the_surface_and_the_bed(bay, plain_drivers):
 ICE = {"mode": "two_state", "stream": "ice", "z_entrain": 20.0, "H_entrain": 45.0, "z_release": 18.0}
 
 
-BERG = {**{n: {"source": "seed_column", "column": k} for n, k in (
-    ("length_m", 7), ("width_m", 8), ("thickness_m", 9))},
-    "current": "draft_mean", "decay": False, "atmos_stream": "atmos",
-    "lock": False}
-
-
 @pytest.fixture(scope="module")
 def ice(bay):
     """Ice that goes east at 0.05 m/s for four hours, then melts: the section ``data``."""
@@ -454,9 +448,8 @@ def test_into_the_ice_and_out_of_it(bay, ice):
 
 @pytest.mark.parametrize("modules, words", [
     ({"sea_ice": {k: v for k, v in ICE.items() if k != "z_entrain"}},
-     ["z_entrain", "the layers follow the bottom", "valid: a depth in m"]),
-    ({"iceberg": BERG}, ["iceberg", "follow the bottom", "mean"])],
-    ids=["null", "iceberg"])
+     ["z_entrain", "the layers follow the bottom", "valid: a depth in m"])],
+    ids=["null"])
 def test_what_stays_refused(bay, ice, modules, words):
     """In ``kelp info`` and before a run writes anything."""
     seeds = np.column_stack([bay.seeds(3), np.zeros((3, 3)), np.tile([200.0, 150.0, 100.0], (3, 1))])

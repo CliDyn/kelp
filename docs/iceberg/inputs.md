@@ -281,7 +281,7 @@ switched on.
 
 ### 7.1 C-grid configurations
 
-On a C-grid (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `icon`, `mom6`, `lonlat_centre`, `oceananigans`, and `roms` in 2-D only), `numerics.uv_interp` is
+On a C-grid (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `icon`, `mom6`, `lonlat_centre`, `oceananigans`, `roms`), `numerics.uv_interp` is
 set to `side` automatically, `numerics.sample_interp` is not needed for averages over the draft (they add up
 the layers of the containing cell; the option only chooses how the temperature at the keel is
 read: linear in depth, or `nearest` = the value of the layer), and no vertical-velocity file is needed (`w` comes from continuity of side

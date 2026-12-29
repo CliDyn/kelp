@@ -139,6 +139,8 @@ The spacing `pm`, `pn` of the ROMS grid is 0.5 % smaller than the distances betw
 
 Freezing in and coming free (`mode: two_state`) ran on the same files in 2-D and in 3-D (the currents of ICON-O and MOM6 are monthly means). While they are frozen in, particles move with the speed of the ice in their cell: the means agree within 0.5 %, the correlation is 0.995 or more.
 
+Icebergs of 200 x 130 x 100 m ran in 3-D in the ice of the ROMS files for 10 days, without wind. Of 1000 bergs, 56 were held by dense ice at every step; they went the way of the ice, 249 km: half of them within a metre, 90 % within 0.7 km.
+
 These runs show that KELP follows the ice of the files. They do not compare it with buoys.
 
 Tests: `tests/test_centre_ice.py`, `tests/test_centre_ice_runs.py`, `tests/test_side_ice.py`.

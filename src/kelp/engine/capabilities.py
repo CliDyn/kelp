@@ -227,10 +227,6 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, "
                   "bgc_traits, windage, stokes, oil, sea_ice/two_state", True,
                   _SIDE_3D + ", whose layers follow the bottom"),
-    CapabilityRow("side_terrain_other", "numba", "side", "terrain", "*", "*", "*", False,
-                  "on layers that follow the bottom a 3-D run takes buoyancy, dvm, "
-                  "biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: two_state; "
-                  "an iceberg needs means over the water column, which are not there on such layers"),
     CapabilityRow("side_3d_buoyancy", "numba", "side", "z_level", "*", "*",
                   "buoyancy", True, _SIDE_3D),
     CapabilityRow("side_3d_buoyancy_v3", "numba", "side", "z_level", "*", "*",
@@ -257,6 +253,10 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "icebergs with the current, the bed and the ice of the containing cell"),
     CapabilityRow("iceberg_side_diffusion", "numba", "side", "*", "*", "*", "iceberg", False,
                   _ICEBERG_DIFFUSION),
+    CapabilityRow("side_terrain_other", "numba", "side", "terrain", "*", "*", "*", False,
+                  "on layers that follow the bottom a 3-D run takes buoyancy, dvm, biofouling, "
+                  "regulated_sinking, bgc_traits, windage, stokes, oil, iceberg and sea_ice with mode: "
+                  "two_state"),
     CapabilityRow("side_3d", "numba", "side", "z_level", "*", "*", "*", False,
                   "with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, "
                   "regulated_sinking, bgc_traits, windage, stokes, oil, iceberg and sea_ice with mode: "

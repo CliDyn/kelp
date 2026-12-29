@@ -208,10 +208,11 @@ sea-surface height in the dataset, or naming a dry-mask variable that is absent,
 HEALPix mesh with neither a bathymetry variable nor \conf{mesh.levels} the node depths are zero, and the depth criterion would strand every particle.
 
 \paragraph{Side-velocity (C-grid) meshes.} On a mesh with \code{Mesh.sides} (\cref{sec:mesh-sides}), beaching
-and resuspension run in both two and three dimensions. Because no cell falls
-dry, $H_{\text{raw}}$ stays infinite (every wet cell counts as under water for criteria and resuspension):
+and resuspension run in both two and three dimensions. $H_{\text{raw}}$ stays infinite there: a wet cell counts as
+under water for criteria and resuspension, unless \conf{dry\_mask\_var}, a variable of the cells, is above 0.5 in it:
 \conf{on\_failure} is required in \conf{beaching.criteria} (alone or with \conf{coastal\_element} or
-\conf{stochastic}), while \conf{depth}, \conf{use\_eta}, \conf{dry\_mask\_var} and \conf{zone\_depth} are
+\conf{stochastic}), \conf{depth} needs \conf{dry\_mask\_var} (ROMS and CROCO: \code{dry\_rho}, made by the reader from
+\code{wetdry\_mask\_rho}), and \conf{use\_eta} and \conf{zone\_depth} are
 refused before any output (\srcfile{side\_checks.py}), and \conf{depth\_min} and \conf{rewet\_hysteresis} have
 no effect. Wind, waves and two-dimensional horizontal diffusion kicks reach land and strand under
 \conf{on\_failure} (\code{BEACHED}, reason \code{NONE}, at the step-start position and depth, before the column

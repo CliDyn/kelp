@@ -79,8 +79,6 @@ def test_the_answers_of_the_type():
     wet = np.array([3, 3])
     assert [v.thinnest(0.0, 99.0, wet), v.thinnest(1.5, 7.0, wet), v.thinnest(9.0, 15.0, wet)] == [1.0, 2.0, 8.0]
     np.testing.assert_array_equal(v.interfaces[:, 1], [0.0, 2.0, 8.0, 16.0])
-    with pytest.raises(NotImplementedError, match="a mean needs layers at the same depths"):
-        v.common_axis("a mean")
 
 
 def test_the_level_of_every_depth():

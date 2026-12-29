@@ -485,6 +485,9 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     in_mode = passive_vars
     if extra_vars and (config.mesh.type in _READER_OPENS_CONSUMED or mesh.sides is not None):
         in_mode = (*extra_vars, *passive_vars)
+    beach = getattr(config.numerics, "beaching", None)
+    if beach is not None and beach.enabled and beach.dry_mask_var and mesh.sides is not None:
+        in_mode = (*in_mode, str(beach.dry_mask_var))       # one value per cell
     var_kh = kh_field(diff)
     if var_kh is not None:
         in_mode = (*in_mode, var_kh)

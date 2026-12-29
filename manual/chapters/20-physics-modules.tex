@@ -527,7 +527,6 @@ Wildcard \code{*} matches any value; rows are evaluated top to bottom and the fi
 \midrule \endhead
 rk45 & * & * & rk45 & * & * & no & Adaptive RK45 has no module hooks. \\
 side\_terrain & side & terrain & * & * & buoyancy, buoyancy/v3, buoyancy/\allowbreak resuspend, dvm, biofouling, regulated\_\allowbreak sinking, bgc\_traits, windage, stokes, oil, sea\_ice/\allowbreak two\_state & yes & Bed, layer, and fields of the containing cell, whose layers follow the bottom. \\
-side\_terrain\_\allowbreak other & side & terrain & * & * & * & no & Icebergs do not run on layers that follow the bottom. \\
 side\_3d\_\allowbreak buoyancy & side & z\_level & * & * & buoyancy & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak buoyancy\_v3 & side & z\_level & * & * & buoyancy/v3 & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak buoyancy\_\allowbreak resuspend & side & z\_level & * & * & buoyancy/\allowbreak resuspend & yes & Bed, layer, and fields of containing cell. \\
@@ -541,6 +540,7 @@ side\_3d\_\allowbreak oil & side & z\_level & * & * & oil & yes & Bed, layer, an
 side\_3d\_\allowbreak sea\_ice & side & z\_level & * & * & sea\_ice/\allowbreak two\_state & yes & Bed, layer, and fields of containing cell. \\
 iceberg\_side & side & * & * & off & iceberg & yes & Icebergs with current, bed, and ice of containing cell. \\
 iceberg\_side\_\allowbreak diffusion & side & * & * & * & iceberg & no & A random walk stands for eddies that act on water parcels, not on a berg. \\
+side\_terrain\_\allowbreak other & side & terrain & * & * & * & no & Every other module on layers that follow the bottom. \\
 side\_3d & side & z\_level & * & * & * & no & 3-D side meshes take the ten modules above only. \\
 buoyancy\_2d & * & 2d & * & * & buoyancy & no & Needs \conf{mode.Fdrift3D: true}. \\
 buoyancy\_sigma & * & sigma & * & * & buoyancy & yes & Column step on end-of-step sigma column. \\
@@ -1983,7 +1983,7 @@ silent fallbacks:
     side-velocity runs, \conf{buoyancy} (constant speeds, settling laws and \conf{resuspend}), \conf{dvm},
     \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage}, \conf{stokes}
     (\code{source: waves}), \conf{oil}, \conf{sea\_ice} (\code{mode: two\_state}), and \conf{iceberg} are supported
-    (\cref{tab:mod-capabilities,sec:mod-sides}); on the layers of ROMS \conf{iceberg} is not. On 3-D sigma
+    (\cref{tab:mod-capabilities,sec:mod-sides}). On 3-D sigma
     meshes (FESOM-C, FVCOM) the same modules run, \conf{sea\_ice} on FVCOM only, whose files hold ice.
     The field \conf{var\_az} is supported on every 3-D reader except NEMO \conf{tpoint} (\cref{sec:diff-vertical}). Runs with \code{velocity\_add} or
     \code{velocity\_lock} (the generic RK driver) are restricted to \code{fesom2}, \code{fesom14}, \code{fesomc}, \code{fvcom}, \code{healpix} dual meshes,

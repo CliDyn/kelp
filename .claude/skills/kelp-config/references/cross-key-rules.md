@@ -95,7 +95,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
 - `beaching.use_eta: true` requires an ssh/eta/zos variable in the data. On
   side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `icon` / `roms` / `lonlat_centre`),
   `beaching.criteria` must include `on_failure` (alone or with `coastal_element`
-  or `stochastic`), and `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are
+  or `stochastic`), `depth` needs `dry_mask_var` (`roms`: `dry_rho`), and `use_eta` and `zone_depth` are
   refused (`docs/beaching.md` §6).
 
 - `start_date` must hit a file timestamp exactly unless

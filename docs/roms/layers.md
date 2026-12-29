@@ -1,6 +1,6 @@
 # ROMS and CROCO: layers that follow the bottom and the tide
 
-> **Covers:** how the layers move, what a depth in metres means, seeds in shallow water, how the vertical velocity is made and why `w` of the files is not used, 2-D runs.
+> **Covers:** how the layers move, what a depth in metres means, seeds in shallow water, cells that fall dry, how the vertical velocity is made and why `w` of the files is not used, 2-D runs.
 > **Does not cover:** what changes in the statistics and the output with moving layers ([nemo/moving_layers.md](../nemo/moving_layers.md) §4a).
 > **Index of the guide:** [roms.md](../roms.md); the sections keep their numbers over all its pages.
 > **Code:** `src/kelp/readers/roms/_grid.py:Layers`, `src/kelp/readers/roms/reader.py:RomsReader`, `src/kelp/core/side_grid.py:TerrainSides`, `src/kelp/readers/_sides.py:vertical_velocity`.
@@ -56,6 +56,34 @@ The bed lies at `h + zeta`, not at `h`.
   with the surface at rest. Later pulses start at another water level and are not looked at.
 - With a physics module that moves particles up or down, or with diffusion, such a particle is put onto the bed and goes on from there.
 
+### Cells that fall dry
+
+Runs made with `WET_DRY` (tidal flats, marshes) are read in 2-D and 3-D. The reader knows them by `wetdry_mask_rho` (in the grid file, the files of the speeds or those of `data.ncinput_scalars`) or by `CPP_options`; `kelp info` then says `cells can fall dry` in the line `mesh layout:`.
+There is nothing to set.
+
+- **What the model does, the tracks do too.** The model keeps a thin film of water (`Dcrit`, for example 10 cm) in a dry cell and lets no water out of it. A particle in such a cell waits, almost at rest, and goes on when
+  the water returns. In 3-D it keeps its place among the layers, now very thin.
+- **Ground above the zero of the model.** `h` is negative there. The depth at rest is then no water depth, and KELP measures against 1 m where `h` is less. So `J` in the line `moving layers:` is `(h + zeta) / max(h, 1 m)`.
+  Depths of seeds and tracks count from the moving surface as everywhere.
+- **Averages.** Where a cell was dry the whole time, `zeta` may be missing or lie below the ground. KELP takes a film of 1 cm there.
+- **Which particles lie dry?** Without beaching they stay `alive`. To mark them, let KELP strand them while the cell is dry, with the mask the reader makes (`dry_rho` is 1 where `wetdry_mask_rho` is 0):
+
+  ```yaml
+  numerics:
+    beaching:
+      enabled: true
+      criteria: [on_failure, depth]
+      dry_mask_var: dry_rho       # made by the reader
+      resuspension: auto          # free again when the water returns
+      min_wet_steps: 1
+  ```
+
+  They then have the status `beached` until the water is back ([beaching.md](../beaching.md) §6). Wind and random steps do not move a stranded particle; without beaching they move one in a dry cell.
+- **Seeds**: `FlowSampler.bed_depth` gives the film of a cell that is dry at the start, so ask for a depth of some decimetres to leave these cells out.
+- **Time step**: cells of a marsh model are small, and the flow in narrow creeks is fast. Look at the warning on `numerics.dt`.
+
+The comparison on a real marsh is in [validation.md](validation.md) §10.
+
 ### Vertical velocity
 
 KELP computes the flow through the layers from the flow through the sides of each cell, as the model does for its own tracers. It is zero at the sea surface and at the bed.
@@ -76,7 +104,7 @@ take which). It is refused together with `windage`, `stokes` and `oil`. It was n
 ### 2-D runs
 
 With `mode.Fdrift2D: true` a run takes the top layer and stays in it. Nothing about the layers is read, so `zeta`, `Vtransform` and `Cs_w` may be missing, and
-output with cells that fall dry is accepted. The reader does not check then whether a cell is dry. `mode.sigma_layer` and `mode.sigma_mean` are refused, `sigma_layer: 0` too: layer 0 of the files is the one at the bed.
+output with cells that fall dry is read as in 3-D. `mode.sigma_layer` and `mode.sigma_mean` are refused, `sigma_layer: 0` too: layer 0 of the files is the one at the bed.
 
 **Reference**
 

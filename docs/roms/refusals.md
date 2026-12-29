@@ -16,7 +16,6 @@ These are refused in 3-D. In a 2-D run (`mode.Fdrift2D: true`, the top layer) al
 
 | Message | Cause | What to do |
 |---|---|---|
-| `the run has cells that can fall dry (WET_DRY): not supported in 3-D` | the files hold `wetdry_mask_rho`, or `CPP_options` names `WET_DRY` | a 2-D run at the surface, or a run of the model without it |
 | `the run has an ice shelf (zice): not supported in 3-D` | `zice` is not 0 in the water | none in 3-D |
 | `the bed moves in this run (SED_MORPH, bath): not supported in 3-D` | the depth changes in time | a run of the model with a fixed bed |
 | `NBQ_MASS: the thickness of the layers holds the density: not supported` | an option of CROCO | none in 3-D |
@@ -52,7 +51,7 @@ These are refused in 3-D. In a 2-D run (`mode.Fdrift2D: true`, the top layer) al
 | `start_date needs a time axis of dates ...` | `time.start_date` with a clock without a date | set `mesh.time_origin`, or use `time.start_time_idx` |
 | `... has no time (ocean_time, time, scrum_time)` | no time axis under these names | rename it in the files |
 | a message that the times `do not increase` | two files share more than one record, or a glob takes files of two runs | a narrower glob |
-| `the sea surface is no number above the floor in ... cells ...` or `... at ... points of the edge of the grid ...` | `zeta` lies below the bed or is missing in the water | the run of the model has cells that fall dry, or the file is damaged |
+| `the sea surface is no number above the floor in ... cells ...` or `... at ... points of the edge of the grid ...` | `zeta` lies below the bed or is missing in the water | the file is damaged; or the run of the model has cells that fall dry and the files hold neither `wetdry_mask_rho` nor `CPP_options`: write the mask into the files |
 
 ### Keys
 
@@ -64,12 +63,12 @@ These are refused in 3-D. In a 2-D run (`mode.Fdrift2D: true`, the top layer) al
 | `mesh.crop_bbox is not supported by mesh.type roms; cut the files` | remove the key; the run may use the whole grid |
 | `diffusion.var_az: temp ... does not lie on the interfaces of the layers`, `diffusion.var_az: ... is not in the files ...; take AKs` | take `AKs` or `AKt`, or the constant `az_const` |
 | `AKt ... lies on the interfaces of the layers ...; only variables at the rho points can be sampled` | take it out of `mode.sample_vars` |
-| `module 'iceberg' is not supported ... row 'side_terrain_other' ...` | icebergs do not run on these layers ([modules.md](modules.md) §7) |
+| `wetdry_mask_rho is 1 where it is wet ... set beaching.dry_mask_var: dry_rho` | take `dry_rho`, which the reader makes from it ([layers.md](layers.md) §4) |
 | `data.aux_streams...: reader 'roms' is not a stream reader in this version` | the ice of the model cannot be read |
 | `data.eddy_velocity: the reader of mesh.type 'roms' adds no eddy-induced velocity ...` | remove the key ([eddy_velocity.md](../eddy_velocity.md)) |
 
-Refused on every C-grid: `rk45`, `temporal_reconstruction` other than `linear`, the diffusion schemes `em` and `m1`, `kh_zonal` other than `kh_meridional` in 3-D, `mode.max_levels` in 3-D, and beaching with `depth`,
-`use_eta`, `dry_mask_var` or `zone_depth`.
+Refused on every C-grid: `rk45`, `temporal_reconstruction` other than `linear`, the diffusion schemes `em` and `m1`, `kh_zonal` other than `kh_meridional` in 3-D, `mode.max_levels` in 3-D, and beaching with `use_eta` or `zone_depth`,
+or with `depth` without `dry_mask_var`.
 
 ### Warnings
 
