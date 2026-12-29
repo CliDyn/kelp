@@ -2095,7 +2095,7 @@ def _refuse_padded_az(ds, mesh, name, lev_dim, mode_cfg, record: int) -> None:
     last layer of u; one of the layers ends with u in every column.  Read from the deepest bed
     upwards until a bed with a value is found, as a rule two planes of u and one of the field.  A
     vertical velocity of the store that has no value at any bed either is on the interfaces with
-    the bed left out, and so is the field.
+    the bed left out, and so may be the field: it is taken, with a warning.
     """
     u_name = _uv_names(ds, mode_cfg)[0]
     big_k = int(_full_table(mesh, ds).size)
@@ -2130,12 +2130,18 @@ def _refuse_padded_az(ds, mesh, name, lev_dim, mode_cfg, record: int) -> None:
             f"layers, with an empty last level. {_AZ_VALID[0].upper()}{_AZ_VALID[1:]}. If "
             f"{name!r} is on the interfaces and its values at the bed were left out, write 0 "
             f"there{_source_text(ds, name)}")
+    if beds:
+        _warn_once(("bed-az", name), f"diffusion.var_az={name!r} has no value at the bed of any column, like "
+                   f"the vertical velocity {w_name!r}: it is taken as a variable on the interfaces between the "
+                   "layers with the bed left out. A variable in the middle of the layers looks the same and "
+                   "would mix half a layer too high: check in the description of the store where it lies")
 
 
-def _check_az_plane(row, ds, name, record: int) -> None:
-    """The ``A_z`` field at the interface below the first layer, which every column of water has:
-    ``row``, its values at the nodes.  Missing at more than 5 % of them it is refused, as u and v
-    are; else one warning, and nothing mixes there."""
+def _check_az_plane(row, ds, mesh, name, record: int) -> None:
+    """The ``A_z`` field at the interface below the first layer: ``row``, its values at the nodes.
+    In a column of one layer it is the bed and may be missing.  Missing in more than 5 % of the others
+    it is refused, as u and v are; else one warning, and nothing mixes there."""
+    row = row[mesh.depth > mesh.sigma[1]]
     missing = int(np.count_nonzero(~np.isfinite(row)))
     if not missing:
         return
@@ -3024,7 +3030,7 @@ class HealpixReader:
                           "of a tracer where the store holds one", RuntimeWarning, stacklevel=2)
         for record in dict.fromkeys(records):
             plane = np.asarray(_record(ds[var_az], record).isel({lev_dim: 1}).values).reshape(-1)
-            _check_az_plane(plane[mesh._healpix_data_idx], ds, var_az, record)
+            _check_az_plane(plane[mesh._healpix_data_idx], ds, mesh, var_az, record)
         _refuse_padded_az(ds, mesh, var_az, lev_dim, mode_cfg, records[0])
 
     @staticmethod
@@ -3035,7 +3041,7 @@ class HealpixReader:
         az = _compact_3d(_record(ds[name], timestep), mesh, name, int(mesh.sigma.size),
                          family="interfaces", table=_table_label(ds),
                          record=_record_label(ds, timestep), ds=ds)
-        _check_az_plane(az[1], ds, name, timestep)
+        _check_az_plane(az[1], ds, mesh, name, timestep)
         _zero_nonfinite_inplace(az)
         return az
 

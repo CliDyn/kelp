@@ -172,7 +172,9 @@ def _off_the_interfaces(raw, var, sides: set, zw) -> Optional[str]:
     axis = _level_dim(var)
 
     def depth():
-        name = next((n for n in (axis, "Zl", "Zp1", "Z", "Zu") if n in raw.variables and raw[n].dims == (axis,)), None)
+        # xmitgcm counts the levels along k, k_l, k_u, k_p1 and gives their depths beside them
+        name = next((n for n in ("Zl", "Zp1", "Z", "Zu", *([] if axis.startswith("k") else [axis]))
+                     if n in raw.variables and raw[n].dims == (axis,)), None)
         return None if name is None else np.abs(raw[name].values.astype(np.float64))
 
     return off_levels(var, axis, depth, zw, named=axis is not None and _FACES.fullmatch(axis) is not None)

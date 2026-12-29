@@ -157,7 +157,7 @@ def test_mitgcm_the_upper_faces(tmp_path, form, axis):
 
     def add(ds, d):
         ds["KPPdiffT"] = (d[0], axis, *d[1:]), a
-        return ds.assign_coords(Zl=("k_l", -mit.ZW[:-1])) if axis == "k_l" else ds
+        return ds.assign_coords(Zl=("k_l", -mit.ZW[:-1]), k_l=np.arange(4)) if axis == "k_l" else ds
     _, floor = _mitgcm(tmp_path, form, add)
     path = _yaml(tmp_path, "mitgcm", tmp_path / "grid.nc", tmp_path / "data.nc", "KPPdiffT")
     mesh, got, cells = _read(path, 1)

@@ -251,6 +251,24 @@ def test_a_few_missing_columns(tmp_path):
     assert (vel.az == 0.0).all(axis=0).sum() == 2
 
 
+def test_the_bed_of_one_layer_is_no_gap(tmp_path):
+    """Where a column has one layer the first interface is its bed: missing there, nothing is missing
+    in the water.  Mutant: the share of all columns -> refused."""
+    layers = _layers()
+    layers[np.flatnonzero(layers)[::5]] = 1
+    raw = _store_3d(tmp_path, name="raw.nc", u_value=0.0, n_finite_levels=layers)
+    with xr.open_dataset(raw) as ds:
+        ds = ds.load()
+    k = np.arange(4)[None, :, None]
+    ds["Kv"] = ("time", "level", "value"), np.where((k <= layers) & (layers > 1), 1e-3, np.nan) + np.zeros(
+        (NTIME, 1, 1))
+    ds.to_netcdf(tmp_path / "hp.nc")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        mesh, vel = _read(tmp_path / "hp.nc")
+    assert (vel.az[1] == np.where(mesh.depth > 10.0, 1e-3, 0.0)).all() and (mesh.depth == 10.0).any()
+
+
 def test_a_viscosity_warns(tmp_path, capsys):
     store = _store(tmp_path, edit=lambda ds: ds.assign(
         Kv=ds["Kv"].assign_attrs(standard_name="ocean_vertical_momentum_diffusivity")))
@@ -261,7 +279,7 @@ def test_a_viscosity_warns(tmp_path, capsys):
 @pytest.mark.parametrize("with_w", [True, False])
 def test_an_empty_bed_like_that_of_w(tmp_path, with_w):
     """Four levels everywhere and no value at the bed: accepted where the vertical velocity of the
-    store has none there either; without one to compare with, refused."""
+    store has none there either, with a warning; without one to compare with, refused."""
     def edit(ds):
         above = ds["avg_uoe"].notnull()
         ds = ds.assign(Kv=ds["Kv"].where(above), avg_wo=ds["avg_wo"].where(above))
@@ -270,7 +288,8 @@ def test_an_empty_bed_like_that_of_w(tmp_path, with_w):
     mesh = HealpixReader.load_mesh(_mesh_cfg(store, levels=LEVELS_M), mode_cfg=MODE)
     with xr.open_dataset(store) as ds:
         if with_w:
-            HealpixReader.check_var_az(mesh, ds, "Kv", [0])
+            with pytest.warns(RuntimeWarning, match="'Kv' has no value at the bed of any column, like"):
+                HealpixReader.check_var_az(mesh, ds, "Kv", [0])
         else:
             with pytest.raises(ValueError, match="ends in every column with the last layer"):
                 HealpixReader.check_var_az(mesh, ds, "Kv", [0])
