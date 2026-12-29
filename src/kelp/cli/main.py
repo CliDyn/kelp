@@ -915,8 +915,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # auxiliary streams with no module to read them (load_config refuses them
     # for a YAML file; one function with the run)
     from ..core.config import refuse_unread_streams
+    from ..resume import refuse_output_over_input
     try:
         refuse_unread_streams(config)
+        refuse_output_over_input(config, config.data.output_path or None)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

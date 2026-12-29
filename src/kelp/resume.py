@@ -578,6 +578,27 @@ def replaced_stores(config, output_path: Optional[str]) -> List[str]:
     return [p for p in out if os.path.lexists(p)]
 
 
+def refuse_output_over_input(config, output_path: Optional[str]) -> None:
+    """Refuse a trajectory file or statistics store in place of a file or folder the run reads, which
+    would be lost when the output is opened."""
+    data, inputs = config.data, {"mesh.meshpath": getattr(config.mesh, "meshpath", "")}
+    inputs.update({f"data.{key}": getattr(data, key, "") for key in ("inicloud", *_DATA_PATHS)})
+    for kind in ("aux_streams", "maps"):
+        for name, spec in (getattr(data, kind, None) or {}).items():
+            inputs[f"data.{kind}.{name}"] = spec.path
+    if getattr(data, "eddy_velocity", None) is not None:
+        from .core.config import eddy_velocity_paths
+        inputs["data.eddy_velocity"] = list(eddy_velocity_paths(data))
+    for out in replaced_stores(config, output_path):
+        place = os.path.realpath(out)
+        for key, value in inputs.items():
+            for path in value if isinstance(value, (list, tuple)) else [value]:
+                files = glob.glob(str(path)) if any(c in str(path) for c in "*?[") else [str(path or "")]
+                if any(f and (os.path.realpath(f) + os.sep).startswith(place + os.sep) for f in files):
+                    raise ValueError(f"the output {out} would replace what the run reads ({key}); give the output "
+                                     "another name")
+
+
 def run_destinations(config, output_path: Optional[str], *, trajectories: bool
                      ) -> RunDestinations:
     """The destinations of a run in resume mode.

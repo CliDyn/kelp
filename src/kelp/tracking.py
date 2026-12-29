@@ -6525,6 +6525,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                           f"{ref0.step_i}); nothing to do")
                     return []
 
+    _resume.refuse_output_over_input(config, output_path)
+
     # PCHIP temporal reconstruction is inert without temporal interpolation
     # (it selects HOW snapshots are blended in time); warn rather than error.
     if config.numerics.temporal_reconstruction == "pchip" and not temporal_interp:
