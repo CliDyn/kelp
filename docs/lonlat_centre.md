@@ -236,7 +236,6 @@ All messages begin with `cell-centre reader:` unless the table shows another beg
 | `the static file does not hold the points of the currents: ...` | another product, or a box that is too small | download the static file of the same product with the same or a larger box |
 | `no depth of the sea floor (deptho) in ...` | the wrong part of the static dataset | `--dataset-part bathy` |
 | `... has no number in ... wet cells in the record of ...; land is what has none in the first record of the currents` | a gap in a later record | leave the record out; KELP does not fill gaps |
-| `the speeds of the sea ice cannot be the velocity of the run` | `modules.sea_ice` with `mode: pure` | not supported: ice velocities have no number in open water |
 | `the times of ... in ... files do not increase` | the files overlap | leave out the repeated records |
 
 ### Warnings
@@ -264,8 +263,8 @@ All messages begin with `cell-centre reader:` unless the table shows another beg
 dates; terrain-following levels; the sea level; layers that move; `rk45`, `pchip`, and the other
 options that no C-grid run has ([cgrid_modules.md](cgrid_modules.md) §1).
 
-**Sea ice.** This reader gives no stream of sea ice, and an ice drift must lie on the mesh of the run. So `modules.sea_ice`, the
-ice options of `modules.oil` and `modules.iceberg` with `ice_stream` do not run on this mesh. Wind, waves and light come
+**Sea ice** (`usi`, `vsi`, `siconc`, `sithick`): `modules.sea_ice` in both modes, `ice_ramp` of `modules.oil` and `ice_stream` of `modules.iceberg`, with
+`reader: lonlat_centre` ([sea_ice/more_models.md](sea_ice/more_models.md) §15). A run with the ice drift as its velocity needs the static file. Wind, waves and light come
 from `reader: cf_latlon` streams as on every mesh ([aux_streams.md](aux_streams.md)).
 
 **The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)). In 3-D, spatially varying horizontal diffusion (`numerics.diffusion.scheme: hastings1970`) reads a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)). Vertical mixing uses constant `az_const` or a field `diffusion.var_az` (m²/s) at the cell centres on the interfaces half way between the levels of the currents (one row per layer top, or one per interface; on the times of the currents, from `data.ncinput` or `data.ncinput_scalars`; `A_z` falls linearly to 0 at each cell's floor; values on the layer levels of the currents or missing in wet water at starting records are refused; viscosities warn; [diffusion.md](diffusion.md) §7). No Copernicus Marine product with a vertical diffusivity on those interfaces is known to us.

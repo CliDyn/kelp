@@ -103,7 +103,7 @@ def test_the_transforms_by_hand():
 
 def test_measures_and_places(tmp_path):
     """Lengths and areas from ``pm`` and ``pn``, corners from psi or from the rho points.
-    Mutants: ``pm`` and ``pn`` exchanged; the outer rho points taken as cells."""
+    Mutants: ``pm`` and ``pn`` exchanged; the outer rho points taken as cells; psi without values used."""
     c = _case()
     make(tmp_path / "a.nc", c, *_fields(c))
     make(tmp_path / "b.nc", c, *_fields(c), change=lambda d: d.drop_vars(["lon_psi", "lat_psi"]))
@@ -114,9 +114,13 @@ def test_measures_and_places(tmp_path):
     for side, want in wide.items():
         np.testing.assert_allclose(s.side_width[s.cell_sides[:s.n_wet, side]], want, rtol=1e-12)
     np.testing.assert_allclose(s.cell_area[:s.n_wet], (1.0 / (c.pm * c.pn))[j, i], rtol=1e-12)
-    other = load_run_mesh(Reader, _config(tmp_path / "b.nc"))
-    for name in ("nodes_lon", "nodes_lat"):
-        np.testing.assert_allclose(getattr(other, name), getattr(mesh, name), atol=1e-12)
+    # some archives hold psi without values, 0 everywhere
+    make(tmp_path / "zero.nc", c, *_fields(c), change=lambda d: d.assign(
+        lon_psi=0.0 * d["lon_psi"], lat_psi=0.0 * d["lat_psi"]))
+    for file in ("b.nc", "zero.nc"):
+        other = load_run_mesh(Reader, _config(tmp_path / file))
+        for name in ("nodes_lon", "nodes_lat"):
+            np.testing.assert_allclose(getattr(other, name), getattr(mesh, name), atol=1e-12)
 
 
 def test_corners_across_the_date_line(tmp_path):

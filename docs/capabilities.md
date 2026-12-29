@@ -85,8 +85,8 @@ Whether the layers of a NEMO, Oceananigans, MOM6 or MITgcm run move with the sea
 
 Layers that follow the bottom (`vertical: terrain`, the 3-D runs of `mesh.type: roms`) have one row for all modules
 that ask only for the bed, the layer and the fields of the cell a particle is in. `sea_ice` with `mode: two_state` needs
-there a depth for `z_entrain`, since the top layer has another thickness in every cell, and a reader with a stream of the
-sea ice on the cells of the run, which `roms` has not yet. An iceberg takes means over its draft from one table of depths
+there a depth for `z_entrain`, since the top layer has another thickness in every cell, and the sea ice of the files as a stream
+([sea_ice/more_models.md](sea_ice/more_models.md) §15). An iceberg takes means over its draft from one table of depths
 for all cells (`numerics/column_mean.py`), which such layers do not have. What was run on real files, and an example: [roms/modules.md](roms/modules.md) §7.
 
 `mode.uv_vertical: linear` runs in 3-D with every module that runs on the mesh (`vertical/uv_in_depth.md` §2.1); on `fesom14` the velocities sit on the levels and are always linear in depth (so the key itself is refused there).

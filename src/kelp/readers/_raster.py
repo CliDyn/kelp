@@ -74,6 +74,9 @@ class RasterGrid:
     width_v: np.ndarray         #: length (m) of the south side
     area: np.ndarray            #: m2
     zw: Optional[np.ndarray]    #: (K+1,) interfaces of the layers (m, down); None = no levels
+    #: with ``wrap``: the last row of corners runs to a pole of the grid and back, the corner of
+    #: column ``I`` is that of column ``(fold - I) % nx``; None = no fold
+    fold: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -174,8 +177,9 @@ def build_quad_mesh(grid: QuadGrid, name: str, head: str, columns: Callable,
     return mesh, QuadIds(cells, used, side_levels)
 
 
-def _raster_quads(has_cell: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-    """``QuadGrid.quads`` and ``QuadGrid.points`` of a raster; the places are all of U, then all of V."""
+def _raster_quads(has_cell: np.ndarray, fold: Optional[int] = None):
+    """``QuadGrid.quads``, ``points`` and ``signs`` of a raster; the places are all of U, then all of V.
+    At a fold the first of two columns gives the corner and the place of the side."""
     ny, nx = has_cell.shape
     # numbers of 32 bits, as in the mesh: these two are the largest arrays of the whole build
     sw = np.arange(ny * nx, dtype=np.int32)
@@ -183,8 +187,18 @@ def _raster_quads(has_cell: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     # U (j, i) lies between the corners SW and NW, V (j, i) between SW and SE
     quads = np.stack([sw, se, se + nx, sw + nx], axis=1)
     points = np.stack([sw, se, sw + ny * nx, sw + nx + ny * nx], axis=1)
+    signs = None
+    if fold is not None:
+        top, column = np.s_[(ny - 2) * nx:(ny - 1) * nx], np.arange(nx)
+        corner, side = (np.minimum(column, (fold - k - column) % nx) for k in (0, 1))
+        base = (ny - 1) * nx
+        for k in (2, 3):
+            quads[top, k] = base + corner[quads[top, k] - base]
+        points[top, 3] = ny * nx + base + side
+        signs = np.ones(quads.shape, np.int8)
+        signs[top, 3] = np.where(side == column, 1, -1)
     quads[~has_cell.reshape(-1)] = points[~has_cell.reshape(-1)] = -1
-    return quads, points
+    return quads, points, signs
 
 
 def build_raster_mesh(grid: RasterGrid, name: str, head: str, columns: Callable,
@@ -213,7 +227,7 @@ def build_raster_mesh(grid: RasterGrid, name: str, head: str, columns: Callable,
         As in :func:`build_quad_mesh`.
     """
     ny, nx = grid.lon.shape
-    quads, points = _raster_quads(grid.has_cell)
+    quads, points, signs = _raster_quads(grid.has_cell, grid.fold)
 
     def of_quads(cells, places):
         n_u, places = np.searchsorted(places, ny * nx), places.astype(np.int64)
@@ -227,7 +241,7 @@ def build_raster_mesh(grid: RasterGrid, name: str, head: str, columns: Callable,
         QuadGrid(lon=grid.lon.reshape(-1), lat=grid.lat.reshape(-1), quads=quads, points=points,
                  wet=grid.wet.reshape(-1), land=grid.land.reshape(-1),
                  width=np.concatenate([grid.width_u.reshape(-1), grid.width_v.reshape(-1)]),
-                 area=grid.area.reshape(-1), zw=grid.zw, place=place),
+                 area=grid.area.reshape(-1), zw=grid.zw, place=place, signs=signs),
         name, head, of_quads, r_earth)
     return mesh, RasterIds(ids.cells, ids.used.astype(np.int64),
                            int(np.searchsorted(ids.used, ny * nx)), ids.side_levels)

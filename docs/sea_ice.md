@@ -10,11 +10,11 @@
 
 `modules.sea_ice` moves particles with the sea-ice velocity of the model, on `mesh.type: fesom2` (node-layout ice
 velocities), `mesh.type: fesom14`, `mesh.type: healpix` (`mesh.healpix_geometry: dual`), meshes with velocities on the cell sides
-(`mesh.type: nemo` with `nemo_grid: cgrid`, and `mesh.type: mitgcm`), and `mesh.type: fvcom` with the ice of its files ([fvcom.md](fvcom.md) §6). It has two modes:
+(`mesh.type: nemo` with `nemo_grid: cgrid`, `mitgcm`, `icon`, `mom6`, `roms` and `lonlat_centre`), and `mesh.type: fvcom` with the ice of its files ([fvcom.md](fvcom.md) §6). It has two modes:
 
 - **Pure sea-ice mode (`mode: pure`):** 2-D runs (`mode.Fdrift3D: false`, horizontal diffusion off) in which the
   primary velocity field is the model's sea-ice velocity (`uice`/`vice` on FESOM2 with FESIM, `siu`/`siv` on FESOM 1.4,
-  `avg_siue`/`avg_sivn` on DestinE HEALPix stores, `sivelu`/`sivelv` or `iicevelu`/`iicevelv` on NEMO `cgrid`, `SIuice`/`SIvice` on MITgcm, or `uuice`/`vvice` on FVCOM). Each particle moves with the sea-ice velocity (interpolated across ice-covered
+  `avg_siue`/`avg_sivn` on DestinE HEALPix stores, `sivelu`/`sivelv` or `iicevelu`/`iicevelv` on NEMO `cgrid`, `SIuice`/`SIvice` on MITgcm, `uuice`/`vvice` on FVCOM, `siu`/`siv` on ICON-O and MOM6, `uice`/`vice` on ROMS, or `usi`/`vsi` on Copernicus Marine products). Each particle moves with the sea-ice velocity (interpolated across ice-covered
   element vertices on node meshes, or by the C-grid flux scheme from the four cell sides on side meshes), and retires
   once the ice under it is gone. Optional rules anchor slow, packed ice near the coast as `LANDFAST`, count survived
   summer minima (`year_class`), and record sampled diagnostics (`diagnostics: true`).
@@ -37,6 +37,7 @@ Both modes run with Euler, RK2, or RK4 time stepping (`rk45` is refused).
 | What is checked in the ice files: units of the concentration, vector frame, open water, record interval of the stream | [sea_ice/data_checks.md](sea_ice/data_checks.md): §7, §10.5 |
 | What is in the output, `kelp info`, statistics, ice thickness along the track | [sea_ice/output.md](sea_ice/output.md): §8, §10.6, §11 |
 | C-grid models (NEMO `cgrid`, MITgcm): which files fit, cell rules, non-U/V refusal, YAML recipes | [sea_ice/cgrid.md](sea_ice/cgrid.md): §14 |
+| ICON-O, MOM6, ROMS, Copernicus Marine products (`lonlat_centre`): which files fit, speeds at the cell centres, YAML recipes | [sea_ice/more_models.md](sea_ice/more_models.md): §15 |
 | Sources | this page: §13 |
 
 The sections keep their numbers over all pages.

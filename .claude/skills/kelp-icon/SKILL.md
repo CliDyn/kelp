@@ -56,6 +56,7 @@ A complete file: `examples/config_icon.yaml`.
 - **Monthly means** carry no eddies: tell the user that tracks spread too slowly. Daily means are better.
 - **Coarse runs** move water with parameterized eddies, which are not in `u`, `v`: tell the user.
 - **Mixing in 3-D**: horizontal `uniform` (equal `kh_zonal`/`kh_meridional`) or `hastings1970` with a triangle-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` (`docs/diffusion/varying_in_3d.md`); vertical `az_const` or `diffusion.var_az` (`A_tracer_v_to`, `A_tracer_v_so` of the model — written with unit `kg/kg`, values are in m²/s — or CMIP6 `difvho`, `difvso`, at triangle centres on level interfaces, from `data.ncinput` or `data.ncinput_scalars`; background and convection included; layer centres refused, viscosities warn; `docs/icon.md` §6).
+- **Sea ice** of CMIP6 (`siu`, `siv`, `siconc`, `sithick`): `reader: icon` as a stream, or the velocity of a 2-D run with `modules.sea_ice`; block in `docs/sea_ice/more_models.md` §15.
 - **Refused keys**: `mesh.crop_bbox`, `mode.var_w`, `mode.var_eta`, `mode.w_positive`, `mode.sigma_layer`, `mode.sigma_mean`, `data.ncinput_w`.
 - Tell the user what was not tried on output of the model (`docs/icon.md` §8).
 

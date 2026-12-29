@@ -255,8 +255,10 @@ def test_sea_ice_at_rest_holds_its_particles_in_a_random_walk(tmp_path):
     c = cavity.build(tmp_path, FRONT)
     seeds = [[x, LAT, 0.0] for x in (0.5, 0.99, 0.999)]
     for state, conc in (("ice", 1.0), ("water", 0.0)):
-        parts = _two_state(tmp_path, state)
-        parts["data"]["aux_streams"]["ice"] = _ice(tmp_path, conc)
+        files = tmp_path / f"files_{state}"         # the first run may still hold its files open
+        files.mkdir()
+        parts = _two_state(files, state)
+        parts["data"]["aux_streams"]["ice"] = _ice(files, conc)
         t, _text = _run(c, tmp_path / state, seeds, 10, numerics=KICKS, **parts)
         assert (t.status[:, -1] == (S.SURFACED if state == "ice" else S.ALIVE)).all()
         assert (np.diff(t.lon, axis=1) == 0.0).all() == (state == "ice")

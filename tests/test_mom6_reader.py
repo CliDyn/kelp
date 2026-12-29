@@ -143,6 +143,23 @@ def test_speeds_give_the_same_as_transports(tmp_path):
     np.testing.assert_allclose(two, one, rtol=1e-9, atol=1e-12)
 
 
+def test_the_open_width_of_a_strait(tmp_path):
+    """In a strait narrower than its cell the water passes through the open width of the side, ``dyCuo``, ``dxCvo``.
+    Mutant: always ``dyCu``, ``dxCv``."""
+    c = Case(FLOOR, ZW)
+    u, v = _speeds(c)
+    (tmp_path / "strait").mkdir()
+    full = write(tmp_path, c, u, v, speeds=True, transports=False)
+    a = _open(*full, warn=True, rho0=None)
+
+    def strait(st):
+        return st.assign(dyCuo=0.25 * st.dyCu, dxCvo=st.dxCv)
+    b = _open(*write(tmp_path / "strait", c, u, v, speeds=True, transports=False, change_static=strait), warn=True, rho0=None)
+    (one, two) = (Reader.read_velocities(ds, 0, mesh, mode) for mesh, ds, mode in (a, b))
+    for side, share in ((E, 0.25), (N, 1.0)):
+        np.testing.assert_allclose(_through(b[0], two.u, 0, side), share * _through(a[0], one.u, 0, side), rtol=1e-9)
+
+
 def test_a_wrong_density_is_seen_by_the_speeds(tmp_path):
     """Files with transports and speeds tell the density.  Mutant: no comparison."""
     c = Case(FLOOR, ZW)
@@ -466,10 +483,16 @@ def test_a_static_file_that_does_not_fit(tmp_path, change, text):
         _open(*paths)
 
 
-def test_a_grid_around_the_earth_is_refused(tmp_path):
+def test_a_grid_around_the_earth_is_closed(tmp_path):
+    """Its last column has the first one behind it; without a fold the last row ends the mesh.  Mutant: no wrap."""
     c = Case(np.full((4, 36), 60.0), ZW, west=0.0, south=0.0, d=(10.0, 1.0))
-    with pytest.raises(ValueError, match="close around the Earth"):
-        _open(*write(tmp_path, c, *_speeds(c)))
+    u, v = _speeds(c)
+    u[..., -1] = u[..., 0]
+    mesh, ds, mode = _open(*write(tmp_path, c, u, v))
+    assert "closed around the Earth" in Reader.mesh_layout(mesh) and "folded" not in Reader.mesh_layout(mesh)
+    s, at = mesh.sides, np.argsort(mesh.reader_data.cells[:mesh.sides.n_wet])
+    west, east = s.cell_sides[at[::36], 0], s.cell_sides[at[35::36], 1]
+    np.testing.assert_array_equal(west, east)
 
 
 def test_scalars_lie_at_the_cell_centres(tmp_path):

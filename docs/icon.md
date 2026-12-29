@@ -94,7 +94,8 @@ vertical coordinates of the model (z and z-star). The movement of the sea surfac
 - **Vertical mixing:** constant `numerics.diffusion.az_const`, or the model's vertical diffusivity field `diffusion.var_az` (`A_tracer_v_to`, `A_tracer_v_so` of the model; `difvho`, `difvso` of CMIP6) at the centres of the triangles on the interfaces of the levels, from `data.ncinput` or `data.ncinput_scalars`, on the times of `u`. The model writes the unit `kg/kg` for `A_tracer_v_to` and `A_tracer_v_so`, though the values are in m²/s; background and convective mixing are included. Values on layer centres are refused; viscosities warn; missing values at wet interfaces above the sea floor in starting records are refused; `A_z` falls linearly to 0 at each cell's floor ([diffusion.md](diffusion.md) §7).
 - **Sampled fields** (`mode.sample_vars`): the value of the triangle, on the levels of the velocity or without levels.
 - **Eddy transports** of a coarse run (the parameterization of Gent and McWilliams) are not in `u`, `v` and thus not in the tracks.
-- **Sea ice** of the model is not read. Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
+- **Sea ice** (`siu`, `siv`, `siconc`, `sithick` as published for CMIP6): `modules.sea_ice` in both modes, `ice_ramp` of `modules.oil`, `ice_stream` of `modules.iceberg`, with `reader: icon`
+  ([sea_ice/more_models.md](sea_ice/more_models.md) §15). Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
 - **Time step:** a third of a triangle is a small cell. Keep `numerics.dt` so short that a particle does not cross more than one of them in a step at the strongest current. Beside the coast a long step can
   carry a particle around a corner onto land. It ends as `outside` where that step began, and the end of the run counts such particles. A shorter step makes this rare (numbers in §8). With
   `numerics.beaching` and `criteria: [on_failure]` it ends as `beached` ([cgrid_modules.md](cgrid_modules.md) §3).
@@ -158,7 +159,7 @@ wet, 64 levels.
 
 **Not tried on output of the model:** the files as the model itself writes them, snapshots, daily means, cuts, grids with a refined part.
 
-**Not there:** `mass_flux` and other variables on the edges; layers that move with the sea surface; its eddy transports; sea ice.
+**Not there:** `mass_flux` and other variables on the edges; layers that move with the sea surface; its eddy transports.
 
 ## References
 

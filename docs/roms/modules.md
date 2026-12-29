@@ -17,14 +17,14 @@
 | `biofouling`, `regulated_sinking` | yes | tested on synthetic files |
 | `windage`, `oil`, `stokes` | yes | `windage` and `oil` run on real files, `stokes` tested on synthetic files; wind and waves come from files on a regular longitude-latitude grid (`reader: cf_latlon`) or on HEALPix (`reader: healpix`, [aux_streams.md](../aux_streams.md)) |
 | beaching (`numerics.beaching`, `criteria: [on_failure]`) | yes | with `depth` and `dry_mask_var: dry_rho` also in cells that fall dry ([layers.md](layers.md) §4); `use_eta` and `zone_depth` are refused |
-| `iceberg` | yes | means over the draft from the layers of the cell; without the sea ice of the model (`lock: false`, no `ice_stream`) |
-| `sea_ice` | **no** | the reader gives no stream of the sea ice of the model |
+| `iceberg` | yes | means over the draft from the layers of the cell; in dense ice it goes with the ice of the files (`lock`, [sea_ice/more_models.md](../sea_ice/more_models.md) §15); without ice in the files `lock: false` and no `ice_stream` |
+| `sea_ice` | yes, `mode: two_state` | needs `uice`, `vice`, `aice`, `hice` in the files; run on real files ([sea_ice/more_models.md](../sea_ice/more_models.md) §15). `mode: pure` runs in 2-D |
 
-In 2-D the modules follow the general table for C-grids ([cgrid_modules.md](../cgrid_modules.md) §1), without `sea_ice`. An iceberg with the settings for surface output is accepted
+In 2-D the modules follow the general table for C-grids ([cgrid_modules.md](../cgrid_modules.md) §1). An iceberg with the settings for surface output is accepted
 there. It takes the depth at rest for the bed, without `zeta`; for bergs that may run aground take a 3-D run.
 
-**`z_entrain` must be given.** This concerns `sea_ice` with `mode: two_state` on layers that follow the bottom, for a reader that has a stream of the ice. The default is the thickness of
-the top layer, and this differs from cell to cell here. The run is refused without the key. With `mesh.type: roms` you do not get that far, because the ice is not read.
+**`z_entrain` must be given.** This concerns `sea_ice` with `mode: two_state` on layers that follow the bottom. The default is the thickness of
+the top layer, and this differs from cell to cell here. The run is refused without the key.
 
 ### What a module sees
 

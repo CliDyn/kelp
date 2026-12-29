@@ -380,13 +380,15 @@ computed from the fluxes through the sides. The model writes a wall and an open 
 crosses it in one of up to six records of \conf{mesh.meshpath}, spread over the file, else as a wall; a later record with flow through a wall stops the run. Curvilinear grids, boxes in metres,
 JLD2 files and ice shelves are refused. The page \srcfile{docs/oceananigans.md} says what the model must write.
 
-\paragraph{MOM6 output.} With \conf{mesh.type: mom6} the output of MOM6 \citep{adcroft2019om4} for a region, written on levels in metres, becomes a
+\paragraph{MOM6 output.} With \conf{mesh.type: mom6} the output of MOM6 \citep{adcroft2019om4} on levels in metres, for a region or the whole Earth, becomes a
 side-velocity mesh in two and three dimensions. The grid comes from the static file of the run, the levels from the files of the velocity. A side is open where the
 mask of the model says so, thus open boundaries and the edge of a cut let particles out. Three-dimensional runs take the mass transports \code{umo}, \code{vmo},
 which hold the eddy transports of the model too, divided by the reference density \conf{mesh.rho0}. The model gives a level at a step of the bed the mean
 thickness of its two cells, while a side of the mesh ends at the higher bed. The share of each level above that bed stays; the rest passes just above the bed, in a
 layer as thick as the water it came from, so the transport of the column is that of the model. The vertical velocity follows from continuity. A two-dimensional run takes the fields at the surface, or the first level
-where it begins there. Global grids, and in three dimensions output on the layers of the model or on density, are refused (\srcfile{docs/mom6.md}).
+where it begins there. A global grid is closed by itself: the reader tells from the places of the points that the last column borders the first one and that the last row of corners
+is folded, and gives both cells at the fold the same side with opposite signs, so particles cross the Arctic. Files of a CMIP6 archive on the grid of the model are read as well; the file of
+\code{deptho} with the corners of its cells takes the place of the static file. In three dimensions output on the layers of the model or on density is refused (\srcfile{docs/mom6.md}).
 
 \paragraph{ICON-O output.} With \conf{mesh.type: icon} the output of ICON-O \citep{korn2022icono} on its own triangles, global or for a region, becomes a side-velocity
 mesh in two and three dimensions. Every triangle is cut from its barycentre to the middles of its edges into three quadrilaterals. The files hold vectors at the centres of the
@@ -647,7 +649,7 @@ hook on starting records) before any output. Physics modules follow the capabili
 (\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity
 mesh runs \code{buoyancy} (constant speeds, settling laws and \conf{resuspend}), \code{dvm}, \code{biofouling},
 \code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, \code{stokes} (\code{source: waves}),
-\code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader, NEMO or MITgcm;
+\code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader, which every one but Oceananigans has;
 row \code{side\_3d} refuses all other modules; on layers that follow the bottom the row is \code{side\_terrain}), and in two dimensions \code{windage}, \code{stokes}
 (also with \code{uniform} horizontal diffusion), \code{bgc\_traits}, \code{oil}, \code{iceberg}, and \code{sea\_ice}
 (\code{mode: pure} and \code{mode: two\_state}); icebergs run alone, forward and without diffusion. Plain (non-ice)

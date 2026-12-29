@@ -2916,6 +2916,12 @@ class HealpixReader:
         return "node"
 
     @staticmethod
+    def ice_read_kwargs(*, conc_var: str, floor: float, scale: float,
+                        thick_var: Optional[str] = None, thick_is_volume: bool = False) -> dict:
+        """The keywords of :meth:`read_velocities` in a pure-ice run."""
+        return {"ice": IceReadArgs(conc_var=conc_var, floor=floor, scale=scale, thick_var=thick_var)}
+
+    @staticmethod
     def prepare(mesh, ds, *, mode_cfg=None) -> None:
         """Check u, v and w of a 3-D run against the interface table, at
         the dataset's first record — the reader hook of

@@ -202,6 +202,7 @@ def test_end_line_and_what_outside_holds(sloping, tmp_path):
     assert line(out, "Particles at end:") == (
         "Particles at end: alive 1, outside (beyond the grid or no data there) 1, settled 2")
     assert "outside also holds the particles that reached the coast" in out
+    assert "a speed interpolated between cells is not parallel to the shore" in out
     beach = shelf.config(sloping, tmp_path / "b", rows, n_steps=6, modules=law,
                          numerics={"beaching": {"enabled": True, "criteria": ["coastal_element",
                                                                 "on_failure"]}})
@@ -788,3 +789,21 @@ def test_a_section_line_round_the_earth_in_one_edge(flat, tmp_path):
     info = kelp("info", cfg)
     assert info.code == 1 and info.err.strip() == f"error: statistics: {exc.value}"
     assert "line 'ring'" in info.err and "[[-180, -60], [-60, -60], [60, -60], [180, -60]]" in info.err
+
+
+@pytest.mark.parametrize("three_d, diffusion, want", [
+    (False, {"scheme": "em", "composition": "split_rk", "var_kh_zonal": "viscofh", "var_kh_meridional": "viscofh",
+             "var_kh_factor": 0.1},
+     "scheme=em, composition=split_rk, seed=0, Kh=var ('viscofh', 'viscofh'), dres_m=auto (mesh-derived), "
+     "kh_eval_position=end, field of Kh times 0.1"),
+    (True, {"scheme": "hastings1970", "var_kh": "k"},
+     "scheme=hastings1970, composition=split, seed=0, Kh=var 'k', no vertical mixing"),
+    (True, {"scheme": "uniform", "kh_zonal": 1.0, "kh_meridional": 2.0, "az_enabled": True, "var_az": "kh"},
+     "scheme=uniform, composition=split, seed=0, Kh=(1.0, 2.0) m^2/s, Az=var 'kh'")])
+def test_the_line_of_the_mixing(three_d, diffusion, want):
+    """What mixes the particles, the same words in ``kelp info`` and in a run."""
+    from kelp.core.config import AppConfig, DiffusionConfig, ModeConfig, NumericsConfig
+    from kelp.tracking import diffusion_line
+    config = AppConfig(mode=ModeConfig(Fdrift2D=not three_d, Fdrift3D=three_d),
+                       numerics=NumericsConfig(integrator="rk2", diffusion=DiffusionConfig(enabled=True, **diffusion)))
+    assert diffusion_line(config).split(None, 1) == ["Diffusion:", want]

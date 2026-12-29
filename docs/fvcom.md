@@ -103,6 +103,8 @@ numerics:
     resuspension: auto            # the particle goes on when the water is back
 ```
 
+  `modules.oil` refuses `resuspension: auto`: oil that has stranded on a flat stays there in KELP and evaporates no more. In a bay with tides the stranded mass is therefore an upper limit.
+
   Without `use_eta` a flat above the zero level of the model counts as dry at high water too ([beaching.md](beaching.md)).
 
 - **Thin water.** The model lets water of a few centimetres flow (`MIN_DEPTH`). KELP takes each column as at least `numerics.Dmin` = 0.5 m deep, and keeps particles
@@ -137,13 +139,18 @@ modules:
 - **Two-state ice in 3-D** needs `z_entrain` in metres.
 - **Icebergs:** set `numerics.sample_interp: barycentric` and `boundaries_as_coast: true`, no `mode.max_levels`. The current is the mean over the draft at the place of the iceberg, from the least-squares plane through the triangles around the nearest node, also with `uv_interp: barycentric`.
 - **Biofouling and regulated sinking** need algae or nitrate at the nodes and layers of the mesh, in the files of the run or in a stream.
+- **Lift-off of sediment: compare the stress with the model's own.** Many files hold it as `tauc`, in m²/s²; times the density of the water it is in N/m². It contains the resistance of ripples and larger forms, KELP's stress from
+  `roughness` that of the grains alone. On the flats of San Francisco Bay the median of the model is 0.12 N/m², that of KELP 0.007 N/m² with the roughness of flat mud (2e-4 m), and with 1e-2 m in its place grains are lifted 150 times more often.
+  So show the result for a range of the roughness ([sediment.md](sediment.md) §3).
 - **Water for settling laws:** `temp_var: temp`, `salt_var: salinity`; keep `data.ts_convention: eos80`.
 - **Vertical mixing of the model:** `numerics.diffusion` with `az_enabled: true` and `var_az: kh`. The model adds a constant background to `kh` when it mixes heat
   and salt (`UMOL`, 1e-5 m²/s unless its namelist says otherwise); the files do not hold it. Not `km`: it mixes momentum.
 - **Horizontal mixing of the model** (`viscofh`): the file does not hold a diffusivity. The model multiplies `viscofh` by `HORIZONTAL_MIXING_COEFFICIENT` of its namelist, and with `HORIZONTAL_MIXING_TYPE = 'closure'` the product is what
-  mixes heat and salt. So `viscofh` needs that number in `numerics.diffusion.var_kh_factor`; without it the run is refused. With `'constant'` the field plays no part: use the coefficient itself as `kh_zonal` and `kh_meridional`.
-  - 3-D: `scheme: hastings1970`, `var_kh: viscofh` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)).
-  - 2-D: `scheme: em`, `var_kh_zonal: viscofh`, `var_kh_meridional: viscofh`; with RK2 or RK4 also `composition: split_rk`.
+  mixes heat and salt. So `viscofh` needs that number in `numerics.diffusion.var_kh_factor`; without it the run is refused. Files of a forecast do not name it: look in the report on the forecast system or ask its operator. Where it stays unknown, show the result
+  for two values far apart; the width of a cloud grows with the square root of the factor. With `'constant'` the field plays no part: use the coefficient itself as `kh_zonal` and `kh_meridional`.
+  - 3-D: `scheme: hastings1970`, `var_kh: viscofh` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)), together with the vertical mixing above. Without it every particle stays in its layer and the shear pulls a cloud apart: in Lake Erie to 3.9 km
+    in two days, in place of 0.9 km.
+  - 2-D: `scheme: em`, `var_kh_zonal: viscofh`, `var_kh_meridional: viscofh`; with RK2 or RK4 also `composition: split_rk`. The warning about the reference scheme that follows is expected: this split is good to the order of the step. The run uses the field of the top layer.
 - **Sampled fields:** any variable at the nodes in `mode.sample_vars`, for example `temp`.
 
 ## 7. Messages
@@ -274,6 +281,7 @@ Run it with files that follow each other in time: `python balance.py fvcom_*.nc`
 | Files | Median | 90 % |
 |---|---|---|
 | Lake Erie forecast, nothing gathers | 0.01 | 0.24 |
+| San Francisco Bay forecast | 0.06 | 0.37 |
 | Gulf of Maine hindcast, June 1992, 1.5 times an even mixture at the shore after two days | 0.63 | 3.98 |
 | the same, December 1992, 1.4 times | 0.43 | 3.23 |
 

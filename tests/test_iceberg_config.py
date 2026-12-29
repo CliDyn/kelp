@@ -163,7 +163,7 @@ _NUMBERS = {
     "breakup_youngs_modulus": ((1e6, 1e10), (9.99e5, 1.01e10)),
     "breakup_yield_stress": ((1e3, 1e7), (999, 1.01e7)),
     "rho_berg": ((800.001, 919.999), (800, 920)),
-    "rho_water": ((1000.001, 1039.999), (1000, 1040)),
+    "rho_water": ((990, 1000, 1039.999), (989.9, 1040)),
     "c_air": ((1e-9, LARGE), (0, np.inf)),
     "c_water": ((1e-9, LARGE), (0, np.inf)),
     "gamma": ((0.0, 0.1), (-1e-9, 0.1001)),

@@ -800,7 +800,7 @@ Key & Units & Default & Valid range and rules \\
 \conf{temp\_var} & --- & req.\ (\conf{decay}) & Temperature variable of the run's own output (\code{units} kelvin or Celsius). \\
 \conf{salt\_var} & --- & req.\ (gate/three eq./rackow2017) & Salinity variable of the run's own output (\code{units} in \si{kg\,kg^{-1}} refused); needed with \conf{basal\_gate: freezing}, \conf{basal\_law: three\_equation} or \conf{side\_melt: rackow2017}. \\
 \conf{atmos\_stream} & --- & required & \conf{data.aux\_streams} name with the 10-m wind, roles \code{u10}, \code{v10}. \\
-\conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2}, \code{fesom14}, \code{fvcom}, \code{healpix}, \code{nemo}, or \code{mitgcm} matching the mesh) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
+\conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2}, \code{fesom14}, \code{fvcom}, \code{healpix}, \code{nemo}, \code{mitgcm}, \code{icon}, \code{mom6}, \code{roms}, or \code{lonlat\_centre}, matching the mesh) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
 \conf{current} & --- & \code{draft\_mean} & \code{draft\_mean} (3-D only) or \code{surface}. \\
 \conf{lock} & --- & \code{true} & The iceberg moves with dense sea ice. \\
 \conf{lock\_strength} & --- & \code{true} & The strength of the ice counts too; \code{false}: the concentration alone. \\
@@ -1153,7 +1153,7 @@ step above one day gives a warning: a step reads the wind at one or a few instan
 icebergs drift too far, and melt and grounding are worked out once per step. A shorter step is more accurate. With
 \conf{breakup: england2020} the limit of 8 breakups per step ends at two days for the default rate. On FESOM2, FESOM~1.4, FVCOM, FESOM-C and HEALPix, \conf{numerics.uv\_interp} is \code{barycentric} or \code{leastsq} (\code{barycentric} on \code{fesom14}); on
 C-grid meshes, \conf{numerics.uv\_interp} is set to \code{side} automatically, \conf{numerics.sample\_interp}
-needs no setting, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid configurations for NEMO and MITgcm stand in
+needs no setting, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid configurations stand in
 \srcfile{docs/iceberg/inputs.md}, Section~7. Settings that do not fit are refused before any output is written, also by
 \code{kelp info}. The limits of this version are:
 \end{sloppypar}
