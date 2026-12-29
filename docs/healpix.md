@@ -379,9 +379,12 @@ they are refused:
 - `diffusion.var_az`: `check_var_az` runs before any output and in `kelp info`,
   refusing a variable with no vertical dim, a length other than K (including
   K−1 layer mids), a K-level variable that ends in every column with the last
-  layer of u in a padded store (unless w in the store also has no value at any
-  bed; otherwise write 0 at the bed), or missing values at the interface below
-  the first layer in more than 5 % of tracked node columns at any starting
+  layer of u in a padded store (otherwise write 0 at the bed; where w in the
+  store has no value at any bed either, the field is taken as one on the
+  interfaces with a warning that a variable in the middle of the layers would
+  mix half a layer too high), or missing values at the interface below
+  the first layer in more than 5 % of tracked node columns with two or more
+  layers at any starting
   record (at most 5 % warns once and sets no mixing there); viscosities (by name,
   `long_name`, or `standard_name`) emit a `RuntimeWarning`. Missing values below
   the bed or at the surface are zeroed; a field without a `time` dimension
