@@ -233,6 +233,23 @@ It was not compared with another tracker. All numbers: [fvcom.md](fvcom.md) §8.
 where `wo` itself has 4e-6 to 2e-5 m/s, on the interfaces 1 to 55. Tracks of 5000 particles on the monthly means of four months stay evenly spread over the volume for 90 days, come
 back to their start when run backward (median less than 1 mm), and have the speeds of the files. With a step of one hour 21 of 5000 particles released beside the coast were led onto land in 30 days, with 5 minutes 3. More: [icon.md](icon.md) §8.
 
+### Physics modules on the files of ICON-O, MOM6, Copernicus Marine and Oceananigans
+
+300 particles in each model: monthly means of ICON-ESM-LR (CMIP6) and of the MOM6 regional model of the Northwest Atlantic (NWA12), daily means of a global Copernicus
+Marine product, and 3-D output of a small Oceananigans run. Each module was compared with a formula or with the difference of two runs from the same
+seeds, one with and one without it.
+
+| Module | Compared with | Largest difference in the four models |
+|---|---|---|
+| Sinking at a given speed | depth = speed x time, 3 days | median 0.04 m of 520 to 1730 m; single particles up to 74 m where the lowest layer changes its thickness ([cgrid_modules.md](cgrid_modules.md) §2) |
+| Stokes settling with T and S of the files (not MOM6) | the law with the nearest cell, linear in depth | 0.2 % |
+| `dvm`, fixed band | speed and depth of the band | 0.06 m |
+| `bgc_traits`, constant mortality | exponential decay | rounding |
+| `windage`, `stokes` | the forcing file | 0.0001 m/s |
+| `iceberg`, draft 207 m, mean over the draft | mean of 425 passive particles over the draft, and the wind law of Wagner et al. (2017a) | 0.0002 m/s |
+
+`biofouling` and `regulated_sinking` were not run on these files: they hold no algae and no nitrate.
+
 ### MITgcm on several tiles: ECCO v4r4
 
 The published monthly fluxes of the ECCO Version 4 Release 4 ocean state estimate (llc90, 13 tiles, layers that stretch with the sea surface;
