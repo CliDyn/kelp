@@ -254,6 +254,21 @@ def _data_files(data_cfg) -> Dict[str, List[str]]:
     return {c: [paths[k] for k in sorted(uneven_records(len(paths)))] for c, paths in out.items()}
 
 
+def _cells_dry(st: _Statics, data_cfg) -> bool:
+    """Whether cells can fall dry: the model says so, or the mask lies in up to six files of the scalars."""
+    if st.holds(WETDRY) or "WET_DRY" in st.options():
+        return True
+    given = getattr(data_cfg, "ncinput_scalars", "")
+    if not given:
+        return False
+    paths = files(given, "ncinput_scalars", HEAD)
+    for k in sorted(uneven_records(len(paths))):
+        with open_raw_file(paths[k]) as raw:
+            if WETDRY in raw.variables:
+                return True
+    return False
+
+
 def _refuse_other_h(raws: Sequence[xr.Dataset], h: np.ndarray, wet: np.ndarray, path: str) -> None:
     """The depths in the files of the speeds must be those of ``mesh.meshpath``."""
     own = next((_values(r, "h") for r in raws if "h" in r.variables), None)
@@ -307,7 +322,7 @@ def load_grid(path: str, data_cfg=None, *, three_d: bool, var_u: Optional[str] =
                 raise ValueError(f"{HEAD}: {name} and h do not belong together: {a.shape} and {h.shape} "
                                  "rho points")
         _refuse_other_h([opened[p] for p in paths["u"][:1]], h, wet, path)
-        layers, dries = None, st.holds(WETDRY) or "WET_DRY" in st.options()
+        layers, dries = None, _cells_dry(st, data_cfg)
         if three_d:
             _refuse_other_columns(st, wet, h, dries)
             layers = _layers(st, transform)

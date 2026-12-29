@@ -139,13 +139,13 @@ def _surface_height(raws: list, given: Optional[str], u: xr.DataArray, cells: tu
 def _stretch(ds: xr.Dataset, timestep: int, mesh: Mesh) -> tuple:
     """``J = 1 + zeta / h`` in one record: of every cell, 1 on land, and of the rho points behind
     the rim (:class:`~._grid.Rim`).  Where cells can fall dry, the water ``h + zeta`` over the depth at
-    rest; without a number, or below :data:`FILM`, that film."""
+    rest; where that is no number above 0, :data:`FILM`."""
     rd, record = mesh.reader_data, ds["time"].values[timestep]
     eta = ds["eta"].isel(time=timestep).values.reshape(-1)
     if rd.model_h is not None:
         n, on_land = mesh.sides.n_wet, np.isinf(rd.rim.h)
         water = rd.model_h + eta
-        water = np.where(water > FILM, water, FILM)
+        water = np.where(water > 0, water, FILM)
         J = np.ones(mesh.n_elements)
         J[:n] = water[rd.cells[:n]] / mesh.sides.vertical.interfaces[-1, :n]
         return J, np.where(on_land, 1.0, water[rd.rim.outside] / rd.rim.h)

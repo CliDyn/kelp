@@ -66,18 +66,19 @@ def test_the_mean_over_the_draft_on_a_slope(tmp_path, form):
 
 @pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
 def test_the_water_over_the_draft(tmp_path):
-    """The melt follows the temperature over the draft and at the keel: a berg over layers at 60 m melts as one
-    over other layers of the same water, where the temperature falls evenly with depth below the surface.
+    """The melt follows the temperature over the draft and at the keel: 90 m of water that lie 30 m above the
+    level at rest in stretched layers melt a berg as 90 m at rest in even layers do, where the temperature falls
+    evenly with depth below the surface.
     Mutants: the scalar averaged over the interfaces of the deepest cell; its depth not divided by J."""
     melt = {}
-    for hc in (0.0, 1e6):                                # stretched layers, and even ones
+    for hc, h, up in ((0.0, 60.0, 30.0), (1e6, 90.0, 0.0)):
         folder = tmp_path / f"hc{hc:g}"
         folder.mkdir()
-        c = Case(h=np.full((4, 9), 60.0), mask=np.ones((4, 9), int), K=60, south=0.0, hc=hc)
+        c = Case(h=np.full((4, 9), h), mask=np.ones((4, 9), int), K=60, south=0.0, hc=hc)
         c.h[:, 6:] = 200.0                               # the deepest cell has other layers
-        zeta = np.full((4, 4, 9), 3.0)
+        zeta = np.full((4, 4, 9), up)
         mid = lambda z: 0.5 * (z[1:] + z[:-1])
-        depth = 3.0 - mid(c.z_w(zeta[0]))[::-1]
+        depth = up - mid(c.z_w(zeta[0]))[::-1]
         temp = np.broadcast_to(6.0 - 0.05 * depth, (4, *depth.shape))
         make(folder / "a.nc", c, np.zeros((4, 60, 4, 8)), np.zeros((4, 60, 3, 9)), zeta,
              scalars={"temp": temp, "salt": 0 * temp + 34.0},

@@ -58,14 +58,14 @@ The bed lies at `h + zeta`, not at `h`.
 
 ### Cells that fall dry
 
-Runs made with `WET_DRY` (tidal flats, marshes) are read in 2-D and 3-D. The reader knows them by `wetdry_mask_rho` or by `CPP_options`; `kelp info` then says `cells can fall dry` in the line `mesh layout:`.
+Runs made with `WET_DRY` (tidal flats, marshes) are read in 2-D and 3-D. The reader knows them by `wetdry_mask_rho` (in the grid file, the files of the speeds or those of `data.ncinput_scalars`) or by `CPP_options`; `kelp info` then says `cells can fall dry` in the line `mesh layout:`.
 There is nothing to set.
 
 - **What the model does, the tracks do too.** The model keeps a thin film of water (`Dcrit`, for example 10 cm) in a dry cell and lets no water out of it. A particle in such a cell waits, almost at rest, and goes on when
   the water returns. In 3-D it keeps its place among the layers, now very thin.
 - **Ground above the zero of the model.** `h` is negative there. The depth at rest is then no water depth, and KELP measures against 1 m where `h` is less. So `J` in the line `moving layers:` is `(h + zeta) / max(h, 1 m)`.
   Depths of seeds and tracks count from the moving surface as everywhere.
-- **Averages.** Where a cell was dry the whole time, `zeta` may be missing. KELP takes a film of 1 cm.
+- **Averages.** Where a cell was dry the whole time, `zeta` may be missing or lie below the ground. KELP takes a film of 1 cm there.
 - **Which particles lie dry?** Without beaching they stay `alive`. To mark them, let KELP strand them while the cell is dry, with the mask the reader makes (`dry_rho` is 1 where `wetdry_mask_rho` is 0):
 
   ```yaml

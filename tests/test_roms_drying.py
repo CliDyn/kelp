@@ -3,13 +3,16 @@
 A cell is dry with ``zeta + h <= Dcrit``; its water does not leave it.  ``h`` is below 0 where the ground
 lies above the zero of the model.  Each test names the change of the source (mutant) that turns it red.
 """
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
+import xarray as xr
 
 from kelp.core.particles import ParticleStatus
 from kelp.core.side_grid import E, N, S, W
 from kelp.readers.roms.reader import RomsReader as Reader
-from kelp.readers.roms._grid import Layers
+from kelp.readers.roms._grid import Layers, load_grid
 from tests._roms_files import Case, make
 from tests.test_roms_reader import HOUR, _cells, _on_cells, _open, _refused, _track, _yaml
 
@@ -92,6 +95,35 @@ def test_water_without_a_number(tmp_path):
     assert at.any() and np.isfinite(vel.w).all() and np.isfinite(vel.u).all()
 
 
+def test_less_water_than_the_film(tmp_path):
+    """A model with a Dcrit of 1 mm holds 4 mm of water in a wet cell: that is its depth.  Mutant: the film of
+    1 cm in place of all water below it."""
+    c = Case(h=np.full((4, 9), -1.0), mask=np.ones((4, 9), int), K=5, south=0.0, hc=0.0)
+    zeta = np.full((2, 4, 9), 1.004)
+    make(tmp_path / "a.nc", c, np.zeros((2, c.K, 4, 8)), np.zeros((2, c.K, 3, 9)), zeta, dcrit=0.001)
+    mesh, ds, mode = _open(tmp_path / "a.nc")
+    vel, n = Reader.read_velocities(ds, 0, mesh, mode), mesh.sides.n_wet
+    np.testing.assert_allclose((mesh.sides.vertical.cell_h.sum(0) * vel.stretch)[:n], 0.004, rtol=1e-4)
+
+
+def test_the_mask_in_the_files_of_the_scalars(tmp_path):
+    """``wetdry_mask_rho`` given by ``data.ncinput_scalars`` alone says too that cells fall dry.  Mutant: looked
+    for in the grid file and the files of the speeds only, which refuses the missing speeds of a later record."""
+    c = _case()
+    make(tmp_path / "all.nc", c, *_fields(c), dcrit=DCRIT)
+    with xr.open_dataset(tmp_path / "all.nc", decode_cf=False) as d:
+        d = d.load()
+    clock = d["wetdry_mask_rho"].dims[0]
+    d[["wetdry_mask_rho", *(v for v in d.variables if d[v].dims == (clock,))]].to_netcdf(tmp_path / "s.nc")
+    d = d.drop_vars("wetdry_mask_rho")
+    for name in ("CPP_options", "CPP-options"):
+        d.attrs.pop(name, None)
+    d.to_netcdf(tmp_path / "a.nc")
+    for scalars, found in (("", False), (str(tmp_path / "s.nc"), True)):
+        cfg = SimpleNamespace(ncinput=str(tmp_path / "a.nc"), ncinput_scalars=scalars)
+        assert (load_grid(str(tmp_path / "a.nc"), cfg, three_d=False).model_h is not None) == found
+
+
 @pytest.mark.parametrize("three_d", [True, False])
 def test_a_particle_waits_for_the_water(tmp_path, three_d, capsys):
     """The ground under it falls dry between 1 and 2 h and has water again from 4 h on.  It moves with the speed
@@ -122,15 +154,16 @@ def test_a_particle_waits_for_the_water(tmp_path, three_d, capsys):
 @pytest.mark.parametrize("three_d", [True, False])
 def test_stranded_while_dry(tmp_path, three_d):
     """``criteria: [on_failure, depth]`` with the mask of the model: the particle lies on the ground while the
-    cell is dry and is free again with the water.  Mutants: the mask of the node 0 for that of the cell; the wet
+    cell is dry and is free again with the water.  Mutants: the mask by the nearest corner; the wet
     mask taken for the dry one."""
     c = Case(h=np.full((4, 9), 1.0), mask=np.ones((4, 9), int), K=5, south=0.0, hc=0.0)
     zeta = np.ones((6, 4, 9))
-    zeta[2:4, :, 4:] = -1.0
+    zeta[2:4, 1, 4:] = -1.0                     # in the lower of the two rows; its cells and corners differ in number
     make(tmp_path / "a.nc", c, np.zeros((6, c.K, 4, 8)), np.zeros((6, c.K, 3, 9)), zeta, dcrit=DCRIT)
     beach = {"enabled": True, "criteria": ["on_failure", "depth"], "dry_mask_var": "dry_rho",
              "resuspension": "auto", "min_wet_steps": 1}
-    seeds = [[c.west + c.d[0] * x, 0.01, 0.1] for x in (1.5, 4.5)]          # the second falls dry
+    # the second falls dry; the nearest corners of both lie between the rows
+    seeds = [[c.west + c.d[0] * x, c.d[1] * y, 0.1] for x, y in ((4.4, 1.2), (4.4, 0.8))]
     out = _track(_yaml(tmp_path, seeds, dt=600, n_steps=30, three_d=three_d, numerics={"beaching": beach}))
     dry = np.interp(600.0 * np.arange(30), HOUR * np.arange(6), [0, 0, 1, 1, 0, 0])
     status = np.asarray(out["status"])
