@@ -24,7 +24,7 @@ from .._records import (cell_scalars, decode, files, held, iso_date, join, once,
                         open_scalars, side_speeds, uneven_records, with_dims)
 from .._sides import (layers_that_move, refuse_other_times, side_stretch, stretch_of_height,
                       velocity_names, vertical_velocity)
-from ._grid import HEAD, build_mesh, load_grid
+from ._grid import HEAD, WETDRY, build_mesh, load_grid
 
 #: the time of a file: the names of its dimension and of its variable
 CLOCKS = ("ocean_time", "time", "scrum_time")
@@ -64,6 +64,14 @@ def _open(spec, key: str, origin: Optional[str]) -> tuple:
     paths = files(spec, key, HEAD)
     opened = [open_raw_file(p) for p in paths]
     return (*once(paths, [_on_time(r, origin, p) for r, p in zip(opened, paths)], HEAD, TIME_DIMS), opened)
+
+
+#: the least water (m) in a cell of a run whose cells can fall dry; the model keeps more (its ``Dcrit``), but
+#: means over a time in which a cell was dry all along say nothing about it
+FILM = 0.01
+
+#: 1 where a cell is dry, made from :data:`~._grid.WETDRY` of the files
+DRY = "dry_rho"
 
 
 def _find(raws: list, which: str, given: Optional[str], hint: str = "") -> str:
@@ -130,9 +138,17 @@ def _surface_height(raws: list, given: Optional[str], u: xr.DataArray, cells: tu
 
 def _stretch(ds: xr.Dataset, timestep: int, mesh: Mesh) -> tuple:
     """``J = 1 + zeta / h`` in one record: of every cell, 1 on land, and of the rho points behind
-    the rim (:class:`~._grid.Rim`)."""
+    the rim (:class:`~._grid.Rim`).  Where cells can fall dry, the water ``h + zeta`` over the depth at
+    rest; without a number, or below :data:`FILM`, that film."""
     rd, record = mesh.reader_data, ds["time"].values[timestep]
     eta = ds["eta"].isel(time=timestep).values.reshape(-1)
+    if rd.model_h is not None:
+        n, on_land = mesh.sides.n_wet, np.isinf(rd.rim.h)
+        water = rd.model_h + eta
+        water = np.where(water > FILM, water, FILM)
+        J = np.ones(mesh.n_elements)
+        J[:n] = water[rd.cells[:n]] / mesh.sides.vertical.interfaces[-1, :n]
+        return J, np.where(on_land, 1.0, water[rd.rim.outside] / rd.rim.h)
     J = stretch_of_height(eta[rd.cells[:mesh.sides.n_wet]], mesh.sides, HEAD, record, mesh)
     on_land = np.isinf(rd.rim.h)
     outer = np.where(on_land, 1.0, 1.0 + eta[rd.rim.outside].astype(np.float64) / rd.rim.h)
@@ -192,6 +208,10 @@ class RomsReader:
             raise ValueError(f"mesh.type roms does not support {', '.join(bad)}: a 2-D run uses the top "
                              "layer, and W comes from the fluxes of u and v (w of the files holds the "
                              "motion along the sloping layers); remove the keys")
+        beach = config.numerics.beaching
+        if beach.enabled and beach.dry_mask_var == WETDRY:
+            raise ValueError(f"beaching.dry_mask_var must be above 0.5 where a cell is DRY, and {WETDRY} is 1 where "
+                             f"it has water: set beaching.dry_mask_var: {DRY}, which this reader makes from it")
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None,
@@ -255,9 +275,15 @@ class RomsReader:
             return _scalar(da, cells, n_layers, three_d)
 
         names = sampled if scalar_names is None else list(scalar_names)
+        made = DRY in names and not any(DRY in r.variables for r in raws + s_raws)
         scalars, sources = open_scalars(
-            names + ([var_az] if var_az else []), (paths, raws), (s_paths, s_raws), u, cells, take,
+            [WETDRY if made and n == DRY else n for n in names] + ([var_az] if var_az else []), (paths, raws), (s_paths, s_raws), u, cells, take,
             head=HEAD, time_dims=TIME_DIMS, three_d=three_d)
+        if made:
+            scalars[DRY] = 1 - scalars[WETDRY]
+            if WETDRY not in names:
+                del scalars[WETDRY]
+                sources = {DRY if n == WETDRY else n: of for n, of in sources.items()}
 
         z = ("z",) if u.ndim == 4 and three_d else ()
         data = {"u": with_dims(_top_first(u, three_d), ("time", *z, "y", "xu")),
@@ -296,6 +322,8 @@ class RomsReader:
         """The files of ``data.ncinput`` that hold ``var``, else those of ``data.ncinput_scalars``,
         in the order of their times, with openers that give the times of the run."""
         origin = iso_date(config.mesh.options.get("time_origin"), "mesh.time_origin", HEAD)
+        if var == DRY:
+            var = WETDRY
         if var == "u":
             var = getattr(getattr(config, "mode", None), "var_u", None) or var
 
@@ -351,7 +379,7 @@ class RomsReader:
         closed = np.broadcast_to(rd.closed, (rd.n_layers, rd.closed.size)) if three_d else rd.closed
         u = side_speeds(ds, timestep, rd.u_ids, rd.v_ids, None, closed, head=HEAD, three_d=three_d,
                         dtype=np.float32 if velocity_float32 else np.float64,
-                        names=velocity_names(mode_cfg), look=no_other_river)
+                        names=velocity_names(mode_cfg), look=no_other_river, dries=rd.model_h is not None)
         stretch = None
         if three_d:
             stretch, outer = _stretch(ds, timestep, mesh)

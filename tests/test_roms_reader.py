@@ -544,14 +544,8 @@ def test_history_files_without_coordinates_ask_for_the_grid_file(tmp_path, capsy
              change=lambda d: d.drop_vars(["lon_rho", "lat_rho"]))
 
 
-def test_cells_that_fall_dry_are_refused(tmp_path, capsys):
-    """Told by the mask in the file; by the options of the model in the next test."""
-    _refused(tmp_path, capsys, "cells that can fall dry (WET_DRY)",
-             change=lambda d: d.assign(wetdry_mask_rho=d.zeta))
-
-
 @pytest.mark.parametrize("attrs, text", [
-    ({"CPP_options": "MYRUN, WET_DRY, UV_ADV"}, "cells that can fall dry (WET_DRY)"),
+    ({"CPP_options": "MYRUN, SED_MORPH, UV_ADV"}, "the bed moves in this run"),
     ({"CPP-options": "REGIONAL MPI NBQ NBQ_MASS"}, "NBQ_MASS: the thickness of the layers holds the density")])
 def test_options_of_the_model_are_refused(tmp_path, capsys, attrs, text):
     """Mutant: the options not split at commas or blanks."""
@@ -559,9 +553,9 @@ def test_options_of_the_model_are_refused(tmp_path, capsys, attrs, text):
 
 
 def test_an_option_that_was_off_is_not_refused(tmp_path):
-    """``!WET_DRY`` in the list of the model means undefined."""
+    """``!SED_MORPH`` in the list of the model means undefined."""
     c = _case()
-    make(tmp_path / "a.nc", c, *_fields(c), change=lambda d: d.assign_attrs(CPP_options="A, !WET_DRY"))
+    make(tmp_path / "a.nc", c, *_fields(c), change=lambda d: d.assign_attrs(CPP_options="A, !SED_MORPH"))
     _open(tmp_path / "a.nc")
 
 

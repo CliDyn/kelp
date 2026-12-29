@@ -10,6 +10,10 @@ The two transforms of the vertical (ROMS, ``set_depth.F``; the second one is tha
 McWilliams, 2005) give layers that are all stretched by one factor when the surface moves,
 ``J = 1 + zeta / h``.  A side is as thick as the plain mean of its two rho points
 (``set_massflux.F``), also where one of them is land.
+
+In a run whose cells can fall dry (``WET_DRY``) the ground may lie above the zero of the model, with a depth
+``h`` below 0.  The layers share the water ``h + zeta`` by ``h`` alone, so such a run is described with a depth
+at rest of its own, ``h`` but at least :data:`LEAST_REST`, and ``J = (h + zeta) / rest`` (:class:`Grid`).
 """
 from __future__ import annotations
 
@@ -29,6 +33,12 @@ HEAD = "ROMS reader"
 
 EDGES = ("west", "east", "south", "north")
 
+#: 1 where a cell has water, in the files of a run whose cells can fall dry
+WETDRY = "wetdry_mask_rho"
+
+#: the least depth (m) at rest of the cells of such a run
+LEAST_REST = 1.0
+
 
 class Layers(NamedTuple):
     """The transform of the vertical; ``s`` and ``C`` at the interfaces, the bottom (-1) first."""
@@ -47,6 +57,14 @@ class Layers(NamedTuple):
             z = h * (hc * s + C * h) / (hc + h)
         return np.diff(z, axis=0)[::-1]
 
+    def share(self, h: np.ndarray) -> np.ndarray:
+        """Part of the layers in the water of columns with the depths ``h (n,)``, below 0 on ground above the
+        zero of the model, the top layer first, ``(K, n)``."""
+        s, C, hc = self.s[:, None], self.C[:, None], self.hc
+        with np.errstate(divide="ignore", invalid="ignore"):
+            z = hc * (s - C) / h + C if self.form == 1 else (hc * s + C * h) / (hc + h)
+        return np.diff(z, axis=0)[::-1]
+
 
 @dataclass(frozen=True)
 class Grid:
@@ -54,7 +72,7 @@ class Grid:
     lon: np.ndarray             #: (ny-1, nx-1) corners (psi)
     lat: np.ndarray
     wet: np.ndarray             #: (ny, nx) bool, rho
-    h: np.ndarray               #: (ny, nx) depth (m); where it is none on land, the least of the water
+    h: np.ndarray               #: (ny, nx) depth (m) at rest; where it is none on land, the least of the water
     width_u: np.ndarray         #: (ny, nx-1) length (m) of the sides of u
     width_v: np.ndarray         #: (ny-1, nx)
     area: np.ndarray            #: (ny, nx) m2
@@ -64,6 +82,15 @@ class Grid:
     river_v: np.ndarray         #: (ny-1, nx)
     layers: Optional[Layers]    #: None = a 2-D run
     said: Tuple[str, ...]       #: for the line on the layout
+    model_h: Optional[np.ndarray] = None    #: (ny, nx) h of the model where cells can fall dry, else None
+
+    def layers_at(self, points: np.ndarray) -> np.ndarray:
+        """Thickness (m) at rest of the layers at flat rho points, the top one first, ``(K, n)``."""
+        h = self.h.reshape(-1)[points]
+        if self.model_h is None:
+            return self.layers.thickness(h)
+        water = self.wet.reshape(-1)[points]
+        return h * self.layers.share(np.where(water, self.model_h.reshape(-1)[points], h))
 
 
 class Rim(NamedTuple):
@@ -88,6 +115,7 @@ class ReaderData:
     rim: Optional[Rim]          #: None in a 2-D run
     time_origin: Optional[str]  #: ``mesh.time_origin``
     layout: str
+    model_h: Optional[np.ndarray] = None    #: (R,) h of the model at the rho points, None where no cell falls dry
 
 
 def _values(raw: xr.Dataset, name: str) -> np.ndarray:
@@ -188,18 +216,16 @@ def _layers(st: _Statics, given: Optional[int]) -> Layers:
     return Layers(form, s, C, float(hc))
 
 
-def _refuse_other_columns(st: _Statics, wet: np.ndarray, h: np.ndarray) -> None:
+def _refuse_other_columns(st: _Statics, wet: np.ndarray, h: np.ndarray, dries: bool) -> None:
     """Refuse a 3-D run whose columns are not stretched by one factor over a bed at rest."""
     options = st.options()
-    if st.holds("wetdry_mask_rho") or "WET_DRY" in options:
-        raise ValueError(f"{HEAD}: the run has cells that can fall dry (WET_DRY): not supported in 3-D")
     if st.holds("zice") and np.any(st.raster("zice")[wet] != 0):
         raise ValueError(f"{HEAD}: the run has an ice shelf (zice): not supported in 3-D")
     if "NBQ_MASS" in options:
         raise ValueError(f"{HEAD}: NBQ_MASS: the thickness of the layers holds the density: not supported")
     if "SED_MORPH" in options or st.holds("bath"):
         raise ValueError(f"{HEAD}: the bed moves in this run (SED_MORPH, bath): not supported in 3-D")
-    if not (h[wet] > 0).all():
+    if not (np.isfinite(h[wet]) if dries else h[wet] > 0).all():
         raise ValueError(f"{HEAD}: {np.count_nonzero(~(h[wet] > 0))} wet cells have no depth h above 0")
 
 
@@ -281,9 +307,9 @@ def load_grid(path: str, data_cfg=None, *, three_d: bool, var_u: Optional[str] =
                 raise ValueError(f"{HEAD}: {name} and h do not belong together: {a.shape} and {h.shape} "
                                  "rho points")
         _refuse_other_h([opened[p] for p in paths["u"][:1]], h, wet, path)
-        layers = None
+        layers, dries = None, st.holds(WETDRY) or "WET_DRY" in st.options()
         if three_d:
-            _refuse_other_columns(st, wet, h)
+            _refuse_other_columns(st, wet, h, dries)
             layers = _layers(st, transform)
 
         sides, rivers = {}, {}
@@ -301,12 +327,16 @@ def load_grid(path: str, data_cfg=None, *, three_d: bool, var_u: Optional[str] =
         if (st.options() & {"EW_PERIODIC", "NS_PERIODIC"}
                 or re.search(r"\bPer\b", st.attribute("NLM_LBC"))):
             said.append("periodic in the model, its edges taken as open")
+        if dries:
+            said.append("cells can fall dry")
         if layers is not None:
             said.insert(0, f"{layers.C.size - 1} layers that follow the bottom (transform {layers.form}, "
                            f"hc = {layers.hc:g} m)")
+        rest = np.where(wet, np.maximum(h, LEAST_REST), h) if dries else h
         with np.errstate(divide="ignore", invalid="ignore"):
             return Grid(
-                lon=lon, lat=lat, wet=wet, h=np.where(h > 0, h, np.min(h[wet], initial=np.inf)),
+                lon=lon, lat=lat, wet=wet, h=np.where(rest > 0, rest, np.min(rest[wet], initial=np.inf)),
+                model_h=h if dries else None,
                 width_u=2.0 / (pn[:, 1:] + pn[:, :-1]), width_v=2.0 / (pm[1:] + pm[:-1]),
                 area=1.0 / (pm * pn), open_u=sides["u"], open_v=sides["v"], river_u=rivers["u"],
                 river_v=rivers["v"], layers=layers, said=tuple(said))
@@ -408,8 +438,8 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
     outside = np.where(low[at] == cells[inside], high[at], low[at])
     rim = None
     if grid.layers is not None:
-        of = grid.layers.thickness
-        cell_h, side_h = of(h[cells]), 0.5 * (of(h[low]) + of(h[high]))
+        of = grid.layers_at
+        cell_h, side_h = of(cells), 0.5 * (of(low) + of(high))
         thin = ~(cell_h > 0).all(axis=0)
         if thin.any() or not (side_h > 0).all():
             raise ValueError(f"{HEAD}: {np.count_nonzero(thin)} cells ({np.count_nonzero(thin & wet[cells])} of them "
@@ -423,5 +453,6 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
     mesh.reader_data = ReaderData(
         cells=cells, u_ids=u_ids, v_ids=v_ids, closed=closed, walls=np.flatnonzero(closed & of_water), shape=(ny, nx),
         n_layers=0 if grid.layers is None else grid.layers.C.size - 1, rim=rim, time_origin=time_origin,
-        layout=_layout(grid, outside[wet[outside]], time_origin))
+        layout=_layout(grid, outside[wet[outside]], time_origin),
+        model_h=None if grid.model_h is None else grid.model_h.reshape(-1))
     return mesh

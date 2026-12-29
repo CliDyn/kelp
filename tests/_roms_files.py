@@ -117,14 +117,20 @@ class Case:
         return -out.sum(0) * (self.pm * self.pn)[1:-1, 1:-1]
 
 
-def make(path, c: Case, u, v, zeta, *, family="rutgers", times=None, scalars=None, grid=True, change=None):
+def make(path, c: Case, u, v, zeta, *, family="rutgers", times=None, scalars=None, grid=True, change=None,
+         dcrit=None):
     """Write one file and return its dataset.
 
     ``u (time, K, ny, nx - 1)``, ``v (time, K, ny - 1, nx)``, ``zeta (time, ny, nx)``, ``scalars``:
     name -> ``(time, K or K + 1, ny, nx)`` or ``(time, ny, nx)``.  Rutgers has the fill value 1e37
     where the mask of the model is 0, the others have 0 there.  ``grid``: with the static fields.
     ``change``: what is done to the dataset before it is written.
+    ``dcrit``: the run was made with WET_DRY and this depth (m) of the water in dry cells (``wetdry.F``):
+    zeta is at least ``dcrit - h``, and a side between two dry cells has no speed and the fill value.
     """
+    if dcrit is not None:
+        zeta = np.maximum(zeta, dcrit - c.h)
+        dry = zeta + c.h <= dcrit + 1e-9
     (on_u, on_v), tdim, clocks = FAMILIES[family]
     rutgers, rho = family == "rutgers", ("eta_rho", "xi_rho")
     open_u, open_v = c.open_sides
@@ -140,6 +146,10 @@ def make(path, c: Case, u, v, zeta, *, family="rutgers", times=None, scalars=Non
     ds = xr.Dataset({"u": record(u, on_u, open_u), "v": record(v, on_v, open_v),
                      "zeta": record(zeta, rho, wet),
                      **{n: record(a, rho, wet) for n, a in (scalars or {}).items()}})
+    if dcrit is not None:
+        for name, both in (("u", dry[:, :, 1:] & dry[:, :, :-1]), ("v", dry[:, 1:] & dry[:, :-1])):
+            ds[name] = ds[name].where(~both[:, None], 1e37 if rutgers else 0.0).astype("f4")
+        ds["wetdry_mask_rho"] = (tdim, *rho), np.where(dry, 0.0, 1.0)
     dated = family in ("rutgers", "croco")
     for name in clocks:
         ds[name] = tdim, times, ({"units": EPOCH, "calendar": "proleptic_gregorian"} if dated
