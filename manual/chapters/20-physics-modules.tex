@@ -327,7 +327,7 @@ Own properties and \code{mask.<name>} outputs only (no \code{status}, \code{reas
 Modules request external or primary forcing through \fn{required\_fields()}:
 \begin{itemize}[leftmargin=1.5em]
   \item \emph{Auxiliary forcing streams (\conf{data.aux\_streams}):} configured with a stream reader
-    (\code{cf\_latlon}, \code{fesom2}, \code{fvcom}, \code{healpix}, plus \code{nemo}, \code{mitgcm}, \code{icon}, \code{mom6},
+    (\code{cf\_latlon}, \code{fesom2}, \code{fesom14}, \code{fvcom}, \code{healpix}, plus \code{nemo}, \code{mitgcm}, \code{icon}, \code{mom6},
     \code{roms} and \code{lonlat\_centre} for the sea ice on the run's own C-grid mesh; \srcfile{readers/streams.py}, \srcfile{readers/\_sides.py},
     \srcfile{engine/streams.py}, \cref{sec:surf-streams}), explicit stream clocks, CF calendar classes,
     closed-span coverage checks, unshifted source-stamp cadence checks, and strict no-conversion verification
@@ -348,8 +348,8 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     (\code{params=\{"floor": f\}}, $0 < f < 1$) and at most one \code{conc\_at} thickness or volume requirement
     (\code{params=\{"volume": 0|1\}}) on the same source. When \code{stream} is \code{"primary"} (pure sea-ice
     mode; \cref{sec:ice-preflight}), \fn{preflight\_\allowbreak ice} (\srcfile{engine/\allowbreak primary\_\allowbreak ice.py})
-    enforces barycentric node velocities on \code{fesom2}/\code{healpix} or normal U/V side speeds on C-grid
-    meshes, declared clocks, evenly spaced records (with a warning above \SI{1}{\day}), CF time bounds, value-based concentration units per
+    enforces barycentric node velocities on \code{fesom2}/\code{fesom14}/\code{fvcom}/\code{healpix} or normal U/V side speeds on C-grid
+    meshes, declared clocks (resolved from the files on \code{fesom14}), evenly spaced records (with a warning above \SI{1}{\day}), CF time bounds, value-based concentration units per
     file, and FESOM2 vector frames, and (on node/element meshes) warns when the ice of the start record moves
     more than half a mesh edge in one step; Stage~3 dispatches to \fn{ice\_step\_2d} or \fn{side\_ice\_step}. On
     an auxiliary stream of the run's own mesh (two-state sea ice and oil
@@ -499,8 +499,8 @@ then \code{post\_step} proposals outside \fn{backward\_proposals()}, then \code{
 order, combined property checks, and full kernel signature/output/\code{int64}-writer/\code{restart=False}
 checks; (5) capability matrix, the element search of icebergs, primary-mask facts, facts of averages over a depth, primary-passive facts, 2-D \code{post\_step} checks,
 stream-use checks, and \fn{\_check\_velocity\_terms} (which restricts \code{velocity\_add} and
-\code{velocity\_lock} runs to \code{fesom2}, \code{fesomc}, \code{fvcom}, \code{healpix} dual meshes, and side-velocity
-meshes in 2-D and 3-D on Euler, RK2, and RK4 with linear time reconstruction, \code{uv\_vertical: layer}, no
+\code{velocity\_lock} runs to \code{fesom2}, \code{fesom14}, \code{fesomc}, \code{fvcom}, \code{healpix} dual meshes, and side-velocity
+meshes in 2-D and 3-D on Euler, RK2, and RK4 with linear time reconstruction, no
 \code{combined} diffusion, and no primary mask); and
 (6) \fn{PAIR\_RULES}.
 
@@ -518,7 +518,7 @@ For each active module, \fn{check\_capabilities} matches its \fn{capability\_nam
 {\setlength{\tabcolsep}{3pt}%
 \begin{longtable}{@{}>{\ttfamily\scriptsize\raggedright\arraybackslash}p{0.19\linewidth}>{\ttfamily\scriptsize}l>{\ttfamily\scriptsize}l>{\ttfamily\scriptsize}l>{\ttfamily\scriptsize}l>{\ttfamily\scriptsize\raggedright\arraybackslash}p{0.15\linewidth}>{\scriptsize}l>{\scriptsize\raggedright\arraybackslash}p{0.23\linewidth}@{}}
 \caption{The capability matrix (\fn{ROWS} in \srcfile{engine/capabilities.py}, backend \code{numba} or \code{*}).
-Wildcard \code{*} matches any value; rows are evaluated top to bottom and the first match decides. The mesh \code{nodes} stands for every reader with scalars at the nodes that admits an added velocity (FESOM2, FESOM-C, FVCOM, HEALPix), \code{node\_streams} for every reader that gives sea ice at its nodes (FESOM2, FVCOM, HEALPix).}\label{tab:mod-capabilities}\\
+Wildcard \code{*} matches any value; rows are evaluated top to bottom and the first match decides. The mesh \code{nodes} stands for every reader with scalars at the nodes that admits an added velocity (FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix), \code{node\_streams} for every reader that gives sea ice at its nodes (FESOM2, FESOM~1.4, FVCOM, HEALPix).}\label{tab:mod-capabilities}\\
 \toprule
 \normalfont\scriptsize Row & \normalfont\scriptsize Mesh & \normalfont\scriptsize Vert. & \normalfont\scriptsize Int. & \normalfont\scriptsize Diff. & \normalfont\scriptsize Module key & \normalfont\scriptsize Allow & \normalfont\scriptsize Reason \\
 \midrule \endfirsthead
@@ -1908,7 +1908,7 @@ three-dimensional runs support beaching (\conf{numerics.beaching} with \conf{on\
 module or \conf{boundaries\_as\_coast: true}, \conf{sea\_ice} (\code{mode: pure}) in 3-D or with diffusion,
 beaching without \conf{on\_failure} or with \conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth},
 unequal $K_h$ or porous partial cells with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45},
-\conf{pchip}, \conf{mode.uv\_vertical: linear} with a module that adds a velocity (as on every mesh; \cref{sec:vert-uvdepth}), and plain (non-ice) auxiliary fields on C-grid stream readers (their
+\conf{pchip}, and plain (non-ice) auxiliary fields on C-grid stream readers (their
 streams carry sea ice on the run's own mesh alone; use \code{cf\_latlon} or \code{healpix} for wind, waves, light, or other
 scalars). Oceananigans gives no sea-ice stream, so \conf{sea\_ice}, the ice options of \conf{oil} and
 \conf{iceberg} with an \conf{ice\_stream} do not run on its mesh. On the layers of ROMS, which follow the bottom, one capability row, \code{side\_terrain}, admits the modules of a
@@ -1985,10 +1985,10 @@ silent fallbacks:
     (\code{source: waves}), \conf{oil}, \conf{sea\_ice} (\code{mode: two\_state}), and \conf{iceberg} are supported
     (\cref{tab:mod-capabilities,sec:mod-sides}); on the layers of ROMS \conf{iceberg} is not. On 3-D sigma
     meshes (FESOM-C, FVCOM) the same modules run, \conf{sea\_ice} on FVCOM only, whose files hold ice.
-    The field \conf{var\_az} is restricted to FESOM2 z-level, FESOM-C and FVCOM sigma, NEMO \conf{cgrid} and ROMS meshes. Runs with \code{velocity\_add} or
-    \code{velocity\_lock} (the generic RK driver) are restricted to \code{fesom2}, \code{fesomc}, \code{fvcom}, \code{healpix} dual meshes,
+    The field \conf{var\_az} is supported on every 3-D reader except NEMO \conf{tpoint} (\cref{sec:diff-vertical}). Runs with \code{velocity\_add} or
+    \code{velocity\_lock} (the generic RK driver) are restricted to \code{fesom2}, \code{fesom14}, \code{fesomc}, \code{fvcom}, \code{healpix} dual meshes,
     and side-velocity meshes (2-D via the unfused path, 3-D via \fn{side\_step\_3d}) on Euler, RK2, and RK4
-    with linear time reconstruction, \conf{mode.uv\_vertical: layer}, no \code{combined} diffusion, and no
+    with linear time reconstruction, no \code{combined} diffusion, and no
     primary \code{masked\_uv} field.
     Primary passive scalars (\fn{PrimaryField}) are refused on \conf{pchip} and HEALPix
     \code{pixel} meshes.

@@ -268,6 +268,18 @@ sea floor. 8 % of the positions are "after" in the first case and 6 % in the sec
 - **Time step.** The error halves with the step; the table for steps of 30 min to 4 h stands in [mitgcm/ecco_v4r4.md](mitgcm/ecco_v4r4.md) §12.
 - Vertical velocity, temperature, salinity, sinking and the random walk on these files: [mitgcm/validation.md](mitgcm/validation.md) §9.
 
+### FESOM 1.4: physics modules, streams and vertical mixing
+
+`mesh.type: fesom14` was tested on synthetic files with known answers (`tests/test_fesom14_streams.py`, `tests/test_fesom14_var_az.py`, `tests/test_fesom14_pure_ice.py`, `tests/test_fesom14_column_runs.py`, `tests/test_column_mean_levels.py`) and on published CMIP6 output of AWI-CM-1-1-LR (experiment `hist-1950`, member `r1i1p1f2`, 2005: monthly currents, temperature and salinity, daily sea ice), together with hourly ERA5 wind and waves from a reanalysis, compared against a direct calculation from the files that does not use KELP:
+
+- **Pure sea ice (`mode: pure`):** 300 particles moved with the ice for 60 days differed from the ice speed in the files by 0.0004 m/s (median), at a mean speed of 0.12 m/s.
+- **Two-state sea ice (`mode: two_state`):** particles that froze into the ice differed by 0.0015 m/s while frozen in.
+- **Surface debris with wind and waves (30 days):** the end point of a day differed by 4 m (median) out of 24 km.
+- **Icebergs (800 m long, open water):** with a step of 1 hour, 31 m out of 16 km a day; with a step of 6 hours and hourly wind, 350 m a day because a 6-hour step is too long for hourly wind.
+- **Surface oil evaporation (10 days):** within 1 % of Fingas (2004) computed from the temperature in the files.
+- **Sediment resuspension (`buoyancy.resuspend`):** the grains lifted off the bed were exactly those over whose bed the current passed the threshold.
+- **Vertical mixing (`numerics.diffusion.var_az`):** with a synthetic diffusivity field on this mesh and water at rest, the depths of 4000 particles in each of 6 columns followed the diffusion equation, and evenly spread particles stayed even. No published FESOM 1.4 output with `Kv` is known to us.
+
 
 ## 4. Determinism and regression
 

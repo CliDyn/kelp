@@ -409,7 +409,7 @@ directions.
 ### Constant `A_z` (`az_const`)
 
 With a constant diffusivity `az_const` (m^2/s, available on every reader and the
-only source on FESOM 1.4 and NEMO `tpoint`), each sub-step adds a Brownian
+only source on NEMO `tpoint`), each sub-step adds a Brownian
 kick and folds the depth back into the local column by specular reflection
 (`diffusion_az_step_meters`, `reflect_depth`):
 
@@ -498,13 +498,14 @@ Two sources are selected per run:
 
 - `az_const` (m^2/s): a constant, works with every reader and both vertical
   coordinate systems;
-- `var_az` (dataset variable name): a full 3-D field on the vertical interfaces, supported on **every 3-D reader except FESOM 1.4 and NEMO `tpoint`**:
+- `var_az` (dataset variable name): a full 3-D field on the vertical interfaces, supported on **every 3-D reader except NEMO `tpoint`**:
   - **FESOM2**: node-based `(K, N)` on `nz` interfaces (same layout and `max_levels` trim as `w`, e.g. `Av`); non-finite entries are zeroed, `nz1` mid-layers are refused, and each particle reads its nearest node. `max_levels` above the floor makes the last kept interface the bottom of the kick (with a warning).
+  - **FESOM 1.4**: `Kv` in `<runid>.<year>.oce.diag.nc` (3-D `(time, nodes_3d)`, entry `k` = segment between levels `k` and `k+1`, needs ASCII mesh) or a level-wise field. Segments map onto levels (linear through segment midpoints; end segments at surface/bed; 0 below bed; `max_levels` trims after) and snapshots blend onto `u`'s records. Broken diagnostic `time` (`~1e-317`) is refused until rewritten from `iter` times model step; negative wet values are refused. No published FESOM 1.4 output with `Kv` is known to us.
   - **FESOM-C**: on nodes and sigma interfaces, `(time, sigma, node)` or `(time, node, sigma)`, as `w`, from `data.ncinput` or `data.ncinput_w`. Either `snu` or `Kv` (in FESOM-C `Kv = PR_num * snu`, where `PR_num` varies between code copies from `0.5` down to `1e-4`, and some closures add a `0.01` factor — check `fv_var.F90` and prefer `snu` or a field of your own if `Kv` is tiny). Layer or element variables (`Av`) are refused; missing values are zero; `max_levels` trims as on FESOM2; nearest node is read.
   - **FVCOM**: `kh` on nodes and sigma interfaces (`siglev`); `km` warns as viscosity ([fvcom.md](fvcom.md)).
   - **HEALPix (dual mesh)**: on the `K` interfaces in `data.ncinput` or `data.ncinput_scalars`, as `w`; layer fields (also with an empty last level) are refused, viscosities warn, missing columns above 5 % are refused ([healpix.md](healpix.md) §2, §5b).
   - **Side-velocity meshes** (NEMO `cgrid`, MITgcm, MOM6, ICON-O, Oceananigans, ROMS, `lonlat_centre`): at cell centres on the layer **interfaces** (one row per layer top, or one per interface), on the times of the velocities, from `data.ncinput` or `data.ncinput_scalars`. Values on layer centres are refused; viscosities warn; missing values in wet water at starting records are refused; `A_z` falls linearly to 0 at each cell's floor, partial cells included ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) §4b). Variable names and model notes: NEMO `cgrid` (`votkeavt`, `avt`, `difvho`, [nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) §4b), MITgcm (`KPPdiffT`, `KPPdiffS`, `GGL90Kr`, [mitgcm/vertical_and_sampling.md](mitgcm/vertical_and_sampling.md) §4), MOM6 (`Kd_interface`, `Kd_heat`, `Kd_salt`, `difvho`, `difvso` on remapped `z_i`, [mom6.md](mom6.md) §6), ICON-O (`A_tracer_v_to`, `A_tracer_v_so`, `difvho`, `difvso`, [icon.md](icon.md) §6), Oceananigans (`κc` / `κᶜ`, [oceananigans.md](oceananigans.md) §8), ROMS (`AKs`, `AKt`, [roms/mixing.md](roms/mixing.md) §6), `lonlat_centre` ([lonlat_centre.md](lonlat_centre.md) §7).
-  - The field is time-blended linearly like the other fields (`VelocityField.az`, lazily in temporal-interp runs). Readers without a field (FESOM 1.4, NEMO `tpoint`) refuse `var_az` before any output via `readers.check_az_source` (in `kelp run`, `kelp info`, and `FlowSampler`), naming `az_const`.
+  - The field is time-blended linearly like the other fields (`VelocityField.az`, lazily in temporal-interp runs). Readers without a field (NEMO `tpoint`) refuse `var_az` before any output via `readers.check_az_source` (in `kelp run`, `kelp info`, and `FlowSampler`), naming `az_const`.
 
 **Reflective column bounds** mirror the deterministic bounds:
 
@@ -579,7 +580,7 @@ output file is created, in `kelp run`, `kelp info`, and `FlowSampler`. A run
 with `var_az` also refuses to fall back to `az_const` if a velocity payload
 lacks the field. Multi-year FESOM2 datasets assemble `<var_az>.fesom.<year>.nc`
 into the family alongside u/v/w/ssh; HEALPix and every side-velocity reader also accept separate `var_az` files or stores in `data.ncinput_scalars` (`configuration/data.md` §5). Limitations: no
-horizontal interpolation of `A_z`, no `A_z` field on FESOM 1.4 or NEMO `tpoint`,
+horizontal interpolation of `A_z`, no `A_z` field on NEMO `tpoint`,
 and `A_z` is blended linearly in time (not PCHIP-reconstructed).
 
 ## 8. References

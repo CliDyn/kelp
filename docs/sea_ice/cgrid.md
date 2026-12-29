@@ -9,7 +9,7 @@
 Both modes of `modules.sea_ice` run on meshes whose velocities sit on the cell sides (`mesh.type: nemo` with `nemo_grid: cgrid`, and `mesh.type: mitgcm`):
 
 - **`mode: pure`** runs in 2-D (`mode.Fdrift2D: true`, `mode.Fdrift3D: false`, horizontal diffusion off), with the ice speeds as the run's own velocity field (`numerics.uv_interp: side`, the default on C-grid meshes).
-- **`mode: two_state`** runs in 2-D and 3-D z-level runs (`mode.uv_vertical: layer`), with the ocean as the primary velocity field and the ice read from a `data.aux_streams` entry whose `reader` is the reader of the run's own mesh (`nemo` or `mitgcm`) on the same grid.
+- **`mode: two_state`** runs in 2-D and 3-D z-level runs, with the ocean as the primary velocity field and the ice read from a `data.aux_streams` entry whose `reader` is the reader of the run's own mesh (`nemo` or `mitgcm`) on the same grid.
 
 ### 14.1 Which files fit
 

@@ -38,10 +38,13 @@
   `mesh.rotation` is resolved in [config.md](../config.md) (`ModeConfig.w_positive`,
   `MeshConfig.rotation`).
 - **`readers/fesom14/`** — FESOM 1.4 (a package: `reader.py` with `Fesom14Reader`;
-  `_ascii_mesh.py`, `_polygons.py`, `_layout.py`, `_timeaxis.py`): the mesh from an
+  `_ascii_mesh.py`, `_polygons.py`, `_layout.py`, `_timeaxis.py`, `_diffusivity.py`, `_streams.py`): the mesh from an
   ASCII mesh directory or recovered from the cell polygons of level-wise data;
-  level-wise or 3-D-node files; u/v/w on the levels (`native_uv_vertical = "level"`,
-  always linear in depth); each record's time resolved by the reader (no midpoint
+  level-wise, 3-D-node, or 2-D surface files (including pure sea ice with `variable_files`);
+  u/v/w on the levels (`native_uv_vertical = "level"`, always linear in depth);
+  vertical diffusivity `var_az` (`_diffusivity.py`: segment-to-level mapping and snapshot-to-record linear blend of `Kv` in `oce.diag.nc`, or level-wise);
+  auxiliary streams on the run's mesh (`_streams.py`, `reader: fesom14`);
+  each record's time resolved by the reader (no midpoint
   shift, `data.time_averaging` refused; `data.time_stamp` / `time_window` /
   `time_offset` when the files do not say what their stamps mean — the same keys the
   other readers take, whose axis `_timeaxis.resolve_stamps` resolves); a check-only

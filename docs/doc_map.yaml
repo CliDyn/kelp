@@ -13,6 +13,7 @@ architecture:
   verified_at: 249809ab
 aux_streams:
   code:
+  - src/kelp/readers/fesom14/_streams.py
   - src/kelp/core/config.py:AuxStreamConfig
   - src/kelp/core/config.py:parse_aux_streams
   - src/kelp/core/config.py:refuse_unread_streams
@@ -1169,6 +1170,8 @@ dev_writers:
   verified_at: c0d262c0
 diffusion:
   code:
+  - src/kelp/readers/fesom14/_diffusivity.py
+  - src/kelp/readers/_az.py:check_az
   - src/kelp/numerics/diffusion.py:diffusion_uniform_step_meters
   - src/kelp/numerics/diffusion.py:diffusion_em_step_meters
   - src/kelp/numerics/diffusion.py:diffusion_m1_step_meters

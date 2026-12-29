@@ -6,10 +6,10 @@ on FESOM-C from `examples/config_sediment_fesomc.yaml`.
 
 ## Setup
 
-3-D and forward, on `fesom2`, `healpix` (`dual`), `nemo` with `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`,
-`lonlat_centre`, `roms`, `fesomc` or `fvcom` (what is said of `fesomc` below holds for `fvcom` too). Refused on
-`fesom14`, with `data.eddy_velocity`, in 2-D, backward, with `rk45`, with `temporal_reconstruction: pchip`, and on `fesom2`, `healpix` and `fesomc` with another
-`uv_interp` than `barycentric` or `leastsq`. Refused too: a `mode.max_levels` (or an extract) without the lowest layer of
+3-D and forward, on `fesom2`, `fesom14`, `healpix` (`dual`), `nemo` with `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`,
+`lonlat_centre`, `roms`, `fesomc` or `fvcom` (what is said of `fesomc` below holds for `fvcom` too). Refused
+with `data.eddy_velocity`, in 2-D, backward, with `rk45`, with `temporal_reconstruction: pchip`, and on `fesom2`, `fesom14`, `healpix` and `fesomc` with another
+`uv_interp` than `barycentric` or `leastsq` (`barycentric` on `fesom14`). Refused too: a `mode.max_levels` (or an extract) without the lowest layer of
 a wet column, and `waves` with `mesh.nemo_partial_cells: porous`. Switch vertical mixing on (`numerics.diffusion.az_enabled: true`):
 without it a lifted grain sinks straight back (KELP warns).
 

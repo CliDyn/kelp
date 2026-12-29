@@ -318,16 +318,17 @@ to their pre-step position and marked OUTSIDE.
   sampling and rotation, `velocity_add` drivers in module order, guarded
   combine `select(S == 0, U, U + S)`, optional lock pass on `alpha != 0` with
   3-D `W` zeroing and `select` replacement, final arrival check, and all-masked
-  hold/revert); for families that dispatch to `"unfused"`, it calls the unfused
-  integrator on the whole array with `stage_hook`, `final_hook`, and `w_hold`;
+  for families routed to `"unfused"` (including `euler_3d_dl` and
+  `rk2_3d_bary_tinterp_dl`), it calls the unfused integrator on the whole array
+  with `stage_hook`, `final_hook`, and `w_hold`;
   for `"side_3d"`, it calls `numerics/side_velocity.py:side_step_3d` on the
   whole array with `stage_hook` (both kinds of velocity lock work there).
   When horizontal diffusion runs (`split` or `split_rk`), `_restore_locked_kick`
   restores every kicked array where `kh_scale == 0` right after the horizontal
   kick and before any `A_z` kick. When every velocity term is zero and
   `alpha == 0`, the generic driver reproduces the reference step bit for bit.
-  Unsupported families (`pchip_*`, `*_dl` depth-linear, `euler_combined_em`,
-  and `rk45`) are refused before any output.
+  Unsupported families (`pchip_*`, `euler_combined_em`, and `rk45`) are refused
+  before any output.
 - In a pure sea-ice run
   (`ResolvedModules.primary_mask` set by `modules.sea_ice`), `euler_step` /
   `rk2_step` / `rk4_step` receive `ice=IceStepArgs(...)` and dispatch to

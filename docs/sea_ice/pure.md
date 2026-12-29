@@ -19,7 +19,7 @@ Sea-ice models handle velocity over open water and thin ice differently:
 
 Pure-ice mode therefore masks velocities and decides the ice end strictly from
 the sea-ice concentration field `conc_var`, never from the velocity magnitude.
-On node meshes (FESOM2, HEALPix dual), `u`, `v`, and `A` are evaluated on the
+On node meshes (FESOM2, FESOM 1.4, FVCOM, HEALPix dual), `u`, `v`, and `A` are evaluated on the
 containing triangle or quad using barycentric or Wachspress vertex weights
 `λ_k`. On C-grid meshes, ice velocities are read as normal speeds on the cell
 sides (`nemo` with `nemo_grid: cgrid`, `mitgcm`, `roms`; [§14](cgrid.md)) or taken there from the
@@ -110,7 +110,7 @@ A pure-ice run sets these core keys in addition to `modules.sea_ice`:
 - `mode.Fdrift2D: true`, `mode.Fdrift3D: false`, and `mode.sigma_layer` null
   or `0`.
 - `mode.var_u` and `mode.var_v` **explicitly named** (e.g., `uice` / `vice` on
-  FESOM2, `avg_siue` / `avg_sivn` on DestinE HEALPix, `uuice` / `vvice` on FVCOM, `siu` / `siv` on ICON-O and MOM6, `uice` / `vice` on ROMS, `usi` / `vsi` on Copernicus Marine products). Leaving either unset is
+  FESOM2, `siu` / `siv` on FESOM 1.4, `avg_siue` / `avg_sivn` on DestinE HEALPix, `uuice` / `vvice` on FVCOM, `siu` / `siv` on ICON-O and MOM6, `uice` / `vice` on ROMS, `usi` / `vsi` on Copernicus Marine products). Leaving either unset is
   refused so a pure-ice run cannot silently read ocean velocities.
 - `numerics.uv_interp: barycentric` on node meshes (required by the masked
   stencil), or `numerics.uv_interp: side` on C-grid meshes ([§14](cgrid.md)).
@@ -121,8 +121,13 @@ A pure-ice run sets these core keys in addition to `modules.sea_ice`:
   `numerics.diffusion.enabled: false` (horizontal diffusion is refused), and
   `numerics.integrator` one of `euler`, `rk2`, or `rk4` (`rk45` is refused).
 - A **declared time clock** (`data.time_averaging`, or `data.time_stamp` +
-  `data.time_window`; see §3) and `time.on_exhausted: stop` (`cycle` is
-  refused).
+  `data.time_window`; on `mesh.type: fesom14` leave `data.time_averaging` unset
+  because its reader resolves the clock from the files; see §3) and
+  `time.on_exhausted: stop` (`cycle` is refused).
+- On **FESOM 1.4**: `mesh.meshpath` points at the ASCII mesh directory or at
+  the ocean files that carry the levels and cell polygons, and `data.ncinput`
+  points at the ice files (2-D node fields such as `siu`, `siv`, `siconc`,
+  `sithick`); `mode.sigma_mean` must be `false`.
 - On **HEALPix**: `mesh.healpix_geometry: dual` (`pixel` is refused),
   `mesh.wet_mask_vars` naming one or two variables of an ocean-velocity store
   pointed to by `mesh.meshpath` (e.g., `[uo, vo]`), `data.ncinput` for `u`,
@@ -195,6 +200,10 @@ use:
 For longer means the window in 2 and 3 is `calendar_month`, or a duration such as `5 d`.
 True instantaneous snapshots take `data.time_averaging: instant` (or
 `data.time_stamp: instant` with `data.time_window`).
+On **`mesh.type: fesom14`**, leave `data.time_averaging` unset (it is refused
+when set): the reader resolves each record's window centre from the files' time
+bounds or output schedule, and `kelp info` reports
+`the clock of the files (each record at its window centre)`.
 
 ### Partial averaging windows and CF time bounds
 
@@ -398,7 +407,7 @@ release dates instead).
 
 | Stage | Condition | Refusal |
 |---|---|---|
-| Config load (`resolve_config`) | 3-D run, diffusion enabled, `rk45`, or mesh other than `fesom2`, `healpix`, or C-grid (`side`) | Capability rows `rk45`, `side_3d`, `side_terrain_other`, or `sea_ice_other`. |
+| Config load (`resolve_config`) | 3-D run, diffusion enabled, `rk45`, or mesh other than `fesom2`, `fesom14`, `fvcom`, `healpix`, or C-grid (`side`) | Capability rows `rk45`, `side_3d`, `side_terrain_other`, or `sea_ice_other`. |
 | Config load (`resolve_config`) | `numerics.uv_interp` not `barycentric` (node meshes) or `side` (C-grid meshes), `temporal_reconstruction: pchip`, `mode.sigma_layer` not null/0, `mode.var_u`/`var_v` unset, no declared clock, HEALPix `pixel` geometry, `time.on_exhausted: cycle`, or HEALPix without `mesh.wet_mask_vars` | Facts refusal naming `modules.sea_ice` and the key to set ([configuration/module_sea_ice.md](../configuration/module_sea_ice.md) §8.3). |
 | Config load (`statistics`) | `u`/`v`/`u_eddy`/`v_eddy` quantities, `log_properties`, `extrema`, `references`, or items not handling `RETIRED` | Refused naming the offending key ([statistics.md](../statistics.md)). |
 | Reader open / `prepare` | FESOM2 `FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation != 0`; non-yearly FESOM2 directory or year gap; missing `mode.var_v` in separate `v` file; HEALPix wet-mask grid mismatch | Refused before any output, naming the file or store. |

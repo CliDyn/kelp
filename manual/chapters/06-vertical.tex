@@ -487,8 +487,7 @@ missing values, so a surface mask that drifts between records is refused rather 
 \paragraph{Refusals.} The option \conf{linear} is refused for two-dimensional tracking
 (\conf{Fdrift3D: false}); for a mesh whose layers are neither z-levels, sigma layers nor layers that follow the bottom (ROMS); for an interpolator outside the
 layout's row --- node layout takes \conf{barycentric} only, element layout \conf{leastsq},
-\conf{edge\_leastsq} or \conf{barycentric}, side layout \conf{side}; together with a physics module that adds a velocity
-(\conf{windage}, \conf{stokes}, \conf{oil}, \conf{iceberg}, and \conf{sea\_ice} with \conf{mode: two\_state}); for the \conf{rk45} integrator, which is two-dimensional only
+\conf{edge\_leastsq} or \conf{barycentric}, side layout \conf{side}; for the \conf{rk45} integrator, which is two-dimensional only
 (the step's entry gate refuses a depth-linear field for it as well); for a reader whose $u$ and $v$ sit
 on the levels (FESOM~1.4); for element-layout data on a z-level mesh without element bottoms (a mesh
 diagnostic with neither \code{nlevels} nor \code{zbar\_e\_bottom}, an ASCII mesh directory, or a region

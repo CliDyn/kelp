@@ -37,7 +37,7 @@ are refused with specific guidance.
 | `rise_law` | — | `tkalich` | `tkalich` or `johansen2000`. |
 | `windage` | `1` | `0.02` with `stokes`, `0.03` without | Finite fraction in `[0, 0.1]` (`0.02` is 2 %, not percent). Setting `0` disables wind drag. |
 | `stokes_attribution` | — | `fitted_with_stokes` when `stokes` is active and `windage` is omitted | `fitted_with_stokes`, `fitted_without_stokes`, or `unknown`. Required with `stokes` (`waves`) and an explicit `windage`; refused without `stokes`. |
-| `ice_ramp` | — | `false` | Boolean. `true` requires `ice_stream` on the run's own mesh (`fesom2`, `fvcom`, `healpix`, `nemo` with `nemo_grid: cgrid`, `mitgcm`, `icon`, `mom6`, `roms` or `lonlat_centre`). |
+| `ice_ramp` | — | `false` | Boolean. `true` requires `ice_stream` on the run's own mesh (`fesom2`, `fesom14`, `fvcom`, `healpix`, `nemo` with `nemo_grid: cgrid`, `mitgcm`, `icon`, `mom6`, `roms` or `lonlat_centre`). |
 | `emulsification` | — | `true` with `record`, `false` without | Boolean. `true` requires both `record` and `atmos_stream`. |
 | `y_max` | `1` | from `record` | Finite in `[0, 1)`. Overrides a record's maximum emulsion water content; refused without `record`. |
 | `f_bull` | `1` | from `record` | Finite in `[0, 1]`. Overrides a record's emulsion onset fraction; refused without `record`. |
@@ -46,7 +46,7 @@ are refused with specific guidance.
 | `mass_quantum_kg` | `kg` | `mass_max_kg * 2^-24` | Finite `>= sys.float_info.min`. Must satisfy `rint(mass_max_kg / q) < 2^53` (power of two) or `< 2^51` (otherwise). |
 | `atmos_stream` | — | *(unset)* | Entry of `data.aux_streams` with vector roles `u10`, `v10` (`m s-1`). |
 | `waves_stream` | — | *(unset)* | Entry of `data.aux_streams` with roles `hs` (`m`) and `<period_kind>` (`s`). |
-| `ice_stream` | — | *(unset)* | Entry of `data.aux_streams` with the reader of the run's own mesh (`fesom2`, `fvcom`, `healpix`, `nemo`, `mitgcm`, `icon`, `mom6`, `roms` or `lonlat_centre`) and roles `conc`, `u`, `v`. |
+| `ice_stream` | — | *(unset)* | Entry of `data.aux_streams` with the reader of the run's own mesh (`fesom2`, `fesom14`, `fvcom`, `healpix`, `nemo`, `mitgcm`, `icon`, `mom6`, `roms` or `lonlat_centre`) and roles `conc`, `u`, `v`. |
 | `dt_vert_s` | `s` | `60.0` | Finite `> 0`. Target vertical sub-step for droplet rise (`n_sub = max(1, ceil(|dt| / dt_vert_s))`). |
 | `max_forcing_interval_h` | `h` | `6.0` | Finite `> 0`. The run warns where consecutive `atmos_stream` or `waves_stream` records are further apart (§4.2). |
 | `ice_max_interval_d` | `d` | `1.0` | Finite `> 0`. The same for the `ice_stream` records. |
@@ -143,12 +143,12 @@ output records the value for wind and waves.
 
 ### 6.4 2-D and 3-D scope
 
-`oil` runs in 2-D and in 3-D (`mode.uv_vertical: layer`), on:
+`oil` runs in 2-D and in 3-D (`mode.uv_vertical: layer` or `linear`; on `fesom14` the velocities sit on the levels, so the key stays unset), on:
 
 - `mesh.type: fesom2` (capability rows `oil_fesom2_2d`, `oil_fesom2_z`),
 - `mesh.type: healpix` with `mesh.healpix_geometry: dual` (`oil_healpix_2d`,
   `oil_healpix_z`),
-- `mesh.type: fesomc` and `fvcom` (`oil_nodes`), on sigma layers in 3-D, and
+- `mesh.type: fesom14`, `fesomc`, and `fvcom` (`oil_nodes`; on sigma layers in 3-D for `fesomc` and `fvcom`), and
 - meshes with velocities on the cell sides: `mesh.type: nemo` with
   `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre` (`oil_side_2d` in 2-D,
   `side_3d_oil` in 3-D, with `roms` `side_terrain`),
@@ -163,7 +163,7 @@ repeat with the ocean ([aux_streams/repeating.md](../aux_streams/repeating.md)).
 
 The following are refused before any output and in `kelp info`:
 
-- `fesom14`, and `nemo` with `nemo_grid: tpoint` (capability row
+- `nemo` with `nemo_grid: tpoint` (capability row
   `oil_other`: `"oil does not run on this mesh in this version"`);
 - HEALPix `pixel` geometry (`"modules.oil: a once-per-step sample of '<var>'
   from the run's own output is not available on the HEALPix pixel geometry in
@@ -179,8 +179,6 @@ The following are refused before any output and in `kelp info`:
   velocity terms `"modules.oil: the PCHIP reconstruction is not supported with
   velocity terms in this version; valid: numerics.temporal_reconstruction:
   linear"`);
-- `mode.uv_vertical: linear` (`"modules.oil: mode.uv_vertical: linear; valid:
-  layer (the generic driver of the slick's wind and ice terms)"`);
 - `combined` diffusion composition (pair rule `oil_combined`: `"the combined
   composition adds the diffusion kick inside the Euler step, where the slick's
   wind and ice terms cannot act"`);

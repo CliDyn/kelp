@@ -75,18 +75,18 @@ modules:
     ice_max_interval_d: 1.0              # d; the same for the ice records
 ```
 
-- **Where it runs:** `fesom2` (node or element velocities), `healpix` (`dual`),
+- **Where it runs:** `fesom2` (node or element velocities), `fesom14`, `fvcom`, `fesomc`, `healpix` (`dual`),
   and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `lonlat_centre`),
-  2-D or 3-D z-levels, forward in
+  2-D or 3-D z-levels (and sigma layers on `fvcom` and `fesomc`), forward in
   time; `mesh.type: roms` in 2-D only. Sea ice (`ice_stream`) is read with the reader of the run's mesh; `oceananigans` and
   `fesomc` have none, set `lock: false` there. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
-  `local` or `walk` ([localization.md](../localization.md) section 7); `numerics.temporal_reconstruction: linear`; `mode.uv_vertical: layer`;
+  `local` or `walk` ([localization.md](../localization.md) section 7); `numerics.temporal_reconstruction: linear`; `mode.uv_vertical` `layer` or `linear` (on `fesom14` the velocities sit on the levels, so the key stays unset);
   `time.on_exhausted` `stop` or `cycle` (wind and ice repeat with the ocean,
-  [aux_streams/repeating.md](../aux_streams/repeating.md)). On `fesom2` and
-  `healpix`, `numerics.uv_interp` is `barycentric` or `leastsq`; on C-grids,
+  [aux_streams/repeating.md](../aux_streams/repeating.md)). On `fesom2`, `fesom14`, `fvcom`, `fesomc` and
+  `healpix`, `numerics.uv_interp` is `barycentric` or `leastsq` (`barycentric` on `fesom14`); on C-grids,
   `numerics.uv_interp` is set to `side` automatically and cutting `mode.max_levels`
   in 3-D is refused.
-- **`numerics.sample_interp`** must be `barycentric` or `nearest` on `fesom2` and
+- **`numerics.sample_interp`** must be `barycentric` or `nearest` on `fesom2`, `fesom14`, `fvcom`, `fesomc` and
   `healpix` with `side_melt: merino2016` (the default) or `rackow2017`; its own
   default `leastsq` is refused there. On C-grids the averages over the draft need
   no setting; `sample_interp` only chooses how the temperature at the keel is read (linear in

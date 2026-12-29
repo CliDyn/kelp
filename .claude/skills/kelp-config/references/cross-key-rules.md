@@ -43,8 +43,9 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
 - ROMS 3-D: no `mesh.moving_layers`, the layers always move with `zeta`, which must be in `data.ncinput`. `mesh.vertical_transform` only for
   files without `Vtransform` (skill `kelp-roms`, checklist 4).
 - Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s) or
-  `var_az` (supported on every 3-D reader except FESOM 1.4 and NEMO `tpoint`,
-  which support `az_const` only and refuse `var_az`): on FESOM2 z-levels (`Av`),
+  `var_az` (supported on every 3-D reader except NEMO `tpoint`,
+  which supports `az_const` only and refuses `var_az`): on FESOM2 z-levels (`Av`),
+  FESOM 1.4 (`Kv` in `<runid>.<year>.oce.diag.nc` on an ASCII mesh, or a level-wise field; `docs/diffusion.md` §7),
   FESOM-C sigma (`snu` or `Kv` on nodes and interfaces; `Av` on elements refused;
   `docs/diffusion.md` §7), FVCOM sigma (`kh`; `km` warns), HEALPix dual mesh
   (on the `K` interfaces, in `ncinput` or `ncinput_scalars`), and all

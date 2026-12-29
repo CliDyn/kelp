@@ -9,16 +9,16 @@
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 `modules.sea_ice` moves particles with the sea-ice velocity of the model, on `mesh.type: fesom2` (node-layout ice
-velocities), `mesh.type: healpix` (`mesh.healpix_geometry: dual`), and meshes with velocities on the cell sides
-(`mesh.type: nemo` with `nemo_grid: cgrid`, and `mesh.type: mitgcm`), and on `mesh.type: fvcom` with the ice of its files ([fvcom.md](fvcom.md) §6). It has two modes:
+velocities), `mesh.type: fesom14`, `mesh.type: healpix` (`mesh.healpix_geometry: dual`), meshes with velocities on the cell sides
+(`mesh.type: nemo` with `nemo_grid: cgrid`, `mitgcm`, `icon`, `mom6`, `roms` and `lonlat_centre`), and `mesh.type: fvcom` with the ice of its files ([fvcom.md](fvcom.md) §6). It has two modes:
 
 - **Pure sea-ice mode (`mode: pure`):** 2-D runs (`mode.Fdrift3D: false`, horizontal diffusion off) in which the
-  primary velocity field is the model's sea-ice velocity (`uice`/`vice` on FESOM2 with FESIM,
+  primary velocity field is the model's sea-ice velocity (`uice`/`vice` on FESOM2 with FESIM, `siu`/`siv` on FESOM 1.4,
   `avg_siue`/`avg_sivn` on DestinE HEALPix stores, `sivelu`/`sivelv` or `iicevelu`/`iicevelv` on NEMO `cgrid`, `SIuice`/`SIvice` on MITgcm, `uuice`/`vvice` on FVCOM, `siu`/`siv` on ICON-O and MOM6, `uice`/`vice` on ROMS, or `usi`/`vsi` on Copernicus Marine products). Each particle moves with the sea-ice velocity (interpolated across ice-covered
   element vertices on node meshes, or by the C-grid flux scheme from the four cell sides on side meshes), and retires
   once the ice under it is gone. Optional rules anchor slow, packed ice near the coast as `LANDFAST`, count survived
   summer minima (`year_class`), and record sampled diagnostics (`diagnostics: true`).
-- **Two-state sea-ice mode (`mode: two_state`):** 2-D or 3-D ocean runs (`mode.uv_vertical: layer`, horizontal
+- **Two-state sea-ice mode (`mode: two_state`):** 2-D or 3-D ocean runs (horizontal
   diffusion off or `split`, in 2-D on node meshes also `split_rk`) in which the ocean velocity is the primary field
   and the sea-ice velocity and concentration come from an auxiliary forcing stream on the run's own mesh
   (`data.aux_streams`). Particles drift with the ocean in water, freeze into the sea ice where concentration reaches

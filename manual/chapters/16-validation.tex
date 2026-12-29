@@ -123,7 +123,7 @@ bit-identical trajectories. The raw form and the ASCII mesh are thereby checked 
 description of its formats and on real geometry, not against real raw output. A mutation pass --- the
 level points moved half a layer, the sign of $\Wvel$ inverted, the resolved axis shifted by a day, the
 midpoint shift applied a second time, the depth and time blends in the reversed order, among others ---
-failed the pins named in the test module.
+failed the pins named in the test module. Physics-module runs on the same published CMIP6 output (sea ice, wind and waves, icebergs, oil evaporation, bed resuspension, and synthetic \conf{var\_az} vertical mixing) are compared against independent calculations in \srcfile{docs/validation\_and\_performance.md}, section~3.
 
 The MITgcm reader on several tiles is compared with a second program on the published monthly fluxes of the ECCO Version~4 Release~4
 state estimate. That program computes the exact path inside each cell from the fluxes through its sides

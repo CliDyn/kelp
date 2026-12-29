@@ -71,7 +71,11 @@ The module asks only for the fields that the chosen options use.
   Keep the step short, also on 5-day or monthly output: with a step of 5 days and hourly
   wind the icebergs went much too far. With a short step the interval of the ocean and ice
   records changed the way and the melt of the whole group little, but the place of the
-  single iceberg by 31 and 111 km in the median. This is one experiment and no general bound.
+  single iceberg by 31 and 111 km in the median. Even a 6-hour step is too long for hourly
+  wind: in an open-water check of 800 m icebergs on monthly ocean and hourly ERA5 wind, a
+  1-hour step differed by 31 m of 16 km a day from a direct calculation, while a 6-hour step
+  differed by 350 m a day ([validation_and_performance.md](../validation_and_performance.md) §3).
+  These are single experiments and no general bound.
 - **The step and the ocean records.** With `rk2` and `rk4` every record of the ocean must
   lie on a step ([time_integration.md](../time_integration.md)). Means of calendar months,
   placed at the middle of each month, therefore allow a step of at most 12 h, and a step
@@ -79,7 +83,7 @@ The module asks only for the fields that the chosen options use.
 - **Without sea ice.** With `lock: false` the `ice_stream` may be left out. The erosion
   is then that of open water, and `kelp info` says so. An `ice_stream` that is given
   must have `conc`, `u` and `v`, also with `lock: false`, where only `conc` is used.
-- **`mode.max_levels`** saves memory in 3-D runs on FESOM2 and HEALPix. The levels that
+- **`mode.max_levels`** saves memory in 3-D runs on FESOM2, FESOM 1.4 and HEALPix. The levels that
   are kept must reach the deepest keel, and with `basal_level: keel` the middle of the
   layer below it, because the temperature at the keel is taken between the middles of two
   layers. The refusal names the smallest `max_levels` that is enough. In 3-D on C-grid

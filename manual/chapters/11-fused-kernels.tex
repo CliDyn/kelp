@@ -105,8 +105,8 @@ the mesh size.
 When configured physics modules attach \code{velocity\_add} or \code{velocity\_lock} kernels, the fixed-step
 integrators dispatch instead through the generic Runge--Kutta driver (\fn{generic\_step} in
 \srcfile{backends/numba/rk\_driver.py}), which mirrors ten fused twin families in contiguous particle blocks
-and runs the unfused paths and the steps on cell sides through hooks of their own; it refuses PCHIP,
-velocities linear in depth and \conf{em}/\conf{m1} diffusion (\cref{sec:surf-rk-twins}).
+and runs the unfused paths (including the depth-linear z-level families linear in time) and the steps on cell sides through hooks of their own; it refuses PCHIP
+and \conf{em}/\conf{m1} diffusion (\cref{sec:surf-rk-twins}).
 
 \section{Bit-identity}\label{sec:fused-identity}
 

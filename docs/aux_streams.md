@@ -2,7 +2,7 @@
 
 > **Covers:** auxiliary forcing streams (`data.aux_streams`) — YAML
 > configuration, stream clocks, the stream readers (`cf_latlon`, `fesom2`,
-> `healpix`, `fvcom`, and the readers of C-grid meshes for sea ice), calendars, coverage, cadence, units, vector frames,
+> `fesom14`, `fvcom`, `healpix`, and the readers of C-grid meshes for sea ice), calendars, coverage, cadence, units, vector frames,
 > the `kelp info` block, memory and read-ahead, limits, and how physics
 > modules declare stream requirements, `update_state`, and `velocity_add`
 > kernels.
@@ -88,14 +88,14 @@ data:
 | Key | Default | Valid values and refusals |
 |---|---|---|
 | *(stream name)* | — | `[a-z][a-z0-9_]{0,31}`, never `primary` (reserved for the run's own velocity data); never both `x` and `x_time` (their trajectory attributes `aux_stream_x_time` would collide; refused naming both). |
-| `reader` | *(required)* | `cf_latlon` (CF rectilinear latitude-longitude files), `healpix` (HEALPix pixels of any resolution, on any mesh), `fesom2` or `fvcom` (on the run's own mesh), `nemo`, `mitgcm`, `icon`, `mom6`, `roms`, or `lonlat_centre` (sea ice on the run's own C-grid mesh only; any other registered reader with `open_stream` is also accepted). Another registered reader is refused as `"not a stream reader in this version"`; an unknown name raises the reader registry's error. |
-| `path` | *(required)* | A file, a directory, a glob pattern, a Zarr store, a kerchunk reference (`.json`, `.parq`, `.parquet`), or a list of these. Relative paths resolve against the configuration file's directory and a leading tilde expands. GRIB files (`.grib`, `.grb`, `.grib2`, `.grb2`, or regular files starting with the four bytes `GRIB`) are refused: convert to NetCDF or Zarr first. |
-| `variables` | *(required)* | A non-empty mapping from a role name (`[a-z][a-z0-9_]*`) to: a variable name string, a non-empty list of variable name strings (summed elementwise at load, `NaN` where any member is `NaN`), or `{name: <str or list>, units: <str>}`. |
+| `reader` | *(required)* | `cf_latlon` (CF rectilinear lat-lon), `healpix` (any resolution, any mesh), `fesom2`, `fesom14`, or `fvcom` (run's own mesh), `nemo`, `mitgcm`, `icon`, `mom6`, `roms`, or `lonlat_centre` (sea ice on run's C-grid mesh only; any other registered reader with `open_stream` is accepted). Other registered readers are refused as `"not a stream reader in this version"`. |
+| `path` | *(required)* | File, directory, glob, Zarr store, kerchunk reference (`.json`, `.parq`, `.parquet`), or list of these. Relative paths resolve against the config directory; `~` expands. GRIB files (by suffix or leading `GRIB` bytes) are refused: convert to NetCDF or Zarr first. |
+| `variables` | *(required)* | Non-empty mapping from role (`[a-z][a-z0-9_]*`) to a variable name, a non-empty list of names (summed elementwise, `NaN` if any member is `NaN`), or `{name: <str or list>, units: <str>}`. |
 | `time_averaging` | — | `mean` (end-stamped means shifted to window midpoints) or `instant`. Refused next to `time_stamp`, `time_window`, or `time_offset`, and `none` is refused. |
 | `time_stamp`, `time_window`, `time_offset` | — | Same syntax and rules as `data.time_stamp`, `data.time_window`, and `data.time_offset` (`configuration/data.md` §5): places each record at its exact window centre. `time_stamp` and `time_window` come together; `time_offset` requires them. Refused next to `time_averaging`. |
-| `vector_frame` | `geographic` | Only `geographic` is accepted in this version; `grid` is refused (`"grid-relative vectors are not rotated in this version"`). |
-| `lon_name`, `lat_name`, `time_name` | `null` | Explicit coordinate variable names; `cf_latlon` only (refused with another reader). |
-| `healpix_zoom` | `null` | Non-negative integer zoom level (`nside = 2**zoom`) used when a HEALPix store carries no `crs`; `healpix` only (refused with another reader). |
+| `vector_frame` | `geographic` | Only `geographic` is accepted; `grid` is refused (`"grid-relative vectors are not rotated in this version"`). |
+| `lon_name`, `lat_name`, `time_name` | `null` | Explicit coordinate variable names; `cf_latlon` only. |
+| `healpix_zoom` | `null` | Non-negative integer zoom level (`nside = 2**zoom`) when a HEALPix store lacks `crs`; `healpix` only. |
 
 ### Use checks before any output
 
@@ -270,6 +270,11 @@ share one file-combining path (`readers/streams.py:combine_source_variables`):
   built-in module reads a 3-D field at the stages.
 - Vector roles pass `check_fesom_frame` on every source file before bare
   variables are extracted.
+
+### `fesom14` — streams on the run's FESOM 1.4 mesh
+
+- `mesh.type: fesom14` only; 2-D, level-wise, or 3-D `(time, nodes_3d)` fields (the last needs an ASCII mesh; 3-D fields sit on levels).
+- Uses the stream's own clock (`output_schedule` is ignored). Mean-output vectors are east/north; restart, `oce.mean.nc`, and `oce.diag.nc` files are refused. Sea-ice missing-value rules match FESOM2 (missing conc/volume and open-water speeds become 0; thickness stays missing; residual speeds are left for the mask).
 
 ### `fvcom` — wind and ice of the FVCOM files
 
@@ -453,7 +458,7 @@ Every module receives vector components in the **tracking frame** — modules
 never rotate vectors themselves:
 
 - **Without `mesh.rotation`:** arrays are used as read.
-- **Mesh streams (`fesom2`, `healpix` on the nodes of the run) under `mesh.rotation`:** each record's
+- **Mesh streams (`fesom2`, `fesom14`, `fvcom`, `healpix` on the run's nodes) under `mesh.rotation`:** each record's
   vector pair is rotated once into the tracking frame when loaded into the
   stream cache (`numerics/stream_sampling.py:rotate_record_vectors`), using the
   mesh nodes' geographic coordinates and the same rotation as the primary
@@ -603,22 +608,17 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
   fields only; stream fields are not written to trajectory stores.
 - **No period of its own:** under `time.on_exhausted: cycle` a stream repeats with
   the period of the ocean records (§4), not with another one.
-- **Scope with `velocity_add` kernels:** supported on `fesom2`, `fesomc`, `fvcom`, `healpix`
-  (`dual`), and side-velocity C-grid meshes (every reader of
-  `cgrid_modules.md`) in 2-D and 3-D with
-  `mode.uv_vertical: layer`, with integrators `euler`/`rk2`/`rk4`,
+- **Scope with `velocity_add` kernels:** supported on `fesom2`, `fesom14`, `fesomc`, `fvcom`, `healpix`
+  (`dual`), and side-velocity C-grid meshes (`cgrid_modules.md`) in 2-D and 3-D
+  (`mode.uv_vertical: layer` or `linear`; unset on `fesom14`), with `euler`/`rk2`/`rk4`,
   `temporal_reconstruction: linear`, and diffusion off or `split`/`split_rk`
-  (`uniform`, or `hastings1970` in 3-D, on side-velocity meshes, isotropic `kh_zonal == kh_meridional`
-  and optional `A_z` in 3-D; not `combined`, not `rk45`, not `pchip`, not
-  `uv_vertical: linear`, not NEMO T-point, not FESOM 1.4, and not
-  combined with a masked primary sea-ice velocity). In runs
-  with a `velocity_add` kernel, every in-run statistics consumer of the primary
-  horizontal velocity (`u`, `v`, `u_eddy`, `v_eddy`, `delta_u`/`delta_v`,
-  `change_u`/`change_v`, `statistics.references`, `age_moments`
-  `velocity`/`davis`, `log_properties` or `along_path.extrema` naming `u`/`v`,
-  and `FlowSampler`/`sample_velocity`) is refused before any output because the
-  statistics sampler reads the primary velocity rather than the modified
-  particle velocity; `w` keeps its normal rules.
+  (`uniform`, or 3-D `hastings1970`; isotropic `kh_zonal == kh_meridional` and optional `A_z`
+  in 3-D on C-grids; not `combined`, `rk45`, `pchip`, NEMO T-point, or a masked primary sea-ice
+  velocity). In runs with a `velocity_add` kernel, every in-run statistics consumer of primary
+  horizontal velocity (`u`, `v`, `u_eddy`, `v_eddy`, `delta_u`/`delta_v`, `change_u`/`change_v`,
+  `statistics.references`, `age_moments` `velocity`/`davis`, `log_properties`/`along_path.extrema`
+  naming `u`/`v`, and `FlowSampler`/`sample_velocity`) is refused before output because the
+  sampler reads the primary velocity rather than the drifted velocity; `w` keeps its normal rules.
 
 ---
 

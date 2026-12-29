@@ -92,22 +92,22 @@ modules:
 | `particle_mass_kg` | `1.0` | Release mass per particle (`> 0`, kg) when the seed file has no fifth column (unused when a weight column is present). |
 | `mass_max_kg` | `particle_mass_kg` (required with seed weight column) | Upper bound on release mass (`> 0`, kg); fixes the mass quantum across shards. |
 | `mass_quantum_kg` | `mass_max_kg * 2^-24` | Mass quantum (`>= sys.float_info.min`, kg); `rint(mass_max_kg / q)` must be `< 2^53` (power of two) or `< 2^51` (otherwise). |
-| `atmos_stream`, `waves_stream`, `ice_stream` | *(unset)* | Names of `data.aux_streams` entries (`atmos_stream` roles `u10`/`v10` in `m s-1`; `waves_stream` roles `hs` in `m` and `<period_kind>` in `s`; `ice_stream` with the reader of the run's own mesh -- `fesom2`, `fvcom`, `healpix`, `nemo`, `mitgcm`, `icon`, `mom6`, `roms` or `lonlat_centre` -- and roles `conc`, `u`, `v`). |
+| `atmos_stream`, `waves_stream`, `ice_stream` | *(unset)* | Names of `data.aux_streams` entries (`atmos_stream` roles `u10`/`v10` in `m s-1`; `waves_stream` roles `hs` in `m` and `<period_kind>` in `s`; `ice_stream` with the reader of the run's own mesh -- `fesom2`, `fesom14`, `fvcom`, `healpix`, `nemo`, `mitgcm`, `icon`, `mom6`, `roms` or `lonlat_centre` -- and roles `conc`, `u`, `v`). |
 | `dt_vert_s` | `60.0` | Target vertical sub-step (`> 0`, s) for droplet rise (`n_sub = max(1, ceil(|dt| / dt_vert_s))`). |
 | `max_forcing_interval_h` | `6.0` | Interval (`> 0`, h) between consecutive `atmos_stream` or `waves_stream` records above which the run warns ([oil/setup.md](../oil/setup.md) §4.2). |
 | `ice_max_interval_d` | `1.0` | The same (`> 0`, d) for `ice_stream` records. |
 | `seed` | `numerics.diffusion.seed` | Integer in `[0, 2^64)` for entrainment and droplet-size draws. |
 
 - **Scope, combinations, beaching, and statistics:**
-  - Runs on `fesom2`, `fesomc`, `fvcom`, `healpix` (`dual` geometry), and C-grid side-velocity
+  - Runs on `fesom2`, `fesom14`, `fesomc`, `fvcom`, `healpix` (`dual` geometry), and C-grid side-velocity
     meshes (`nemo` with `nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre`; capability rows
     `oil_side_2d` in 2-D, `side_3d_oil` and, for `roms`, `side_terrain` in 3-D, `docs/oil/setup.md` §6.5) in
     2-D (`vertical: false`, `mode.sigma_layer` null or `0`, `mode.sigma_mean:
-    false`) and 3-D (`mode.uv_vertical: layer`), with
+    false`) and 3-D (`mode.uv_vertical: layer` or `linear`; on `fesom14` the velocities sit on the levels, so the key stays unset), with
     `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or
     `split`/`split_rk` (`uniform`, or `hastings1970` in 3-D, on C-grid meshes, isotropic in 3-D with
     `nemo_partial_cells: shrunk`; `combined` refused); `time.on_exhausted`
-    `stop` or `cycle` (the streams repeat with the ocean). Refused on `fesom14`, `nemo` (`tpoint`),
+    `stop` or `cycle` (the streams repeat with the ocean). Refused on `nemo` (`tpoint`),
     HEALPix `pixel`, `rk45`, and `pchip`.
   - Release depth must be `0` on every seed row. With `numerics.beaching.enabled:
     true`, `resuspension` must be `never` (refused at load otherwise).

@@ -10,10 +10,12 @@ The time-axis decisions of a pure-ice run (a module with a `masked_uv` requireme
 from the data before any output. Pure functions on arrays and on datasets the caller opened; nothing here changes
 the readers, the resolved axis or the run clock. `kelp.readers` and `cftime` are imported inside the functions.
 
-- **`clock_text(data_cfg) -> str`:** the declared clock in words: `"time_averaging: mean (end-stamped means at
-  window midpoints)"`, `"time_averaging: instant"`, or `"time_stamp: <s>, time_window: <w>[, time_offset: <o>]
+- **`clock_text(data_cfg, *, from_files=False) -> str`:** the declared clock in words: `"time_averaging: mean (end-stamped means at
+  window midpoints)"`, `"time_averaging: instant"`, `"time_stamp: <s>, time_window: <w>[, time_offset: <o>]
   (each record at its window centre)"` (no suffix for `time_stamp: instant`: snapshots sit at their stamps; the
-  stamp options are read first; a run never has both). No clock declared:
+  stamp options are read first; a run never has both), or when `from_files=True` (readers with
+  `ReaderDeclaration.clock_from_files = True`, i.e. `fesom14`, where `data.time_averaging` stays unset)
+  `"the clock of the files (each record at its window centre)"`. No clock declared (with `from_files=False`):
   `ValueError(CLOCK_REFUSAL)`, the three cases (end-stamped means -> `time_averaging: mean`; centre-stamped ->
   `time_stamp: centre` + `time_window: calendar_day`; start-stamped -> `time_stamp: start` + `time_window:
   calendar_day`), without the `modules.<name>: ` prefix that `preflight._module_error` adds. The default guess
@@ -116,8 +118,9 @@ the run reads, before any output and in `kelp info`.
   **`units_attribute(ds, conc_var)`:** the variable's `units` (attributes, then encoding) or None.
 - **`conc_segments(reader_name, ds, config, conc_var, indices, time_dir) -> [Segment(label, merged, start,
   stamps)]`:** the source files of `conc_var`, each opened header-only with the reader's opener and passed through
-  `source_axis` (stamps as written, the record count). FESOM2 yearly layout: one segment per
-  `<conc_var>.fesom.<YYYY>.nc` (`readers/fesom2.py:_fesom2_var_files`); record `k` of the `j`-th file is merged
+  `source_axis` (stamps as written, the record count). Readers exposing `variable_files(config, var)` (such as
+  `Fesom14Reader` and `Fesom2Reader` yearly `<conc_var>.fesom.<YYYY>.nc` via `_fesom2_var_files`) supply the
+  per-file segments in time order; record `k` of the `j`-th file is merged
   record `sum(n_i, i < j) + k` — the order `_open_var_mf` combines the files in (`by_coords`, overlaps refused),
   which holds under the stamp options too, where the merged axis no longer carries the source stamps (a test pins
   that each file's decoded stamps equal the merged stamps on its range, per-file and common epochs, `standard` and
