@@ -131,6 +131,11 @@
   (`data.maps`, `LonLatMap`): bilinear point value (`map_centre` via
   `numerics/bilinear.py`) and least finite value within a great-circle radius
   (`map_least`, `@njit(parallel=True)`). Notes: [numerics/sampling.md](../numerics/sampling.md).
+- **`numerics/read_columns.py`** — blends in time only the columns a 3-D unfused
+  stage reads (`columns_pay`, `reading_columns`, `w_columns`, `release`, `buffers`),
+  filling thread-local NaN buffers for the particles' stencils and falling back to a
+  whole-field blend when many particles make per-column fills dearer. Notes:
+  [integrators/step_functions.md](../integrators/step_functions.md).
 - **`numerics/integrators.py`** — Euler, RK2, RK4, RK45: fused Numba kernels and
   unfused paths, failure handling (`OUTSIDE` + `failure_reason`), diffusion
   composition, time-aware stages. `step(...)` returns a new state. Notes:

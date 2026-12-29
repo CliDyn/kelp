@@ -68,7 +68,7 @@
   `ncinput_v` / `ncinput_w` / `ncinput_eta` / `ncinput_scalars`, the `var_az`
   diffusion block, the stamp options; then the reader's `prepare`, with the run's
   mode; for HEALPix the store of each variable read, `describe_stores`) without
-  importing `tracking.py`. Notes:
+  importing `tracking.py` (except `tracking.diffusion_line` when diffusion is enabled). Notes:
   [tracking.md](../tracking.md); what `kelp info` applies and prints (the grid-hash
   cell) in [config.md](../config.md) and [mesh.md](../mesh.md).
 

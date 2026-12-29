@@ -63,7 +63,7 @@ modules:
     # seed: 7                            # integer in [0, 2**64); breakup: england2020 only
     grounding: true
     # bed_map: {map: bed, under: footprint}  # sea bed from data.maps.bed; under: footprint | centre
-    boundaries_as_coast: false           # true required on FVCOM and regional FESOM2/HEALPix; refused on C-grids
+    boundaries_as_coast: false           # true required on regional non-C-grid meshes; refused on C-grids
     rho_berg: 850.0                      # kg m-3, (800, 920)
     rho_water: 1025.0                    # kg m-3, [990, 1040); fresh water: about 1000
     c_air: 1.3                           # > 0
@@ -77,15 +77,15 @@ modules:
 
 - **Where it runs:** `fesom2` (node or element velocities), `fesom14`, `fvcom`, `fesomc`, `healpix` (`dual`),
   and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre`),
-  2-D or 3-D z-levels (and sigma layers on `fvcom` and `fesomc`), forward in
+  2-D or 3-D (z-levels, sigma layers on `fvcom` and `fesomc`, and layers that follow the bottom on `roms`), forward in
   time. Sea ice (`ice_stream`) is read with the reader of the run's mesh; `oceananigans` and
   `fesomc` have none, set `lock: false` there. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
   `local` or `walk` ([localization.md](../localization.md) section 7); `numerics.temporal_reconstruction: linear`; `mode.uv_vertical` `layer` or `linear` (on `fesom14` the velocities sit on the levels, so the key stays unset);
   `time.on_exhausted` `stop` or `cycle` (wind and ice repeat with the ocean,
   [aux_streams/repeating.md](../aux_streams/repeating.md)). On `fesom2`, `fesom14`, `fvcom`, `fesomc` and
   `healpix`, `numerics.uv_interp` is `barycentric` or `leastsq` (`barycentric` on `fesom14`); on C-grids,
-  `numerics.uv_interp` is set to `side` automatically and cutting `mode.max_levels`
-  in 3-D is refused.
+  `numerics.uv_interp` is set to `side` automatically; cutting `mode.max_levels`
+  in 3-D is refused on C-grids and on sigma layers.
 - **`numerics.sample_interp`** must be `barycentric` or `nearest` on `fesom2`, `fesom14`, `fvcom`, `fesomc` and
   `healpix` with `side_melt: merino2016` (the default) or `rackow2017`; its own
   default `leastsq` is refused there. On C-grids the averages over the draft need
@@ -94,7 +94,7 @@ modules:
 - **2-D runs** need `current: surface`, and with `decay: true` also `side_melt: neshyba_josberger1980`,
   `basal_level: surface` and `slip_ref: current`; `grounding: false` where the store has no bed;
   `mode.sigma_layer` null or `0` and `mode.sigma_mean: false`.
-- **Regional meshes and open edges:** on `fesom2` and `healpix` (a regional extract,
+- **Regional meshes and open edges:** on non-C-grid meshes (`fesom2`, `fesom14`, `fesomc`, `fvcom`, `healpix`) that are regional (a regional extract,
   `mesh.crop_bbox`, or less than 55 % of the globe) `boundaries_as_coast: true` is
   required; every edge of the mesh then acts as a coast, also the open ones. On
   C-grid meshes, closed sides and

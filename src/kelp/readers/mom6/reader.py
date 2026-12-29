@@ -1,5 +1,5 @@
 """MOM6 reader (``mesh.type: mom6``): NetCDF output on levels in metres (``z_l``) with the static
-file of the run, 2-D and 3-D, on regional grids.
+file of the run, 2-D and 3-D, on regional and global grids.
 
 A 3-D run takes the transports of the model through the cell sides, ``umo`` and ``vmo``; they hold
 the eddy transports too.  The vertical velocity comes from their continuity: the model writes none.

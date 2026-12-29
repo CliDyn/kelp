@@ -134,7 +134,8 @@ class ColumnSource:
     fields : tuple of (module_id, role, north, depth_property)
         The fields; ``D`` is the property ``depth_property`` of ``VelocityTerms.properties``.
     stretch : tuple of three arrays or None
-        Moving layers: ``J`` of the records ``a``, ``b``, ``t`` (:func:`column_stretch`).
+        Moving layers: ``J`` of the records ``a``, ``b``, ``t``; sigma layers: their surface
+        heights (:func:`column_stretch`).
     """
     mesh: Any
     layout: str

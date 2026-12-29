@@ -63,8 +63,8 @@ These are refused in 3-D. In a 2-D run (`mode.Fdrift2D: true`, the top layer) al
 | `mesh.crop_bbox is not supported by mesh.type roms; cut the files` | remove the key; the run may use the whole grid |
 | `diffusion.var_az: temp ... does not lie on the interfaces of the layers`, `diffusion.var_az: ... is not in the files ...; take AKs` | take `AKs` or `AKt`, or the constant `az_const` |
 | `AKt ... lies on the interfaces of the layers ...; only variables at the rho points can be sampled` | take it out of `mode.sample_vars` |
-| `wetdry_mask_rho is 1 where it is wet ... set beaching.dry_mask_var: dry_rho` | take `dry_rho`, which the reader makes from it ([layers.md](layers.md) §4) |
-| `data.aux_streams...: reader 'roms' is not a stream reader in this version` | the ice of the model cannot be read |
+| `beaching.dry_mask_var must be above 0.5 where a cell is DRY, and wetdry_mask_rho is 1 where it has water: set beaching.dry_mask_var: dry_rho ...` | take `dry_rho`, which the reader makes from it ([layers.md](layers.md) §4) |
+| `data.aux_streams.<name> has the reader roms, whose streams carry the sea ice of the run's own mesh alone ...` | take `cf_latlon` or `healpix` for wind, waves and light; `reader: roms` reads sea ice alone ([sea_ice/more_models.md](../sea_ice/more_models.md) §15) |
 | `data.eddy_velocity: the reader of mesh.type 'roms' adds no eddy-induced velocity ...` | remove the key ([eddy_velocity.md](../eddy_velocity.md)) |
 
 Refused on every C-grid: `rk45`, `temporal_reconstruction` other than `linear`, the diffusion schemes `em` and `m1`, `kh_zonal` other than `kh_meridional` in 3-D, `mode.max_levels` in 3-D, and beaching with `use_eta` or `zone_depth`,

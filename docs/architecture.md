@@ -318,7 +318,7 @@ to their pre-step position and marked OUTSIDE.
   sampling and rotation, `velocity_add` drivers in module order, guarded
   combine `select(S == 0, U, U + S)`, optional lock pass on `alpha != 0` with
   3-D `W` zeroing and `select` replacement, final arrival check, and all-masked
-  for families routed to `"unfused"` (including `euler_3d_dl` and
+  hold); for families routed to `"unfused"` (including `euler_3d_dl` and
   `rk2_3d_bary_tinterp_dl`), it calls the unfused integrator on the whole array
   with `stage_hook`, `final_hook`, and `w_hold`;
   for `"side_3d"`, it calls `numerics/side_velocity.py:side_step_3d` on the

@@ -304,7 +304,7 @@ and refusals: [aux_streams/healpix.md](aux_streams/healpix.md).
   (`masked_uv` and `conc_at` evaluators: `u`, `v`, `conc`, and optional
   `thickness` or `volume`) on the run's own cells and sides. Reading any plain
   field (such as wind or waves) from such a stream is refused:
-  use `reader: cf_latlon` for atmospheric and wave fields.
+  use `reader: cf_latlon` or `healpix` for atmospheric and wave fields.
 - **Layout and checks:** `u` and `v` must each be a single 2-D variable (a
   length-1 level dimension such as MITgcm `mnc` diagnostics is dropped; more
   levels are refused) on the run's own horizontal raster, storing the normal
@@ -425,7 +425,7 @@ written `m**-2`, `m^-2` or `m-2` and the micro sign in either form everywhere; t
 | `W m-2` | `W m-2`, `W m**-2`, `W m^-2`, `W/m2`, `W/m^2`, `W.m-2`, `watt m-2` |
 | `umol m-2 s-1` | `umol m-2 s-1`, `µmol m-2 s-1`, `umol/m2/s`, `micromol m-2 s-1`, `uE m-2 s-1`, `µE m-2 s-1`, `umol photons m-2 s-1` |
 | `mg m-3` | `mg m-3`, `mg/m3`, `mg m**-3`, `mg m^-3`, `mg Chl m-3`, `mg chl m-3`, `mg Chl/m3` |
-| `m s-1` | `m s-1`, `m/s`, `m s**-1`, `m s^-1`, `m.s-1` |
+| `m s-1` | `m s-1`, `m/s`, `m s**-1`, `m s^-1`, `m.s-1`, `meters s-1`, `metres s-1`, `meter s-1`, `metre s-1` |
 | `m` | `m`, `meter`, `metre`, `meters`, `metres` |
 | `s` | `s`, `second`, `seconds`, `sec` |
 
@@ -443,8 +443,7 @@ Rules:
   `J/m^2`, `J.m-2`, such as ERA5 accumulated radiation) is refused with a
   message to divide by the accumulation period first or use the mean-rate
   parameter.
-- Missing units or an unknown spelling is refused when the module requires a
-  units class.
+- A stress (`Pa`, `N m-2`) is refused for speeds, as are missing or unknown units.
 
 ---
 
@@ -653,9 +652,9 @@ and [`docs/dev/readers.md`](dev/readers.md)):
   module's own properties (record-scope float or integer, or trajectory-scope,
   with optional `write_when` masks); supports counter-based random draws keyed
   by `(seed, real_id, pid, g)`, the step-start `status` and `reason`,
-  `n_j2000`, `lon_geo`/`lat_geo` (with `needs_geo_pos=True`), `layer`/`layer_dz` on
-  3-D runs, and `on_bed` (1 for a particle at or below the bed of its column at the
-  step start, else 0) on 3-D runs with z-levels or ROMS layers.
+  `n_j2000`, `lon_geo`/`lat_geo` (with `needs_geo_pos=True`), and
+  `layer`/`layer_dz`/`on_bed` (1 at or below the column bed at step start, else
+  0) on 3-D runs.
   Diagnostic record properties that need not persist across restarts can set
   `PropertySpec(..., restart=False)` (e.g. `dvm_phase` in `modules.dvm`): they
   are omitted from checkpoints and hold the record fill wherever the kernel did

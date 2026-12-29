@@ -23,7 +23,7 @@
 | `berg_scale` | once | 1 | Icebergs per particle. |
 | `berg_q0` | once | quanta | Released mass. |
 | `berg_n_grounded`, `berg_n_refloated`, `berg_n_capsized` | once | 1 | How often the iceberg ran aground, floated again, capsized. |
-| `berg_n_held` | once | 1 | Steps held at a coast, an ice shelf, or (with `boundaries_as_coast: true`) an open edge of a regional FESOM2 or HEALPix mesh. On C-grids, icebergs that leave through an open edge are counted in neither `berg_n_held` nor `berg_n_slid`. |
+| `berg_n_held` | once | 1 | Steps held at a coast, an ice shelf, or (with `boundaries_as_coast: true`) an open edge of a regional FESOM2, FESOM 1.4, HEALPix, FVCOM or FESOM-C mesh. On C-grids, icebergs that leave through an open edge are counted in neither `berg_n_held` nor `berg_n_slid`. |
 | `berg_n_slid` | once | 1 | Steps in which the iceberg slid along one of them. |
 | `berg_n_locked` | once | 1 | Steps in the grip of the sea ice: the ice at the end of the step gives at least half of the velocity (`alpha` of [§2.3](physics.md) is 0.5 or more). Never for an iceberg that was longer than `lock_max_length_m` at the start of the step. |
 | `berg_n_no_wind`, `berg_n_no_water`, `berg_n_no_ice`, `berg_n_no_bed` | once | 1 | Steps with a missing value ([§4](inputs.md)). |

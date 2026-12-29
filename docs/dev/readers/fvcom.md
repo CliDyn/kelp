@@ -50,13 +50,13 @@ Files whose title says `Average output file!` get `cell_methods: time: mean` on 
   tracer box of the model. The thickness of a layer in a triangle is the mean share of its three nodes times the mean of `h + zeta`.
 - `w_from_continuity` sums the gain of the boxes from the surface down and gives every layer its share of the gain of the whole column: `w = f - levels * f[-1]`. That is the rise of the surface divided by the
   shares, so no second record of `zeta` is read, w is 0 at both ends, and an error of the balance of the files is spread by the thickness. `vertvl_edge.F` spreads it evenly over the levels; by share the result lies nearer to `omega` of the Gulf of Maine.
-- *Edge of the mesh:* the files do not tell the coast from the open boundary. At a node on the edge the water through the edge is counted where that makes the rise of its surface smaller.
+- *Edge of the mesh:* the files do not tell the coast from the open boundary. At a node on the edge the water through the edge is counted where that leaves less than `OPEN` (0.4) of the sum of the layers' gains and losses.
 - All layers are read, also with `mode.max_levels`: the sum needs them.
 
 ## Wind and ice as streams (`_ice.py`)
 
 `FvcomReader` is a `NodeStreams`. `elements_with_ice` repeats the mask of the model (`mod_ice2d.F`, `ISICEC`): two of the three nodes and the mean of the three have ice, or the element moves. `STREAM_ICE` = `vice`,
-`vsno`: opened where the files hold them, for the least mass. Tests: `tests/test_sigma_sea_ice.py`.
+`vsno`: opened where the files hold them, for the least mass. In a pure-ice run (`mode.var_u: uuice`), `open_dataset` opens `aice` (and `STREAM_ICE` where present), `probe_uv_layout` returns `"node"`, and `read_velocities` averages the ice speeds onto the nodes weighted by `element_areas * elements_with_ice`. Tests: `tests/test_sigma_sea_ice.py`.
 
 ## `viscofh`
 

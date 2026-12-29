@@ -101,7 +101,7 @@ the valid values. A key set to `null` counts as not given.
 | `seed` | — | `numerics.diffusion.seed` (default `0`) | Random seed for the Poisson breakup draw; integer in `[0, 2^64)`. Only with `breakup: england2020`; refused otherwise. |
 | `grounding` | — | `true` | Icebergs may run aground. |
 | `bed_map` | — | none | `{map: <name>, under: footprint \| centre}` (`under` defaults to `footprint`). Takes the sea bed for grounding from `data.maps.<name>` ([configuration/data.md](configuration/data.md) §5.3), falling back to the mesh bed where the map has no value ([iceberg/bed_map.md](iceberg/bed_map.md) §15). Refused with `grounding: false`. |
-| `boundaries_as_coast` | — | `false` | Must be `true` on a regional FESOM2 or HEALPix mesh and on FVCOM, where every edge then acts as a coast, also the open ones. Refused on C-grid meshes ([§13](#13-scope-and-limits)), which distinguish coasts from open edges ([§7](iceberg/inputs.md)). |
+| `boundaries_as_coast` | — | `false` | Must be `true` on a regional FESOM2, FESOM 1.4, HEALPix, FVCOM or FESOM-C mesh, where every edge then acts as a coast, also the open ones. Refused on C-grid meshes ([§13](#13-scope-and-limits)), which distinguish coasts from open edges ([§7](iceberg/inputs.md)). |
 | `rho_berg` | kg m-3 | `850.0` | Density of the iceberg; between 800 and 920. |
 | `rho_water` | kg m-3 | `1025.0` | Density of the water; from 990 to below 1040. In a lake give that of fresh water, about 1000. |
 | `c_air`, `c_water` | 1 | `1.3`, `0.9` | Drag coefficients of the wind drift; above 0. |
@@ -231,7 +231,7 @@ these numbers. A run that is resumed with another value is refused.
 
 | Mistake | The refusal |
 |---|---|
-| `numerics.sample_interp` left at its default `leastsq` (FESOM2, HEALPix, FESOM-C, FVCOM; on C-grids it needs no setting) | `the mean of 'temp' over a depth is taken with numerics.sample_interp barycentric or nearest (got leastsq)` |
+| `numerics.sample_interp` left at its default `leastsq` (FESOM2, FESOM 1.4, HEALPix, FESOM-C, FVCOM; on C-grids it needs no setting) | `the mean of 'temp' over a depth is taken with numerics.sample_interp barycentric or nearest (got leastsq)` |
 | No wind stream | `the configuration has no data.aux_streams.atmos, from which the module reads the roles 'u10', 'v10'; ...` |
 | `lock: true` without `ice_stream` | `lock: true needs ice_stream, the stream of the sea ice (conc, u, v) in data.aux_streams; ...` |
 | A limit of the length for a lock that is off | `lock_max_length_m: 80000.0 belongs to lock: true, and this run has lock: false; valid: no lock_max_length_m, or lock: true` |
@@ -246,12 +246,12 @@ these numbers. A run that is resumed with another value is refused.
 | Too many breakups per step in `england2020` | `breakup_rate_per_day: 40 makes 10 breakups per step of 21600 s; valid: at most 8 per step (a shorter numerics.dt or a smaller rate)` |
 | Sizes in kilometres | `width_m of 1 of 1 bergs is outside [1, 500000] m, the first in seed row 1 (0.8); sizes are in metres; ...` |
 | A seed below the surface | `release depth 5 m in seed row 1; valid: 0 (an iceberg floats at the sea surface)` |
-| Regional FESOM2 or HEALPix mesh | `the mesh covers 4.1 % of the globe, so some of its edges are open water and not coast, and the mesh does not say which; valid: a global mesh, or boundaries_as_coast: true to hold bergs at every edge` |
+| Regional FESOM2, FESOM 1.4, HEALPix, FVCOM or FESOM-C mesh | `the mesh covers 4.1 % of the globe, so some of its edges are open water and not coast, and the mesh does not say which; valid: a global mesh, or boundaries_as_coast: true to hold bergs at every edge` |
 | `boundaries_as_coast: true` on a C-grid mesh | `boundaries_as_coast: true, and this mesh knows its open edges: bergs leave there and slide along the coast; valid: no boundaries_as_coast` |
 | Unsupported mesh (NEMO `tpoint`) | `icebergs do not run on this mesh in this version` |
 | Mesh without a bed depth | `grounding needs the bed depth and the mesh has none (zbar_n_bottom of the FESOM2 mesh file; a depth variable or 3-D output on HEALPix; a bathymetry or a mesh file with levels on a C-grid); valid: a mesh with depths, or grounding: false` |
 | NEMO `zps` mesh file without `e3t_0`, `e3u_0`, `e3v_0` in 3-D | `mesh file '<path>': the vertical grid has partial steps (zps) but the file lacks e3t_0 / e3u_0 / e3v_0; full reference cells would misplace the floor and the fluxes (use a mesh_mask / domain_cfg that carries them)` |
-| C-grid sea-ice speeds not on U and V points | `data.aux_streams.ice: sea ice: <n> closed cell sides have a speed: these are not the normal speeds at the U and V points of the grid (<u_var>, <v_var>)` ([sea_ice/cgrid.md](sea_ice/cgrid.md) §14.1) |
+| NEMO, MITgcm or ROMS sea-ice speeds not on U and V points | `data.aux_streams.ice: sea ice: <n> closed cell sides have a speed: these are not the normal speeds at the U and V points of the grid (<u_var>, <v_var>)` ([sea_ice/cgrid.md](sea_ice/cgrid.md) §14.1) |
 | `bed_map` with `grounding: false` | `bed_map: the map <name> is read by the test of the grounding, and this run has grounding: false; valid: no bed_map, or grounding: true` |
 | `bed_map` naming a map not in `data.maps` | `modules.iceberg: bed_map: data.maps has no map '<name>'; valid: ...` |
 | A map in `data.maps` no module reads | `data.maps.<name> is read by no module; remove it` |
@@ -308,7 +308,7 @@ every run.
 `numerics.integrator: rk45`, `numerics.temporal_reconstruction: pchip`, every other
 physics module beside `iceberg`, NEMO `tpoint`, the
 eddy-induced velocity ([eddy_velocity.md](eddy_velocity.md)), sea ice from
-`cf_latlon`, C-grid sea-ice speeds that are not on U and V points,
+`cf_latlon`, NEMO, MITgcm and ROMS sea-ice speeds that are not on U and V points,
 `boundaries_as_coast: true` on C-grid meshes, and in 3-D on C-grid meshes and on sigma layers cutting
 `mode.max_levels`.
 
@@ -357,7 +357,7 @@ eddy-induced velocity ([eddy_velocity.md](eddy_velocity.md)), sea ice from
 10. **Thin sea ice does not hold icebergs** ([§2.3](iceberg/physics.md)). Set `lock_strength: false` if the
    concentration alone should decide.
 11. **The interval of the ocean records is looked at only when the module reads the ocean itself.** With `current: surface` and `decay: false` there is no warning about ocean records that are far apart, although the drift lacks the same motions ([§4](iceberg/inputs.md)).
-12. **One bed depth per iceberg, however long it is.** Without `bed_map` it is that of the nearest node on FESOM2, HEALPix, and surface-only C-grid mesh files, or the floor of the containing cell on C-grids with levels (including 2-D runs on a 3-D mesh file), with sea-surface elevation 0 m on C-grids unless the layers move with the surface. On a coarse mesh, icebergs ground at the sides of shallow cells, and where an iceberg runs aground and how long it rests depend on the resolution of the mesh ([§2.7](iceberg/physics.md) and point 2). Supply a finer sea-bed relief with `bed_map` when grounding on banks matters ([iceberg/bed_map.md](iceberg/bed_map.md) §15).
+12. **One bed depth per iceberg, however long it is.** Without `bed_map` it is that of the nearest node on FESOM2, FESOM 1.4, HEALPix, FVCOM, FESOM-C, and surface-only C-grid mesh files, or the floor of the containing cell on C-grids with levels (including 2-D runs on a 3-D mesh file), with sea-surface elevation 0 m on C-grids unless the layers move with the surface. On a coarse mesh, icebergs ground at the sides of shallow cells, and where an iceberg runs aground and how long it rests depend on the resolution of the mesh ([§2.7](iceberg/physics.md) and point 2). Supply a finer sea-bed relief with `bed_map` when grounding on banks matters ([iceberg/bed_map.md](iceberg/bed_map.md) §15).
 13. **The coast is that of the mesh.** Icebergs slide along its edges (on C-grids, along closed cell sides) without friction, and on C-grids leave through open edges as `OUTSIDE` ([§7](iceberg/inputs.md)).
 14. **An iceberg is a rectangle.** Its mass is length × width × thickness × density. Real giant icebergs
     fill less than the rectangle around them: for A68A it gives 7,030 km² instead of the observed 5,719 km².

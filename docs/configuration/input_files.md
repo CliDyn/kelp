@@ -69,7 +69,7 @@ file with the grid.
 **MOM6 (`mesh.type: mom6`; user page [mom6.md](../mom6.md))** — no directory scanning. `ncinput`, `ncinput_v` and
 `ncinput_scalars` take a file, a glob, or a list; every variable may have files of its own; `ssh`
 is read from `ncinput`. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused. `mesh.meshpath` is the static file of the run, with the
-same rows and columns as the output.
+same rows and columns as the output, or the `deptho` file of a CMIP6 archive.
 
 **ICON-O (`mesh.type: icon`; user page [icon.md](../icon.md))** — no directory scanning. `ncinput`, `ncinput_v` and
 `ncinput_scalars` take a file, a glob, or a list; every variable may have files of its own, with the same cells in the same
@@ -332,7 +332,7 @@ misses them in an interpolated RK run, and options that do not go with the mesh 
 layout of u and v (`uv_interp`, `uv_vertical`, `integrator`). It
 opens the data as a run does, through the same helper: `ncinput` with
 `ncinput_v`/`ncinput_w`, `ncinput_eta`, `ncinput_scalars` (HEALPix, NEMO
-`cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_kh` with `hastings1970` and `var_az` with `az_enabled`), the diffusion block when it reads a `var_az` field (FESOM2,
+`cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_kh` with `hastings1970` and `var_az` with `az_enabled`), the diffusion block when it reads a `var_az` field or 2-D `em`/`m1` Kh fields (FESOM2,
 FESOM 1.4, FVCOM, NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`), the `data.time_*` stamp options (passed to the `fesom14` reader,
 applied to the opened dataset for every other one) and, for `fesom14` and `fvcom` with
 beaching enabled, `beaching.dry_mask_var`; it cuts

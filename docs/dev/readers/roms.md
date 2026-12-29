@@ -20,7 +20,7 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
 | Of cell `(j, i)` | In the files |
 |---|---|
 | centre | rho `(j + 1, i + 1)` |
-| corner in the south-west | psi `(j, i)`, or the mean of the four rho points around it |
+| corner in the south-west | psi `(j, i)`, or the mean of the four rho points around it (also when psi is constant, e.g. 0 everywhere) |
 | west side, length `2 / (pn_a + pn_b)` | `u[j + 1, i]` |
 | south side, length `2 / (pm_a + pm_b)` | `v[j, i + 1]` |
 
@@ -64,6 +64,7 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
 - A sampled variable lies at the rho points, in the layers of u or at the surface; its place is told by its size, because the names of
   the dimensions differ. `AKs`, `AKt` lie on `s_w` and are refused as samples.
 - `_records.held` lists at most 15 names in a message.
+- *Sea ice:* `RomsReader` inherits `SideStreams` (`_open_stream_file`, `_stream_shapes`) for sea-ice streams and pure sea ice (`keep_gaps=True` in `prepare` and `read_velocities`, leaving open-side NaNs, skipping `no_other_river` and `dries`, and zeroing NaN on `ReaderData.rivers` so no ice leaves through a river).
 
 ## Cells that fall dry (`WET_DRY`)
 

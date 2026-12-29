@@ -255,13 +255,13 @@ supported`, and the Oceananigans reader with `<n> columns have land above water 
 supported`. Where a C-grid model represents ice shelves as land, their front is a closed
 coast like any other.
 
-**Regional meshes and open edges.** On FESOM2 and HEALPix, the mesh does not say which of its
-edges are coast and which are open water. A run on a regional FESOM2 or HEALPix mesh is
+**Regional meshes and open edges.** On FESOM2, FESOM 1.4, HEALPix, FVCOM and FESOM-C, the mesh does not say which of its
+edges are coast and which are open water. A run on a regional mesh of these types is
 therefore refused unless `boundaries_as_coast: true` is set. Every edge then acts as a coast,
 also the open ones: icebergs do not leave the region, they collect at its edges and melt
-there. `berg_n_held` and `berg_n_slid` count the steps at open edges too, so on a regional
-FESOM2 or HEALPix mesh they do not tell how often an iceberg met a real coast. Keep the
-region large enough, and leave the melt near its open edges out of a map. A FESOM2 or HEALPix
+there. `berg_n_held` and `berg_n_slid` count the steps at open edges too, so on such a regional
+mesh they do not tell how often an iceberg met a real coast. Keep the
+region large enough, and leave the melt near its open edges out of a map. Such a
 mesh counts as regional when it was cut by one of KELP's extraction tools or by
 `mesh.crop_bbox`, or when it covers less than 55 % of the globe (the world ocean covers about
 71 %).

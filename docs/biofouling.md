@@ -182,7 +182,7 @@ Preflight therefore emits a recorded `OuterGuard("biofilm-depth coupling", ...)`
 
 ### 4.3 Layer-crossing counter and optional `guard.w_max`
 
-On every step where a particle starts `ALIVE` with valid temperature and salinity, KELP checks whether `|bf_w| * |dt| > guard.layer_fraction * layer_dz` (strict inequality; `guard.layer_fraction` defaults to `0.5`, and `layer_dz` is the thickness of the model z-level layer holding the particle at step start). Each exceeding particle-step increments `bf_layer_cross_steps`.
+On every step where a particle starts `ALIVE` with valid temperature and salinity, KELP checks whether `|bf_w| * |dt| > guard.layer_fraction * layer_dz` (strict inequality; `guard.layer_fraction` defaults to `0.5`, and `layer_dz` is the thickness of the model layer holding the particle at step start (on sigma or moving layers, that of the moment)). Each exceeding particle-step increments `bf_layer_cross_steps`.
 
 Because `r_tot` and `bf_w` grow dynamically with the biofilm, `biofouling` has no built-in static speed bound. If you supply `guard.w_max` (m s⁻¹, positive), preflight emits an `OuterGuard("layer crossing", ...)` warning whenever `|dt| > guard.layer_fraction * dz_min / guard.w_max` and (when vertical `A_z` diffusion is enabled) a `"warn"` `SubstepGuard("layer crossing", ...)` against `dt_sub`. Without `guard.w_max`, `biofouling_guard_w_max` is recorded as `"none"` and only `bf_layer_cross_steps` monitors layer crossings.
 

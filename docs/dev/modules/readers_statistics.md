@@ -61,10 +61,13 @@
   W or with `w_cart` before any output and in `kelp info` (repeated in
   `read_velocities`); rejects `mesh.rotation`. Notes: [readers.md](../readers.md).
 - **`readers/fvcom/`** — FVCOM (a package: `_declare.py` with `DECLARATION`;
-  `_mesh.py` with `FvcomGrid`, `load`; `reader.py` with `FvcomReader`): triangular
+  `_mesh.py` with `FvcomGrid`, `load`; `_continuity.py` with `w_from_continuity`;
+  `_ice.py` with `elements_with_ice`; `reader.py` with `FvcomReader(NodeStreams)`): triangular
   mesh on sigma coordinates (including per-node levels via `Mesh.sigma_nodes`),
-  vertical velocity `omega`, vertical diffusivity `kh`, `dry_nodes` tidal-flat
-  mask, and projected velocity rotation to east/north; rejects `mesh.rotation` and
+  vertical velocity `omega` (or `mode.w_source: continuity` from `u`/`v`), vertical diffusivity `kh`,
+  horizontal diffusivity fields (`var_kh` and 2-D `em`/`m1`, with `var_kh_factor`), `dry_nodes` tidal-flat
+  mask, wind and ice streams (`reader: fvcom`) and pure sea ice (`uuice`/`vvice` averaged onto nodes),
+  and projected velocity rotation to east/north; rejects `mesh.rotation` and
   `crop_bbox`. Notes: [readers/fvcom.md](../readers/fvcom.md); user page
   [../fvcom.md](../../fvcom.md).
 - **`readers/healpix.py`** — HEALPix stores (Zarr, NetCDF, kerchunk): the mesh is
@@ -173,9 +176,9 @@
   `outer_flow`; `reader.py` with `OceananigansReader`): `LatitudeLongitudeGrid` with a floor, W from
   continuity, layers at rest or moving with eta. Notes: [readers/cgrid.md](../readers/cgrid.md); user page
   [../oceananigans.md](../../oceananigans.md).
-- **`readers/mom6/`** — MOM6 (a package: `_declare.py` with `DECLARATION`, option `rho0`; `_grid.py` with `Grid`,
-  `ReaderData`, `load_grid`, `build_mesh`, `lies`, `level_axis`; `reader.py` with `Mom6Reader`, `bring_above_the_floor`):
-  regional output on levels in metres, side speeds from mass transports, layers moving with `ssh`, W from continuity. Notes:
+- **`readers/mom6/`** — MOM6 (a package: `_declare.py` with `DECLARATION`, option `rho0`; `_cmip6.py` with `open_file`, `own_names`, `static_of`; `_grid.py` with `Grid`,
+  `ReaderData`, `load_grid`, `build_mesh`, `lies`, `level_axis`; `reader.py` with `Mom6Reader(SideStreams)`, `bring_above_the_floor`):
+  regional and global output (with the north fold and CMIP6 archive files) on levels in metres, side speeds from mass transports, layers moving with `ssh`, W from continuity, `var_az`, and sea ice. Notes:
   [readers/mom6.md](../readers/mom6.md); user page [../mom6.md](../../mom6.md).
 - **`readers/icon/`** — ICON-O (a package: `_declare.py` with `DECLARATION`; `_grid.py` with `Triangles`, `Transfer`, `ReaderData`,
   `load_triangles`, `interfaces`, `build_mesh`; `reader.py` with `IconReader`): triangles cut into three quadrilaterals each, transports

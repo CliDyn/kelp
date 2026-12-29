@@ -70,7 +70,7 @@ Before any output is written (in `kelp run`, `kelp info`, and `FlowSampler`), KE
 
 **Refusals and warnings:**
 
-- Refused at load: `var_kh` with `enabled: false`, with another scheme, or beside `kh_zonal > 0` or `kh_meridional > 0`; `var_kh_zonal`, `var_kh_meridional`, or `dres_m` with `hastings1970`; `kh_zonal != kh_meridional`; `composition` other than `split`.
+- Refused at load: `var_kh` with `enabled: false`, with another scheme, or beside `kh_zonal > 0` or `kh_meridional > 0`; `var_kh_zonal`, `var_kh_meridional`, or `dres_m` with `hastings1970`; `kh_zonal != kh_meridional`; `composition` other than `split`; `var_kh_factor` `<= 0`, non-finite, or without `var_kh`.
 - Refused before output (and in `kelp info` and `FlowSampler`): 2-D runs (`mode.Fdrift3D: false`; use `em` in 2-D), `numerics.periodic_lon` or `periodic_lat`, `nemo_grid: tpoint`, `nemo_partial_cells: porous`, `integrator: rk45`, and any field on interfaces, sides, or corners or with missing/negative wet values.
 - Warning: `mode.max_levels` with a layered `var_kh` warns that below the last kept layer its value holds.
 - Output and resume: `kelp info` and the run log print `Kh=var '<name>'` (or `Kh=<value> m^2/s` for a constant); when `var_kh` is set, trajectory output records the global attribute `diffusion_var_kh` (and `diffusion_var_kh_factor`) and the run record stores both for resume checks.

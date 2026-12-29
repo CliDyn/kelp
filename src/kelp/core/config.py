@@ -1004,8 +1004,8 @@ def ts_convention_refusal(value: object) -> str:
 # ---------------------------------------------------------------------------
 
 #: The readers of plain fields and of nodes that a stream may name
-#: (``data.aux_streams.<name>.reader``); the others, which read the sea ice on the cells and
-#: sides of the run's own mesh, are those of the registry with ``open_stream``.
+#: (``data.aux_streams.<name>.reader``); the others, on the nodes or the cells of
+#: the run's own mesh, are those of the registry with ``open_stream``.
 STREAM_READERS: Tuple[str, ...] = ("cf_latlon", "fesom2", "healpix")
 #: The keys of one stream, in the order the refusals list them.
 AUX_STREAM_KEYS: Tuple[str, ...] = (

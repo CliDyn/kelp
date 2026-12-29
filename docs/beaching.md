@@ -111,8 +111,8 @@ sits over the bottom right now. Two details matter:
   (`vertical/ice_shelves.md` §6.6).
 
 The four criteria (on meshes with velocities on the cell sides, such as NEMO
-`cgrid` and MITgcm, fixed levels replace drying depths and closed sides mark
-the coast; see §6):
+`cgrid`, MITgcm and ROMS, closed sides mark the coast and drying cells are given
+by a dry mask rather than `depth_min`; see §6):
 
 **`depth`** — strand the particle when the water over it is too shallow:
 `H_raw < depth_min`. This is the basic "ran aground" test. An optional dry-mask
@@ -381,7 +381,10 @@ Two practical notes:
 
 On an Arakawa C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or `lonlat_centre`,
 `Mesh.sides`), beaching and resuspension run in both 2-D and 3-D. The mesh has
-z-levels, or with `roms` layers that follow the bottom, with no drying cells, and the reader records which cell sides are
+z-levels, or with `roms` layers that follow the bottom; water depth is not
+measured against `depth_min` (cells that fall dry, as in ROMS and CROCO with
+`WET_DRY`, are marked by `dry_mask_var`), and the reader records which cell
+sides are
 closed (`SideGrid.closed_sides`: no flow at any level, land behind the side; a
 single-cell side that is not closed is an open edge of a regional mesh or crop).
 

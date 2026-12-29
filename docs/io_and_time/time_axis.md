@@ -129,7 +129,10 @@ epochs) before any of this — for raw output of a job that started at a time of
 day other than 00:00, whose stamps all sit early by that time of day. A window
 is never estimated from the spacing of neighbouring stamps, and every record the
 source says must exist has to be there: a gap refuses the run. All variables of
-a run must resolve to the same records (instants and windows).
+a run must resolve to the same records (instants and windows), except a vertical
+diffusivity (`numerics.diffusion.var_az`), whose records are blended linearly in
+time onto u's instants (and held at the nearest record outside them;
+[diffusion.md](../diffusion.md) §7).
 
 The resolved instants become the dataset's time coordinate, and nothing
 downstream moves them again: `run_tracking` gives no `time_averaging` warning

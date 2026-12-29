@@ -575,14 +575,18 @@ only one side carries `Kh`.
 Two derived uses of the same lerp:
 
 - **RK stage-time lerp.** On non-autonomous flows, RK stages must evaluate the
-  velocity at the substep time `t + c_k·dt`. Each stage materialises
-  `vel.lerp(vel_next, α_k)` with stage fraction
+  velocity at the substep time `t + c_k·dt` with stage fraction
   $\alpha_k = c_k\,\dfrac{dt}{dt_{\text{to\_next}}}$ (e.g. `c = (0, ½, ½, 1)` for
-  RK4). `α_k = 0` reuses the start field, `α_k = 1` reuses `vel_next`. In 3-D
-  steps on C-grids (`numerics.side_velocity.side_step_3d`),
-  `_make_stage_vels(..., lazy=True)` passes a `LazyLerpField` instead, and the
-  kernel blends only the side and cell values each particle reads
-  (`_point_values`, `_at`).
+  RK4). `α_k = 0` reuses the start field, `α_k = 1` reuses `vel_next`. In 2-D
+  unfused steps each stage materialises `vel.lerp(vel_next, α_k)`. In 3-D steps
+  on every mesh, `_make_stage_vels(..., lazy=is3d)` passes a `LazyLerpField`
+  instead, and only the values the particles read are blended: on C-grids inside
+  `numerics.side_velocity.side_step_3d` (`_point_values`, `_at`), in fused 3-D
+  node-layout RK2 inline per vertex, and in the unfused 3-D Euler, RK2 and RK4
+  steps through `numerics.read_columns.reading_columns` and `w_columns`
+  (falling back to a whole-field blend when enough particles make that cheaper,
+  and routing small 3-D Euler particle counts through the unfused path via
+  `columns_pay`).
 - **Sampling record-time re-lerp.** Output scalars are sampled from the velocity
   payload after it has been lerped to the record (post-step) time, so sampled
   diagnostics are consistent with the recorded position.

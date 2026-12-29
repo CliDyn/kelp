@@ -65,9 +65,17 @@ piecewise-linear profile from `0` to `D` divided by `D`: the value of the last w
 down to the column's bed, and below the bed the current counts as zero while a scalar holds the
 value of the last wet level.
 
+**On sigma layers (FVCOM, FESOM-C).** The draft `D` is divided by the local water depth
+`H` at the iceberg (the bed plus sea-surface elevation blended in the containing element, or
+at the nearest node outside every element), so the mean is taken over shares of the water
+column from `0` at the surface to `1` at the bed; where sigma levels differ from node to
+node, each iceberg uses the levels blended at its position (`numerics/column_mean.py:_as_shares`).
+Element-centred currents are fitted by a least-squares plane over the triangles around the
+nearest node, and scalars follow `numerics.sample_interp` (`barycentric` or `nearest`).
+
 **On C-grid meshes** ([iceberg.md](../iceberg.md) §13 lists them). The one column is the
 containing cell `c` itself, whose layers end at the cell floor `B` (partial bottom cells
-included). At the iceberg's position `(x, y)` in cell `c`, the velocity `U_k` of each wet
+included, and each cell's own layer thicknesses where layers follow the bottom). At the iceberg's position `(x, y)` in cell `c`, the velocity `U_k` of each wet
 layer `k` is computed from the normal speeds on the four sides of the cell with the flux
 scheme of Delandmeter and van Sebille (2019), including the side-to-cell thickness weights
 `e3_side / e3_cell`. The draft-mean current adds to the top-layer velocity `U_0` the
@@ -337,7 +345,7 @@ switches the test off.
 
 What the bed and elevation are depends on the mesh:
 
-- **FESOM2 and HEALPix.** The water depth is the bed at the nearest node plus the
+- **FESOM2, FESOM 1.4, HEALPix, FVCOM and FESOM-C.** The water depth is the bed at the nearest node plus the
   sea-surface elevation there.
 - **C-grid meshes.** In 3-D, and in 2-D
   whenever the mesh file carries vertical levels (MITgcm grids always have levels; a 3-D
@@ -353,7 +361,7 @@ What the bed and elevation are depends on the mesh:
   the depth at rest `H0`.
 
 **Coarse bed and bottom steps.** Because the bed is constant per cell on a C-grid (or per
-nearest node on FESOM2 and HEALPix) rather than a smooth slope, the depth jumps at cell
+nearest node on FESOM2, FESOM 1.4, HEALPix, FVCOM and FESOM-C) rather than a smooth slope, the depth jumps at cell
 sides (or halfway between nodes). An iceberg that passes over a bottom step into a
 shallower cell grounds behind the side of that cell, at most one step's travel inside it.
 On a coarse mesh, icebergs therefore ground at the sides of shallow cells, often with

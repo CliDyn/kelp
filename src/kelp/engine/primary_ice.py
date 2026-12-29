@@ -1341,12 +1341,11 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
     if thick_var is not None and thick_var not in ds.variables:
         raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r} (the conc_at "
                          "field requirement) is not in the dataset")
-    # the velocity layout: FESIM writes its velocities on the nodes, a C-grid model on the
-    # cell sides
+    # the ice moves with speeds at the nodes, on a C-grid with those on the cell sides
     on_sides = mesh.sides is not None
     probe = getattr(reader, "probe_uv_layout", None)
     if probe is not None and probe(ds, config.mode, mesh) != ("side" if on_sides else "node"):
-        raise ValueError("element u, v are refused: FESIM velocities are node fields")
+        raise ValueError("element u, v are refused: the speeds of the ice are read at the nodes; valid: mode.var_u and mode.var_v name the ice speeds of the model")
     from ..readers._declare import declaration
     clock = clock_text(config.data, declaration(reader_name).clock_from_files)
     if file_times is None:

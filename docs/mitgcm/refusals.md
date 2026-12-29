@@ -28,8 +28,8 @@ Refused by the MITgcm reader:
 - raw `.data`/`.meta` files (convert with `xmitgcm` first).
 
 Also refused on every C-grid (side-velocity) mesh: beaching
-without `on_failure` in `criteria` or with `depth` / `use_eta` /
-`zone_depth` ([beaching.md](../beaching.md) §6), unequal `kh_zonal` and
+without `on_failure` in `criteria`, with `depth` without `dry_mask_var`, or
+with `use_eta` / `zone_depth` ([beaching.md](../beaching.md) §6), unequal `kh_zonal` and
 `kh_meridional` in 3-D, `em`/`m1` horizontal diffusion, `rk45`, `pchip`
 temporal reconstruction,
 cutting `mode.max_levels` in 3-D, `iceberg` with diffusion or another module or
