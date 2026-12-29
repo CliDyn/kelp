@@ -776,15 +776,24 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     run byte-for-byte.
     """
     if diffusion.scheme == "hastings1970":
-        if not _is_3d(vel) or mesh.vertical_coord == "sigma":
-            raise NotImplementedError(
-                "diffusion.scheme='hastings1970' needs a 3-D run on z-levels or a C-grid")
+        if not _is_3d(vel):
+            raise NotImplementedError("diffusion.scheme='hastings1970' needs a 3-D run")
         from .varying_kh import node_kick
+        sigma = mesh.vertical_coord == "sigma"
+        levels = None if sigma else mesh.z_levels
 
-        def bed_of(z, nodes):
-            held = _clamp_z(z, vel, mesh, nodes, np.ones(z.size, dtype=bool))
-            return held, z - held > _BED_ROUNDING_M
-        return node_kick(post_det, mesh, dt, diffusion, vel, bed_of)
+        def water_of(lon, lat, z, nodes):
+            all_, H, dry = np.ones(z.size, dtype=bool), None, False
+            if sigma:
+                eta_end, w_interp = (vel.eta, "nearest") if sigma_col is None else sigma_col
+                H = _sigma_col_H(mesh, lon, lat, nodes, eta_end, all_, w_interp, Dmin)
+                layer = _sigma_layer(mesh, lon, lat, nodes, z / H, all_)
+                dry = np.asarray(mesh.depth)[nodes] + np.asarray(eta_end)[nodes] <= Dmin
+            else:
+                layer = np.searchsorted(levels, z, side="right") - 1
+            held = _clamp_z(z, vel, mesh, nodes, all_, Dmin=Dmin, z0b_min=z0b_min, H_col=H)
+            return held, z - held > _BED_ROUNDING_M, dry, layer
+        return node_kick(post_det, mesh, dt, diffusion, vel, water_of, 0.0 if sigma else float(levels[0]))
     if diffusion.scheme != "uniform":
         # Variable-Kh schemes never run through the split kick.  On
         # Euler they take the combined dispatch; on RK2/RK4
@@ -964,7 +973,7 @@ def _restore_locked_kick(post_det: ParticleState, kicked: ParticleState,
 
 def split_kicks(state: ParticleState, start: ParticleState, mesh: Mesh, dt: float,
                 vel: "VelocityField", *, time_dir: float, diffusion: DiffusionStepArgs,
-                terms=None, stretch_end=None) -> ParticleState:
+                terms=None, stretch_end=None, **column) -> ParticleState:
     """The horizontal and the vertical kick of a 3-D step, made outside the step function.
 
     The step loop calls it where the rules of the coast or of an ice shelf come between the flow
@@ -983,6 +992,8 @@ def split_kicks(state: ParticleState, start: ParticleState, mesh: Mesh, dt: floa
         The velocity terms of the step; a lock takes the horizontal kick back, on cell sides both.
     stretch_end : ndarray (E,) or None
         Moving layers: the stretch at the end of the step.
+    **column
+        On sigma layers ``Dmin``, ``z0b_min`` and ``sigma_col``, as the step function had them.
     """
     kh_scale = _lock_kh_scale(terms)
     if _is_side_3d(vel):
@@ -991,10 +1002,10 @@ def split_kicks(state: ParticleState, start: ParticleState, mesh: Mesh, dt: floa
         out = apply_side_kicks(start, state, mesh, vel, dt, time_dir, diffusion, elem, found,
                                stretch_end)
         return out if kh_scale is None else _restore_locked_kick(state, out, kh_scale)
-    out = _apply_split_diffusion_kick(start, state, mesh, dt, diffusion, vel)
+    out = _apply_split_diffusion_kick(start, state, mesh, dt, diffusion, vel, **column)
     if kh_scale is not None:
         out = _restore_locked_kick(state, out, kh_scale)
-    return _apply_split_az_kick(start, out, mesh, dt, diffusion, vel, time_dir=time_dir)
+    return _apply_split_az_kick(start, out, mesh, dt, diffusion, vel, time_dir=time_dir, **column)
 
 
 #: dummy (1, 1) field handed to the z-level Az loop when the run uses a
@@ -1607,6 +1618,15 @@ def _sigma_frac_for_uv(z, H) -> np.ndarray:
     f = np.asarray(z, dtype=np.float64) / np.asarray(H, dtype=np.float64)
     f = np.where(f < 0.0, 0.0, f)
     return np.where(f > 1.0, 1.0, f)
+
+
+def _sigma_layer(mesh, lons, lats, nearest, share, mask) -> np.ndarray:
+    """The layer that holds the share ``share`` of the water (0 at the surface, 1 at the bed)."""
+    if mesh.sigma_nodes is not None:
+        from .sigma_nodes import columns_at, layer
+        return layer(mesh, columns_at(mesh, lons, lats, nearest, mask), share)[0]
+    above = 1.0 - np.asarray(mesh.sigma, dtype=np.float64)
+    return np.clip(np.searchsorted(above, share, side="right") - 1, 0, above.size - 2)
 
 
 def _sigma_uv_coord(mesh, columns, z, H) -> np.ndarray:

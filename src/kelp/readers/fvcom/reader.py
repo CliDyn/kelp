@@ -14,10 +14,10 @@ from typing import Optional
 import numpy as np
 import xarray as xr
 
-from ...core.config import az_kick_runs
+from ...core.config import az_kick_runs, kh_field
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
-from .. import _TIME_UNIT_SECONDS, register, resolve_w_sign, set_meshpath
+from .. import _TIME_UNIT_SECONDS, _read_kh_fields, register, resolve_w_sign, set_meshpath
 from .._node_streams import NodeStreams, element_areas, elements_to_nodes
 from .._records import decode, files, held, join, once, open_raw_file
 from .._sides import refuse_other_times
@@ -35,6 +35,9 @@ LEVELS = ("siglay", "siglev")
 ICE_SPEED, COVER = ("uuice", "vvice"), "aice"
 #: 1 where a node is dry, made from ``wet_nodes`` of the files
 DRY = "dry_nodes"
+#: what the model writes of its horizontal mixing: without the coefficient of the namelist
+VISCOFH = "viscofh"
+KH_PAIR = ("var_kh_zonal", "var_kh_meridional")
 #: (u, v) of the model, the first pair in the files is taken; the depth mean only by its name
 PAIRS_2D = (("u", "v"), ("u_surface", "v_surface"))
 
@@ -128,6 +131,30 @@ def _field(raws: list, name: str, what: str, place: str, levels: tuple, hint: st
     return da
 
 
+def _kh_pair(diffusion) -> list:
+    """The variables of the schemes ``em`` and ``m1``, which run in 2-D only."""
+    if diffusion is None or not diffusion.enabled or diffusion.scheme not in ("em", "m1"):
+        return []
+    return [getattr(diffusion, key) for key in KH_PAIR]
+
+
+def _check_diffusion(diffusion) -> None:
+    """Refuse a field of the horizontal diffusivity that the run would not read, or read wrongly."""
+    head, both = "numerics.diffusion.", " and ".join(KH_PAIR)
+    pair = _kh_pair(diffusion)
+    if pair and not all(pair):
+        raise ValueError(f"{HEAD}: {head}scheme: {diffusion.scheme} needs the names of its fields: set {both} (one "
+                         "name for both where the mixing is the same in all directions)")
+    unread = [] if pair else [key for key in KH_PAIR if getattr(diffusion, key)]
+    if unread:
+        raise ValueError(f"{HEAD}: {head}{unread[0]} is read by scheme: em and m1 only; remove it, or set the scheme")
+    if VISCOFH in (*pair, kh_field(diffusion)) and diffusion.var_kh_factor is None:
+        raise ValueError(
+            f"{HEAD}: {VISCOFH} is not yet a diffusivity: the model writes it without the coefficient of its "
+            f"namelist. Set {head}var_kh_factor to HORIZONTAL_MIXING_COEFFICIENT of the run of the model (1.0 only "
+            "where it is 1)")
+
+
 def _refuse_layers_of_none(data: dict, names: dict, mode_cfg) -> None:
     """Refuse ``mode.sigma_layer`` and ``mode.sigma_mean`` of a 2-D run with speeds that have no layers."""
     flat = next((names[c] for c in "uv" if data[c].ndim == 2), None)
@@ -188,11 +215,10 @@ class FvcomReader(NodeStreams):
         has thinner water than the run resolves."""
         mode, numerics, grid = config.mode, config.numerics, mesh.reader_data
         bad = [key for key, wrong in (
-            ("mode.Vpuls", getattr(mode, "Vpuls", False)),
-            ("numerics.diffusion.var_kh_zonal", numerics.diffusion.var_kh_zonal),
-            ("numerics.diffusion.var_kh_meridional", numerics.diffusion.var_kh_meridional)) if wrong]
+            ("mode.Vpuls", getattr(mode, "Vpuls", False)),) if wrong]
         if bad:
             raise ValueError(f"mesh.type fvcom does not support {', '.join(bad)}; remove the keys")
+        _check_diffusion(numerics.diffusion)
         if mode.Fdrift3D and mode.var_w == "ww":
             raise ValueError("mode.var_w: ww is the vertical velocity in space, which holds the motion along the "
                              "sloping layers; the run needs omega, the flow through the sigma levels: remove "
@@ -229,7 +255,8 @@ class FvcomReader(NodeStreams):
         mesh : Mesh, optional
             The mesh of the run; needed where the speeds are to be turned to east and north.
         diffusion : DiffusionConfig, optional
-            ``var_az`` of a 3-D run with the vertical kick is opened too.
+            ``var_az`` of a 3-D run with the vertical kick is opened too, and the fields of ``em`` and
+            ``m1`` in 2-D.
         dry_mask_var : str, optional
             ``beaching.dry_mask_var``.
 
@@ -267,6 +294,9 @@ class FvcomReader(NodeStreams):
             if var_az == "km" or "momentum" in str(data[var_az].attrs.get("long_name", "")).lower():
                 warnings.warn(f"numerics.diffusion.var_az: {var_az} is a viscosity, the mixing of momentum. "
                               "Particles are mixed like salt and heat: take kh", RuntimeWarning, stacklevel=2)
+        for key, name in zip(KH_PAIR, _kh_pair(diffusion)):
+            if name and name not in data:
+                data[name] = _field(raws, name, f"numerics.diffusion.{key}", "node", ("", "siglay"))
         for name in dict.fromkeys([*(getattr(mode_cfg, "sample_vars", None) or ()),
                                    *([dry_mask_var] if dry_mask_var else [])]):
             if name in data:
@@ -367,7 +397,13 @@ class FvcomReader(NodeStreams):
                 resolve_w_sign(ds["w"], mode_cfg, "up") * read("w", n))
             if az_kick_runs(diffusion) and diffusion.var_az:
                 az = read(diffusion.var_az, n)
+        kh = [None] * 3
+        if pair := _kh_pair(diffusion):
+            fields = {name: ("node", layer_mean(a, mesh.sigma) if a.ndim == 2 else a)
+                      for name in pair for a in (read(name),)}
+            kh = _read_kh_fields(xr.Dataset(fields), 0, mesh, diffusion)
         return VelocityField(
+            kh_zonal=kh[0], kh_meridional=kh[1], kh_layout=kh[2],
             u=u.astype(dtype, copy=False), v=v.astype(dtype, copy=False),
             w=None if w is None else w.astype(dtype, copy=False), az=az, uv_layout=layout,
             eta=read("eta") if "eta" in ds else np.zeros(mesh.n_nodes),

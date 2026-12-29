@@ -29,7 +29,8 @@ import numpy as np
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
     az_kick_runs, check_az_dt_sub_max, eddy_velocity_paths,
-    kh_field, kh_kick_runs, refuse_unread_streams, resolve_composition, resolve_n_steps, resolve_time_params,
+    kh_factor, kh_field, kh_kick_runs, refuse_unread_streams, resolve_composition, resolve_n_steps,
+    resolve_time_params,
 )
 from . import seedcheck
 from .numerics.diffusion import DiffusionStepArgs
@@ -1650,6 +1651,8 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
                       "var_az", "az_enabled")}
         if kh_field(diff) is not None:
             ident["diffusion"]["var_kh"] = kh_field(diff)
+        if getattr(diff, "var_kh_factor", None) is not None:
+            ident["diffusion"]["var_kh_factor"] = diff.var_kh_factor
     # beaching's dry mask rides the scalar payload (run_tracking appends
     # it to the read set) — it must namespace the cache too (review
     # review 2026-08: a shared snapshot without it would silently
@@ -3449,7 +3452,7 @@ def _run_single_realization(
     kick_after = None
     if (walk_looks and (coast_line is not None or ceiling is not None)
             or walk_2d and coast_line is not None and mesh.sides is not None and mode.Fdrift3D):
-        from .numerics.integrators import split_kicks as kick_after
+        from .numerics.integrators import _sigma_end_eta, split_kicks as kick_after
     kick_beside_ice = None
     if ceiling is not None and walk_2d:
         from .numerics.integrators import _apply_split_diffusion_kick, _lock_kh_scale
@@ -4099,6 +4102,7 @@ def _run_single_realization(
                 az_n_sub=az_n_sub,
                 var_kh=kh_field(diff_cfg),
                 kh_columns=kh_wet,
+                kh_factor=kh_factor(diff_cfg),
             )
 
         # Snapshot of pre-step status for the on_failure remap (the
@@ -4355,7 +4359,11 @@ def _run_single_realization(
             state = _step_call(
                 kick_after, state, state_pre, mesh, step_len, vel, time_dir=time_dir,
                 diffusion=diff_args if column_hand_over is None else column_hand_over(diff_args),
-                terms=_sig_kw.get("terms"), stretch_end=stretch_end)
+                terms=_sig_kw.get("terms"), stretch_end=stretch_end,
+                **({} if not _sigma3d else {
+                    "Dmin": numerics.Dmin, "z0b_min": numerics.z0b_min,
+                    "sigma_col": (_sigma_end_eta(vel, vel_next, dt_to_next, step_len, recon, sigma_eta_end,
+                                                 eta_start=sigma_eta_start), numerics.w_interp)}))
             if open_edges is not None:      # a uniform kick can lead over an open edge
                 _left = coast.left_the_mesh(_flown, state, mesh, **open_edges)
                 met = np.where(_left != coast.FREE, _left, met)
@@ -6947,6 +6955,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             line += f", dres_m={dres_str}"
             if composition_resolved == "split_rk":
                 line += f", kh_eval_position={d.kh_eval_position}"
+        if d.var_kh_factor is not None:
+            line += f", field of Kh times {d.var_kh_factor:g}"
         if (getattr(d, "az_enabled", False)
                 and (bool(getattr(d, "var_az", None))
                      or getattr(d, "az_const", 0.0) > 0.0)):
@@ -7347,6 +7357,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 })
                 if d.var_kh:
                     meta["diffusion_var_kh"] = d.var_kh
+                if d.var_kh_factor is not None:
+                    meta["diffusion_var_kh_factor"] = d.var_kh_factor
                 # Az attrs ONLY when the vertical kick has an actual
                 # source (dormant / zero-source files carry no new
                 # attrs — byte-identity guarantee).

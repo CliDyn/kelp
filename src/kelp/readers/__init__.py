@@ -58,7 +58,7 @@ import warnings
 
 import numpy as np
 
-from ..core.config import kh_field
+from ..core.config import kh_factor, kh_field
 
 if TYPE_CHECKING:
     import xarray as xr
@@ -437,8 +437,10 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     if getattr(config.data, "ncinput_eta", ""):
         _refuse_eta_file(reader, config)
         extra["eta_path"] = config.data.ncinput_eta
-    if reads_az and "diffusion" in inspect.signature(reader.open_dataset).parameters:
-        # the reader finds the files of the field from it (FESOM2: the
+    reads_kh_pair = diff.enabled and diff.scheme in ("em", "m1")
+    if ((reads_az or reads_kh_pair)
+            and "diffusion" in inspect.signature(reader.open_dataset).parameters):
+        # the reader finds the files of the fields from it (FESOM2: the
         # multi-year exact layout, Av.fesom.<year>.nc)
         extra["diffusion"] = diff
     if "mesh" in inspect.signature(reader.open_dataset).parameters:
@@ -2828,7 +2830,7 @@ def _resolve_kh_var_name(ds, override: Optional[str], defaults):
 
 
 def _read_kh_fields(ds, timestep, mesh, diffusion):
-    """Load (kh_zonal, kh_meridional, kh_layout) from a dataset.
+    """Load (kh_zonal, kh_meridional, kh_layout) from a dataset, times ``diffusion.var_kh_factor``.
 
     Returns ``None`` when ``diffusion`` is None, disabled, or no Kh
     variables are present.  Reader call sites can pass the result
@@ -2940,6 +2942,8 @@ def _read_kh_fields(ds, timestep, mesh, diffusion):
                 "docs/coordinate_frame.md §3.",
                 RuntimeWarning,
             )
+    if (factor := kh_factor(diffusion)) != 1.0:
+        kh_x, kh_y = kh_x * factor, kh_y * factor
     return kh_x, kh_y, layout_x
 
 

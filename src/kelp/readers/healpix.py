@@ -96,6 +96,7 @@ except ImportError:  # pragma: no cover
 
 _BLOSC_LOCK = threading.Lock()
 
+from ..core.config import kh_factor
 from ..core.geometry import DEG2RAD, wrap_lon
 from ..core.mesh import (Mesh, build_node_to_elems, build_search,
                          find_nonconvex_quads, validate_quad_convexity)
@@ -2960,7 +2961,8 @@ class HealpixReader:
                     f"min({nm!r}) = {float(arr.min())} (a negative "
                     "diffusivity silently drops the noise term while "
                     "the Ito drift keeps acting).")
-            out.append(arr.astype(np.float64, copy=False))
+            arr = arr.astype(np.float64, copy=False)
+            out.append(arr if (factor := kh_factor(diffusion)) == 1.0 else arr * factor)
         if (getattr(mesh, "rotation_angles", None) is not None
                 and not np.array_equal(out[0], out[1])):
             _warn_once(

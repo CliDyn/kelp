@@ -12,7 +12,7 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
-from ..core.config import kh_field, var_kh_refusal
+from ..core.config import kh_factor, kh_field, var_kh_refusal
 
 _KEY = "numerics.diffusion.var_kh"
 _PLACES = ("; needed is one value per node (a mesh of triangles or HEALPix) or per cell (a C-grid), for "
@@ -30,10 +30,14 @@ def named_error(exc: Exception, name: Optional[str]) -> Exception:
 def kh_columns(mesh) -> Tuple[np.ndarray, np.ndarray]:
     """The first and the last wet layer (int64) of every node, or cell where the velocities lie on
     the cell sides; ``last < first``: no water.  Below the last wet layer of a node, down to the
-    sea floor, its value holds."""
+    sea floor, its value holds.  On sigma layers every node has all of them: one that lies above the
+    datum has water when the surface is higher."""
     if mesh.sides is not None:
         last = np.asarray(mesh.sides.cell_levels, dtype=np.int64) - 1
         return np.zeros(last.size, dtype=np.int64), last
+    if mesh.vertical_coord == "sigma":
+        n = mesh.n_nodes
+        return np.zeros(n, dtype=np.int64), np.full(n, mesh.sigma.size - 2, dtype=np.int64)
     from ..numerics.sampling import _last_wet_layer
     last = np.where(np.asarray(mesh.depth) > 0.0, _last_wet_layer(mesh), -1)
     under_ice = (mesh.metadata or {}).get("node_first_layer")
@@ -133,7 +137,8 @@ def first_records(config, ds) -> List[int]:
 
 def check_kh_source(config, reader, mesh, ds) -> Optional[float]:
     """Refuse a field ``numerics.diffusion.var_kh`` that the run cannot use, from the records its
-    first steps read; the largest horizontal diffusivity (m2/s) in the water of these records.
+    first steps read; the largest horizontal diffusivity (m2/s) in the water of these records, with
+    ``var_kh_factor`` in it.
 
     One check for ``run_tracking``, ``kelp info`` and ``FlowSampler``, beside
     :func:`kelp.readers.check_az_source`.  With one number for all water it is that number, None
@@ -175,4 +180,4 @@ def check_kh_source(config, reader, mesh, ds) -> Optional[float]:
         warnings.warn(f"mode.max_levels: {config.mode.max_levels} with diffusion.var_kh: the field ends "
                       f"at {end}; below it a particle has the value of the last layer that is kept. Keep "
                       "the levels down to the depths the particles reach", RuntimeWarning, stacklevel=2)
-    return most
+    return most * kh_factor(diffusion)

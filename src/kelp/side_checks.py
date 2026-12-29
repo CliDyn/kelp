@@ -81,7 +81,7 @@ def refuse_run(config, reader, mesh) -> None:
     from .readers._declare import declaration
     from .readers._w_source import refuse_w_source
     refuse_w_source(config, declaration(config.mesh.type).computes_w(config.mesh.options))
-    refusal = hastings_refusal(config, getattr(mesh, "vertical_coord", "zlevel"))
+    refusal = hastings_refusal(config)
     if refusal is not None:
         raise ValueError(refusal)
     if config.data.eddy_velocity is not None:
@@ -653,7 +653,8 @@ def _median_width(mesh) -> float:
         known = nodes >= 0
         share = np.broadcast_to((area / known.sum(axis=1))[:, None], nodes.shape)
         area = np.bincount(nodes[known], weights=share[known], minlength=mesh.n_nodes)
-        area = area[(area > 0.0) & (np.asarray(mesh.depth) > 0.0)]
+        # on sigma layers a node above the datum has water at times
+        area = area[(area > 0.0) & ((np.asarray(mesh.depth) > 0.0) | (mesh.vertical_coord == "sigma"))]
     return float(np.sqrt(np.median(area))) if area.size else math.nan
 
 

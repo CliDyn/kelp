@@ -101,7 +101,8 @@ def write_fesomc(path, case: Case):
                 ("sigma_lev", ("sigma",), 1.0 + case.siglev[:, 0].astype("f4").astype(float)),
                 ("eta", ("time", "node"), case.zeta),
                 ("u", ("time", "sigmam1", "nele"), case.u), ("v", ("time", "sigmam1", "nele"), case.v),
-                ("w", ("time", "sigma", "node"), case.omega)):
+                ("w", ("time", "sigma", "node"), case.omega),
+                *((name, *more) for name, more in case.extra.items() if "nele" not in more[0])):
             nc.createVariable(name, "f8", dims)[:] = values
         nc.createVariable("nv", "i4", ("nele", "maxnod"))[:] = np.pad(case.tri + 1, ((0, 0), (0, 1)))
     return path

@@ -213,7 +213,7 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
           ``numerics.diffusion.az_dt_sub_max`` only in a 3-D run with the
           ``A_z`` kick, as the longest sub-step in effect
           (:func:`kelp.numerics.az_substeps.az_dt_sub_max`; none: no key);
-          ``numerics.diffusion.var_kh`` only where it is set;
+          ``numerics.diffusion.var_kh`` and ``var_kh_factor`` only where they are set;
           ``data.ts_convention`` only as ``teos10`` with a module that reads it;
         - ``resolved``: ``dt``, ``integrator``, ``temporal_interp``, the
           diffusion composition, the time averaging, ``uv_interp``,
@@ -272,8 +272,9 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             longest = az_dt_sub_max(longest, diffusion.get("var_az"))
             if longest is not None:
                 diffusion["az_dt_sub_max"] = longest
-        if diffusion.get("var_kh") is None:
-            diffusion.pop("var_kh", None)
+        for key in ("var_kh", "var_kh_factor"):
+            if diffusion.get(key) is None:
+                diffusion.pop(key, None)
     # The meaning of temperature and salinity: only as teos10, and only when a
     # module's physics reads it.
     if (getattr(config, "modules", None)
