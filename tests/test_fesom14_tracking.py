@@ -140,6 +140,8 @@ def _write_var(path: Path, var: str, fn, *, n_time: int, bounds: bool,
     attrs = {"_FillValue": 1e20}
     if var == "wo":
         attrs["standard_name"] = "upward_sea_water_velocity"
+    if var == "thetao":
+        attrs["units"] = "degC"
     variables = tvars + [
         ("depth", ("depth",), LEVELS, {"units": "m", "positive": "down"}),
         ("lon", ("ncells",), LON, {"standard_name": "longitude",

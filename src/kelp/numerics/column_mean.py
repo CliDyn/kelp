@@ -24,6 +24,10 @@ side that is closed there.  Where the layers move (``stretch``) the table stays 
 of the layers at rest: the depth asked for is divided by the stretch ``J`` of the cell at the
 instant, and the transports the kernel blends are divided by it after the blend.
 
+Values on the levels (``ColumnTable.line``) are joined by straight lines, as in the step
+(:mod:`kelp.numerics.vertical_uv`): the mean is the integral of the line, the last wet level of a
+column holds down to its bed, and the top is the value of the first level.
+
 On sigma layers the table is one of shares of the water, 0 at the surface and 1 at the bed, and the depth
 asked for is divided by the depth of the water at the particle: every member of the stencil gives the
 layers of that one column, as in the step.  Where the levels differ from node to node each particle has
@@ -73,9 +77,11 @@ class ColumnTable(NamedTuple):
     last: np.ndarray   #: int32 (C,): the last wet layer, 0-based, at most the last layer read;
                        #: -1 in a dry cell
     bed: np.ndarray    #: float64 (C,): the depth where that layer ends, m
+    line: bool = False  #: the values are those of the levels ``z``, and ``last`` is the last wet level
 
 
-def column_table(mesh, layout: str, n_layers: int, *, depths: bool = True) -> ColumnTable:
+def column_table(mesh, layout: str, n_layers: int, *, depths: bool = True,
+                 placement: str = "layer") -> ColumnTable:
     """The columns of the nodes, the elements or the cells of a mesh.
 
     Parameters
@@ -93,6 +99,11 @@ def column_table(mesh, layout: str, n_layers: int, *, depths: bool = True) -> Co
         False: only the layer at the bed will be asked for (``depth`` infinite with
         ``at_depth``).  With ``mesh.sides`` the interfaces are then numbers, not metres, so the
         layers may lie at other depths in every cell.
+    placement : str
+        ``"level"``: the values lie on the levels and ``n_layers`` counts these (nodes of
+        z-level meshes only).  Every other ``VelocityField.uv_vertical``: on the layers; those
+        that the step reads as a line through the layer centres too, for they are means over the
+        layers, which a mean over a depth adds up.
 
     Returns
     -------
@@ -106,8 +117,20 @@ def column_table(mesh, layout: str, n_layers: int, *, depths: bool = True) -> Co
     element's vertices.  Cells: ``mesh.sides.cell_levels`` and the floor
     :func:`kelp.numerics.side_velocity.cell_floor`, all layers.  Sigma
     meshes: every column has all the layers, and the table is one of shares of the
-    water depth, 0 at the surface and 1 at the bed.
+    water depth, 0 at the surface and 1 at the bed.  Levels: the last wet one and
+    the bed of :func:`kelp.numerics.vertical_uv.depth_points`.
     """
+    if placement == "level":
+        from .vertical_uv import depth_points
+        points = depth_points(mesh, "level", layout)
+        last, bed = np.minimum(points.last, n_layers - 1), points.bed
+        # a column that goes on below the levels read ends at the last of them
+        whole = (mesh.metadata or {}).get("sigma_full")
+        whole = mesh.sigma if whole is None else whole
+        if len(whole) > n_layers:
+            bed = np.where(bed >= abs(float(whole[n_layers])), np.minimum(bed, points.p[n_layers - 1]), bed)
+        return ColumnTable(z=np.array(points.p[:n_layers]), last=last.astype(np.int32),
+                           bed=np.array(bed), line=True)
     if mesh.sides is not None:
         vertical = mesh.sides.vertical
         axis = (vertical.common_axis("the mean over the water column") if depths
@@ -153,7 +176,7 @@ def column_table(mesh, layout: str, n_layers: int, *, depths: bool = True) -> Co
 
 
 @njit(cache=True)
-def _member_column(c, depth, at_depth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0,
+def _member_column(c, depth, at_depth, z, last, bed, line, u_a, v_a, u_b, v_b, u_t, v_t, alpha0,
                    alpha):
     """The top layer of carrier ``c`` and the mean over ``[0, depth]`` (with
     ``at_depth`` the layer that holds ``depth``) minus it, at the stage time:
@@ -161,13 +184,41 @@ def _member_column(c, depth, at_depth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_
 
     The differences from the top layer are summed, not the values: equal
     layers give exactly zero.  Only layers that begin above ``depth`` and the
-    bed are read; the part of ``[0, depth]`` below the bed is at rest.
+    bed are read; the part of ``[0, depth]`` below the bed is at rest.  With ``line`` the
+    values are those of the levels ``z`` and the differences follow the line through them.
     """
     u0, v0 = _tinterp_point_uv(u_a, v_a, u_b, v_b, u_t, v_t, 0, c, alpha0, alpha)
     if not depth > 0.0:
         return u0, v0, 0.0, 0.0
     b = bed[c]
     m = last[c]
+    if line:
+        end = depth if at_depth else min(b, depth)
+        su = 0.0
+        sv = 0.0
+        du = 0.0                     # the difference at the upper end of the segment
+        dv = 0.0
+        for k in range(m):
+            o = min(z[k + 1], end) - z[k]
+            if o <= 0.0:
+                break
+            part = o / (z[k + 1] - z[k])
+            uk, vk = _tinterp_point_uv(u_a, v_a, u_b, v_b, u_t, v_t, k + 1, c, alpha0, alpha)
+            eu = du + part * (uk - u0 - du)
+            ev = dv + part * (vk - v0 - dv)
+            su += 0.5 * o * (du + eu)
+            sv += 0.5 * o * (dv + ev)
+            du = eu
+            dv = ev
+        if at_depth:
+            return u0, v0, du, dv
+        if end > z[m]:               # the last wet level holds down to the bed
+            su += (end - z[m]) * du
+            sv += (end - z[m]) * dv
+        if depth > b:
+            su += (depth - b) * (0.0 - u0)
+            sv += (depth - b) * (0.0 - v0)
+        return u0, v0, su / depth, sv / depth
     if at_depth:
         k = 0                        # a depth on an interface is in the layer above it
         while k < m and z[k + 1] < depth:
@@ -197,7 +248,7 @@ def _loop_column_uv_node(
     gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
     gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
     node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
-    r_earth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha,
+    r_earth, z, last, bed, line, u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha,
     u_top, v_top, u_anom, v_anom, ok,
 ):
     """Node values, the weights of the containing element."""
@@ -217,7 +268,7 @@ def _loop_column_uv_node(
         ud = 0.0
         vd = 0.0
         for j in range(nv):
-            u0, v0, du, dv = _member_column(verts[j], depths[i], at_depth, zi, last, bed,
+            u0, v0, du, dv = _member_column(verts[j], depths[i], at_depth, zi, last, bed, line,
                                             u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
             ut += w[j] * u0
             vt += w[j] * v0
@@ -236,7 +287,7 @@ def _loop_column_uv_elem(
     gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
     gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
     node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
-    elem_center_lon, elem_center_lat, z, last, bed,
+    elem_center_lon, elem_center_lat, z, last, bed, line,
     u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha,
     u_top, v_top, u_anom, v_anom, ok,
 ):
@@ -260,7 +311,7 @@ def _loop_column_uv_elem(
             val[0, j] = elem_center_lon[e]
             val[1, j] = elem_center_lat[e]
             val[2, j], val[3, j], val[4, j], val[5, j] = _member_column(
-                e, depths[i], at_depth, zi, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
+                e, depths[i], at_depth, zi, last, bed, line, u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
         count = node_to_elems_count[nn:nn + 1]
         ut, vt, fit = _leastsq_plane(x, y, 0, 1.0, count, order, val[0], val[1], val[2], val[3])
         if fit:
@@ -270,7 +321,7 @@ def _loop_column_uv_elem(
                 x, y, nn, node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat)
             if not inside:
                 continue
-            ut, vt, ud, vd = _member_column(own, depths[i], at_depth, zi, last, bed,
+            ut, vt, ud, vd = _member_column(own, depths[i], at_depth, zi, last, bed, line,
                                             u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
         u_top[i] = ut
         v_top[i] = vt
@@ -297,7 +348,7 @@ def _loop_column_uv_side(
     gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
     gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
     node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
-    side, z, last, bed, u_a, u_b, u_t, alpha0, alpha, u_top, v_top, u_anom, v_anom, ok,
+    side, z, last, bed, line, u_a, u_b, u_t, alpha0, alpha, u_top, v_top, u_anom, v_anom, ok,
 ):
     """Speeds on the sides of the cells: the velocities at the point in the layers the depth
     reaches are the one column of its cell."""
@@ -327,7 +378,7 @@ def _loop_column_uv_side(
         if alpha > 0.0:
             _side_layers(x, y, e, side, u_t, at_depth, val[4], val[5])
         ut, vt, ud, vd = _member_column(
-            0, depths[i], at_depth, z, last[e:e + 1], bed[e:e + 1],
+            0, depths[i], at_depth, z, last[e:e + 1], bed[e:e + 1], line,
             val[0], val[1], val[2], val[3], val[4], val[5], alpha0, alpha)
         u_top[i] = ut
         v_top[i] = vt
@@ -449,7 +500,7 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
 
 
 #: the table of :func:`column_top_uv`: at depth 0 no column is read
-_NO_COLUMN = ColumnTable(np.zeros(1), np.zeros(1, dtype=np.int32), np.zeros(1))
+_NO_COLUMN = ColumnTable(np.zeros(1), np.zeros(1, dtype=np.int32), np.zeros(1), False)
 
 
 def column_top_uv(mesh, layout: str, arrays, alpha0: float, alpha: float,
@@ -469,12 +520,13 @@ def _loop_column_scalar(
     gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
     gh_nx, gh_ny, gh_wrap_lon, gh_far_rows,
     node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, node_xyz, exact,
-    r_earth, z, last, x_a, x_b, alpha, nearest, cells, quadratic, c1, c2, offset, value, ok,
+    r_earth, z, last, line, x_a, x_b, alpha, nearest, cells, quadratic, c1, c2, offset, value, ok,
 ):
     """Node scalar, layer by layer: sampled in space, blended in time, then
     averaged; the last layer of the table goes on to the depth asked for.  With
-    ``cells`` (and ``nearest``) a scalar of the cells: that of the containing one."""
-    n_layers = z.shape[1] - 1
+    ``cells`` (and ``nearest``) a scalar of the cells: that of the containing one.  With
+    ``line`` the values are those of the levels, joined by straight lines."""
+    n_layers = z.shape[1] if line else z.shape[1] - 1
     use_a = alpha <= 1.0 - 1e-12
     use_b = alpha >= 1e-12
     for i in prange(lons.shape[0]):
@@ -503,8 +555,12 @@ def _loop_column_scalar(
         zi = z[i] if z.shape[0] > 1 else z[0]
         total = 0.0
         finite = True
+        above = 0.0                  # with line: the value of the level above
         for k in range(n_layers):
-            o = (depth if k == n_layers - 1 else min(zi[k + 1], depth)) - zi[k]
+            if line:                 # the segment that ends at level k
+                o = min(zi[k], depth) - zi[k - 1] if k > 0 else 0.0
+            else:
+                o = (depth if k == n_layers - 1 else min(zi[k + 1], depth)) - zi[k]
             if k > 0 and not o > 0.0:
                 break
             xa = 0.0
@@ -531,7 +587,14 @@ def _loop_column_scalar(
             if not depth > 0.0:
                 total = x            # no depth to average over: the top layer
                 break
-            total += o * x
+            if line:
+                if k > 0:
+                    total += o * (above + 0.5 * o / (zi[k] - zi[k - 1]) * (x - above))
+                if k == n_layers - 1 and depth > zi[k]:
+                    total += (depth - zi[k]) * x
+                above = x
+            else:
+                total += o * x
         if finite:
             value[i] = total / depth if depth > 0.0 else total
             ok[i] = 1.0
@@ -551,14 +614,14 @@ def column_scalar_mean(mesh, table: ColumnTable, x_a, x_b, alpha: float, lon, la
         :func:`column_table` of the nodes.  Below its last wet layer a node (a
         cell) gives the value of that layer.
     x_a, x_b : np.ndarray
-        ``(L, N)``, of the cells ``(L, E)``: the two records; the value is ``(1 - alpha) x_a + alpha x_b``.
+        ``(L, N)``, of the cells ``(L, E)``: the two records (``L`` levels with ``table.line``); the value is ``(1 - alpha) x_a + alpha x_b``.
         Within 1e-12 of 0 or 1 only one of them is read.
     alpha : float
     method : str
         ``"barycentric"`` (the containing element) or ``"nearest"`` (node).  With
         ``mesh.sides`` it is not looked at: the value is that of the containing cell.
     params : (float, float), optional
-        ``(c1, c2)``: ``f(x) = max(c1 x + c2 x², 0)``, formed in every layer
+        ``(c1, c2)``: ``f(x) = max(c1 x + c2 x², 0)``, formed in every layer (on every level)
         before the mean.  None: ``f(x) = x``.
     offset : float
         Subtracted from the value first (e.g. 273.15 for kelvin).
@@ -587,7 +650,7 @@ def column_scalar_mean(mesh, table: ColumnTable, x_a, x_b, alpha: float, lon, la
     _loop_column_scalar(
         lon, lat, depth, sel, *_mesh_gh_args(mesh), mesh.node_to_elems, mesh.node_to_elems_count,
         mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
-        _exact_nearest_on(mesh), float(mesh.r_earth), np.atleast_2d(table.z), table.last, x_a, x_b,
+        _exact_nearest_on(mesh), float(mesh.r_earth), np.atleast_2d(table.z), table.last, table.line, x_a, x_b,
         float(alpha), cells or method == "nearest", cells, params is not None, float(c1),
         float(c2), float(offset), value, ok)
     return value, ok

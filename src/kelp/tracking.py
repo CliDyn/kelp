@@ -3335,7 +3335,7 @@ def _run_single_realization(
                           if f.kind == "passive_step")
     active_columns = tuple(f for f in getattr(modules, "column_fields", ())
                            if f.kind == "active_stage")
-    column_tables: Dict[Tuple[str, int, bool], Any] = {}
+    column_tables: Dict[Tuple[str, int, bool, str], Any] = {}
     # the properties that start anew at every step
     reset_specs = tuple(p for p in properties if p.reset)
     # icebergs are held at a coast and at the front of an ice shelf (engine.coast)
@@ -4289,7 +4289,8 @@ def _run_single_realization(
             _arrays, _alpha0, _dtn = column_payload(vel, vel_next, dt_to_next)
             columns = ColumnSource(
                 mesh=mesh, layout=vel.uv_layout,
-                table=column_table_of(column_tables, mesh, vel.uv_layout, _arrays[0].shape[0]),
+                table=column_table_of(column_tables, mesh, vel.uv_layout, _arrays[0].shape[0],
+                                      placement=vel.uv_vertical),
                 arrays=_arrays, alpha0=_alpha0, dt_to_next=_dtn, fields=terms_setup["columns"],
                 stretch=column_stretch(vel, vel_next, mesh))
         if terms_setup is not None:
