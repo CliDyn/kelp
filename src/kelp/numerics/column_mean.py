@@ -20,7 +20,8 @@ On a mesh with velocities on the cell sides (``mesh.sides``) the one member of
 every stencil is the cell that contains the point.  The velocity of a layer is
 that of the 3-D step in this layer (Delandmeter and van Sebille 2019), weighted
 with the thicknesses of the sides and of the cell, so no layer flows through a
-side that is closed there.  Where the layers move (``stretch``) the table stays that
+side that is closed there.  Layers that follow the bottom have thicknesses of their own in every cell:
+each particle has the table of its cell.  Where the layers move (``stretch``) the table stays that
 of the layers at rest: the depth asked for is divided by the stretch ``J`` of the cell at the
 instant, and the transports the kernel blends are divided by it after the blend.
 
@@ -133,8 +134,9 @@ def column_table(mesh, layout: str, n_layers: int, *, depths: bool = True,
                            bed=np.array(bed), line=True)
     if mesh.sides is not None:
         vertical = mesh.sides.vertical
-        axis = (vertical.common_axis("the mean over the water column") if depths
-                else np.arange(vertical.n_layers + 1))
+        # layers of each cell its own: their numbers, till _of_cells takes the depths at the points
+        own = vertical.interfaces.ndim == 2
+        axis = np.arange(vertical.n_layers + 1) if own or not depths else vertical.interfaces
         return ColumnTable(z=np.array(axis, dtype=np.float64),
                            last=(mesh.sides.cell_levels - 1).astype(np.int32),
                            bed=cell_floor(mesh, np.arange(mesh.n_elements), True))
@@ -364,9 +366,10 @@ def _loop_column_uv_side(
             x, y, nn, node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat)
         if not inside:
             continue
+        zi = z[i] if z.shape[0] > 1 else z[0]
         n = 1
         if depths[i] > 0.0:          # else the table is not read
-            while n <= last[e] and z[n] < depths[i]:
+            while n <= last[e] and zi[n] < depths[i]:
                 n += 1
         # the records u_a, v_a, u_b, v_b, u_t, v_t; one without a weight stays 0
         # with at_depth only the top layer and the layer that holds the depth (n - 1) are read
@@ -378,7 +381,7 @@ def _loop_column_uv_side(
         if alpha > 0.0:
             _side_layers(x, y, e, side, u_t, at_depth, val[4], val[5])
         ut, vt, ud, vd = _member_column(
-            0, depths[i], at_depth, z, last[e:e + 1], bed[e:e + 1], line,
+            0, depths[i], at_depth, zi, last[e:e + 1], bed[e:e + 1], line,
             val[0], val[1], val[2], val[3], val[4], val[5], alpha0, alpha)
         u_top[i] = ut
         v_top[i] = vt
@@ -387,16 +390,29 @@ def _loop_column_uv_side(
         ok[i] = 1.0
 
 
-def _stretch_at(mesh, stretch, alpha0, alpha, lon, lat, sel) -> np.ndarray:
-    """``J`` at the points ``sel``, 1 elsewhere and outside every cell: that of the records
-    ``(J_a, J_b, J_t)`` in the containing cell, blended as the kernels blend their fields."""
-    by, i = np.ones(lon.shape[0]), np.flatnonzero(sel)
-    if i.size:
-        e, found, _ = locate_cells(mesh, lon[i], lat[i])
-        i, e = i[found], e[found]
+def _of_cells(mesh, table: ColumnTable, stretch, alpha0, alpha, lon, lat, depth, sel):
+    """``(table, J)`` at the points ``sel``, from the cells that contain them.
+
+    The table: where the layers follow the bottom, with the interfaces of its cell for every point that has
+    a finite ``depth`` above 0; else the one given.  ``J``: that of the records ``(J_a, J_b, J_t)``, blended
+    as the kernels blend their fields, 1 elsewhere and outside every cell; None for layers at rest."""
+    at_rest = mesh.sides.vertical.interfaces if mesh.sides.vertical is not None else np.empty(0)
+    deep = sel & (depth > 0.0) & np.isfinite(depth)
+    own = at_rest.ndim == 2 and deep.any()
+    by = None if stretch is None else np.ones(lon.shape[0])
+    i = np.flatnonzero(sel)
+    if not i.size or (by is None and not own):
+        return table, by
+    e, found, _ = locate_cells(mesh, lon[i], lat[i])
+    i, e = i[found], e[found]
+    if by is not None:
         a, b, t = (j[e] for j in stretch)
         by[i] = (1.0 - alpha) * ((1.0 - alpha0) * a + alpha0 * b) + alpha * t
-    return by
+    if own:
+        z = np.zeros((lon.shape[0], at_rest.shape[0]))
+        z[i] = at_rest[:, e].T
+        table = table._replace(z=z)
+    return table, by
 
 
 #: the least depth of the water (m) a depth is divided by
@@ -472,11 +488,10 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
     """
     if stretch is not None and mesh.vertical_coord == "sigma":
         table, depth = _as_shares(mesh, table, stretch, alpha0, alpha, lon, lat, depth, sel)
-    elif stretch is not None:
-        by = _stretch_at(mesh, stretch, alpha0, alpha, lon, lat, sel)
-        *speeds, ok = column_uv(mesh, table, layout, arrays, alpha0, alpha, lon, lat, depth / by,
-                                sel, at_depth=at_depth)
-        return (*(x / by for x in speeds), ok)
+    by = None
+    if mesh.sides is not None:
+        table, by = _of_cells(mesh, table, stretch, alpha0, alpha, lon, lat, depth, sel)
+        depth = depth if by is None else depth / by
     out = tuple(np.zeros(lon.shape[0]) for _ in range(5))
     search = (*_mesh_gh_args(mesh), mesh.node_to_elems, mesh.node_to_elems_count,
               mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
@@ -489,14 +504,14 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
         # the values of the model's layers, also with mode.uv_vertical: linear: they are the
         # means over the layers, which a mean over a depth adds up
         _loop_column_uv_side(lon, lat, depth, at_depth, sel, *search,
-                             _side_mesh_args(mesh, arrays[0].ndim == 2), *table,
+                             _side_mesh_args(mesh, arrays[0].ndim == 2), *each,
                              *(np.ascontiguousarray(u).reshape(-1) for u in arrays[::2]),
                              float(alpha0), float(alpha), *out)
     else:
         _loop_column_uv_elem(lon, lat, depth, at_depth, sel, *search, mesh.elem_center_lon,
                              mesh.elem_center_lat, *each,
                              *arrays, float(alpha0), float(alpha), *out)
-    return out
+    return out if by is None else (*(x / by for x in out[:4]), out[4])
 
 
 #: the table of :func:`column_top_uv`: at depth 0 no column is read
@@ -643,8 +658,10 @@ def column_scalar_mean(mesh, table: ColumnTable, x_a, x_b, alpha: float, lon, la
     c1, c2 = (0.0, 0.0) if params is None else params
     if stretch is not None and mesh.vertical_coord == "sigma":
         table, depth = _as_shares(mesh, table, (*stretch, stretch[1]), alpha, 0.0, lon, lat, depth, sel)
-    elif stretch is not None:
-        depth = depth / _stretch_at(mesh, (*stretch, stretch[1]), alpha, 0.0, lon, lat, sel)
+    elif cells:
+        table, by = _of_cells(mesh, table, None if stretch is None else (*stretch, stretch[1]), alpha, 0.0,
+                              lon, lat, depth, sel)
+        depth = depth if by is None else depth / by
     value = np.zeros(lon.shape[0])
     ok = np.zeros(lon.shape[0])
     _loop_column_scalar(

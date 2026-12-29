@@ -16,12 +16,12 @@
 | `dvm`, `bgc_traits` | yes | run on real files, see [validation.md](validation.md) §10 |
 | `biofouling`, `regulated_sinking` | yes | tested on synthetic files |
 | `windage`, `oil`, `stokes` | yes | `windage` and `oil` run on real files, `stokes` tested on synthetic files; wind and waves come from files on a regular longitude-latitude grid (`reader: cf_latlon`) or on HEALPix (`reader: healpix`, [aux_streams.md](../aux_streams.md)) |
-| beaching (`numerics.beaching`, `criteria: [on_failure]`) | yes | `depth`, `use_eta` and `dry_mask_var` are refused: no cell falls dry in a 3-D run |
-| `iceberg` | **no** | it needs means over the water column, which are not there on these layers |
+| beaching (`numerics.beaching`, `criteria: [on_failure]`) | yes | with `depth` and `dry_mask_var: dry_rho` also in cells that fall dry ([layers.md](layers.md) §4); `use_eta` and `zone_depth` are refused |
+| `iceberg` | yes | means over the draft from the layers of the cell; without the sea ice of the model (`lock: false`, no `ice_stream`) |
 | `sea_ice` | **no** | the reader gives no stream of the sea ice of the model |
 
 In 2-D the modules follow the general table for C-grids ([cgrid_modules.md](../cgrid_modules.md) §1), without `sea_ice`. An iceberg with the settings for surface output is accepted
-there; it was not tried on real ROMS files.
+there. It takes the depth at rest for the bed, without `zeta`; for bergs that may run aground take a 3-D run.
 
 **`z_entrain` must be given.** This concerns `sea_ice` with `mode: two_state` on layers that follow the bottom, for a reader that has a stream of the ice. The default is the thickness of
 the top layer, and this differs from cell to cell here. The run is refused without the key. With `mesh.type: roms` you do not get that far, because the ice is not read.
@@ -30,6 +30,8 @@ the top layer, and this differs from cell to cell here. The run is refused witho
 
 - **Bed**: the bed of the moment, `h + zeta` of the cell, less 1 mm. A settled grain stays on it, so its `z` rises and falls with the tide while `lon` and `lat` stand still.
 - **Layer**: the layer the particle is in, with its thickness of the moment. The lowest layer covers the whole bed. There is no wall below the floor of the next cell. The lift off the bed takes the current of the lowest layer and half its thickness at the end of the step.
+- **Draft of an iceberg**: current, temperature and salinity are averaged over the layers of the cell down to the draft, with their thickness of the moment. The berg is aground while its draft is larger than `h + zeta` of the cell, and floats again with
+  the tide.
 - **`temp`, `salt` and others**: from the cell of the particle, linear in depth. `salt` of ROMS is practical salinity and `temp` potential temperature, so
   `data.ts_convention` keeps its default `eos80`.
 - The line `modules.buoyancy: ... particle-steps with |w_sink|*dt above 0.5 of the layer` counts steps in very thin layers. They are thin in shallow water (5 cm in Hood Canal at low water).

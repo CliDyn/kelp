@@ -78,7 +78,7 @@ modules:
 - **Where it runs:** `fesom2` (node or element velocities), `fesom14`, `fvcom`, `fesomc`, `healpix` (`dual`),
   and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `lonlat_centre`),
   2-D or 3-D z-levels (and sigma layers on `fvcom` and `fesomc`), forward in
-  time; `mesh.type: roms` in 2-D only. Sea ice (`ice_stream`) is read with `fesom2`, `fesom14`, `fvcom`, `healpix`, `nemo` and `mitgcm`; on
+  time. Sea ice (`ice_stream`) is read with `fesom2`, `fesom14`, `fvcom`, `healpix`, `nemo` and `mitgcm`; on
   the other meshes set `lock: false`. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
   `local` or `walk` ([localization.md](../localization.md) section 7); `numerics.temporal_reconstruction: linear`; `mode.uv_vertical` `layer` or `linear` (on `fesom14` the velocities sit on the levels, so the key stays unset);
   `time.on_exhausted` `stop` or `cycle` (wind and ice repeat with the ocean,

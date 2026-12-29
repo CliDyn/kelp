@@ -150,12 +150,12 @@ later is this block, copied literally (values are the gates, not examples):
 On side-velocity meshes (`docs/beaching.md` §6), the rim does **not** include
 open edges: `SideGrid.closed_sides` tells closed coasts (including closed walls
 at the border of the model's arrays) apart from open edges of a regional crop.
-No cell falls dry in these runs, also where the layers move with the sea surface:
+Cells that fall dry are known by a mask of the cells alone (ROMS and CROCO: `dry_rho`, made by the reader):
 
 - **`criteria` must include `on_failure`** (alone or with `coastal_element` or
-  `stochastic`). `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are
+  `stochastic`). `depth` needs `dry_mask_var`; `use_eta` and `zone_depth` are
   refused before any output; `depth_min` and `rewet_hysteresis` have no effect.
-- Every wet cell counts as under water (`H_raw` stays infinite), so the
+- Every wet cell the mask does not call dry counts as under water, so the
   "revert and retry" wall needs none of the depth gates above -- only
   `criteria: [on_failure]`, `resuspension: auto`, and `min_wet_steps: 1` (and
   for counting strandings, `criteria: [on_failure]` with `resuspension: never`).

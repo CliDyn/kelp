@@ -401,8 +401,8 @@ read (\srcfile{docs/icon.md}).
 mesh in two and three dimensions. The cells are those around the interior rho points; the outer rows and columns are the boundary of the model.
 The lengths of the sides come from \code{pm} and \code{pn}. A side at the edge of the grid with water behind it is open. A river that enters through a side
 between land and water is found by the speed on that side in up to six records; a later flow through another such side stops the run. Layers, depth and the vertical velocity are described in
-\cref{sec:vert-moving}. The files must hold longitudes and latitudes. Runs with cells that fall dry, ice shelves or a moving bed are refused in three
-dimensions. The reader was tried on real output of ROMS (Rutgers) and of one idealised CROCO run without slope and coast; files of the UCLA version were tried as synthetic files only.
+\cref{sec:vert-moving}. The files must hold longitudes and latitudes. Runs with ice shelves or a moving bed are refused in three
+dimensions. Cells that fall dry (\code{WET\_DRY}) are read: a particle waits in the film of water the model keeps there. The reader was tried on real output of ROMS (Rutgers) and of one idealised CROCO run without slope and coast; files of the UCLA version were tried as synthetic files only.
 History files of CROCO may hold no coordinates: \conf{mesh.meshpath} is then the grid file. The
 guide \srcfile{docs/roms.md} leads from the files to a run.
 
@@ -626,8 +626,8 @@ integrators other than \code{euler}, \code{rk2} and \code{rk4} (hence \code{rk45
 schemes other than \code{uniform} in two dimensions or \code{uniform} and \code{hastings1970} in three dimensions (hence \code{em} and \code{m1}), unequal \conf{kh\_zonal} and
 \conf{kh\_meridional} in three dimensions, and three-dimensional diffusion with porous partial cells
 (\code{cell\_metres = "porous"});
-beaching without \conf{on\_failure} in \conf{beaching.criteria}, or with \conf{depth}, \conf{use\_eta},
-\conf{dry\_mask\_var} or \conf{zone\_depth} (beaching with \conf{on\_failure}, optionally combined with
+beaching without \conf{on\_failure} in \conf{beaching.criteria}, with \conf{depth} but no \conf{dry\_mask\_var}, or with
+\conf{use\_eta} or \conf{zone\_depth} (beaching with \conf{on\_failure}, optionally combined with
 \conf{coastal\_element} or \conf{stochastic}, is supported in two and three dimensions;
 \cref{sec:life-beach}); \conf{mode.max\_levels} smaller than the
 mesh's full interface count in three dimensions; and three-dimensional runs on a mesh without
@@ -648,7 +648,7 @@ hook on starting records) before any output. Physics modules follow the capabili
 mesh runs \code{buoyancy} (constant speeds, settling laws and \conf{resuspend}), \code{dvm}, \code{biofouling},
 \code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, \code{stokes} (\code{source: waves}),
 \code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader, NEMO or MITgcm;
-row \code{side\_3d} refuses all other modules; on layers that follow the bottom, row \code{side\_terrain}, \code{iceberg} does not run), and in two dimensions \code{windage}, \code{stokes}
+row \code{side\_3d} refuses all other modules; on layers that follow the bottom the row is \code{side\_terrain}), and in two dimensions \code{windage}, \code{stokes}
 (also with \code{uniform} horizontal diffusion), \code{bgc\_traits}, \code{oil}, \code{iceberg}, and \code{sea\_ice}
 (\code{mode: pure} and \code{mode: two\_state}); icebergs run alone, forward and without diffusion. Plain (non-ice)
 auxiliary fields on C-grid stream readers are refused. The

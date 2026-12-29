@@ -1676,9 +1676,10 @@ class Iceberg:
                          "interface of the deepest level with data (the store has no depth "
                          "variable)")
         if context.open_edges_known:
+            # no z_levels and no sigma: layers of each cell its own
+            of_cell = context.sigma is None and (context.z_levels is None or len(context.z_levels) > 0)
             bed = ("" if cfg["bed_map"] or not np.any(context.depth > 0.0)
-                   else "the bed is that of the "
-                   + ("cell" if len(context.z_levels) else "nearest node") + ", ")
+                   else f"the bed is that of the {'cell' if of_cell else 'nearest node'}, ")
             surface = "its elevation" if context.layers_move else "0 m"
             notes.append(f"{bed}the sea surface at {surface}; bergs slide along closed sides and "
                          "leave through open edges")

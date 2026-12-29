@@ -133,7 +133,7 @@ NEMO-specific points to check before running:
 
 - **Auxiliary streams**: use `reader: cf_latlon`, or `reader: healpix` for fields on HEALPix pixels (`docs/aux_streams/healpix.md`), for wind, waves, or radiation; `reader: nemo` streams carry sea ice on the run's own C-grid only (plain non-ice fields on `reader: nemo` are refused; `docs/aux_streams.md` §3).
 - **Sea ice and icebergs**: ice speeds must be the normal speeds at the U and V points (cell-centre speeds are refused; `docs/sea_ice/cgrid.md` §14). For icebergs in 2-D, a `zps` mesh file without `e3t_0`, `e3u_0`, `e3v_0` gives full reference cell floors that are too deep for grounding (`docs/iceberg/inputs.md` §7, `docs/iceberg/physics.md` §2.7).
-- **Beaching**: `numerics.beaching` runs in 2-D and 3-D with `on_failure` in `criteria` (alone or with `coastal_element` or `stochastic`; `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are refused; `resuspension: never` required with `oil`; no effect on `iceberg`; `docs/beaching.md` section 6). In runs with wind, waves, ice, oil or horizontal diffusion KELP checks the straight line of a step against the coast (`docs/beaching.md` section 7); with currents only it looks at the end of the step alone. Keep `numerics.dt` short against the scales of the flow and the coast because a stopped step ends at its start position (`docs/cgrid_modules.md` section 3).
+- **Beaching**: `numerics.beaching` runs in 2-D and 3-D with `on_failure` in `criteria` (alone or with `coastal_element` or `stochastic`; `use_eta`, `zone_depth`, and `depth` without `dry_mask_var` are refused; `resuspension: never` required with `oil`; no effect on `iceberg`; `docs/beaching.md` section 6). In runs with wind, waves, ice, oil or horizontal diffusion KELP checks the straight line of a step against the coast (`docs/beaching.md` section 7); with currents only it looks at the end of the step alone. Keep `numerics.dt` short against the scales of the flow and the coast because a stopped step ends at its start position (`docs/cgrid_modules.md` section 3).
 
 ## Pitfalls
 
@@ -154,7 +154,7 @@ NEMO-specific points to check before running:
 - **Refused combinations**: `mode.w_source: file`, `data.eddy_velocity`, `rk45`, `temporal_reconstruction: pchip`, `em`/`m1`,
   unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
   `nemo_partial_cells: porous`, beaching without `on_failure` or with `depth` /
-  `use_eta` / `dry_mask_var` / `zone_depth`,
+  `use_eta` / `zone_depth`,
   `mode.max_levels` below the mesh's full
   interface count in 3-D, `Fdrift3D` / `var_az` / `ncinput_scalars` with
   `tpoint`, `var_az` not on W points or with missing values in wet cells at a
