@@ -385,3 +385,24 @@ def test_the_vector_on_a_mesh_without_a_node_table(tmp_path):
     _alike(cfg, "'Kv'", "3-D node table", "nod3d.out")
 
 
+
+
+def test_the_clock_of_a_long_run_fits_in_memory():
+    """40 years of daily records: the search for the nearest snapshot holds no table of all pairs."""
+    import tracemalloc
+    from datetime import timedelta
+    from cftime import DatetimeNoLeap
+    from kelp.readers.fesom14._diffusivity import place_records
+    n, day = 14600, timedelta(days=1)
+    start = DatetimeNoLeap(1901, 1, 1)
+    means, ends = ([start + (k + part) * day for k in range(n)] for part in (0.5, 1.0))
+    tracemalloc.start()
+    try:
+        i0, i1, w, outside = place_records(means, None, ends, "u", "Kv")
+        assert tracemalloc.get_traced_memory()[1] < 200e6
+    finally:
+        tracemalloc.stop()
+    assert (i0[0], i1[0], outside) == (0, 0, 1)
+    np.testing.assert_array_equal(i0[1:], np.arange(n - 1))
+    np.testing.assert_array_equal(i1[1:], np.arange(1, n))
+    np.testing.assert_array_equal(w[1:], 0.5)

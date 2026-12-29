@@ -139,7 +139,9 @@ def place_records(want: Sequence, windows: Optional[np.ndarray], have: Sequence,
     zero = have_u[0]
     at = np.array([(t - zero).total_seconds() for t in have_u])
     x = np.array([(t - zero).total_seconds() for t in want])
-    near = np.abs(at[None, :] - x[:, None]).argmin(axis=1)
+    above = np.minimum(np.searchsorted(at, x), at.size - 1)
+    below = np.maximum(above - 1, 0)
+    near = np.where(np.abs(at[below] - x) <= np.abs(at[above] - x), below, above)
     tol = TOLERANCE.total_seconds()
     i0 = np.clip(np.searchsorted(at, x, side="right") - 1, 0, at.size - 1)
     i1 = np.minimum(i0 + 1, at.size - 1)
