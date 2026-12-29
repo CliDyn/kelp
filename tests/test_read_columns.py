@@ -125,6 +125,20 @@ def test_the_other_steps(monkeypatch, step):
     _check(monkeypatch, step, mesh, _records(mesh, "element", "layer"), _state(mesh), w_interp="barycentric")
 
 
+@pytest.mark.parametrize("placement", ["layer", "layer_linear"])
+@pytest.mark.parametrize("w", ["nearest", "leastsq"])
+def test_the_compiled_euler_step_gives_way(monkeypatch, w, placement):
+    """The compiled 3-D Euler step takes whole fields: with few particles the other form of the step runs."""
+    mesh = _mesh()
+    recs, st, out = _records(mesh, "element", placement), _state(mesh), []
+    for limit in (0.0, np.inf):
+        monkeypatch.setattr(RC, "WHOLE_ABOVE", limit)
+        start = LazyLerpField(*recs, 0.3)
+        out.append(I.euler_step(st, start, mesh, 1800.0, time_dir=-1.0, w_interp=w))
+        assert ("u" in vars(start)) == (limit == 0.0)
+    _same(*out)
+
+
 @pytest.mark.parametrize("uv", ["barycentric", "edge_leastsq"])
 def test_the_element_of_the_walk(monkeypatch, uv):
     mesh = _mesh(width=4)

@@ -230,6 +230,15 @@ def _filled(mesh, vel, names, kind, lons, lats, nn, mask, elems=None, layer=None
             _empty(cols, count, first, n_rows, buf)
 
 
+def columns_pay(mesh, vel, particles) -> bool:
+    """Whether a stage on elements with the scheme ``leastsq`` should blend only the columns it reads."""
+    part = _records(vel, "u")
+    if part is None or not particles:
+        return False
+    n_rows = 1 if vel.uv_vertical == "layer" else part[0].shape[0]
+    return not _dearer(_RING, particles, 2 * n_rows, 2 * part[0].size)
+
+
 class _WithArrays:
     """A velocity field seen with other arrays ``u`` and ``v``."""
 

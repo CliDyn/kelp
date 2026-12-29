@@ -57,7 +57,7 @@ from .interpolate import (
     _interp_leastsq_core_dl,
     get_interpolator, UV_INTERP_USES_ELEMS, _reject_depth_linear, _DL_LAYOUT,
 )
-from .read_columns import reading_columns, w_columns
+from .read_columns import columns_pay, reading_columns, w_columns
 from .vertical_uv import DL_ELEMENT_UV_INTERP as _DL_ELEMENT_UV_INTERP, depth_points
 from ..core.mesh import (
     Mesh, find_nearest_nodes, find_containing_elements,
@@ -5774,6 +5774,9 @@ def euler_step(
     family = _fused_choice(state, vel, vel_next, mesh, "euler",
                            uv_interp=uv_interp, w_interp=w_interp,
                            diffusion=diffusion)
+    if family in ("euler_3d", "euler_3d_dl") and columns_pay(mesh, vel, int(np.count_nonzero(alive))):
+        # the compiled 3-D step takes fields blended whole; the unfused one, with the same bits, only what it reads
+        family = "unfused"
 
     # Combined-mode dispatch: EM/M1 schemes that the
     # tracking layer auto-resolved to ``composition="combined"`` *replace*
