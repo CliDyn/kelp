@@ -1450,7 +1450,11 @@ class Iceberg:
     def _check_mesh(self, context, keel: float) -> None:
         """The top interface, the bed, and the layers down to the deepest keel."""
         levels = context.z_levels
-        if not self._flat and float(levels[0]) != 0.0:
+        cut = context.sigma is not None and context.sigma[-1] > 0.0
+        if not self._flat and cut:
+            raise ValueError(f"mode.max_levels keeps the upper {100 * (1 - context.sigma[-1]):.3g} % of the "
+                             "water, and a berg needs the column down to the bed; valid: no max_levels")
+        if not self._flat and levels is not None and float(levels[0]) != 0.0:
             raise ValueError("icebergs need the sea surface at the top interface (z_levels[0] = "
                              f"0); the mesh's z_levels[0] is {float(levels[0]):g} m; valid: a mesh "
                              "whose first interface is 0")
@@ -1459,10 +1463,10 @@ class Iceberg:
                              "(zbar_n_bottom of the FESOM2 mesh file; a depth variable or 3-D "
                              "output on HEALPix; a bathymetry or a mesh file with levels on a "
                              "C-grid); valid: a mesh with depths, or grounding: false")
-        full, kept = context.z_levels_full, len(levels)
-        asked = {r.var for r in self.required_fields() if r.depth_from}
-        if full is None or len(full) <= kept or not asked:
+        full, asked = context.z_levels_full, {r.var for r in self.required_fields() if r.depth_from}
+        if levels is None or full is None or len(full) <= len(levels) or not asked:
             return
+        kept = len(levels)
         # the interfaces down to the first one at the keel or below it
         enough = int(np.searchsorted(full, keel)) + 1
         if "t_keel" in asked:

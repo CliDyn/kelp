@@ -4291,7 +4291,7 @@ def _run_single_realization(
                 mesh=mesh, layout=vel.uv_layout,
                 table=column_table_of(column_tables, mesh, vel.uv_layout, _arrays[0].shape[0]),
                 arrays=_arrays, alpha0=_alpha0, dt_to_next=_dtn, fields=terms_setup["columns"],
-                stretch=column_stretch(vel, vel_next))
+                stretch=column_stretch(vel, vel_next, mesh))
         if terms_setup is not None:
             # the velocity terms of this step: the stage clock of the step start and
             # step_len, the step's stream records, the held Stage-2 samples, the

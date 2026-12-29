@@ -24,6 +24,11 @@ side that is closed there.  Where the layers move (``stretch``) the table stays 
 of the layers at rest: the depth asked for is divided by the stretch ``J`` of the cell at the
 instant, and the transports the kernel blends are divided by it after the blend.
 
+On sigma layers the table is one of shares of the water, 0 at the surface and 1 at the bed, and the depth
+asked for is divided by the depth of the water at the particle: every member of the stencil gives the
+layers of that one column, as in the step.  Where the levels differ from node to node each particle has
+the table of its place (:mod:`kelp.numerics.sigma_nodes`).
+
 Where the column of a node, an element or a cell ends is in a :class:`ColumnTable`.
 The last wet layer reaches the bed, which may lie above or below the lower
 interface of that layer (partial bottom cells).
@@ -52,7 +57,7 @@ except ImportError:  # pragma: no cover - the package depends on numba
     def prange(*args, **kwargs):
         return range(*args)
 
-from ..core.mesh import _find_containing_element_local, _require_node_xyz
+from ..core.mesh import _find_containing_element_local, _require_node_xyz, find_nearest_nodes
 from .ice_drift import _stencil
 from .integrators import _exact_nearest_on, _fused_site_anchor, _mesh_gh_args
 from .interpolate import _leastsq_plane, _tinterp_point_uv
@@ -63,7 +68,8 @@ from .side_velocity import (_ABSENT, _interp_side_core, _side_mesh_args, cell_fl
 
 class ColumnTable(NamedTuple):
     """Where the water column of every carrier (node, element or cell) ends."""
-    z: np.ndarray      #: float64 (K,): the interfaces in use, m, positive down
+    z: np.ndarray      #: float64 (K,): the interfaces in use, m, positive down; or (P, K), those
+                       #: of each particle
     last: np.ndarray   #: int32 (C,): the last wet layer, 0-based, at most the last layer read;
                        #: -1 in a dry cell
     bed: np.ndarray    #: float64 (C,): the depth where that layer ends, m
@@ -100,8 +106,7 @@ def column_table(mesh, layout: str, n_layers: int, *, depths: bool = True) -> Co
     element's vertices.  Cells: ``mesh.sides.cell_levels`` and the floor
     :func:`kelp.numerics.side_velocity.cell_floor`, all layers.  Sigma
     meshes: every column has all the layers, and the table is one of shares of the
-    water depth, 0 at the surface and 1 at the bed: only the layer at the bed
-    (``depth`` infinite with ``at_depth``) can be asked for, no depth in m.
+    water depth, 0 at the surface and 1 at the bed.
     """
     if mesh.sides is not None:
         vertical = mesh.sides.vertical
@@ -199,6 +204,7 @@ def _loop_column_uv_node(
     for i in prange(lons.shape[0]):
         if not sel[i]:
             continue
+        zi = z[i] if z.shape[0] > 1 else z[0]
         nn = _fused_site_anchor(
             lons[i], lats[i], gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
             gh_nx, gh_ny, gh_wrap_lon, nodes_lon, nodes_lat, node_xyz, exact, gh_far_rows)
@@ -211,7 +217,7 @@ def _loop_column_uv_node(
         ud = 0.0
         vd = 0.0
         for j in range(nv):
-            u0, v0, du, dv = _member_column(verts[j], depths[i], at_depth, z, last, bed,
+            u0, v0, du, dv = _member_column(verts[j], depths[i], at_depth, zi, last, bed,
                                             u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
             ut += w[j] * u0
             vt += w[j] * v0
@@ -243,6 +249,7 @@ def _loop_column_uv_elem(
             continue
         x = lons[i]
         y = lats[i]
+        zi = z[i] if z.shape[0] > 1 else z[0]
         nn = _fused_site_anchor(
             x, y, gh_offsets, gh_node_ids, gh_cell_size, gh_lon_min, gh_lat_min,
             gh_nx, gh_ny, gh_wrap_lon, nodes_lon, nodes_lat, node_xyz, exact, gh_far_rows)
@@ -253,7 +260,7 @@ def _loop_column_uv_elem(
             val[0, j] = elem_center_lon[e]
             val[1, j] = elem_center_lat[e]
             val[2, j], val[3, j], val[4, j], val[5, j] = _member_column(
-                e, depths[i], at_depth, z, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
+                e, depths[i], at_depth, zi, last, bed, u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
         count = node_to_elems_count[nn:nn + 1]
         ut, vt, fit = _leastsq_plane(x, y, 0, 1.0, count, order, val[0], val[1], val[2], val[3])
         if fit:
@@ -263,7 +270,7 @@ def _loop_column_uv_elem(
                 x, y, nn, node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat)
             if not inside:
                 continue
-            ut, vt, ud, vd = _member_column(own, depths[i], at_depth, z, last, bed,
+            ut, vt, ud, vd = _member_column(own, depths[i], at_depth, zi, last, bed,
                                             u_a, v_a, u_b, v_b, u_t, v_t, alpha0, alpha)
         u_top[i] = ut
         v_top[i] = vt
@@ -341,6 +348,33 @@ def _stretch_at(mesh, stretch, alpha0, alpha, lon, lat, sel) -> np.ndarray:
     return by
 
 
+#: the least depth of the water (m) a depth is divided by
+_LEAST_WATER_M = 1e-3
+
+
+def _as_shares(mesh, table: ColumnTable, eta, alpha0, alpha, lon, lat, depth, sel):
+    """The table and the depths ``depth`` (m) on sigma layers as shares of the water at the points ``sel``:
+    ``H`` is the bed and the elevations ``eta`` of the records ``(a, b, t)``, blended in time as the kernels
+    blend their fields and in space by the weights of the containing element, outside every element those of
+    the nearest node.  A depth of 0 and an infinite one stay as they are."""
+    from .sigma_nodes import columns_at, shares
+    i = np.flatnonzero(sel & (depth > 0.0) & np.isfinite(depth))
+    if not i.size:
+        return table, depth
+    x, y = lon[i], lat[i]
+    columns = columns_at(mesh, x, y, find_nearest_nodes(mesh, x, y), np.ones(i.size, dtype=bool))
+    a, b, t = (np.nan_to_num(np.asarray(e)[columns.nodes].astype(np.float64)) for e in eta)
+    surface = (1.0 - alpha) * ((1.0 - alpha0) * a + alpha0 * b) + alpha * t
+    water = (columns.weights * (np.asarray(mesh.depth)[columns.nodes] + surface)).sum(axis=1)
+    depth = depth.copy()
+    depth[i] /= np.maximum(water, _LEAST_WATER_M)
+    if mesh.sigma_nodes is not None:
+        z = np.zeros((lon.shape[0], table.z.size))
+        z[i] = shares(mesh, columns)
+        table = table._replace(z=z)
+    return table, depth
+
+
 def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alpha: float,
               lon, lat, depth, sel, *, at_depth: bool = False,
               stretch=None) -> Tuple[np.ndarray, ...]:
@@ -375,7 +409,8 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
     stretch : tuple of np.ndarray, optional
         Moving layers (layout ``"side"``): ``VelocityField.stretch`` of the records ``a``,
         ``b`` and ``t``; ``depth`` is then in metres below the moving surface.  None: layers at
-        rest.
+        rest.  On sigma layers: the elevations of the nodes (m) of the three records; without them
+        ``depth`` is a share of the water.
 
     Returns
     -------
@@ -384,7 +419,9 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
         the point has a velocity; elsewhere, and outside ``sel``, all are 0.  In a dry cell
         the velocity is 0 with ``ok`` 1, as in the step.
     """
-    if stretch is not None:
+    if stretch is not None and mesh.vertical_coord == "sigma":
+        table, depth = _as_shares(mesh, table, stretch, alpha0, alpha, lon, lat, depth, sel)
+    elif stretch is not None:
         by = _stretch_at(mesh, stretch, alpha0, alpha, lon, lat, sel)
         *speeds, ok = column_uv(mesh, table, layout, arrays, alpha0, alpha, lon, lat, depth / by,
                                 sel, at_depth=at_depth)
@@ -393,8 +430,9 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
     search = (*_mesh_gh_args(mesh), mesh.node_to_elems, mesh.node_to_elems_count,
               mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
               _exact_nearest_on(mesh))
+    each = table._replace(z=np.atleast_2d(table.z))
     if layout == "node":
-        _loop_column_uv_node(lon, lat, depth, at_depth, sel, *search, float(mesh.r_earth), *table,
+        _loop_column_uv_node(lon, lat, depth, at_depth, sel, *search, float(mesh.r_earth), *each,
                              *arrays, float(alpha0), float(alpha), *out)
     elif layout == "side":
         # the values of the model's layers, also with mode.uv_vertical: linear: they are the
@@ -405,7 +443,7 @@ def column_uv(mesh, table: ColumnTable, layout: str, arrays, alpha0: float, alph
                              float(alpha0), float(alpha), *out)
     else:
         _loop_column_uv_elem(lon, lat, depth, at_depth, sel, *search, mesh.elem_center_lon,
-                             mesh.elem_center_lat, *table,
+                             mesh.elem_center_lat, *each,
                              *arrays, float(alpha0), float(alpha), *out)
     return out
 
@@ -436,7 +474,7 @@ def _loop_column_scalar(
     """Node scalar, layer by layer: sampled in space, blended in time, then
     averaged; the last layer of the table goes on to the depth asked for.  With
     ``cells`` (and ``nearest``) a scalar of the cells: that of the containing one."""
-    n_layers = z.shape[0] - 1
+    n_layers = z.shape[1] - 1
     use_a = alpha <= 1.0 - 1e-12
     use_b = alpha >= 1e-12
     for i in prange(lons.shape[0]):
@@ -462,10 +500,11 @@ def _loop_column_scalar(
             if elem < 0:
                 continue
         depth = depths[i]
+        zi = z[i] if z.shape[0] > 1 else z[0]
         total = 0.0
         finite = True
         for k in range(n_layers):
-            o = (depth if k == n_layers - 1 else min(z[k + 1], depth)) - z[k]
+            o = (depth if k == n_layers - 1 else min(zi[k + 1], depth)) - zi[k]
             if k > 0 and not o > 0.0:
                 break
             xa = 0.0
@@ -525,7 +564,7 @@ def column_scalar_mean(mesh, table: ColumnTable, x_a, x_b, alpha: float, lon, la
         Subtracted from the value first (e.g. 273.15 for kelvin).
     stretch : (np.ndarray, np.ndarray), optional
         Moving layers: ``VelocityField.stretch`` of the records ``a`` and ``b``, as in
-        :func:`column_uv`; the value keeps its units.
+        :func:`column_uv`; the value keeps its units.  On sigma layers their elevations.
 
     Returns
     -------
@@ -539,14 +578,16 @@ def column_scalar_mean(mesh, table: ColumnTable, x_a, x_b, alpha: float, lon, la
     if not cells and method not in ("barycentric", "nearest"):
         raise ValueError(f"method must be 'barycentric' or 'nearest', got {method!r}")
     c1, c2 = (0.0, 0.0) if params is None else params
-    if stretch is not None:
+    if stretch is not None and mesh.vertical_coord == "sigma":
+        table, depth = _as_shares(mesh, table, (*stretch, stretch[1]), alpha, 0.0, lon, lat, depth, sel)
+    elif stretch is not None:
         depth = depth / _stretch_at(mesh, (*stretch, stretch[1]), alpha, 0.0, lon, lat, sel)
     value = np.zeros(lon.shape[0])
     ok = np.zeros(lon.shape[0])
     _loop_column_scalar(
         lon, lat, depth, sel, *_mesh_gh_args(mesh), mesh.node_to_elems, mesh.node_to_elems_count,
         mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
-        _exact_nearest_on(mesh), float(mesh.r_earth), table.z, table.last, x_a, x_b,
+        _exact_nearest_on(mesh), float(mesh.r_earth), np.atleast_2d(table.z), table.last, x_a, x_b,
         float(alpha), cells or method == "nearest", cells, params is not None, float(c1),
         float(c2), float(offset), value, ok)
     return value, ok

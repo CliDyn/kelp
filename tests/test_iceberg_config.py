@@ -598,7 +598,7 @@ def test_resolved_module():
     """The statuses, the policies and the name of the velocity in the output."""
     resolved = resolve(section())
     mod = resolved.modules[0]
-    assert (mod.module_id, mod.version, mod.capability.row_id) == (41, "1", "iceberg_fesom2")
+    assert (mod.module_id, mod.version, mod.capability.row_id) == (41, "1", "iceberg_nodes")
     assert mod.module.initial_pairs() == ((6, 12),)
     assert mod.module.proposals() == ((7, 10), (6, 12), (8, 6))
     assert mod.backward is BackwardPolicy.REFUSE and not mod.rng_streams
@@ -646,7 +646,6 @@ def test_backward_refused():
     (dict(diffusion="uniform", composition="split"), "iceberg_diffusion", "diffusion"),
     (dict(diffusion="em", composition="split", mesh="healpix"), "iceberg_diffusion", "diffusion"),
     (dict(mesh="nemo_tpoint"), "iceberg_other", "mesh"),
-    (dict(mesh="fesomc", vertical="sigma"), "iceberg_other", "mesh"),
     (dict(mesh="side", diffusion="uniform", composition="split"), "iceberg_side_diffusion",
      "diffusion"),
     (dict(mesh="side", vertical="2d", diffusion="uniform", composition="split"),
@@ -660,8 +659,7 @@ def test_capability_rows(facts, row, reason):
     text = {"diffusion": "numerics.diffusion.enabled: true; a random walk stands for unresolved "
                          "eddies acting on water parcels, not on a berg of hundreds of metres; "
                          "valid: numerics.diffusion.enabled: false",
-            "mesh": "icebergs run on fesom2, on healpix or on meshes with velocities on the cell "
-                    "sides (z-levels in 3-D) in this version"}
+            "mesh": "icebergs do not run on this mesh in this version"}
     assert refused(capabilities.check_capabilities, facts, ["iceberg"]) == (
         f"modules: module 'iceberg' is not supported with {facts.describe()}: row {row!r}: "
         f"{text[reason]}")
@@ -680,7 +678,7 @@ def test_a_run_without_icebergs_is_told_first():
 
 
 def test_healpix_allowed():
-    assert resolve(section(), mesh="healpix").modules[0].capability.row_id == "iceberg_healpix"
+    assert resolve(section(), mesh="healpix").modules[0].capability.row_id == "iceberg_nodes"
 
 
 @pytest.mark.parametrize("vertical, shape, change", [("z_level", DEEP, {}), ("2d", FLAT, SURFACE)])

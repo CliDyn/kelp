@@ -499,6 +499,14 @@ def _sigma_column(mesh, numerics, multistage: bool, state_pre, state, mask, *, v
     return np.maximum(H - float(numerics.z0b_min), 0.0), H
 
 
+def _on_the_bed(state: ParticleState) -> np.ndarray:
+    """The ``SETTLED`` particles that lie on the bed: not a berg aground, which stays at the surface."""
+    settled = state.status == ParticleStatus.SETTLED
+    if state.failure_reason is not None:
+        settled &= state.failure_reason != int(StatusReason.GROUNDED)
+    return settled
+
+
 def _sigma_bed(*args, **kw) -> np.ndarray:
     """The bed of :func:`_sigma_column`."""
     return _sigma_column(*args, **kw)[0]
@@ -690,7 +698,7 @@ class ColumnStep:
         nn = np.ascontiguousarray(state.nearest_node, dtype=np.int32)
         settled = stretch = None
         if self._sigma:
-            settled = state.status == ParticleStatus.SETTLED
+            settled = _on_the_bed(state)
             z_bot, height = _sigma_column(
                 self._mesh, self._numerics, self._multistage, state_pre, state, alive | settled,
                 vel=vel, vel_next=vel_next, dt_to_next=dt_to_next, recon=recon, step_len=step_len,
@@ -704,9 +712,7 @@ class ColumnStep:
             # step function did not know of it (hand_over_kick) and left the depth alone
             from ..numerics.side_velocity import into_column, side_column_at
             if stretch_end is not None:
-                settled = state.status == ParticleStatus.SETTLED
-                if state.failure_reason is not None:
-                    settled &= state.failure_reason != int(StatusReason.GROUNDED)
+                settled = _on_the_bed(state)
             column = side_column_at(self._mesh, state.lon, state.lat, nn,
                                     alive if settled is None else alive | settled, self._z_top,
                                     stretch_end)

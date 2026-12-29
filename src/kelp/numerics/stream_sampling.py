@@ -899,7 +899,7 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     at — the integrator fills it later in the step) gets the nearest node of
     its position in a local copy.  ``state`` is not changed.
 
-    On a sigma mesh a ``SETTLED`` particle is read in the lowest layer of each record: the bed it
+    On a sigma mesh a ``SETTLED`` particle (not a berg aground) is read in the lowest layer of each record: the bed it
     rests on lies at another depth below the surface in each of them.
 
     Parameters
@@ -936,7 +936,7 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     """
     from kelp.core.io import LazyLerpField
     from kelp.core.mesh import find_nearest_nodes
-    from kelp.core.particles import ParticleStatus as S
+    from kelp.core.particles import ParticleStatus as S, StatusReason
     from kelp.numerics.sampling import sample_scalars_bracketed_compact
     from kelp.numerics.side_velocity import sample_side_cells
 
@@ -991,6 +991,8 @@ def sample_primary(fields, payload, mesh, state, *, sample_interp: str, Dmin: fl
     else:
         z = state.z if three_d else None
         at_rest = np.asarray(state.status) == int(S.SETTLED)
+        if state.failure_reason is not None:        # a berg aground floats: its depths are its own
+            at_rest &= np.asarray(state.failure_reason) != int(StatusReason.GROUNDED)
         if three_d and mesh.vertical_coord == "sigma" and at_rest.any():
             # the bed of either record: its depth below the surface of that record is not state.z
             z = np.where(at_rest, _BELOW_EVERY_BED, z)

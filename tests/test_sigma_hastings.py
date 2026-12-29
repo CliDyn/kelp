@@ -273,8 +273,8 @@ def test_no_kick_ends_on_a_dry_flat(tmp_path):
     flat stays.
     Mutants: only the depth of the end looked at, which at the surface always fits; the start not looked at."""
     path = _still_files(tmp_path, 50.0, name="K", bed=lambda x, y: 100.0 * (x - 0.04))
-    lon = np.r_[np.full(40, 0.047), np.full(5, 0.033)]
+    lon = np.r_[np.full(40, 0.047), np.full(5, 0.0445)]
     seeds = np.column_stack([lon, np.linspace(0.02, 0.04, 45), np.zeros(45)])
     out = _run(tmp_path, "run", "fvcom", path, path, seeds, {}, steps=17, Dmin=0.05, z0b_min=0.01, **_kick(var_kh="K"))
     assert out["lon"][:40].min() > 0.045 and np.ptp(out["lon"][:40, -1]) * M > 500.0
-    np.testing.assert_allclose(out["lon"][40:], 0.033, atol=1e-9)
+    np.testing.assert_allclose(out["lon"][40:], 0.0445, atol=1e-9)

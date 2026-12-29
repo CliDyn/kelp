@@ -195,7 +195,7 @@ def test_anomaly_at_a_stage():
     arrays, alpha0, ahead = column_payload(vel, t, 1000.0)
     source = ColumnSource(mesh=mesh, layout="side", table=column_table_of({}, mesh, "side", K),
                           arrays=arrays, alpha0=alpha0, dt_to_next=ahead,
-                          fields=((1, "u", "v", "d"),), stretch=column_stretch(vel, t))
+                          fields=((1, "u", "v", "d"),), stretch=column_stretch(vel, t, mesh))
     terms = SimpleNamespace(columns=source, c=(0.0, 0.5, 1.0), properties={"d": DEPTH})
     for k, c in enumerate(terms.c):
         by = c * 1000.0 / 1000.0

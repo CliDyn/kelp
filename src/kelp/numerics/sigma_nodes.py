@@ -37,7 +37,7 @@ except ImportError:  # pragma: no cover
 
 from .vertical_sigma import _bary_locate
 
-__all__ = ["Columns", "carry", "columns_at", "layer", "nominal", "nominal_table"]
+__all__ = ["Columns", "carry", "columns_at", "layer", "nominal", "nominal_table", "shares"]
 
 
 class Columns(NamedTuple):
@@ -139,6 +139,14 @@ def _loop_carry(table, nodes0, weights0, count0, q, nodes1, weights1, count1, sh
 
 
 @njit(parallel=True, cache=True)
+def _loop_shares(table, nodes, weights, count, out):
+    for i in prange(out.shape[0]):
+        if count[i] > 0:
+            for k in range(out.shape[1]):
+                out[i, k] = _above(table, k, nodes[i], weights[i], count[i])
+
+
+@njit(parallel=True, cache=True)
 def _loop_layer(table, nodes, weights, count, p, k_out, part_out):
     for i in prange(p.shape[0]):
         if count[i] == 0:
@@ -182,6 +190,13 @@ def carry(mesh, start: Columns, q, here: Columns) -> Tuple[np.ndarray, np.ndarra
     q = np.asarray(q, dtype=np.float64)
     out = q.copy(), np.zeros(q.size), np.ones(q.size)
     _loop_carry(mesh.sigma_nodes, *start, q, *here, *out)
+    return out
+
+
+def shares(mesh, columns: Columns) -> np.ndarray:
+    """``(P, levels)``: the share of the water above every level in the column of each particle."""
+    out = np.zeros((columns.count.size, mesh.sigma_nodes.shape[0]))
+    _loop_shares(mesh.sigma_nodes, *columns, out)
     return out
 
 
