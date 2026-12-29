@@ -237,6 +237,10 @@ mortality says; swimmers with a band of 20 to 60 m were in it at the end (99.95 
 
 73 of the 20 000 particles came to rest below a step of the bed within the year; the temperature sampled along their tracks ends there.
 
+Runs of 30 days with 4000 particles north of 65 N, half of them released within 150 km of the fold, tried the modules on this grid: sinking grains with mortality, swimmers in a band of depth, wind, beaching,
+oil with the drift of the ice, icebergs in the ice, and mixing. No run lost a particle in the water. What can be worked out by hand is the same near the fold and elsewhere: a wind of 8 m/s with a factor of 2 % moves the particles by 69 km in 5 days (69.1 km by
+hand), and a random walk with 100 m²/s spreads them by 13.4 and 14.3 km (rms; 13.1 km by hand, without the shear of the current).
+
 With `uo`, `vo` alone the vertical velocity is poor: correlation with `wmo` 0.03 at 40 m, 0.6 below 900 m. Take `umo`, `vmo` where they exist; not every experiment of the archive has them.
 
 **Tried on synthetic files only:** snapshots, `uh` and `vh`, `ssu` and `ssv`, sampled fields, and `diffusion.var_az` (`tests/test_var_az_side_readers.py`: no published MOM6 files with both currents and a vertical diffusivity were found, so checked with synthetic data only).
