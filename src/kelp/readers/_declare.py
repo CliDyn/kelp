@@ -110,6 +110,8 @@ class ReaderDeclaration:
     computes_w : callable
         The mesh options -> True when the reader takes the vertical velocity of a 3-D
         run from the continuity of the flow and reads none from the files.
+    w_from_continuity : bool
+        The reader reads w from the files, and computes it from u and v with ``mode.w_source: continuity``.
     eddy_velocity : EddyVelocityNames, optional
         The reader adds the eddy-induced velocity of the model to the current
         (``data.eddy_velocity``) and finds it under these names; None: it adds none.
@@ -134,6 +136,7 @@ class ReaderDeclaration:
     var_kh: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
     scalar_files: Callable[[Mapping[str, Any]], bool] = lambda options: False
     computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False
+    w_from_continuity: bool = False
     eddy_velocity: Optional[EddyVelocityNames] = None
     velocity_terms: bool = False
     node_streams: bool = False

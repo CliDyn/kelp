@@ -80,7 +80,7 @@ def refuse_run(config, reader, mesh) -> None:
     """
     from .readers._declare import declaration
     from .readers._w_source import refuse_w_source
-    refuse_w_source(config, declaration(config.mesh.type).computes_w(config.mesh.options))
+    refuse_w_source(config, declaration(config.mesh.type))
     refusal = hastings_refusal(config)
     if refusal is not None:
         raise ValueError(refusal)

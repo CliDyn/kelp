@@ -7280,7 +7280,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 # written by an engine that used FESOM/HEALPix W unconverted
                 meta["w_positive"] = str(config.mode.w_positive)
                 meta["w_contract"] = "reader-converted-2026-09-23"
-            elif (config.mode.Fdrift3D and config.mode.w_source != "zero"
+            elif (config.mode.Fdrift3D and config.mode.w_source not in ("zero", "continuity")
                   and not declaration(config.mesh.type).computes_w(config.mesh.options)):
                 meta["w_positive"] = str(config.mode.w_positive)    # speeds on the sides, w of the files
             if config.mode.w_source is not None:

@@ -305,7 +305,7 @@ def test_a_stream_is_read_in_2d():
 # ---------------------------------------------------------------------------
 
 REFUSED = [
-    ({"w_source": "model"}, "mode.w_source must be 'file' or 'zero' (or null), got 'model'"),
+    ({"w_source": "model"}, "mode.w_source must be 'file', 'zero' or 'continuity' (or null), got 'model'"),
     ({**ZERO, "Fdrift3D": False}, "needs 3-D tracking (mode.Fdrift3D: true)"),
     ({"w_source": "file", "Fdrift3D": False}, "needs 3-D tracking (mode.Fdrift3D: true)"),
     ({**ZERO, "var_w": "w"}, "mode.w_source: zero reads no vertical velocity; remove mode.var_w"),

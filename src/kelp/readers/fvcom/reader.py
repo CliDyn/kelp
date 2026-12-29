@@ -2,7 +2,8 @@
 
 u and v lie at the centres of the triangles, everything else at the nodes.  The vertical velocity
 is ``omega``, the flow through the sigma levels: positive up and in m/s, although its attribute
-says s-1 (the model's own tracker, ``mod_lag.F``, divides it by the depth).  ``ww`` of the files is
+says s-1 (the model's own tracker, ``mod_lag.F``, divides it by the depth); with
+``mode.w_source: continuity`` it is computed from u and v (:mod:`._continuity`).  ``ww`` of the files is
 the vertical velocity in space, which also holds the motion along the sloping layers.
 """
 from __future__ import annotations
@@ -22,7 +23,8 @@ from .._node_streams import NodeStreams, element_areas, elements_to_nodes
 from .._records import decode, files, held, join, once, open_raw_file
 from .._sides import refuse_other_times
 from .._sigma import layer_mean
-from .._w_source import ZERO_HINT, no_water_w
+from .._w_source import ZERO_HINT, no_water_w, w_from_flow
+from ._continuity import w_from_continuity
 from ._ice import elements_with_ice
 from ._mesh import HEAD, load
 
@@ -280,10 +282,10 @@ class FvcomReader(NodeStreams):
                              "along its axes; to turn them to east and north the mesh file must hold x and y of "
                              "the nodes. Give as mesh.meshpath an output file of the run with them")
         names = {"u": u_name, "v": v_name}
-        if three_d and not no_water_w(mode_cfg):
+        if three_d and not no_water_w(mode_cfg) and not w_from_flow(mode_cfg):
             names["w"] = getattr(mode_cfg, "var_w", None) or "omega"
             data["w"] = _field(raws, names["w"], "the vertical velocity of a 3-D run", "node", ("siglev",),
-                               f"; valid: a file with omega, {ZERO_HINT}")
+                               f"; valid: a file with omega, mode.w_source: continuity (computed from u and v), {ZERO_HINT}")
         height = getattr(mode_cfg, "var_eta", None) or "zeta"
         if three_d or _in_files(raws, height):
             names["eta"] = height
@@ -380,7 +382,8 @@ class FvcomReader(NodeStreams):
         def read(name, keep=None):
             return np.asarray(rec[name].values[:keep], dtype=np.float64)
 
-        u, v = (read(c, n - 1) if three_d else read(c) for c in "uv")
+        flow = three_d and w_from_flow(mode_cfg)        # then every layer has its part in w
+        u, v = (read(c, n - 1) if three_d and not flow else read(c) for c in "uv")
         if u.ndim == 2 and not three_d:
             u, v = layer_mean(u, mesh.sigma), layer_mean(v, mesh.sigma)
         if ds.attrs["along_projection"]:
@@ -392,9 +395,13 @@ class FvcomReader(NodeStreams):
             weights = element_areas(mesh) * elements_with_ice(read(COVER), extra, u, v, mesh)
             u, v = (elements_to_nodes(a, weights, np.asarray(mesh.elem_nodes), mesh.n_nodes) for a in (u, v))
         w = az = None
-        if three_d:
+        if flow:
+            w = w_from_continuity(u, v, np.asarray(mesh.depth) + read("eta"), mesh.reader_data.boxes)[:n]
+            u, v = u[:n - 1], v[:n - 1]
+        elif three_d:
             w = np.zeros((n, mesh.n_nodes)) if "w" not in ds else (
                 resolve_w_sign(ds["w"], mode_cfg, "up") * read("w", n))
+        if three_d:
             if az_kick_runs(diffusion) and diffusion.var_az:
                 az = read(diffusion.var_az, n)
         kh = [None] * 3
