@@ -49,7 +49,7 @@ aux_streams_healpix:
   - src/kelp/readers/streams.py:HealpixGrid
   - src/kelp/readers/healpix.py:HealpixReader
   doc: docs/aux_streams/healpix.md
-  verified_at: c385dcb8
+  verified_at: 40f5e6ef
 aux_streams_repeating:
   code:
   - src/kelp/engine/streams.py:cycle_pass
@@ -185,7 +185,7 @@ configuration_input_files:
   - src/kelp/readers/fesomc.py:FesomCReader
   - src/kelp/readers/fesom14/reader.py:Fesom14Reader
   doc: docs/configuration/input_files.md
-  verified_at: c385dcb8
+  verified_at: 40f5e6ef
 configuration_mesh:
   code:
   - src/kelp/core/config.py:MeshConfig
@@ -378,7 +378,7 @@ coordinate_frame:
   - src/kelp/tracking.py:_validate_restart_frame
   - src/kelp/readers/healpix.py:_apply_rotation
   doc: docs/coordinate_frame.md
-  verified_at: c385dcb8
+  verified_at: 40f5e6ef
 dev_backends:
   code:
   - src/kelp/backends/numba/__init__.py
@@ -925,7 +925,7 @@ dev_readers_fesom14:
   code:
   - src/kelp/readers/fesom14/
   doc: docs/dev/readers/fesom14.md
-  verified_at: c385dcb8
+  verified_at: 40f5e6ef
 dev_readers_fvcom:
   code:
   - src/kelp/readers/fvcom/
@@ -937,7 +937,7 @@ dev_readers_healpix:
   - src/kelp/readers/healpix.py:HealpixReader
   - src/kelp/readers/healpix.py:IceReadArgs
   doc: docs/dev/readers/healpix.md
-  verified_at: c385dcb8
+  verified_at: 40f5e6ef
 dev_readers_icon:
   code:
   - src/kelp/readers/icon/reader.py:IconReader
@@ -1263,7 +1263,7 @@ healpix:
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/healpix.md
-  verified_at: c385dcb8
+  verified_at: 40f5e6ef
 iceberg:
   code:
   - src/kelp/modules/iceberg.py:Iceberg
@@ -1779,7 +1779,7 @@ sea_ice_data_checks:
   - src/kelp/readers/healpix.py:IceReadArgs
   - src/kelp/numerics/ice_drift.py:IceStreamRecords
   doc: docs/sea_ice/data_checks.md
-  verified_at: c385dcb8
+  verified_at: 40f5e6ef
 sea_ice_more_models:
   code:
   - src/kelp/readers/_sides.py:ice_from_centres
