@@ -29,7 +29,7 @@ the tracker was developed privately from 2026-06.
 ### Changed
 
 - **Faster 3-D steps with few particles on a large mesh** (`docs/performance.md` §1): RK4, speeds on elements (FESOM2, also with RK2 and Euler) and sigma layers (FVCOM, FESOM-C) now blend
-  the two records only where a particle reads them, as RK2 on nodes and the C-grids did before. On 197,000 nodes a step with 100 particles takes 1 to 2 ms instead of 24 to 76 ms.
+  the two records only where a particle reads them, as RK2 on nodes and the C-grids did before. On 197,000 nodes a step with 100 particles takes 0.5 to 2 ms instead of 19 to 68 ms.
   The results have the same bits.
 - **Ice that comes or goes between two records on a C-grid** (NEMO `cgrid`, MITgcm): where a cell has ice in only one of the two records, the speed of that record holds between them. Before, it was blended with what the other record
   holds there, often 0 or nothing: the ice was too slow at its edge, or a particle came free too early.

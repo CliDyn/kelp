@@ -20,7 +20,7 @@ Two facts (in the source) explain the whole cost structure:
   → **kernel cost ∝ number of ALIVE tracers**, independent of mesh size or where the tracers are.
   In 3-D with `temporal_interp: true` this holds on every mesh: the two records are blended only where a particle reads them
   (`tests/test_side_point_blend.py`, `tests/test_read_columns.py`). C-grid, 750,000 cells, 64 levels, 16 threads, RK2: a step takes 0.7 ms with 100 particles,
-  7 ms with 10,000 and 0.7 s with a million. FESOM2 (speeds on the elements), 197,000 nodes, 21 layers, RK2: 0.9 ms, 8 ms, and 0.17 s with 300,000. Where so many particles
+  7 ms with 10,000 and 0.7 s with a million. FESOM2 (speeds on the elements), 197,000 nodes, 21 layers, RK2: 0.9 ms, 10 ms, and 0.18 s with 300,000. Where so many particles
   sit on a small mesh that the whole blend is cheaper, the step takes that; the result has the same bits. What a run reads as a whole field is
   still blended whole: a field sampled along the tracks at each output record, and in every step a diffusivity that varies in space (`var_az`; `var_kh` in 3-D).
 - **The snapshot read is full-field** (`ds[var].isel(time=t).values` loads all nodes) → **I/O ∝
