@@ -17,7 +17,7 @@ import xarray as xr
 
 from .._records import open_raw_file, with_dims
 
-__all__ = ["open_file", "static_of"]
+__all__ = ["open_file", "own_names", "static_of"]
 
 #: the dimensions of the archive on the model's own grid
 CELLS = ("y", "x")
@@ -28,9 +28,13 @@ RADIUS = 6.371e6
 
 
 def open_file(path) -> xr.Dataset:
-    """One file as :func:`~kelp.readers._records.open_raw_file` gives it; one of the archive with the names of
-    the model for the dimensions and the levels (``z_l``, interfaces ``z_i``)."""
-    raw = open_raw_file(path)
+    """One file as :func:`~kelp.readers._records.open_raw_file` gives it, with :func:`own_names`."""
+    return own_names(open_raw_file(path))
+
+
+def own_names(raw: xr.Dataset) -> xr.Dataset:
+    """A file of the archive with the names of the model for the dimensions and the levels (``z_l``,
+    interfaces ``z_i``); the speeds of the sea ice lie at the cell centres there."""
     if not all(n in raw.variables and raw[n].dims == CELLS for n in ("lon", "lat")):
         return raw
     levels = "lev" in raw.variables and "lev_bnds" in raw.variables and raw["lev"].ndim == 1

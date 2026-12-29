@@ -1,6 +1,6 @@
 # MOM6 output
 
-> **Covers:** `mesh.type: mom6`: what the model must write, the keys, how the transports are read over steps of the bed, moving layers, times, messages, limits, what was tested.
+> **Covers:** `mesh.type: mom6`: what the model must write, regions and global grids, files of CMIP6, the keys, how the transports are read over steps of the bed, moving layers, times, messages, limits, what was tested.
 > **Does not cover:** every key of the configuration ([configuration.md](configuration.md)), physics modules on such a mesh ([cgrid_modules.md](cgrid_modules.md)), the interpolation formulas ([velocity_interpolation.md](velocity_interpolation.md) §8).
 > **Code:** `src/kelp/readers/mom6/reader.py:Mom6Reader`, `src/kelp/readers/mom6/reader.py:bring_above_the_floor`, `src/kelp/readers/mom6/_grid.py:load_grid`, `src/kelp/readers/mom6/_grid.py:build_mesh`, `src/kelp/readers/mom6/_declare.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -10,7 +10,7 @@ and `ssh`. Then read the lines `mesh layout:`, `moving layers:` and `transports:
 
 | Question | Section |
 |---|---|
-| Can my output be used? | §1 |
+| Can my output be used? The whole Earth? CMIP6? | §1 |
 | What must the model write? | §2 |
 | Which keys do I set? | §3 |
 | What happens at steps of the bed? What do depths mean? | §4 |
@@ -33,8 +33,8 @@ axis is called `z_l`, its interfaces `z_i`, and the files usually have `_z` in t
 | on density (`rho2_l`) | refused | refused |
 | turned to east and north, brought to the cell centres, or thinned out (`_d2`) | refused | refused |
 
-The grid must be a **region**. A grid that closes around the Earth is refused; cut a region out of the static file and of the output, with the same rows and columns.
-Curved grids are fine. Output that is cut already, with a static file that is not: the axes say which rows belong together.
+The grid may be a **region** or the **whole Earth** (§1.1). Files of a **CMIP6 archive** are read too (§1.2). Curved grids are fine. To cut a region, take the same rows and columns
+of the static file and of the output. Output that is cut already, with a static file that is not: the axes say which rows belong together.
 
 ```python
 import xarray as xr
@@ -48,9 +48,39 @@ static.sel(xh=v.xh, yh=u.yh, xq=u.xq, yq=v.yq, method="nearest").to_netcdf("stat
   With as many corners as cells the first row and column of cells (in a cut of a symmetric file the last ones) have no side on the edge of the files. They are left out, and `mesh layout:` counts
   the wet ones among them.
 - **Edges.** A side is open where the model's own mask (`wet_u`, `wet_v`) is 1. At an open boundary, and at the edge of a cut, particles leave the grid and end as `OUTSIDE`.
-  This holds also for the fold of a tripolar grid in the north: in a cut that has the cells of both its sides, the water does not pass from one to the other. Keep the seeds away from it.
 - **Vertical velocity.** It is computed from the transports through the sides, so that no water is lost or made in a cell. The model writes no vertical velocity
   that fits. A file for it is refused.
+
+### 1.1 The whole Earth
+
+A global grid is closed by itself: the last column borders the first one, and on a tripolar grid the last row is folded, so that particles cross the Arctic as they do in the model. There is
+no key for it. `mesh layout:` says what was found:
+
+```
+mesh layout: 1080 x 1440 cells (rows x columns), not symmetric (corner [j, i] north-east of cell [j, i]), closed around the Earth, folded in the north, 35 levels, 0 open sides at the edge
+```
+
+- The reader tells it from the places of the points: the first and the last column of cells are neighbours, and the corners of the last row lie in pairs at the same place.
+- Set `mesh.rotation: fesom2`. The grid of the GFDL models has a corner at the North Pole itself, and near the Pole degrees of longitude are no measure.
+- Files cut to all columns but not to the last row are closed around the Earth and open in the north. Files cut in longitude are a region: at the edge, and at the fold of such a cut, the water
+  does not pass from one side to the other. Keep the seeds away from there.
+- A grid of a quarter degree with 35 levels needs about 10 GB of memory.
+
+### 1.2 Files of a CMIP6 archive
+
+Files of a model with MOM6 on the grid of the model itself, `gn` in the name; tried with GFDL-CM4 (§8). Files on `gr` hold speeds that were turned and brought to another grid; do not use them.
+
+| Key | File |
+|---|---|
+| `mesh.meshpath` | `deptho`, from the table `Ofx` of any experiment of the same model |
+| `data.ncinput` | 3-D: `umo`, `vmo` where they exist (with `mesh.rho0`), else `uo`, `vo`; 2-D: `uo`, `vo`, of which the first level is taken |
+| `data.time_stamp`, `data.time_window` | `centre`, `calendar_month` |
+
+- **Where the speeds lie.** The files give all variables on `(y, x)` and name the places of the cell centres, also for `uo` and `vo`. The values are those of the east and the north sides of the cells, and the
+  reader takes them there. The speeds of the sea ice (`siu`, `siv`) do lie at the centres.
+- **The grid** comes from the corners of the cells in the file of `deptho` (`lon_bnds`, `lat_bnds`). Lengths and areas are worked out from them on a sphere of 6371 km.
+- **The sea surface** cannot be had from `zos` (its mean over the area was taken away). The run warns, and the layers stay at rest: in the open ocean an error of the speeds well below 0.1 %.
+- **Monthly means** have no eddies in them (§5).
 
 ## 2. What the model must write
 
@@ -142,7 +172,6 @@ All messages begin with `MOM6 reader:` unless the table shows another beginning.
 | `... holds no wet_u; mesh.meshpath is the static file of the run` | give `ocean_static.nc`, complete |
 | `... cells and ... corners; there must be one corner more than cells in each direction, or as many` | cut `xh` and `xq`, `yh` and `yq` alike (§1) |
 | `the corners ... lie neither south-west nor north-east of the cells of the same index` | the corners were cut at another place than the cells |
-| `the columns ... close around the Earth` | cut out a region (§1) |
 | `... wet cells have a corner without a place` | the static file was written without the processors that hold land only; fill `geolon_c` and `geolat_c` from `ocean_hgrid.nc` |
 | `... lies on the axis ..., the layers of the model itself or of another coordinate` | output on `z_l` (§1) |
 | `... lies on the axis rho2_l, whose first layer is not the surface` | 2-D: `ssu`, `ssv`, or speeds on `z_l`; the same for a sampled field |
@@ -197,7 +226,7 @@ mortality says; swimmers with a band of 20 to 60 m were in it at the end (99.95 
 
 **Tried on synthetic files only:** output without `SYMMETRIC_MEMORY_`, snapshots, `uh` and `vh`, `ssu` and `ssv`, sampled fields, and `diffusion.var_az` (`tests/test_var_az_side_readers.py`: no published MOM6 files with both currents and a vertical diffusivity were found, so checked with synthetic data only).
 
-**Not there:** global grids; the layers of the model itself and density layers. Ice shelves were not tried.
+**Not there:** the layers of the model itself and density layers. Ice shelves were not tried.
 
 ## References
 

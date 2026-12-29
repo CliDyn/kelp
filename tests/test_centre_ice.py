@@ -332,6 +332,15 @@ def test_mom6_at_the_centres(tmp_path, layout):
     got = reader.read_velocities(ds, 0, mesh, mode, sample_vars=["siconc"],
                                  **reader.ice_read_kwargs(conc_var="siconc", floor=FLOOR, scale=1.0))
     np.testing.assert_allclose(got.u, want, atol=1e-12)
+    # a CMIP6 archive holds all variables on (y, x), their places beside them
+    with xr.open_dataset(tmp_path / "ice.nc", decode_times=False, mask_and_scale=False) as raw:
+        archive = raw.drop_vars(["yT", "xT"]).rename(yT="y", xT="x")
+        archive.assign(lon=(("y", "x"), 0.0 * u), lat=(("y", "x"), 0.0 * u)).to_netcdf(tmp_path / "archive.nc")
+    other = reader.open_stream(_stream(tmp_path / "archive.nc", "mom6", names), mesh, SURFACE)
+    again = reader.read_stream_record(other, 0, reader.stream_grid(other, None, mesh, SURFACE),
+                                      {r: (n,) for r, n in names.items()}, None, SURFACE,
+                                      ice_guard=("conc", "u", "v", 1.0, FLOOR))
+    np.testing.assert_array_equal(again["u"], rec["u"])
     # and as a current it is refused as before
     with pytest.raises(ValueError, match="does not lie on the cell sides"):
         reader.prepare(mesh, ds, mode_cfg=mode)

@@ -26,7 +26,7 @@ from .._records import (cell_scalars, decode, decode_with_bounds, files, held, j
                         open_stream_file, side_speeds, uneven_records, with_dims)
 from .._sides import (SideStreams, gather, ice_from_centres, layers_that_move, refuse_other_times,
                       stretch_of_height, velocity_names, vertical_velocity)
-from ._cmip6 import open_file
+from ._cmip6 import open_file, own_names
 from ._grid import (CENTRE, FACES, HEAD, ON_U, ON_V, ReaderData, build_mesh, level_axis, lies, load_grid,
                     refuse_below_the_surface)
 
@@ -416,7 +416,7 @@ class Mom6Reader(SideStreams):
 
     @staticmethod
     def _open_stream_file(path) -> xr.Dataset:
-        return open_stream_file(path, TIME_DIMS)
+        return own_names(open_stream_file(path, TIME_DIMS))
 
     @staticmethod
     def _stream_shapes(mesh, role) -> list:
