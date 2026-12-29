@@ -288,6 +288,26 @@ sea floor. 8 % of the positions are "after" in the first case and 6 % in the sec
 - **Time step.** The error halves with the step; the table for steps of 30 min to 4 h stands in [mitgcm/ecco_v4r4.md](mitgcm/ecco_v4r4.md) §12.
 - Vertical velocity, temperature, salinity, sinking and the random walk on these files: [mitgcm/validation.md](mitgcm/validation.md) §9.
 
+### The model's vertical diffusivity on real grids
+
+No published output was found that holds both the currents and a vertical diffusivity of MITgcm, MOM6, Oceananigans or a product at cell centres, or that holds them on HEALPix. `numerics.diffusion.var_az` was
+therefore run on the grids and files of these models with the diffusivity of another one: the January mean of `difvho` of ICON-ESM-LR (CMIP6, `historical`, 1995-2014), from the nearest water column,
+written on the interfaces of each grid. The water stands still, so the depths have a known answer.
+
+- **Columns:** 4000 particles start at 40 m in each of six water columns, with diffusivities at 60 m between 3e-6 and 0.16 m²/s. After two days (steps of 30 min) their depths are compared with the diffusion equation of the
+  column, solved by finite volumes without KELP. The table gives the largest of the six Kolmogorov-Smirnov distances; the limit at the 1 % level is 0.026.
+- **Even spread:** about 20000 particles spread evenly from the surface to the sea floor must stay even. The table gives chi-square per degree of freedom over 20 equal parts of the depth (1 is expected; 1.9 is the 1 % limit).
+
+| Grid | Largest distance | Even spread | Sea floor in the test of the even spread |
+|---|---|---|---|
+| MITgcm: ECCO v4r4, 13 tiles, partial cells, `moving_layers: rstar` | 0.016 | 1.02 | 20 to 146 m |
+| MOM6: a cut-out of the Northwest Atlantic (NWA12) | 0.017 | 0.44 | 15 to 150 m |
+| Oceananigans: a regional case of our own, partial cells | 0.016 | 0.34 | 15 to 149 m |
+| Copernicus Marine: a cut-out of the global daily product | 0.018 | 0.62 | 212 to 4738 m |
+| HEALPix: nside 64, dual mesh | 0.015 | 1.06 | the whole ocean |
+
+No particle of the columns was lost, and none passed the sea floor. This checks the grids, the partial cells and the kick; the names and units that each model writes were checked on synthetic files only.
+
 ### FESOM 1.4: physics modules, streams and vertical mixing
 
 `mesh.type: fesom14` was tested on synthetic files with known answers (`tests/test_fesom14_streams.py`, `tests/test_fesom14_var_az.py`, `tests/test_fesom14_pure_ice.py`, `tests/test_fesom14_column_runs.py`, `tests/test_column_mean_levels.py`) and on published CMIP6 output of AWI-CM-1-1-LR (experiment `hist-1950`, member `r1i1p1f2`, 2005: monthly currents, temperature and salinity, daily sea ice), together with hourly ERA5 wind and waves from a reanalysis, compared against a direct calculation from the files that does not use KELP:

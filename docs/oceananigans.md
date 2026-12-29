@@ -227,5 +227,5 @@ is known to us to build the reading on and to check it with. An ice drift must l
 
 **Tested** on the output of a regional case of 30 days with version 0.120, with layers at rest and with moving layers, and on synthetic files with the names, dimensions and attributes that version 0.120 of the model writes
 (`tests/test_oceananigans_reader.py`). Open boundaries, a grid around the Earth, split output, a clock of dates and files of other
-versions were tested only in this form. No published Oceananigans files with both currents and a vertical diffusivity were found, so `diffusion.var_az` was checked with synthetic files only (`tests/test_var_az_side_readers.py`). The numbers stand in
+versions were tested only in this form. No published Oceananigans files with both currents and a vertical diffusivity were found: `diffusion.var_az` was checked with synthetic files (`tests/test_var_az_side_readers.py`) and on the grid of the regional case with the diffusivity of another model. The numbers stand in
 [validation_and_performance.md](validation_and_performance.md) §3.

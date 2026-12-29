@@ -272,4 +272,4 @@ from `reader: cf_latlon` streams as on every mesh ([aux_streams.md](aux_streams.
 **Near the poles** set `mesh.rotation: fesom2` for particles north of about 60 degrees ([coordinate_frame.md](coordinate_frame.md)).
 
 **Tested** on synthetic files (`tests/test_lonlat_centre_mesh.py`, `tests/test_lonlat_centre_records.py`, `tests/test_var_az_side_readers.py`) and on cut-outs of four products
-([validation_and_performance.md](validation_and_performance.md) §3). Not tested on real files: a global file, original files got with `get`, Zarr stores, and `diffusion.var_az` (no published files with currents and a vertical diffusivity on interfaces were found: checked with synthetic data only).
+([validation_and_performance.md](validation_and_performance.md) §3). Not tested on real files: a global file, original files got with `get`, and Zarr stores. No published files with currents and a vertical diffusivity on interfaces were found: `diffusion.var_az` was checked with synthetic files and on a cut-out of the global product with the diffusivity of a model.

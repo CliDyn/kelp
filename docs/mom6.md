@@ -243,7 +243,7 @@ hand), and a random walk with 100 m²/s spreads them by 13.4 and 14.3 km (rms; 1
 
 With `uo`, `vo` alone the vertical velocity is poor: correlation with `wmo` 0.03 at 40 m, 0.6 below 900 m. Take `umo`, `vmo` where they exist; not every experiment of the archive has them.
 
-**Tried on synthetic files only:** snapshots, `uh` and `vh`, `ssu` and `ssv`, sampled fields, and `diffusion.var_az` (`tests/test_var_az_side_readers.py`: no published MOM6 files with both currents and a vertical diffusivity were found, so checked with synthetic data only).
+**Tried on synthetic files only:** snapshots, `uh` and `vh`, `ssu` and `ssv`, and sampled fields. No published MOM6 files with both currents and a vertical diffusivity were found: `diffusion.var_az` was checked with synthetic files (`tests/test_var_az_side_readers.py`) and on the regional grid above with the diffusivity of another model ([validation_and_performance.md](validation_and_performance.md) §3).
 
 **Not there:** the layers of the model itself and density layers. Ice shelves were not tried.
 

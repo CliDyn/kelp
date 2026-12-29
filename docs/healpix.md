@@ -679,7 +679,7 @@ Mesh-from-store build: z6 1.2 s, z7 ~10 s cold / 0.5 s warm.
 
 ## 5b. Varying diffusivities, and what is not there
 
-**3-D vertical diffusivity (`diffusion.var_az`)**: in 3-D on the dual mesh with `az_enabled: true`, `diffusion.var_az` reads a diffusivity field (m²/s) on the `K` vertical interfaces from `data.ncinput` or `data.ncinput_scalars` (also in `ring` order, on regional extracts, with `prefetch_size`, `shared_fields_dir`, `mode.max_levels`, or as a static climatology without a `time` dimension; checks in §2, kick in [diffusion.md](diffusion.md) §7). No published HEALPix store with both currents and a vertical diffusivity was found, so `diffusion.var_az` was checked with synthetic stores only (`tests/test_healpix_var_az.py`).
+**3-D vertical diffusivity (`diffusion.var_az`)**: in 3-D on the dual mesh with `az_enabled: true`, `diffusion.var_az` reads a diffusivity field (m²/s) on the `K` vertical interfaces from `data.ncinput` or `data.ncinput_scalars` (also in `ring` order, on regional extracts, with `prefetch_size`, `shared_fields_dir`, `mode.max_levels`, or as a static climatology without a `time` dimension; checks in §2, kick in [diffusion.md](diffusion.md) §7). Checked with synthetic stores and with the diffusivity of ICON-ESM-LR on pixels ([validation_and_performance.md](validation_and_performance.md) §3).
 
 **3-D spatial diffusion (`hastings1970`, `var_kh`)**: in 3-D on the dual mesh, `numerics.diffusion.scheme: hastings1970` reads `var_kh` (one value per column or per layer on the pixel axis) from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)). Values are continued downward on reading, so a missing `var_kh` in the lowest water of a pixel is not reported; the value above holds.
 

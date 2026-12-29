@@ -31,6 +31,7 @@
   `regulated_sinking` and `bgc_traits` were not run on tiles.
 - **Layers that stretch (r\*), synthetic (`tests/test_mitgcm_moving.py`).** `UVELMASS` and `UVEL` with `ETAN` in 3-D.
 - **Vertical diffusivity field (`diffusion.var_az`), synthetic (`tests/test_var_az_side_readers.py`).** `KPPdiffT`, `KPPdiffS`, and `GGL90Kr` on `xmitgcm` (`k_l`, `Zl`) and `gluemnc` (`Zld...`), with moving layers (`rstar`) and on `llc` and `cs` tiles, plus refusals and viscosity warnings.
+- **Vertical diffusivity field on the ECCO v4r4 grid** (13 tiles, partial cells, `rstar`), with the diffusivity of another model and water at rest: [validation_and_performance.md](../validation_and_performance.md) §3.
 - **ECCO v4r4, real output.** 2000 particles at depths of 5 to 2000 m in all oceans, near the turned joints and in the Arctic,
   compared with a second program that computes the exact path inside each cell from the published fluxes (Blanke and Raynaud,
   1997; Döös et al., 2013). In the flow of January 2010, held for 365 days, the median distance is 0.23 km, and 90 % of the positions
@@ -66,7 +67,7 @@
   drift ([sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1).
 - **Not run on real output:** `UVEL` and `VVEL` with `mesh.moving_layers: rstar`, the llc and cubed-sphere files that
   `xmitgcm` writes, wind, waves, ice, oil and icebergs on several tiles, backward runs on several tiles or with physics
-  modules, a bed from a map (`data.maps`), oil evaporation by fractions, and `diffusion.var_az` (no published MITgcm files with both currents and a vertical diffusivity were found: checked with synthetic data only).
+  modules, a bed from a map (`data.maps`), oil evaporation by fractions, and a diffusivity written by MITgcm itself (no published files with both currents and a vertical diffusivity were found).
 
 **References**
 
