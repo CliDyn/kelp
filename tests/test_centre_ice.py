@@ -365,7 +365,7 @@ def test_roms(tmp_path):
     u = np.zeros((1, c.K, 8, 8))
     u[0, :, 3, 4] = 0.3
     zero = np.zeros((1, 8, 9))
-    roms.make(tmp_path / "his.nc", c, u, np.zeros((1, c.K, 7, 9)), zero)
+    roms.make(tmp_path / "history.nc", c, u, np.zeros((1, c.K, 7, 9)), zero)
     dry = roms.Case(h=c.h, mask=mask)
     (ou, ov) = dry.open_sides
     ui, vi = (np.where(RNG.random(o.shape) < 0.2, np.nan, RNG.normal(0, 0.2, o.shape)) for o in (ou, ov))
@@ -377,8 +377,8 @@ def test_roms(tmp_path):
         coords={"ocean_time": ("ocean_time", [0.0], {"units": roms.EPOCH, "calendar": "proleptic_gregorian"})})
     ice.to_netcdf(tmp_path / "ice.nc")
     reader = get_reader("roms")
-    mesh = reader.load_mesh(MeshConfig(type="roms", meshpath=str(tmp_path / "his.nc")), SURFACE,
-                            DataConfig(ncinput=str(tmp_path / "his.nc")))
+    mesh = reader.load_mesh(MeshConfig(type="roms", meshpath=str(tmp_path / "history.nc")), SURFACE,
+                            DataConfig(ncinput=str(tmp_path / "history.nc")))
     names, rd = {"u": "uice", "v": "vice", "conc": "aice", "volume": "hice"}, mesh.reader_data
     ds = reader.open_stream(_stream(tmp_path / "ice.nc", "roms", names), mesh, SURFACE)
     rec = reader.read_stream_record(ds, 0, reader.stream_grid(ds, None, mesh, SURFACE),

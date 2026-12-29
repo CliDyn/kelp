@@ -80,11 +80,11 @@ def _files(folder, model, three_d):
     c = roms.Case(h=np.full((ny, nx), 50.0), mask=wet.astype(float), west=WEST + d, south=SOUTH + d, d=(d, d), K=3)
     X = np.tile(WEST + d * (np.arange(nx) + 0.5), (ny, 1))
     u, v = c.open_sides
-    roms.make(folder / "his.nc", c, np.zeros((2, 3, ny, nx - 1)), np.zeros((2, 3, ny - 1, nx)), np.zeros((2, ny, nx)),
+    roms.make(folder / "history.nc", c, np.zeros((2, 3, ny, nx - 1)), np.zeros((2, 3, ny - 1, nx)), np.zeros((2, ny, nx)),
               times=[0.0, 86400.0])
     _write(folder / "ice.nc", model, ("eta_rho", "xi_rho"), X, wet, land=1e37, sides=[
         (X[:, 1:] - 0.5 * d, u, ("eta_rho", "xi_u")), (X[1:], v, ("eta_v", "xi_rho"))])
-    return {"meshpath": "his.nc"}, {"ncinput": "his.nc", "time_averaging": "instant"}, {}
+    return {"meshpath": "history.nc"}, {"ncinput": "history.nc", "time_averaging": "instant"}, {}
 
 
 def _seeds(model):
