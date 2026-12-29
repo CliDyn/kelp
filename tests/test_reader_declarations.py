@@ -169,7 +169,7 @@ def test_what_the_oceananigans_reader_declares():
                                          "time_origin": "2024-01-01"}
     assert default_time_averaging("oceananigans") == "instant"
     assert declaration("oceananigans").scalar_files(cfg.mesh.options)
-    assert "constant az_const only" in var_az_refusal("oceananigans", cfg.mesh.options)
+    assert var_az_refusal("oceananigans", cfg.mesh.options) is None
 
 
 def test_what_the_roms_reader_declares():
@@ -205,7 +205,7 @@ def test_what_the_mom6_reader_declares():
     assert record_mesh_section(MeshConfig(type="mom6", options={"rho0": 1025.0})) == {
         "type": "mom6", **_SECTION, "rho0": 1025.0}
     assert default_time_averaging("mom6") == "instant" and declaration("mom6").stamps_centred
-    assert "constant az_const" in var_az_refusal("mom6", cfg.mesh.options)
+    assert var_az_refusal("mom6", cfg.mesh.options) is None
 
 
 def test_what_the_icon_reader_declares():
@@ -217,7 +217,7 @@ def test_what_the_icon_reader_declares():
     assert cfg.numerics.uv_interp == "side" and vertical_form(cfg.mesh) == "z_level"
     assert cfg.mesh.options == {} and record_mesh_section(cfg.mesh) == {"type": "icon", **_SECTION}
     assert default_time_averaging("icon") == "mean" and not declaration("icon").stamps_centred
-    assert "constant az_const" in var_az_refusal("icon", cfg.mesh.options)
+    assert var_az_refusal("icon", cfg.mesh.options) is None
 
 
 @pytest.mark.parametrize("options", [{"moving_layers": "rstar"}, {"nemo_grid": "cgrid"}])
@@ -293,9 +293,7 @@ def test_the_reader_answers_for_var_az():
         assert var_az_refusal(name, MeshConfig(type=name).options) == (
             f"diffusion.var_az: the reader of mesh.type {name!r} reads no field of the vertical "
             "diffusivity; valid: the constant az_const")
-    assert var_az_refusal("mitgcm") == (
-        "diffusion.var_az: mesh.type 'mitgcm' runs support the constant az_const only "
-        "(the value of its diagnostics at the sea floor is not established)")
+    assert var_az_refusal("mitgcm") is None and var_az_refusal("lonlat_centre") is None
     assert var_az_refusal("nemo", {"nemo_grid": "cgrid"}) is None
     assert var_az_refusal("nemo", MeshConfig(type="nemo").options) == (
         "diffusion.var_az: mesh.type 'nemo' reads A_z with nemo_grid: cgrid only; use the "
@@ -305,7 +303,7 @@ def test_the_reader_answers_for_var_az():
                  "print(told)\nprint([m for m in sys.modules if m in ('xarray', 'numba') or "
                  "m.startswith('kelp.readers.') and not m.endswith('_declare')])")
     # the packages of the declarations, not their readers
-    assert out.splitlines()[0] == "[True, True, False, False]"
+    assert out.splitlines()[0] == "[True, True, True, False]"
     assert set(yaml.safe_load(out.splitlines()[1])) <= {"kelp.readers.nemo", "kelp.readers.mitgcm"}
 
 

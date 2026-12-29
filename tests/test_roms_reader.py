@@ -727,6 +727,13 @@ def test_a_diffusivity_that_is_none(tmp_path, capsys, name, text):
              numerics={"diffusion": {**AZ["diffusion"], "var_az": name}})
 
 
+def test_a_sampled_variable_is_no_diffusivity(tmp_path, capsys):
+    """Red where a variable that is sampled too is taken from the middles of the layers."""
+    _refused(tmp_path, capsys, "diffusion.var_az", "does not lie on the interfaces",
+             scalars={"temp": np.ones((2, 4, *H.shape))}, mode={"sample_vars": ["temp"]},
+             numerics={"diffusion": {**AZ["diffusion"], "var_az": "temp"}})
+
+
 def test_a_periodic_model_is_told(tmp_path):
     """Its edges are open; the line on the layout says it."""
     c = _case()

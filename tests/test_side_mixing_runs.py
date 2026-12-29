@@ -103,13 +103,15 @@ def test_the_kick_in_2d_is_refused(tmp_path, capsys):
 
 
 def test_a_field_of_mitgcm_is_refused_everywhere(tmp_path, capsys):
-    """The reader's sentence, also from a run with a vertical module whose step is not known."""
+    """A field that the files do not hold: the reader's sentence, also from a run with a vertical module
+    whose step is not known."""
     b = mit.box(4.4, 0.1, 12, -0.5, 0.5, 10)
     mit.write(tmp_path, "xmitgcm", mit.uniform(0.1, 0.0), b, amp=(1.0,))
     said = _everywhere(lambda tag, dt, modules: _yaml(
         tmp_path, tag=tag, dt=dt, three_d=True, numerics={"diffusion": AZ},
         modules=modules or {}), capsys)
-    assert said.startswith("diffusion.var_az: mesh.type 'mitgcm' runs support the constant")
+    assert said.startswith("MITgcm reader: diffusion.var_az: avt is not in the files of data.ncinput, which hold ")
+    assert said.endswith("; take the constant az_const instead")
 
 
 def _gap(folder, record):

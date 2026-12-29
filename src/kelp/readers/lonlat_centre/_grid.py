@@ -177,6 +177,12 @@ def _edges(a: np.ndarray) -> np.ndarray:
     return np.r_[1.5 * a[0] - 0.5 * a[1], mid, 1.5 * a[-1] - 0.5 * a[-2]]
 
 
+def interfaces(z: np.ndarray) -> np.ndarray:
+    """The interfaces (m, down) of the layers around the levels ``z``: the surface, half way between
+    two levels, and half a step below the last one."""
+    return np.r_[0.0, _edges(z)[1:]]
+
+
 def _match(have: np.ndarray, want: np.ndarray, axis: str) -> np.ndarray:
     """The index in ``have`` of every point of ``want``."""
     turn = 360.0 if axis == "longitude" else np.inf
@@ -284,7 +290,7 @@ def load(mesh_cfg, data_cfg, mode_cfg) -> Mesh:
     zw = None
     n = count
     if three_d:
-        zw = np.r_[0.0, _edges(cur.z)[1:]]
+        zw = interfaces(cur.z)
         n = np.minimum(count, np.searchsorted(zw[:-1], floor - THIN, side="right"))
         cut = (n == cur.z.size) & (floor > zw[-1])
         floor = np.where(cut, zw[-1], floor)

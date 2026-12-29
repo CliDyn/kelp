@@ -16,6 +16,7 @@ side, and it holds for means too.
 from __future__ import annotations
 
 import json
+import re
 import warnings
 from dataclasses import replace
 from functools import partial
@@ -27,6 +28,7 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import _detect_engine, register, set_meshpath
+from .._az import AzField, check_az, off_levels, record_az, wanted, with_az
 from .._records import (cell_scalars, decode, decode_with_bounds, files, held, is_time, join, open_raw_file,
                         open_scalars, side_speeds, uneven_records, with_dims)
 from .._sides import (SideStreams, layers_that_move, refuse_other_times, side_stretch,
@@ -40,6 +42,11 @@ _V = ("VVEL", "V", "vVeltave")
 _ETA = ("ETAN", "Eta")
 #: sea level corrected for steric change, ice load or air pressure: not the surface of the layers
 _NOT_ETA = ("SSH", "SSHIBC", "SSHNOIBC")
+#: what the packages of the model call the diffusivities of heat, salt and tracers, and the viscosity
+_AZ = ("KPPdiffT", "KPPdiffS", "GGL90Kr", "PPdiffKr", "KLdiffKr", "MYDIFFKR", "KPPdiffKzT", "KPPdiffKzS")
+_VISCOSITY = ("KPPviscA", "KPPviscAz", "GGL90ArU", "GGL90ArV", "PPviscAr", "KLviscAr", "MYVISCAR")
+#: the axis of the upper faces of the layers, or of all interfaces: of mnc, of its diagnostics, of xmitgcm
+_FACES = re.compile(r"Zl|k_l|Zld\d+|Zp1|k_p1")
 _WHICH = ("rstar if the model ran with r* (select_rStar above 0: all layers stretch with the sea "
           "surface; ECCO v4 did), off for any other run")
 
@@ -157,6 +164,20 @@ def _names(da: xr.DataArray, row: str, column: str) -> tuple:
             + ("tile",) * (tile_dim(da.dims) is not None) + (row, column))
 
 
+def _off_the_interfaces(raw, var, sides: set, zw) -> Optional[str]:
+    """Why a variable does not lie at the cell centres on the interfaces of the layers, None where it does;
+    ``sides``: the dimensions along which u and v lie between the centres."""
+    if var.ndim < 3 or sides & set(map(str, var.dims)):
+        return f"{var.dims} does not lie at the cell centres"
+    axis = _level_dim(var)
+
+    def depth():
+        name = next((n for n in (axis, "Zl", "Zp1", "Z", "Zu") if n in raw.variables and raw[n].dims == (axis,)), None)
+        return None if name is None else np.abs(raw[name].values.astype(np.float64))
+
+    return off_levels(var, axis, depth, zw, named=axis is not None and _FACES.fullmatch(axis) is not None)
+
+
 def _levels(raws: list, da: xr.DataArray) -> dict:
     """What the file of a variable says about its levels: the depths ``z`` and the
     level numbers ``level`` (from 1) of a diagnostics stream."""
@@ -221,7 +242,7 @@ class MitgcmReader(SideStreams):
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None,
-                     scalar_names=None, mesh=None) -> xr.Dataset:
+                     scalar_names=None, mesh=None, diffusion=None) -> xr.Dataset:
         """U, V and the sampled scalars of one run, lazily, on U's times.
 
         Parameters
@@ -243,14 +264,16 @@ class MitgcmReader(SideStreams):
             The mesh of the run, with ``mesh.moving_layers``.  ``mesh.sides.moving`` is set for this
             dataset, to None unless this is a 3-D run with ``rstar``.  Without it the layers are at
             rest and the transport form is refused.
+        diffusion : DiffusionConfig, optional
+            ``var_az`` of a 3-D run with the vertical kick is opened too.
 
         Returns
         -------
         xr.Dataset
             ``u (time[, z], y, xg)``, ``v (time[, z], yg, x)`` and the scalars
             ``(time[, z], y, x)`` under their own names, where the layers move
-            ``eta (time, y, x)``, with several tiles all with the dimension ``tile`` before the
-            rows; the attribute
+            ``eta (time, y, x)``, and ``var_az (time, z_az, y, x)``, with several tiles all with the
+            dimension ``tile`` before the rows; the attribute
             ``scalar_sources`` names the files of those from ``scalar_paths``
             (:func:`kelp.readers.scalar_sources`).
         """
@@ -287,9 +310,19 @@ class MitgcmReader(SideStreams):
 
         s_paths = files(scalar_paths, "ncinput_scalars", _HEAD) if scalar_paths else []
         s_raws = [open_raw_file(p) for p in s_paths]
-        open_all = partial(open_scalars, main=(paths, raws), own=(s_paths, s_raws), u=u,
-                           # U and V may have one column or row more
-                           cells=(() if tile is None else u.shape[-3:-2]) + (u.shape[-2], v.shape[-1]),
+        # U and V may have one column or row more
+        cells = (() if tile is None else u.shape[-3:-2]) + (u.shape[-2], v.shape[-1])
+        sampled, az = getattr(mode_cfg, "sample_vars", None), wanted(mode_cfg, diffusion)
+        if az:
+            zw = None if mesh is None or mesh.sides.vertical is None else mesh.sides.vertical.zw
+            between = {str(u.dims[-1]), str(v.dims[-2])}
+            az = AzField(_HEAD, az, raws, s_raws, _AZ, lambda raw, var: _off_the_interfaces(raw, var, between, zw),
+                         momentum=_VISCOSITY)
+        names, take = with_az(
+            az, sampled if scalar_names is None else scalar_names, sampled, take, cells,
+            (("tile",) if tile is not None else ()) + ("y", "x"),
+            first=lambda da, found: _refuse_other_tiles(da, da.name, tile, tiles, u_name))
+        open_all = partial(open_scalars, main=(paths, raws), own=(s_paths, s_raws), u=u, cells=cells,
                            take=take, head=_HEAD, time_dims=TIME_DIMS, three_d=three_d)
         def remedy(name, times, always=False):
             if not always and set(times.tolist()) & set(u["time"].values.tolist()):
@@ -297,9 +330,7 @@ class MitgcmReader(SideStreams):
             return (f". Where U is a mean and {name} a snapshot, give the mean of the snapshots at both ends "
                     "of each averaging window, with the times of U (docs/mitgcm/ecco_v4r4.md)")
 
-        scalars, sources = open_all(
-            scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None),
-            remedy=remedy)
+        scalars, sources = open_all(names, remedy=remedy)
         moves = three_d and moving == "rstar"
         if moves:
             name = _height_name(raws + s_raws, getattr(mode_cfg, "var_eta", None))
@@ -455,6 +486,8 @@ class MitgcmReader(SideStreams):
                                  f"grid goes from {zw[b]:g} to {zw[b + 1]:g} m")
         MitgcmReader.read_velocities(ds, 0, mesh, mode_cfg, keep_gaps=keep_gaps)
 
+    check_var_az = staticmethod(check_az)
+
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
                         velocity_float32=False, keep_gaps=False) -> VelocityField:
@@ -481,6 +514,7 @@ class MitgcmReader(SideStreams):
         return VelocityField(
             u=out, v=np.empty(0, out.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
             w=vertical_velocity(out, mesh.sides, mode_cfg) if three_d else None, stretch=stretch,
+            az=record_az(ds, timestep, mesh, mode_cfg, diffusion),
             scalars=(MitgcmReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 

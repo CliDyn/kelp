@@ -19,6 +19,7 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, set_meshpath
+from .._az import AzField, check_az, off_levels, record_az, wanted, with_az
 from .._records import (cell_scalars, decode, decode_with_bounds, files, held, join, open_raw_file, open_scalars,
                         uneven_records, with_dims)
 from .._sides import refuse_other_times, vertical_velocity
@@ -27,6 +28,8 @@ from ._grid import HEAD, build_mesh, cell_centres, interfaces, load_triangles
 TIME_DIMS = ("time",)
 #: u and v at the cell centres: of the model, of CMIP6
 PAIRS = (("u", "v"), ("uo", "vo"))
+#: the diffusivities of heat and salt, of the model and of CMIP6
+_AZ = ("A_tracer_v_to", "A_tracer_v_so", "difvho", "difvso")
 
 
 def _open(path) -> xr.Dataset:
@@ -91,6 +94,16 @@ def _velocity(raws: list, name: str, n_cells: Optional[int], three_d: bool) -> x
     return da
 
 
+def _off_the_interfaces(raw, var, n_cells: int, zw) -> Optional[str]:
+    """Why a variable does not lie at the centres of the triangles on the interfaces of the levels, None where
+    it does.  The names of the axes tell nothing: in the output of the model they are ``depth`` and
+    ``depth_2`` in the order of the variables, in CMIP6 both are ``lev``."""
+    if var.ndim < 2 or var.shape[-1] != n_cells:
+        return f"{var.dims} does not lie at the centres of the triangles"
+    axis = str(var.dims[1]) if var.ndim == 3 else None
+    return off_levels(var, axis, lambda: raw[axis].values if axis in raw.variables else None, zw)
+
+
 def _numbers(rec) -> np.ndarray:
     """One level or record, float64; NaN where the file has no number."""
     a = np.asarray(rec.values, np.float64)
@@ -141,7 +154,9 @@ class IconReader:
             (levels, said), zw = _wet_levels(u, v), None
             if u.ndim == 3:
                 axis = str(u.dims[1])
-                holder = next((r for r in raws if axis in r.variables), None)
+                # the file of u first: the axis of another variable may have the same name
+                holder = next((r for r in sorted(raws, key=lambda r: names[0] not in r.variables)
+                               if axis in r.variables), None)
                 if holder is not None:
                     zw = interfaces(holder[axis].values.astype(np.float64), axis)
                 elif three_d:
@@ -175,7 +190,7 @@ class IconReader:
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None, scalar_names=None,
-                     mesh=None) -> xr.Dataset:
+                     mesh=None, diffusion=None) -> xr.Dataset:
         """u, v and the sampled scalars of one run, lazily, on the times of u.
 
         Parameters
@@ -193,12 +208,14 @@ class IconReader:
             With ``scalar_paths``: the scalars to open, in place of ``sample_vars``.
         mesh : Mesh, optional
             The mesh of the run; files of another grid are refused.
+        diffusion : DiffusionConfig, optional
+            ``var_az`` of a 3-D run with the vertical kick is opened too.
 
         Returns
         -------
         xr.Dataset
             ``u``, ``v`` to the east and north and the scalars under their own names, all
-            ``(time[, z], cell)``.
+            ``(time[, z], cell)``, and ``var_az (time, z_az, cell)``.
         """
         if w_path:
             raise ValueError("data.ncinput_w is not used by mesh.type icon: W comes from the transports "
@@ -229,9 +246,13 @@ class IconReader:
                                  "variable has the levels of the velocity, or none")
             return with_dims(da, ("time", "z", "cell") if da.ndim == 3 else ("time", "cell"))
 
+        sampled, az, cells = getattr(mode_cfg, "sample_vars", None), wanted(mode_cfg, diffusion), (u.shape[-1],)
+        if az:
+            zw = None if mesh is None or mesh.sides.vertical is None else mesh.sides.vertical.zw
+            az = AzField(HEAD, az, raws, s_raws, _AZ, lambda raw, var: _off_the_interfaces(raw, var, *cells, zw))
+        names, take = with_az(az, sampled if scalar_names is None else scalar_names, sampled, taken, cells, ("cell",))
         scalars, sources = open_scalars(
-            scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None),
-            (paths, raws), (s_paths, s_raws), u, (u.shape[-1],), taken,
+            names, (paths, raws), (s_paths, s_raws), u, cells, take,
             head=HEAD, time_dims=TIME_DIMS, three_d=True)
         out = xr.Dataset({"u": taken(u), "v": taken(v), **scalars}, coords={"time": u["time"].variable})
         for role, name in (("u", u_name), ("v", v_name)):
@@ -289,6 +310,8 @@ class IconReader:
                              "this reader takes the currents of the model")
         IconReader.read_velocities(ds, 0, mesh, mode_cfg)
 
+    check_var_az = staticmethod(check_az)
+
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
                         velocity_float32=False) -> VelocityField:
@@ -309,6 +332,7 @@ class IconReader:
         return VelocityField(
             u=u, v=np.empty(0, u.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
             w=vertical_velocity(u, mesh.sides, mode_cfg) if three_d else None,
+            az=record_az(ds, timestep, mesh, mode_cfg, diffusion),
             scalars=(IconReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 

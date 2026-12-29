@@ -20,11 +20,12 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, set_meshpath
+from .._az import AzField, check_az, off_levels, record_az, wanted, with_az
 from .._records import (cell_scalars, decode, decode_with_bounds, files, held, join, open_raw_file, open_scalars,
                         side_speeds, uneven_records, with_dims)
 from .._sides import (gather, layers_that_move, refuse_other_times, stretch_of_height, velocity_names,
                       vertical_velocity)
-from ._grid import (CENTRE, HEAD, ON_U, ON_V, build_mesh, level_axis, lies, load_grid,
+from ._grid import (CENTRE, FACES, HEAD, ON_U, ON_V, build_mesh, level_axis, lies, load_grid,
                     refuse_below_the_surface)
 
 TIME_DIMS = ("time",)
@@ -32,6 +33,8 @@ TIME_DIMS = ("time",)
 #: before speeds) and of a 2-D run
 PAIRS_3D = (("umo", "vmo"), ("uh", "vh"), ("uo", "vo"), ("u", "v"))
 PAIRS_2D = (("ssu", "ssv"), ("uos", "vos"), ("uo", "vo"), ("u", "v"))
+#: the diffusivities of heat, salt and tracers, under the names of the model and of CMIP6
+_AZ = ("Kd_interface", "Kd_heat", "Kd_salt", "difvho", "difvso")
 #: parts of the transports, and transports added up over time
 _PARTS = re.compile(r"[uv]h(ml|gm|tr|_|bt)\w*", re.IGNORECASE)
 #: ``u.attrs["kind"]`` by the units in the files
@@ -90,6 +93,19 @@ def _scalar(da: xr.DataArray, raws: list, levels: Optional[str], three_d: bool) 
         refuse_below_the_surface(raws, da)
         da = da[:, 0]
     return with_dims(da, ("time", "z", "y", "x")[:da.ndim - 2] + ("y", "x"))
+
+
+def _off_the_interfaces(raw, var, zw) -> Optional[str]:
+    """Why a variable does not lie at the cell centres on the interfaces of the levels in metres, None where
+    it does."""
+    if var.ndim < 3 or not lies(var.dims, CENTRE):
+        return f"{var.dims} does not lie at the cell centres (yh, xh)"
+    axis = str(var.dims[1]) if var.ndim == 4 else None
+    if axis in ("zi", "zl") or axis is not None and axis.endswith("_i") and not FACES.fullmatch(axis):
+        return (f"lies on {axis}, the layers of the model itself or of another coordinate, not on the levels in "
+                "metres (z_i, module ocean_model_z of the diag_table)")
+    return off_levels(var, axis, lambda: raw[axis].values if axis in raw.variables else None, zw,
+                      named=axis is not None and FACES.fullmatch(axis) is not None)
 
 
 def _surface_height(raws: list, given: Optional[str], u: xr.DataArray) -> Optional[xr.Variable]:
@@ -260,7 +276,7 @@ class Mom6Reader:
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None, scalar_names=None,
-                     mesh=None) -> xr.Dataset:
+                     mesh=None, diffusion=None) -> xr.Dataset:
         """u, v and the sampled scalars of one run, lazily, on the times of u.
 
         Parameters
@@ -278,14 +294,16 @@ class Mom6Reader:
             With ``scalar_paths``: the scalars to open, in place of ``sample_vars``.
         mesh : Mesh, optional
             The mesh of the run; in 3-D ``mesh.sides.moving`` is set for this dataset.
+        diffusion : DiffusionConfig, optional
+            ``var_az`` of a 3-D run with the vertical kick is opened too.
 
         Returns
         -------
         xr.Dataset
             ``u (time[, z], y, xq)``, ``v (time[, z], yq, x)`` as the files hold them, ``attrs["kind"]`` =
             ``mass`` (kg/s), ``volume`` (m3/s) or ``speed`` (m/s); the scalars ``(time[, z], y, x)`` under
-            their own names; in 3-D ``eta (time, y, x)`` where the files have it and, beside transports, the
-            speeds ``u_speed``, ``v_speed``.
+            their own names, ``var_az (time, z_az, y, x)``; in 3-D ``eta (time, y, x)`` where the files have
+            it and, beside transports, the speeds ``u_speed``, ``v_speed``.
         """
         if w_path:
             raise ValueError("data.ncinput_w is not used by mesh.type mom6: W comes from the transports "
@@ -310,9 +328,14 @@ class Mom6Reader:
         if kinds[0] != kinds[1]:
             raise ValueError(f"{HEAD}: {u_name} is a {kinds[0]} and {v_name} a {kinds[1]}; both must be the same")
         cells, levels = (u.shape[-2], v.shape[-1]), str(u.dims[1]) if u.ndim == 4 else None
+        sampled, az = getattr(mode_cfg, "sample_vars", None), wanted(mode_cfg, diffusion)
+        if az:
+            zw = None if mesh is None or mesh.sides.vertical is None else mesh.sides.vertical.zw
+            az = AzField(HEAD, az, raws, s_raws, _AZ, lambda raw, var: _off_the_interfaces(raw, var, zw))
+        names, take = with_az(az, sampled if scalar_names is None else scalar_names, sampled,
+                              lambda da, found: _scalar(da, found, levels, three_d), cells, ("y", "x"))
         scalars, sources = open_scalars(
-            scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None),
-            (paths, raws), (s_paths, s_raws), u, cells, lambda da, found: _scalar(da, found, levels, three_d),
+            names, (paths, raws), (s_paths, s_raws), u, cells, take,
             head=HEAD, time_dims=TIME_DIMS, three_d=three_d)
 
         z = ("z",) if three_d else ()
@@ -437,6 +460,8 @@ class Mom6Reader:
                           f"{ds['v'].attrs['name_in_files']}: the eddy transports of the model are not in them; with "
                           "umo and vmo in data.ncinput they are", RuntimeWarning, stacklevel=2)
 
+    check_var_az = staticmethod(check_az)
+
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
                         velocity_float32=False) -> VelocityField:
@@ -460,6 +485,7 @@ class Mom6Reader:
         return VelocityField(
             u=u, v=np.empty(0, u.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
             w=vertical_velocity(u, mesh.sides, mode_cfg) if three_d else None, stretch=stretch,
+            az=record_az(ds, timestep, mesh, mode_cfg, diffusion),
             scalars=(Mom6Reader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 

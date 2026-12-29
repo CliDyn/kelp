@@ -9,7 +9,6 @@ it holds the motion along the sloping layers.
 from __future__ import annotations
 
 import json
-import warnings
 from dataclasses import replace
 from functools import partial
 from typing import Optional
@@ -17,14 +16,14 @@ from typing import Optional
 import numpy as np
 import xarray as xr
 
-from ...core.config import az_kick_runs
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, set_meshpath
+from .._az import AzField, check_az, record_az, wanted
 from .._records import (cell_scalars, decode, files, held, iso_date, join, once, open_raw_file,
                         open_scalars, side_speeds, uneven_records, with_dims)
-from .._sides import (az_at_interfaces, gather, layers_that_move, refuse_other_times, side_stretch,
-                      stretch_of_height, velocity_names, vertical_velocity)
+from .._sides import (layers_that_move, refuse_other_times, side_stretch, stretch_of_height,
+                      velocity_names, vertical_velocity)
 from ._grid import HEAD, build_mesh, load_grid
 
 #: the time of a file: the names of its dimension and of its variable
@@ -80,22 +79,9 @@ def _find(raws: list, which: str, given: Optional[str], hint: str = "") -> str:
     raise ValueError(f"{HEAD}: {name} is not in the files, which hold {on_sides}; set mode.var_{which}{hint}")
 
 
-def _check_mixing(raws: list, own_raws: list, var_az: str) -> None:
-    """The variable of ``diffusion.var_az``: refused where no file holds it, a warning where it is the
-    mixing of momentum."""
-    raws = [*raws, *own_raws]
-    fit = " or ".join(n for n in ("AKs", "AKt") if any(n in r.variables for r in raws))
-    da = next((r[var_az] for r in raws if var_az in r.variables), None)
-    if da is None:
-        on_faces = held(raws, lambda v: v.ndim == 4 and str(v.dims[1]).startswith("s_w"))
-        raise ValueError(f"{HEAD}: diffusion.var_az: {var_az} is not in the files of data.ncinput"
-                         f"{' and data.ncinput_scalars' if own_raws else ''}, which hold {on_faces}; "
-                         + (f"take {fit}" if fit else "take the constant az_const instead"))
-    if var_az == "AKv" or "viscosity" in f"{var_az} {da.attrs.get('long_name', '')}".lower():
-        warnings.warn(f"numerics.diffusion.var_az: {var_az} is a viscosity, the mixing of momentum. "
-                      "Particles are mixed like salt and heat, by "
-                      + (f"{fit}, which these files hold: take {fit}" if fit else
-                         "AKs or AKt, which these files do not hold"), RuntimeWarning, stacklevel=2)
+def _off_the_interfaces(raw, var) -> Optional[str]:
+    """Why a variable is no diffusivity at the interfaces, by the name of its axis; None where it is."""
+    return None if var.ndim == 4 and str(var.dims[1]).startswith("s_w") else "does not lie on s_w"
 
 
 def _top_first(da: xr.DataArray, three_d: bool) -> xr.DataArray:
@@ -256,14 +242,16 @@ class RomsReader:
         s_paths, s_raws, _, s_opened = (_open(scalar_paths, "ncinput_scalars", origin) if scalar_paths
                                         else ([], [], (), []))
         sampled = list(getattr(mode_cfg, "sample_vars", None) or ())
-        var_az = diffusion.var_az if three_d and az_kick_runs(diffusion) else None
+        var_az = wanted(mode_cfg, diffusion)
         if var_az:
-            _check_mixing(raws, s_raws, var_az)
+            AzField(HEAD, var_az, raws, s_raws, ("AKs", "AKt"), _off_the_interfaces, momentum=("AKv",))
         n_layers = u.shape[1] if u.ndim == 4 else None
 
         def take(da, found):
-            if da.name == var_az and var_az not in sampled:
-                return _diffusivity(da, cells, n_layers or 0, three_d)
+            if da.name == var_az:
+                az = _diffusivity(da, cells, n_layers or 0, three_d)
+                if var_az not in sampled:
+                    return az
             return _scalar(da, cells, n_layers, three_d)
 
         names = sampled if scalar_names is None else list(scalar_names)
@@ -368,27 +356,14 @@ class RomsReader:
         if three_d:
             stretch, outer = _stretch(ds, timestep, mesh)
             u *= _side_stretch(stretch, outer, mesh)
-        var_az = diffusion.var_az if three_d and az_kick_runs(diffusion) else None
         return VelocityField(
             u=u, v=np.empty(0, u.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
-            az=RomsReader._az_field(ds, timestep, mesh, var_az) if var_az else None,
+            az=record_az(ds, timestep, mesh, mode_cfg, diffusion),
             w=vertical_velocity(u, mesh.sides, mode_cfg) if three_d else None, stretch=stretch,
             scalars=(RomsReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 
-    @staticmethod
-    def check_var_az(mesh, ds, var_az: str, records) -> None:
-        """Refuse a diffusivity without a number in the water at one of ``records``, the first ones of the
-        run."""
-        for record in records:
-            RomsReader._az_field(ds, record, mesh, var_az)
-
-    @staticmethod
-    def _az_field(ds, timestep, mesh, var_az: str) -> np.ndarray:
-        """``VelocityField.az`` of one record (:func:`~kelp.readers._sides.az_at_interfaces`)."""
-        rec = ds[var_az].isel(time=timestep).values
-        return az_at_interfaces(gather(rec.reshape(len(rec), -1), mesh.reader_data.cells[:mesh.sides.n_wet]),
-                                mesh.sides, var_az, f"the record of {ds['time'].values[timestep]}")
+    check_var_az = staticmethod(check_az)
 
     @staticmethod
     def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict:

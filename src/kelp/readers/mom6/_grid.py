@@ -30,6 +30,8 @@ CENTRE, ON_U, ON_V = (re.compile(p) for p in (r"[yj]h(_sub\d+)? [xi]h(_sub\d+)?"
                                               r"[yj]q(_sub\d+)? [xi]h(_sub\d+)?"))
 #: the levels in metres to which the model brings its own layers
 LEVELS = re.compile(r"z\w*_l")
+#: and their interfaces
+FACES = re.compile(r"z\w*_i")
 
 
 def lies(dims, place) -> bool:

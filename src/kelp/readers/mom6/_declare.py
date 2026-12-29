@@ -17,6 +17,4 @@ DECLARATION = ReaderDeclaration(
                      " For averages set data.time_stamp: centre and data.time_window in its place, for "
                      "snapshots instant."),
     stamps_centred=True, always_instant=True,
-    var_az=lambda options: ("mesh.type 'mom6' reads no field of the vertical diffusivity; use the "
-                            "constant az_const"),
-    var_kh=lambda options: None)
+    var_az=lambda options: None, var_kh=lambda options: None)

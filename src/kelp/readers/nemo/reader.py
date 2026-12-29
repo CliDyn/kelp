@@ -48,6 +48,7 @@ from ...core.mesh import Mesh
 from ...core.side_grid import MovingLayers
 from .. import (SCALARS_HINT, register, _detect_engine, extract_time_info, files_text,
                 set_meshpath)
+from .._az import off_interfaces
 from .._records import uneven_records
 from .._sides import (SIDE_RULES, SideStreams, az_at_interfaces, cell_stretch, close_surface,
                       gather, refuse_other_times, refuse_speeds_on_land, side_stretch,
@@ -1138,11 +1139,7 @@ class NemoReader(SideStreams):
         elif point in ("U", "V", "F"):
             why = f"lies on the {point} points ({axis})"
         elif "z_az" in da.coords:
-            depth, thick = da["z_az"].values.astype(float), np.diff(zw)
-            if (np.abs(depth - zw[:rows]) > 0.1 * np.append(thick, thick[-1])[:rows]).any():
-                centres = ((zw[:-1] < depth[:K]) & (depth[:K] < zw[1:])).all()
-                why = (f"lies on the layer centres ({axis})" if centres else
-                       f"lies at other depths than the interfaces of the mesh ({axis})")
+            why = off_interfaces(da["z_az"].values.astype(float), zw, axis)
         elif point != "W":
             why = f"lies on the layer centres ({axis})"
         if why is not None:

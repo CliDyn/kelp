@@ -20,11 +20,12 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import files_text, register, resolve_w_sign
+from .._az import AzField, check_az, off_levels, record_az, wanted, with_az
 from .._records import (cell_scalars, decode, files, holders, join, open_raw_file, open_scalars,
                         with_dims)
 from .._sides import gather
 from .._w_source import ZERO_HINT, no_water_w
-from ._grid import HEAD, TIME_DIMS, find_velocity, load, open_currents
+from ._grid import HEAD, TIME_DIMS, find_velocity, interfaces, load, open_currents
 
 _NO_W = f"give data.ncinput_w, {ZERO_HINT}"
 _NO_W_THERE = ("these are the files of data.ncinput_w: give those that hold it, name the variable in "
@@ -55,6 +56,15 @@ def _warn_of_no_w(ds: xr.Dataset) -> None:
                       "not: the water has no vertical motion there. Give data.ncinput_w with other "
                       "files, or set mode.w_source: zero to say that this is meant",
                       RuntimeWarning, stacklevel=3)
+
+
+def _off_the_interfaces(raw, var, cells: tuple, z) -> Optional[str]:
+    """Why a variable does not lie on the cells, at the interfaces that the mesh has between the levels
+    ``z`` of the currents; None where it does."""
+    if var.ndim < 3 or var.shape[-2:] != cells:
+        return f"{var.dims} {var.shape} does not lie on the points of the currents"
+    axis = str(var.dims[1]) if var.ndim == 4 else None
+    return off_levels(var, axis, lambda: raw[axis].values if axis in raw.variables else None, interfaces(z))
 
 
 def _wet_cells(ds: xr.Dataset, role: str, timestep: int, mesh: Mesh, three_d: bool) -> np.ndarray:
@@ -152,7 +162,7 @@ class LonLatCentreReader:
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None,
-                     scalar_names=None) -> xr.Dataset:
+                     scalar_names=None, diffusion=None) -> xr.Dataset:
         """u, v, w and the sampled scalars of one run, lazily, on the times of u.
 
         Parameters
@@ -167,13 +177,16 @@ class LonLatCentreReader:
             (``data.ncinput_scalars``), at the points, levels and times of u.
         scalar_names : list of str, optional
             With ``scalar_paths``: the scalars to open, in place of ``sample_vars``.
+        diffusion : DiffusionConfig, optional
+            ``var_az`` of a 3-D run with the vertical kick is opened too.
 
         Returns
         -------
         xr.Dataset
-            ``u, v (time[, z], y, x)``, ``w (time, z_w, y, x)`` on its own levels, and the
-            scalars under their own names; the attribute ``scalar_sources`` names the files of
-            those from ``scalar_paths`` (:func:`kelp.readers.scalar_sources`).
+            ``u, v (time[, z], y, x)``, ``w (time, z_w, y, x)`` on its own levels,
+            ``var_az (time, z_az, y, x)`` and the scalars under their own names; the attribute
+            ``scalar_sources`` names the files of those from ``scalar_paths``
+            (:func:`kelp.readers.scalar_sources`).
         """
         cur = open_currents(path, v_path, mode_cfg)
         three_d, opened = bool(getattr(mode_cfg, "Fdrift3D", False)), cur.raws + cur.v_raws
@@ -207,9 +220,15 @@ class LonLatCentreReader:
 
         s_paths = files(scalar_paths, "ncinput_scalars", HEAD) if scalar_paths else []
         s_raws = [open_raw_file(p) for p in s_paths]
+        sampled, az, cells = (getattr(mode_cfg, "sample_vars", None), wanted(mode_cfg, diffusion),
+                              (cur.lat.size, cur.lon.size))
+        if az:                                      # the name is free: the standard_name tells it
+            az = AzField(HEAD, az, cur.raws, s_raws, (),
+                         lambda raw, var: _off_the_interfaces(raw, var, cells, cur.z))
+        names_, take = with_az(az, sampled if scalar_names is None else scalar_names, sampled, take, cells,
+                               ("y", "x"), first=lambda da, found: cur.check(da, found, da.name))
         scalars, sources = open_scalars(
-            scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None),
-            (cur.paths, cur.raws), (s_paths, s_raws), cur.u, (cur.lat.size, cur.lon.size), take,
+            names_, (cur.paths, cur.raws), (s_paths, s_raws), cur.u, cells, take,
             head=HEAD, time_dims=TIME_DIMS, three_d=three_d)
         out = xr.Dataset({**data, **scalars}, coords=coords)
         for role, name in names.items():
@@ -266,6 +285,8 @@ class LonLatCentreReader:
                              "was made from")
         LonLatCentreReader.read_velocities(ds, 0, mesh, mode_cfg)
 
+    check_var_az = staticmethod(check_az)
+
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
                         velocity_float32=False) -> VelocityField:
@@ -286,6 +307,7 @@ class LonLatCentreReader:
                 w[:] = LonLatCentreReader._read_w(ds, timestep, mesh, mode_cfg, moves=bool(u.any()))
         return VelocityField(
             u=u, v=np.empty(0, dtype), w=w, eta=np.zeros(mesh.n_nodes), uv_layout="side",
+            az=record_az(ds, timestep, mesh, mode_cfg, diffusion),
             scalars=(LonLatCentreReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 
