@@ -372,17 +372,18 @@ def test_mom6_refuses(tmp_path):
 # ROMS: on the sides
 # ---------------------------------------------------------------------------
 
-def test_roms(tmp_path):
+@pytest.mark.parametrize("dcrit", [None, 0.1])
+def test_roms(tmp_path, dcrit):
     """``uice``, ``vice`` as they are; without a number at a side of water: none; at the mouth of a river, whose
-    side is land for the ice: 0, so that the cell before it keeps its ice.
-    Mutants: the river left without a number; the fill value kept."""
+    side is land for the ice: 0, so that the cell before it keeps its ice.  The same in a run whose cells can fall dry.
+    Mutants: the river left without a number; the fill value kept; no number read as 0 where cells fall dry."""
     mask = np.ones((8, 9))
     mask[3:5, 4] = 0.0
     c = roms.Case(h=np.full((8, 9), 30.0), mask=mask, rivers=[("u", 3, 4)])
     u = np.zeros((1, c.K, 8, 8))
     u[0, :, 3, 4] = 0.3
     zero = np.zeros((1, 8, 9))
-    roms.make(tmp_path / "history.nc", c, u, np.zeros((1, c.K, 7, 9)), zero)
+    roms.make(tmp_path / "history.nc", c, u, np.zeros((1, c.K, 7, 9)), zero, dcrit=dcrit)
     dry = roms.Case(h=c.h, mask=mask)
     (ou, ov) = dry.open_sides
     ui, vi = (np.where(RNG.random(o.shape) < 0.2, np.nan, RNG.normal(0, 0.2, o.shape)) for o in (ou, ov))
@@ -397,6 +398,7 @@ def test_roms(tmp_path):
     mesh = reader.load_mesh(MeshConfig(type="roms", meshpath=str(tmp_path / "history.nc")), SURFACE,
                             DataConfig(ncinput=str(tmp_path / "history.nc")))
     names, rd = {"u": "uice", "v": "vice", "conc": "aice", "volume": "hice"}, mesh.reader_data
+    assert (rd.model_h is None) == (dcrit is None)
     ds = reader.open_stream(_stream(tmp_path / "ice.nc", "roms", names), mesh, SURFACE)
     rec = reader.read_stream_record(ds, 0, reader.stream_grid(ds, None, mesh, SURFACE),
                                     {r: (n,) for r, n in names.items()}, None, SURFACE,

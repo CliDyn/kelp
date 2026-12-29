@@ -27,7 +27,8 @@ SRC = Path(kelp.__file__).resolve().parents[1]
 UNIFORM = {"enabled": True, "scheme": "uniform", "kh_zonal": 1.0, "kh_meridional": 1.0}
 EM = {"enabled": True, "scheme": "em", "var_kh_zonal": "kh", "var_kh_meridional": "kh"}
 HEAD = "velocities on the cell sides (a C-grid) do not support: "
-DRY = "beaching.use_eta, dry_mask_var and zone_depth (no cell falls dry in these runs)"
+DRY = ("beaching.use_eta and zone_depth (the water is not measured against a depth in these runs; cells "
+       "that fall dry are told by beaching.dry_mask_var)")
 
 
 def _beach(*criteria, **more):
@@ -38,7 +39,8 @@ def _beach(*criteria, **more):
 def _criteria(*criteria):
     return (f"beaching.criteria {list(criteria)} (give on_failure, which strands a step that ends "
             "on land, alone or with coastal_element or stochastic; the criterion depth is "
-            "for cells that fall dry, which these runs do not have)")
+            "for cells that fall dry and needs beaching.dry_mask_var, a variable of the cells above "
+            "0.5 where they are dry)")
 
 
 def _yaml(tmp_path, *, three_d=True, mode=None, data=None, case=None, partial_cells="shrunk",
@@ -86,7 +88,6 @@ EM_TEXT = "numerics.diffusion.scheme 'em' (valid: 'uniform')"
     (False, _beach("stochastic"), HEAD + _criteria("stochastic")),
     (True, _beach("on_failure", "depth"), HEAD + _criteria("on_failure", "depth")),
     (True, _beach("on_failure", use_eta=True), HEAD + DRY),
-    (False, _beach("on_failure", dry_mask_var="mask"), HEAD + DRY),
     (False, _beach("on_failure", "stochastic", zone_depth=20.0), HEAD + DRY),
     (False, {"integrator": "euler", "diffusion": EM}, HEAD + EM_TEXT),
     (False, {"diffusion": EM}, HEAD + EM_TEXT),
@@ -105,7 +106,7 @@ EM_TEXT = "numerics.diffusion.scheme 'em' (valid: 'uniform')"
      "diffusion.composition='combined' on scheme='uniform' is not supported; uniform always "
      "uses 'split'."),
 ], ids=["rk45", "pchip", "beaching", "beaching-stochastic", "beaching-depth", "beaching-eta",
-        "beaching-dry-mask", "beaching-zone", "em-euler", "em-rk4", "em-3d", "unequal-3d",
+        "beaching-zone", "em-euler", "em-rk4", "em-3d", "unequal-3d",
         "porous-3d", "max_levels", "two", "combined"])
 def test_run_info_and_sampler_refuse_alike(tmp_path, capsys, three_d, change, text):
     assert _refusals(_yaml(tmp_path, three_d=three_d, **change), capsys) == [text] * 3

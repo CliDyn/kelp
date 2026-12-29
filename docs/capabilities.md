@@ -106,7 +106,6 @@ Horizontal diffusion in 3-D uses `uniform` on every mesh, or `hastings1970` (one
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
 | side_terrain | numba | side | terrain | any | any | buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, sea_ice/two_state | yes | the bed, the layer and the fields of the containing cell, whose layers follow the bottom |
-| side_terrain_other | numba | side | terrain | any | any | any | no | on layers that follow the bottom a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: two_state; an iceberg needs means over the water column, which are not there on such layers |
 | side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_buoyancy_resuspend | numba | side | z_level | any | any | buoyancy/resuspend | yes | the bed, the layer and the fields of the containing cell |
@@ -120,6 +119,7 @@ Horizontal diffusion in 3-D uses `uniform` on every mesh, or `hastings1970` (one
 | side_3d_sea_ice | numba | side | z_level | any | any | sea_ice/two_state | yes | the bed, the layer and the fields of the containing cell |
 | iceberg_side | numba | side | any | any | off | iceberg | yes | icebergs with the current, the bed and the ice of the containing cell |
 | iceberg_side_diffusion | numba | side | any | any | any | iceberg | no | numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false |
+| side_terrain_other | numba | side | terrain | any | any | any | no | on layers that follow the bottom a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, iceberg and sea_ice with mode: two_state |
 | side_3d | numba | side | z_level | any | any | any | no | with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, iceberg and sea_ice with mode: two_state |
 | buoyancy_2d | any | any | 2d | any | any | buoyancy | no | buoyancy needs a 3-D run (mode.Fdrift3D: true) |
 | buoyancy_sigma | numba | any | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |

@@ -356,11 +356,13 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     # containment waste at high mortality (reviewer perf gate).  Non-subset
     # rows stay -1 so the downstream ``inside`` guards treat them as
     # out-of-domain.
+    # With velocities on the cell sides the dry mask has one value per cell.
     containing = None
-    if need_topo or elem_touches is not None:
+    by_cell = need_topo or bool(beach_cfg.dry_mask_var and mesh.sides is not None)
+    if by_cell or elem_touches is not None:
         containing = np.full(P, -1, dtype=np.int32)
         sub = newly_failed_mask
-        if need_topo:
+        if by_cell:
             sub = sub | coastal_mask | beached_mask
         if sub.any():
             idx = np.nonzero(sub)[0]

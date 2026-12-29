@@ -44,7 +44,7 @@ E, LEVELS = np.arange(3), np.array([2, 3, 0])
 def test_z_levels_by_hand(metres):
     zl = _z_levels(metres)
     own = [5.0, 34.0] if metres == "shrunk" else [20.0, 30.0]
-    assert zl.n_layers == 3 and zl.n_sides == 3 and zl.nominal is zl.zw is zl.common_axis("a test")
+    assert zl.n_layers == 3 and zl.n_sides == 3 and zl.nominal is zl.zw is zl.interfaces
     np.testing.assert_array_equal(zl.top(np.array([0, 2]), E[:2]), [0.0, 30.0])
     np.testing.assert_array_equal([zl.thickness(k, E, LEVELS) for k in range(3)],
                                   [[10, 10, 10], [own[0], 20, 20], [30, own[1], 30]])

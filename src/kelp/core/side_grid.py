@@ -60,9 +60,7 @@ class SideLayers:
       at rest.  ``levels`` of the cells ``0, 1, ...``
     - ``nominal``: an axis of interfaces, for its size and its first value, the surface
     - ``interfaces``: the depths of the interfaces at rest, ``(K+1,)`` where every cell has the same
-      ones, else ``(K+1, E)``, of each cell its own;
-    - ``common_axis(what)``: the interfaces as depths of every cell, for a use named ``what``;
-      refused where the layers of the cells lie at depths of their own
+      ones, else ``(K+1, E)``, of each cell its own
     """
 
 
@@ -109,9 +107,6 @@ class ZLevelSides(SideLayers):
 
     @property
     def interfaces(self) -> np.ndarray:
-        return self.zw
-
-    def common_axis(self, what: str) -> np.ndarray:
         return self.zw
 
     def top(self, k, e):
@@ -207,10 +202,6 @@ class TerrainSides(SideLayers):
     def nominal(self) -> np.ndarray:
         """The interfaces of the deepest cell."""
         return self.interfaces[:, np.argmax(self.interfaces[-1])].copy()
-
-    def common_axis(self, what: str) -> np.ndarray:
-        raise NotImplementedError(f"{what} needs layers at the same depths in every cell; those of "
-                                  "this mesh follow the bottom")
 
     def top(self, k, e):
         return self.interfaces[k, e]

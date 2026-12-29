@@ -20,7 +20,7 @@ Look at the header of one file (`ncdump -h FILE`):
 5. **Units of the time.** `seconds since ...` is fine. `second` alone: ask for the date of second 0 (`mesh.time_origin`), or run with `start_time_idx`.
    The clock is taken as UTC. For a model in local time see `data.time_offset` in `docs/roms/files.md` §2; it matters for `dvm` and release hours.
 6. **History or averages, how often?** With a tide take hourly history files. A daily mean cost 1.2 km (median) and 5.4 km (90 %) after a day in a tidal fjord. If the user has only daily means, say this.
-7. **`CPP_options`**: `WET_DRY`, an ice shelf (`zice`) a moving bed (`SED_MORPH`) or non-hydrostatic CROCO (`NBQ_MASS`) are refused in 3-D.
+7. **`CPP_options`**: an ice shelf (`zice`), a moving bed (`SED_MORPH`) or non-hydrostatic CROCO (`NBQ_MASS`) are refused in 3-D.
 
 Real files of ROMS (Rutgers) and of one idealised CROCO run (flat bottom, no coast) were tried. Tell the user of UCLA files, or of CROCO files with a slope and a coast, that theirs would be the first, and check depths and `temp` along the tracks against the files.
 
@@ -55,13 +55,14 @@ A complete file with vertical mixing and samples: `examples/config_roms.yaml`.
 
 - **Time step.** About a tenth of a cell at the strong speeds. `kelp info` warns (`is long for this grid`) only when particles cross whole cells in more than 1 % of them, and names a better step; silence does not mean a good step (`docs/roms/time_step.md` §5 has the errors).
 - **Depth counts from the moving surface.** The largest seed depth is `h + zeta` of the first record, not `h`: a seed below the bed at low water never moves. Take the bed from `FlowSampler.bed_depth` (kelp-run, step 2; it needs `time.start_date` and no `windage`, `stokes` or `oil` in the configuration: give it a copy), also for "1 m above the bed". Read `below the floor` in the line `Seeds:`.
+- **Cells that fall dry** (`WET_DRY`) need no key; a particle in one waits for the water and stays `alive`. To mark it `beached` while it lies dry: beaching with `criteria: [on_failure, depth]`, `dry_mask_var: dry_rho`, `resuspension: auto`, `min_wet_steps: 1` (`docs/roms/layers.md` §4).
 - **The layers always move with `zeta`.** There is no `mesh.moving_layers` here. `z` of a drifting particle changes with the tide and over a slope.
 - **`w` of the files is not used and must not be**: it holds the motion along the sloping layers. `data.ncinput_w` and `mode.var_w` are refused.
 - **Mixing**: vertical `numerics.diffusion` with `enabled: true`, `scheme: uniform` (or `hastings1970` with a rho-point `var_kh` in 3-D, `docs/diffusion/varying_in_3d.md`), `kh_zonal: 0.0`, `kh_meridional: 0.0`, `az_enabled: true`, `var_az: AKs` (or `AKt`). Not `AKv`: it is the viscosity, and the run only warns. `kelp info` names the variable in `A_z kick:`.
 - **`outside: ... left the water at the coast`** at the end counts particles that a long step led onto land, mostly in shallow cells. Take a shorter step or beaching with `on_failure` (`docs/roms/edges.md` §8).
 - **`outside` at the end** means left through an open edge, apart from those that line counts. Report the share.
 - **Rivers** through a side are found by themselves and counted in the layout line. Rivers from above (`LwSrc`) push no particle.
-- **Modules**: `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `oil`, `sea_ice` (`mode: two_state`, give `z_entrain`) run in 3-D. `buoyancy.resuspend` needs `roughness` (m) or `drag_coefficient`. `iceberg` does not in 3-D. Sea ice needs `uice`, `vice`, `aice`, `hice` in the files (`docs/sea_ice/more_models.md` §15).
+- **Modules**: `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `oil`, `sea_ice` (`mode: two_state`, give `z_entrain`), `iceberg` run in 3-D. `buoyancy.resuspend` needs `roughness` (m) or `drag_coefficient`. Sea ice, and `lock` of an iceberg, need `uice`, `vice`, `aice`, `hice` in the files (`docs/sea_ice/more_models.md` §15); without them an iceberg takes `lock: false`.
 - **Vectors of the files** (wind, stress) point along the axes of the grid; sampled values are not turned.
 - **Refused keys**: `mesh.crop_bbox`, `mode.sigma_layer`, `mode.sigma_mean`, `mode.max_levels` in 3-D, `mode.w_source: file`, `mode.w_positive`, `rk45`, `temporal_reconstruction: pchip`, diffusion `em`/`m1`.
 
