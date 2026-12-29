@@ -229,15 +229,13 @@ def test_accepted_scalar_at_depth():
 
 
 def test_the_lowest_layer_on_sigma():
-    """``column_bottom`` is the one evaluator a sigma mesh has; a depth in metres is refused there.
-    Mutant: the mesh not looked at -> red (the depth taken for a share of the column)."""
+    """On layers that follow the bed the lowest layer, the mean over a depth and the value at a depth
+    run as on z-levels.  Mutant: the meshes of the first alone -> red."""
     fields = (registry._check_column("m", 120, FieldRequirement("primary", **f))
               for f in (BOTTOM, AT_UV, MEAN_UV))
     facts = _facts(mesh="fesomc", vertical="sigma", uv_interp="leastsq")
-    registry._check_column_facts((), (next(fields),), facts)
     for field in fields:
-        with pytest.raises(ValueError, match="averages over a depth and samples at a property's"):
-            registry._check_column_facts((), (field,), facts)
+        registry._check_column_facts((), (field,), facts)
 
 
 def test_accepted_top_in_2d():
@@ -291,10 +289,9 @@ def test_other_forms_arrive_later(case):
 
 _MEAN = "modules.mean_probe: the mean of "
 _UV = "the current over a depth is taken with numerics.uv_interp barycentric or leastsq (got "
-_MESH = ("modules.mean_probe: averages over a depth and samples at a property's depth run on "
-         "FESOM2 and HEALPix dual meshes and with velocities on the cell sides in this version "
-         "(mesh {}); valid: mesh.type fesom2, or healpix with mesh.healpix_geometry: dual, or one with "
-         "velocities on the cell sides")
+_MESH = ("modules.mean_probe: averages over a depth and samples at a property's depth do not run on "
+         "this mesh in this version (mesh {}); valid: mesh.type fesomc, fesom2, fvcom, healpix (healpix "
+         "with mesh.healpix_geometry: dual), or one with velocities on the cell sides")
 _3D = "modules.mean_probe: {} averages over layers and needs a 3-D run; valid: mode.Fdrift3D: true"
 _REFUSED = {
     "mean_2d": (MEAN_T, dict(vertical="2d"), _3D.format("column_mean")),

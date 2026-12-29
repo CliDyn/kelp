@@ -130,7 +130,7 @@ def test_accepted_pairs(tmp_path):
 @pytest.mark.parametrize("module", ["biofouling", "regulated_sinking"])
 def test_capability_rows(module):
     """A 2-D run is refused by the module's own row, a sigma run and a z-level
-    run accepted.  Mutant: the rows after ``sigma_other`` with another vertical -> red."""
+    run accepted.  Mutant: the rows after ``sigma_nodes`` with another vertical -> red."""
     def facts(vertical, mesh="fesom2"):
         return _facts(mesh=mesh, vertical=vertical, integrator="euler")
 
@@ -142,7 +142,8 @@ def test_capability_rows(module):
     assert capabilities.verdict(facts("sigma", "fesomc"), module).row_id == "sigma_nodes"
     order = [r.row_id for r in capabilities.ROWS]
     at = order.index("biofouling_2d")
-    assert order[at:at + 4] == ["biofouling_2d", "regulated_sinking_2d", "sigma_nodes", "sigma_other"]
+    assert order[at:at + 5] == ["biofouling_2d", "regulated_sinking_2d", "sigma_nodes", "sigma_sea_ice",
+                                "sigma_other"]
     text = (Path(__file__).parents[1] / "docs" / "capabilities.md").read_text()
     assert capabilities.render_markdown().strip() in text
 
