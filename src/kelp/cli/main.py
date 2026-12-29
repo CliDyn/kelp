@@ -1088,11 +1088,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
         if config.mesh.type == "healpix":
             # the store of every variable the run reads, when v, w or the
             # scalars come from separate stores; the wet mask from u alone
+            from ..core.config import az_kick_runs
             from ..readers.healpix import describe_stores
-            for line in describe_stores(ds, mesh, config.mode,
-                                        config.data.ncinput,
-                                        _scalar_names(config, extra=extra_vars,
-                                                      passive=passive_vars)):
+            diffusion = config.numerics.diffusion
+            read = _scalar_names(config, extra=extra_vars, passive=passive_vars)
+            if diffusion.var_az and az_kick_runs(diffusion):
+                read = [*read, diffusion.var_az]
+            for line in describe_stores(ds, mesh, config.mode, config.data.ncinput, read):
                 print(line)
         # the variables a reader joined from the files of data.ncinput_scalars
         joined = scalar_sources(ds)

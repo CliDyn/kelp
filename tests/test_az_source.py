@@ -19,8 +19,7 @@ from tests._module_column import Sinker
 
 FIELD = {"enabled": True, "az_enabled": True, "var_az": "Av"}
 CONST = {"enabled": True, "az_enabled": True, "az_const": 1e-3}
-NO_FIELD = ("diffusion.var_az: the reader of mesh.type 'healpix' reads no field of the vertical "
-            "diffusivity; valid: the constant az_const")
+ON_LAYERS = "diffusion.var_az='avg_thetao' ends in every column with the last layer of 'avg_uoe'"
 
 
 @pytest.fixture
@@ -58,18 +57,18 @@ def test_info_refuses_a_field_without_dt(tmp_path, capsys, sinker, modules):
     from tests.test_healpix_reader import LEVELS_M
 
     store = tmp_path / "hp.nc"
-    with xr.open_dataset(_store_3d(tmp_path, name="three.nc")) as ds:
+    with xr.open_dataset(_store_3d(tmp_path, name="three.nc", with_theta=True)) as ds:
         ds.isel(time=[0]).to_netcdf(store)
     (tmp_path / "seeds.dat").write_text("0.0 0.0 10.0\n")
     doc = {"mode": {"Fdrift2D": False, "Fdrift3D": True},
            "mesh": {"type": "healpix", "meshpath": str(store), "levels": list(LEVELS_M)},
-           "numerics": {"uv_interp": "barycentric", "diffusion": FIELD},
+           "numerics": {"uv_interp": "barycentric", "diffusion": {**FIELD, "var_az": "avg_thetao"}},
            "data": {"ncinput": str(store), "inicloud": str(tmp_path / "seeds.dat"),
                     "output_path": str(tmp_path / "out.nc"), "time_averaging": "instant"},
            "time": {"n_steps": 1}, **({"modules": modules} if modules else {})}
     path = tmp_path / "run.yaml"
     path.write_text(yaml.safe_dump(doc))
-    assert _refused(path, tmp_path / "out.nc", capsys) == NO_FIELD
+    assert _refused(path, tmp_path / "out.nc", capsys).startswith(ON_LAYERS)
 
 
 def test_info_refuses_the_kick_in_2d(tmp_path, capsys):

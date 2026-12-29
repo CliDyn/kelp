@@ -96,7 +96,7 @@ except ImportError:  # pragma: no cover
 
 _BLOSC_LOCK = threading.Lock()
 
-from ..core.config import kh_factor
+from ..core.config import az_kick_runs, kh_factor
 from ..core.geometry import DEG2RAD, wrap_lon
 from ..core.mesh import (Mesh, build_node_to_elems, build_search,
                          find_nonconvex_quads, validate_quad_convexity)
@@ -1278,7 +1278,8 @@ def _join_separate_stores(ds, v_path, w_path, scalar_paths, scalar_names,
                 elif nm not in ds.variables:
                     raise ValueError(
                         f"healpix reader: {nm!r} (mode.sample_vars / "
-                        "statistics.variables / beaching.dry_mask_var) is in "
+                        "statistics.variables / beaching.dry_mask_var / "
+                        "diffusion.var_az) is in "
                         "none of the stores "
                         f"searched: data.ncinput {str(main_path)!r}, "
                         f"data.ncinput_scalars {list(scalar_paths)!r}.")
@@ -2040,6 +2041,110 @@ def _level_rule(da, lev_dim, mesh, name, family, *, table,
             f"entries (layer mids), or K = {big_k} with an empty last "
             f"level.{_source_text(ds, name)}")
     raise ValueError(f"_level_rule: unknown family {family!r}")
+
+
+#: what ``diffusion.var_az`` may be, for the refusals of :func:`_check_az_axis` and
+#: :func:`_refuse_padded_az`
+_AZ_VALID = ("valid: a variable on the K interfaces between the layers, from the surface to the "
+             "last one, as the vertical velocity")
+
+
+def _az_name(mode_cfg, diffusion) -> Optional[str]:
+    """``diffusion.var_az`` where the vertical kick of a 3-D run reads it, else None."""
+    if (mode_cfg is None or not getattr(mode_cfg, "Fdrift3D", False) or diffusion is None
+            or not az_kick_runs(diffusion)):
+        return None
+    return getattr(diffusion, "var_az", None) or None
+
+
+def _record(da, timestep):
+    """One record of ``da``; the variable itself where it has no time."""
+    return da.isel(time=timestep) if "time" in da.dims else da
+
+
+def _check_az_axis(ds, mesh, name) -> str:
+    """The vertical dim of the ``A_z`` field ``name``, which must have one entry for each
+    interface of the FULL table (:func:`_full_table`).  Metadata only.
+
+    Raises
+    ------
+    ValueError
+        No vertical dim or two, or another number of cells (:func:`_level_structure`); a field on
+        the layers; another number of levels.
+    """
+    da = _record(ds[name], 0)
+    lev_dim, _ = _level_structure(da, mesh, name, ds=ds)
+    n, big_k = int(da.sizes[lev_dim]), int(_full_table(mesh, ds).size)
+    if n == big_k:
+        return lev_dim
+    table = f"K = {big_k} interfaces ({_table_label(ds)}){_cut_text(mesh, ds)}"
+    if n == big_k - 1:
+        raise ValueError(
+            f"diffusion.var_az={name!r} is on the layers: {n} entries on its axis {lev_dim!r}, one "
+            f"for each layer between the {table}; {_AZ_VALID}{_source_text(ds, name)}")
+    raise ValueError(f"diffusion.var_az={name!r} has {n} entries on its axis {lev_dim!r}; "
+                     f"{_AZ_VALID}; the run has {table}{_source_text(ds, name)}")
+
+
+def _refuse_padded_az(ds, mesh, name, lev_dim, mode_cfg, record: int) -> None:
+    """Refuse an ``A_z`` field on the layers in a store that gives every variable K levels and
+    leaves the last one of a layer variable empty: the length of its axis is right, its values
+    belong half a layer deeper.
+
+    Only where u has K levels too.  A field on the interfaces has a value at the bed, below the
+    last layer of u; one of the layers ends with u in every column.  Read from the deepest bed
+    upwards until a bed with a value is found, as a rule two planes of u and one of the field.  A
+    vertical velocity of the store that has no value at any bed either is on the interfaces with
+    the bed left out, and so is the field.
+    """
+    u_name = _uv_names(ds, mode_cfg)[0]
+    big_k = int(_full_table(mesh, ds).size)
+
+    def held(var, dim, k):
+        plane = np.asarray(_record(ds[var], record).isel({dim: k}).values).reshape(-1)
+        return np.isfinite(plane[mesh._healpix_data_idx])
+
+    u_dim = _vertical_dim(ds[u_name], u_name)
+    if int(ds.sizes[u_dim]) != big_k:
+        return
+    w_name = _first_soft(ds, _W_ALIASES, getattr(mode_cfg, "var_w", None))
+    w_dim = None if w_name is None else _vertical_dim(ds[w_name], w_name)
+    if w_dim is not None and int(ds.sizes[w_dim]) != big_k:
+        w_dim = None
+    beds, w_at_bed = 0, w_dim is None
+    below = held(u_name, u_dim, big_k - 1)
+    for k in range(big_k - 2, -1, -1):
+        here = held(u_name, u_dim, k)
+        bed = here & ~below                     # the last layer of u is k, the bed interface k + 1
+        below = here
+        if not bed.any():
+            continue
+        if held(name, lev_dim, k + 1)[bed].any():
+            return
+        beds += int(bed.sum())
+        w_at_bed = w_at_bed or bool(held(w_name, w_dim, k + 1)[bed].any())
+    if beds and w_at_bed:
+        raise ValueError(
+            f"diffusion.var_az={name!r} ends in every column with the last layer of {u_name!r}, at "
+            f"{_record_label(ds, record)}, and has no value at the bed below it: it is on the "
+            f"layers, with an empty last level. {_AZ_VALID[0].upper()}{_AZ_VALID[1:]}. If "
+            f"{name!r} is on the interfaces and its values at the bed were left out, write 0 "
+            f"there{_source_text(ds, name)}")
+
+
+def _check_az_plane(row, ds, name, record: int) -> None:
+    """The ``A_z`` field at the interface below the first layer, which every column of water has:
+    ``row``, its values at the nodes.  Missing at more than 5 % of them it is refused, as u and v
+    are; else one warning, and nothing mixes there."""
+    missing = int(np.count_nonzero(~np.isfinite(row)))
+    if not missing:
+        return
+    what = f"diffusion.var_az={name!r} has no value at the interface below the first layer in "
+    if missing > 0.05 * row.size:
+        raise ValueError(
+            f"{what}{missing} of the {row.size} node columns at {_record_label(ds, record)}; "
+            f"valid: a variable with values wherever u and v have them{_source_text(ds, name)}")
+    _warn_once(("nan-az", name), f"{what}{missing} of the {row.size} node columns: no mixing there")
 
 
 def _last_plane_count(plane, mesh) -> int:
@@ -2900,6 +3005,41 @@ class HealpixReader:
             _warn_old_extract(ds, mesh, with_data)
 
     @staticmethod
+    def check_var_az(mesh, ds, var_az: str, records: Sequence[int], mode_cfg=None) -> None:
+        """Refuse a field of the vertical diffusivity the reader cannot take: not on the
+        interfaces (:func:`_check_az_axis`, :func:`_refuse_padded_az`), or missing in the water at
+        one of the starting ``records`` (:func:`_check_az_plane`).  Reads a few planes.
+
+        Warns
+        -----
+        RuntimeWarning
+            The variable is a viscosity by its name or its attributes; a few columns without it.
+        """
+        lev_dim = _check_az_axis(ds, mesh, var_az)
+        attrs = ds[var_az].attrs
+        about = f"{var_az} {attrs.get('long_name', '')} {attrs.get('standard_name', '')}".lower()
+        if "viscosity" in about or "momentum" in about:
+            warnings.warn(f"numerics.diffusion.var_az: {var_az} is a viscosity, the mixing of "
+                          "momentum. Particles are mixed like salt and heat: take the diffusivity "
+                          "of a tracer where the store holds one", RuntimeWarning, stacklevel=2)
+        for record in dict.fromkeys(records):
+            plane = np.asarray(_record(ds[var_az], record).isel({lev_dim: 1}).values).reshape(-1)
+            _check_az_plane(plane[mesh._healpix_data_idx], ds, var_az, record)
+        _refuse_padded_az(ds, mesh, var_az, lev_dim, mode_cfg, records[0])
+
+    @staticmethod
+    def _read_az(ds, timestep, mesh, name) -> np.ndarray:
+        """The vertical diffusivity ``name`` (m2/s), ``(K, N)`` float64 at the interfaces of the run
+        and the nodes.  A missing value, below the bed or at the surface, is 0: no mixing."""
+        _check_az_axis(ds, mesh, name)
+        az = _compact_3d(_record(ds[name], timestep), mesh, name, int(mesh.sigma.size),
+                         family="interfaces", table=_table_label(ds),
+                         record=_record_label(ds, timestep), ds=ds)
+        _check_az_plane(az[1], ds, name, timestep)
+        _zero_nonfinite_inplace(az)
+        return az
+
+    @staticmethod
     def _read_kh_pixels(ds, timestep, mesh, diffusion, cfg):
         """Pixel-space Kh fields for em/m1 → compacted NODE arrays.
 
@@ -2982,7 +3122,8 @@ class HealpixReader:
                         ice: Optional[IceReadArgs] = None):
         """The velocity field of record ``timestep`` on the mesh nodes (or
         elements on the pixel geometry), with eta, w in 3-D, the scalars
-        ``sample_vars`` and spatial Kh.
+        ``sample_vars``, spatial Kh and, where the vertical kick of a 3-D run
+        reads a field, ``diffusion.var_az`` (:meth:`_read_az`).
 
         ``ice`` (:class:`IceReadArgs`, a pure-ice run; 2-D dual geometry
         only): the concentration ``ice.conc_var`` of the record is read first
@@ -3241,12 +3382,15 @@ class HealpixReader:
             kh_kwargs = dict(kh_zonal=kh[0], kh_meridional=kh[1],
                              kh_layout=kh[2])
 
+        az_name = _az_name(cfg, diffusion)
+        az = None if az_name is None else HealpixReader._read_az(ds, timestep, mesh, az_name)
+
         vd = np.float32 if velocity_float32 else np.float64
         return VelocityField(
             u=u.astype(vd, copy=False), v=v.astype(vd, copy=False),
             eta=eta, w=w.astype(vd, copy=False) if w is not None else None,
             uv_layout="element" if geometry == "pixel" else "node",
-            scalars=scalars, **kh_kwargs)
+            scalars=scalars, az=az, **kh_kwargs)
 
     @staticmethod
     def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None, *,

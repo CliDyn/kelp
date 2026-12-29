@@ -45,7 +45,7 @@ More optional staticmethods; a reader without them needs no change:
     check_var_az(mesh, ds, var_az, records) -> None
         raises for a variable of ``diffusion.var_az`` the reader cannot take as the
         vertical diffusivity; ``records`` are the starting records of the run
-        (:func:`check_az_source`).
+        (:func:`check_az_source`).  With a parameter ``mode_cfg`` it gets the mode of the run.
 """
 from __future__ import annotations
 
@@ -2098,7 +2098,8 @@ def check_az_source(config, reader, mesh, ds) -> None:
             f"the dataset (variables: {sorted(ds.data_vars)})")
     check = getattr(reader, "check_var_az", None)
     if check is not None:
-        check(mesh, ds, var_az, start_records(config, ds))
+        mode = {"mode_cfg": config.mode} if "mode_cfg" in inspect.signature(check).parameters else {}
+        check(mesh, ds, var_az, start_records(config, ds), **mode)
     end = _levels_end(mesh)
     if end is not None:
         warnings.warn(
