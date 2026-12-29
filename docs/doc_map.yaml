@@ -716,6 +716,7 @@ dev_integrators_step_functions:
   - src/kelp/engine/column.py:ColumnStep
   - src/kelp/engine/column.py:hand_over_kick
   - src/kelp/numerics/integrators.py:rk2_step
+  - src/kelp/numerics/read_columns.py:reading_columns
   doc: docs/dev/integrators/step_functions.md
   verified_at: 3d261687
 dev_mesh:

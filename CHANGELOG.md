@@ -24,6 +24,9 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **Faster 3-D steps with few particles on a large mesh** (`docs/performance.md` §1): RK4, speeds on elements (FESOM2, also with RK2 and Euler) and sigma layers (FVCOM, FESOM-C) now blend
+  the two records only where a particle reads them, as RK2 on nodes and the C-grids did before. On 197,000 nodes a step with 100 particles takes 1 to 2 ms instead of 24 to 76 ms.
+  The results have the same bits.
 - **FVCOM: a run with the speed of the ice as its velocity** (`mode.var_u: uuice`) reads it at the nodes, from the triangles that hold ice; it needs `aice` in the files and `numerics.uv_interp: barycentric`.
 
 ### Fixed
