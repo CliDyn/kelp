@@ -5089,6 +5089,29 @@ def _warn_nothing_moves(before, after, returning: Tuple[int, ...] = ()) -> None:
             "positions, the depths and the start date", RuntimeWarning, stacklevel=2)
 
 
+def diffusion_line(config) -> str:
+    """The line of a run and of ``kelp info`` that says how the particles are mixed."""
+    d = config.numerics.diffusion
+    composition = _resolve_composition(d, config.numerics.integrator)
+    line = (f"  Diffusion:         scheme={d.scheme}, "
+            f"composition={composition}, seed={d.seed}")
+    if d.scheme == "uniform":
+        line += f", Kh=({d.kh_zonal}, {d.kh_meridional}) m^2/s"
+    elif d.scheme == "hastings1970":
+        line += f", Kh=var {d.var_kh!r}" if d.var_kh else f", Kh={d.kh_zonal} m^2/s"
+    else:
+        if d.var_kh_zonal or d.var_kh_meridional:
+            line += f", Kh=var ({d.var_kh_zonal!r}, {d.var_kh_meridional!r})"
+        line += f", dres_m={'auto (mesh-derived)' if d.dres_m is None else f'{d.dres_m:.0f} m'}"
+        if composition == "split_rk":
+            line += f", kh_eval_position={d.kh_eval_position}"
+    if d.var_kh_factor is not None:
+        line += f", field of Kh times {d.var_kh_factor:g}"
+    if d.az_enabled and (d.var_az or d.az_const > 0.0):
+        return line + (f", Az=var {d.var_az!r}" if d.var_az else f", Az=const {d.az_const} m^2/s")
+    return line + (", no vertical mixing" if config.mode.Fdrift3D else "")
+
+
 def _end_lines(state, done: int, planned: int, *, coast: bool,
                on_land: Sequence[int] = (0, 0), forcing_end: Optional[str] = None,
                at_rest: int = 0) -> List[str]:
@@ -5110,7 +5133,8 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
         lines.append("    outside also holds the particles that reached the coast; "
                      "numerics.beaching (enabled: true) tells the two apart by its criteria: "
                      "coastal_element and on_failure strand at every edge of the mesh, depth in "
-                     "shallow water")
+                     "shallow water. More of them can reach the coast than the flow of the model brings there: "
+                     "a speed interpolated between cells is not parallel to the shore in the last half cell")
     said = [f"{n} {what}" for n, what in zip(on_land, (
         "left the water at the coast in this call (pushed onto or across land)",
         "started in a land cell of the mesh")) if n]
@@ -6932,34 +6956,11 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # the run summary so users can sanity-check it without parsing the
     # output NetCDF metadata.
     if config.numerics.diffusion.enabled:
-        d = config.numerics.diffusion
-        composition_resolved = _resolve_composition(
-            d, config.numerics.integrator,
-        )
-        line = (f"  Diffusion:         scheme={d.scheme}, "
-                f"composition={composition_resolved}, seed={d.seed}")
-        if d.scheme == "uniform":
-            line += f", Kh=({d.kh_zonal}, {d.kh_meridional}) m^2/s"
-        elif d.scheme == "hastings1970":
-            line += f", Kh=var {d.var_kh!r}" if d.var_kh else f", Kh={d.kh_zonal} m^2/s"
-        else:
-            dres_str = (f"{d.dres_m:.0f} m" if d.dres_m is not None
-                        else "auto (mesh-derived)")
-            line += f", dres_m={dres_str}"
-            if composition_resolved == "split_rk":
-                line += f", kh_eval_position={d.kh_eval_position}"
-        if d.var_kh_factor is not None:
-            line += f", field of Kh times {d.var_kh_factor:g}"
-        if (getattr(d, "az_enabled", False)
-                and (bool(getattr(d, "var_az", None))
-                     or getattr(d, "az_const", 0.0) > 0.0)):
-            az_src = (f"var {d.var_az!r}" if getattr(d, "var_az", None)
-                      else f"const {d.az_const} m^2/s")
-            line += f", Az={az_src}"
-            az_n = _az_sub_steps_of(config, run_modules, dt)
-            if az_n > 1 or (az_n and d.var_az):
-                from .numerics.az_substeps import sub_steps_text
-                line += f" in {sub_steps_text(dt, az_n)}"
+        line = diffusion_line(config)
+        az_n = _az_sub_steps_of(config, run_modules, dt)
+        if az_n > 1 or (az_n and config.numerics.diffusion.var_az):
+            from .numerics.az_substeps import sub_steps_text
+            line += f" in {sub_steps_text(dt, az_n)}"
         print(line)
         if kh_max:
             line, text = kick_size_line(mesh, kh_max, dt)

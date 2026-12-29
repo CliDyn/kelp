@@ -912,7 +912,7 @@ _KEYS: Mapping[str, Tuple[Callable[[str, Any], Any], Any]] = MappingProxyType({
     "bed_map": (_bed_map, None),
     "boundaries_as_coast": (_flag, False),
     "rho_berg": (_number("a number in (800, 920) kg m-3", lambda x: 800.0 < x < 920.0), 850.0),
-    "rho_water": (_number("a number in (1000, 1040) kg m-3", lambda x: 1000.0 < x < 1040.0),
+    "rho_water": (_number("a number in [990, 1040) kg m-3", lambda x: 990.0 <= x < 1040.0),
                   1025.0),
     "c_air": (_number("a finite number > 0", _above_zero), 1.3),
     "c_water": (_number("a finite number > 0", _above_zero), 0.9),

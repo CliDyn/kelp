@@ -257,9 +257,12 @@ def test_nothing_in_the_way_of_an_old_configuration():
 
 def test_the_summary_and_the_metadata(case, capsys):
     path = case(**FIELD)
+    assert kelp(["info", str(path)]) == 0
+    info = capsys.readouterr().out
     run_tracking(load_config(str(path)))
     said = capsys.readouterr().out
-    assert "scheme=hastings1970, composition=split, seed=0, Kh=var 'Kh'" in said
+    for words in (info, said):
+        assert "scheme=hastings1970, composition=split, seed=0, Kh=var 'Kh'" in words
     assert "Horizontal kicks:" in said
     with nc.Dataset(path.parent / "out.nc") as f:
         assert (f.diffusion_scheme, f.diffusion_var_kh) == ("hastings1970", "Kh")

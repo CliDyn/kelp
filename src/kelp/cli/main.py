@@ -1187,6 +1187,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
                 head = "" if str(exc).startswith(own) else "modules: "
                 print(f"error: {head}{exc}", file=sys.stderr)
                 return 1
+        if config.numerics.diffusion.enabled:
+            from ..tracking import diffusion_line
+            print(diffusion_line(config))
         # the vertical A_z kick of a run without a vertical module
         try:
             for line in _az_lines(config, ds, resolved):
