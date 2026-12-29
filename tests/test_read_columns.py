@@ -1,0 +1,180 @@
+"""3-D steps without a kernel of their own blend only the columns a stage reads (``numerics.read_columns``).
+
+A step that blends the marked columns gives the same bits as one that blends the whole field.  Outside the
+marked columns the buffer holds NaN, so a scheme that reads a column nobody marked shows here as a difference.
+"""
+import dataclasses
+
+import numpy as np
+import pytest
+
+from kelp.core.io import LazyLerpField, VelocityField
+from kelp.core.mesh import Mesh, build_node_to_elems, build_search, find_nearest_nodes
+from kelp.core.particles import make_state
+from kelp.numerics import integrators as I
+from kelp.numerics import read_columns as RC
+
+Z = np.array([0.0, 5.0, 15.0, 40.0, 90.0, 200.0, 500.0])
+STEPS = {"euler": I._euler_step_unfused, "rk2": I._rk2_step_unfused, "rk4": I._rk4_step_unfused}
+
+
+def _mesh(vertical="zlevel", width=3):
+    """A Delaunay mesh of random points across the date line, with an island: the element that holds a point
+    often lies in the second ring around its nearest node."""
+    from scipy.spatial import Delaunay
+    rng = np.random.default_rng(3)
+    x, y = rng.uniform(178.0, 182.0, 700), rng.uniform(60.0, 62.0, 700)
+    tri = Delaunay(np.column_stack((x * 0.5, y))).simplices.astype(np.int32)
+    cx, cy = x[tri].mean(1), y[tri].mean(1)
+    keep = np.hypot((cx - 180.4) * 0.5, cy - 61.0) > 0.25                 # the island
+    tri, cx, cy = tri[keep], cx[keep], cy[keep]
+    if width == 4:                                                       # a pad, and a repeated first vertex
+        pad = np.where(np.arange(len(tri)) % 2, -1, tri[:, 0]).astype(np.int32)
+        tri = np.ascontiguousarray(np.column_stack((tri, pad)))
+    wrap = lambda a: (a + 180.0) % 360.0 - 180.0
+    table, count = build_node_to_elems(x.size, tri)
+    deep = 60.0 + 440.0 * rng.random(x.size)
+    m = Mesh(name="random", nodes_lon=wrap(x), nodes_lat=y, depth=deep, elem_nodes=tri, elem_center_lon=wrap(cx),
+             elem_center_lat=cy, node_to_elems=table, node_to_elems_count=count,
+             sigma=Z.copy() if vertical == "zlevel" else 1.0 - Z / Z[-1], vertical_coord=vertical)
+    if vertical == "zlevel":                                             # the bottoms of the elements
+        bed = np.minimum(np.searchsorted(Z, deep[tri[:, :3]].mean(1)), Z.size - 1)
+        m.metadata.update(uv_data_last_elem=(bed - 1).astype(np.int64), elem_bed=Z[bed])
+        m.depth = np.zeros(x.size)
+        np.maximum.at(m.depth, tri[:, :3].ravel(), np.repeat(Z[bed], 3))
+    build_search(m)
+    return m
+
+
+def _records(mesh, layout, placement, dtype=np.float64):
+    rng = np.random.default_rng(8)
+    n = mesh.n_nodes if layout == "node" else mesh.n_elements
+    rows = Z.size if placement == "level" else Z.size - 1
+    return [VelocityField(u=(0.6 * rng.standard_normal((rows, n))).astype(dtype),
+                          v=(0.6 * rng.standard_normal((rows, n))).astype(dtype),
+                          w=(3e-4 * rng.standard_normal((Z.size, mesh.n_nodes))).astype(dtype),
+                          eta=0.3 * rng.standard_normal(mesh.n_nodes), uv_layout=layout, uv_vertical=placement)
+            for _ in range(2)]
+
+
+def _state(mesh, n=400, walk=False):
+    rng = np.random.default_rng(4)
+    lon, lat = rng.uniform(178.0, 182.0, n), rng.uniform(60.0, 62.0, n)
+    lon = (lon + 180.0) % 360.0 - 180.0
+    nn = find_nearest_nodes(mesh, lon, lat)
+    st = make_state(lon, lat, rng.random(n) * mesh.depth[nn])
+    st = st.replace(failure_reason=np.zeros(n, dtype=np.int8), nearest_node=nn)
+    st.status[::7] = 3                                                   # dead particles read nothing
+    if walk:
+        from kelp.core.mesh import find_containing_elements
+        elem, ok = find_containing_elements(mesh, lon, lat, nn)
+        st = st.replace(elem=np.where(ok, elem, -1).astype(np.int32))
+    return st
+
+
+def _step(monkeypatch, limit, step, mesh, recs, st, **kw):
+    """One step from a blend of the two records, the later stages between it and the second."""
+    monkeypatch.setattr(RC, "WHOLE_ABOVE", limit)
+    start = LazyLerpField(*recs, 0.3)
+    out = STEPS[step](st, start, mesh, 1800.0, 1.0, 0, True, vel_next=recs[1], dt_to_next=5000.0, **kw)
+    return out, start
+
+
+def _same(a, b):
+    for f in dataclasses.fields(a):
+        x, y = getattr(a, f.name), getattr(b, f.name)
+        if isinstance(x, np.ndarray):
+            assert x.tobytes() == y.tobytes(), f.name
+
+
+def _check(monkeypatch, step, mesh, recs, st, **kw):
+    whole, seen = _step(monkeypatch, 0.0, step, mesh, recs, st, **kw)
+    assert "u" in vars(seen)
+    few, start = _step(monkeypatch, np.inf, step, mesh, recs, st, **kw)
+    assert not {"u", "v", "w"} & set(vars(start))                        # no field was blended whole
+    _same(whole, few)
+    alive = whole.status == 1
+    assert alive.sum() > 100 and np.isfinite(few.lon[alive]).all()
+    assert all(np.isnan(b).all() for b in RC.buffers())                  # nothing old is left behind
+
+
+UV = [("element", "leastsq", "layer"), ("element", "leastsq", "layer_linear"),
+      ("element", "barycentric", "layer"), ("element", "barycentric", "layer_linear"),
+      ("element", "edge_leastsq", "layer"), ("element", "edge_leastsq", "layer_linear"),
+      ("node", "barycentric", "layer"), ("node", "barycentric", "layer_linear"), ("node", "barycentric", "level")]
+
+
+@pytest.mark.parametrize("layout, uv, placement, vertical", [
+    (*c, v) for c in UV for v in ("zlevel", "sigma") if (c[2], v) != ("level", "sigma")])
+def test_every_scheme_of_u_and_v_reads_marked_columns_only(monkeypatch, layout, uv, placement, vertical):
+    mesh = _mesh(vertical)
+    _check(monkeypatch, "rk2", mesh, _records(mesh, layout, placement), _state(mesh), uv_interp=uv)
+
+
+@pytest.mark.parametrize("vertical", ["zlevel", "sigma"])
+@pytest.mark.parametrize("w", ["nearest", "leastsq", "barycentric", "idw"])
+def test_every_scheme_of_w_reads_marked_columns_only(monkeypatch, w, vertical):
+    mesh = _mesh(vertical)
+    _check(monkeypatch, "rk2", mesh, _records(mesh, "element", "layer"), _state(mesh), w_interp=w)
+
+
+@pytest.mark.parametrize("step", ["euler", "rk4"])
+def test_the_other_steps(monkeypatch, step):
+    mesh = _mesh()
+    _check(monkeypatch, step, mesh, _records(mesh, "element", "layer"), _state(mesh), w_interp="barycentric")
+
+
+@pytest.mark.parametrize("uv", ["barycentric", "edge_leastsq"])
+def test_the_element_of_the_walk(monkeypatch, uv):
+    mesh = _mesh(width=4)
+    _check(monkeypatch, "rk4", mesh, _records(mesh, "element", "layer"), _state(mesh, walk=True), uv_interp=uv)
+
+
+def test_records_in_single_precision(monkeypatch):
+    mesh = _mesh()
+    recs = _records(mesh, "element", "layer", np.float32)
+    for r in recs:                                                       # as records of a shared folder are
+        r.u.flags.writeable = False
+    _check(monkeypatch, "rk2", mesh, recs, _state(mesh))
+
+
+def test_the_mesh_has_particles_whose_element_is_in_the_second_ring():
+    from kelp.core.mesh import find_containing_elements
+    mesh, st = _mesh(), _state(_mesh())
+    elem, ok = find_containing_elements(mesh, st.lon, st.lat, st.nearest_node)
+    far = ok & ~(mesh.elem_nodes[elem] == st.nearest_node[:, None]).any(1)
+    assert far.sum() > 10
+
+
+def test_a_step_that_raises_leaves_no_old_values(monkeypatch):
+    mesh, st = _mesh(), _state(_mesh())
+    recs = _records(mesh, "element", "layer")
+
+    def broken(*a, **k):
+        raise RuntimeError("stop")
+    monkeypatch.setattr(RC, "WHOLE_ABOVE", np.inf)
+    with pytest.raises(RuntimeError, match="stop"):
+        RC.reading_columns(broken, "leastsq")(st, mesh, LazyLerpField(*recs, 0.3), st.nearest_node, 1.0,
+                                              np.zeros(st.n_particles, dtype=np.int64))
+    assert RC.buffers() and all(np.isnan(b).all() for b in RC.buffers())
+
+
+def test_many_particles_blend_the_whole_field(monkeypatch):
+    mesh = _mesh()
+    recs, st = _records(mesh, "element", "layer_linear"), _state(mesh, 5000)
+    start = LazyLerpField(*recs, 0.3)
+    I._rk2_step_unfused(st, start, mesh, 1800.0, 1.0, 0, True, vel_next=recs[1], dt_to_next=5000.0)
+    assert "u" in vars(start)
+
+
+def test_a_field_that_is_blended_already_is_read_as_it_is(monkeypatch):
+    mesh, st = _mesh(), _state(_mesh())
+    recs = _records(mesh, "element", "layer")
+    monkeypatch.setattr(RC, "WHOLE_ABOVE", np.inf)
+    vel = LazyLerpField(*recs, 0.3)
+    u, v, seen = vel.u, vel.v, []
+
+    def look(state, mesh, vel, *a):
+        seen.append((vel.u is u, vel.v is v))
+    RC.reading_columns(look, "leastsq")(st, mesh, vel, st.nearest_node, 1.0, np.zeros(st.n_particles, dtype=np.int64))
+    assert seen == [(True, True)]

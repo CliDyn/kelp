@@ -57,6 +57,7 @@ from .interpolate import (
     _interp_leastsq_core_dl,
     get_interpolator, UV_INTERP_USES_ELEMS, _reject_depth_linear, _DL_LAYOUT,
 )
+from .read_columns import reading_columns, w_columns
 from .vertical_uv import DL_ELEMENT_UV_INTERP as _DL_ELEMENT_UV_INTERP, depth_points
 from ..core.mesh import (
     Mesh, find_nearest_nodes, find_containing_elements,
@@ -1531,22 +1532,23 @@ def _compute_w(vel, mesh, z, nn_full, alive, time_dir,
     lons, lats : np.ndarray or None
         Particle positions.  Required for all methods except "nearest".
     """
-    if mesh.vertical_coord == "sigma":
-        from .vertical_sigma import interp_w_sigma_spatial
-        return interp_w_sigma_spatial(
-            vel.w, mesh.sigma, z, lons, lats, nn_full, alive,
-            mesh.depth, vel.eta, Dmin=Dmin, time_dir=time_dir,
+    with w_columns(mesh, vel, w_interp, lons, lats, nn_full, alive) as w:
+        if mesh.vertical_coord == "sigma":
+            from .vertical_sigma import interp_w_sigma_spatial
+            return interp_w_sigma_spatial(
+                w, mesh.sigma, z, lons, lats, nn_full, alive,
+                mesh.depth, vel.eta, Dmin=Dmin, time_dir=time_dir,
+                method=w_interp, mesh=mesh,
+            )
+        z_levels = _get_z_levels(mesh)
+        if w_interp == "nearest":
+            from .vertical import interp_w_linear
+            return interp_w_linear(w, z_levels, z, nn_full, alive, time_dir)
+        from .vertical import interp_w_spatial
+        return interp_w_spatial(
+            w, z_levels, z, lons, lats, nn_full, alive, time_dir,
             method=w_interp, mesh=mesh,
         )
-    z_levels = _get_z_levels(mesh)
-    if w_interp == "nearest":
-        from .vertical import interp_w_linear
-        return interp_w_linear(vel.w, z_levels, z, nn_full, alive, time_dir)
-    from .vertical import interp_w_spatial
-    return interp_w_spatial(
-        vel.w, z_levels, z, lons, lats, nn_full, alive, time_dir,
-        method=w_interp, mesh=mesh,
-    )
 
 
 def _clamp_z(z, vel, mesh, nn_full, alive, *, Dmin=0.5, z0b_min=0.1,
@@ -5373,6 +5375,8 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     position with ``mask_k = alive``.  ``w_hold`` as there.
     """
     interp_fn = get_interpolator(uv_interp, edge_leastsq_bc)
+    if is3d:
+        interp_fn = reading_columns(interp_fn, uv_interp)
     alive = state.alive_mask
     P = state.n_particles
     alive_idx = np.where(alive)[0]
@@ -5952,6 +5956,8 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     with ``mask_k = moves1`` (``alive & ok_0``).  ``w_hold`` as there.
     """
     interp_fn = get_interpolator(uv_interp, edge_leastsq_bc)
+    if is3d:
+        interp_fn = reading_columns(interp_fn, uv_interp)
     alive = state.alive_mask
     P = state.n_particles
     alive_idx = np.where(alive)[0]
@@ -5964,7 +5970,7 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                                            _tdir, (0.0, 0.5))
     else:
         stage_vels = _make_stage_vels(vel, vel_next, dt_to_next, dt,
-                                      c_coeffs=(0.0, 0.5))
+                                      c_coeffs=(0.0, 0.5), lazy=is3d)
     vel_k1, vel_k2 = stage_vels
 
     # The final clamp's field: z-level clamps ignore eta, and on sigma meshes
@@ -6432,6 +6438,8 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         (a non-finite ``W`` included); ``None``: no select runs.  2-D: ignored.
     """
     interp_fn = get_interpolator(uv_interp, edge_leastsq_bc)
+    if is3d:
+        interp_fn = reading_columns(interp_fn, uv_interp)
     alive = state.alive_mask
     P = state.n_particles
 
@@ -6443,7 +6451,7 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                                            _tdir, (0.0, 0.5, 0.5, 1.0))
     else:
         stage_vels = _make_stage_vels(vel, vel_next, dt_to_next, dt,
-                                      c_coeffs=(0.0, 0.5, 0.5, 1.0))
+                                      c_coeffs=(0.0, 0.5, 0.5, 1.0), lazy=is3d)
 
     # Edge-walk element tracking (elem_search: walk)
     use_walk = state.elem is not None
