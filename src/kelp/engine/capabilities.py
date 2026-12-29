@@ -62,7 +62,8 @@ class RunFacts:
     var_uv_set : bool
         ``mode.var_u`` and ``mode.var_v`` are both named (neither None nor empty).
     clock_declared : bool
-        ``data.time_averaging`` or ``data.time_stamp`` is set.
+        ``data.time_averaging`` or ``data.time_stamp`` is set, or the reader takes the clock from
+        the files (``ReaderDeclaration.clock_from_files``).
     wet_mask_vars_set : bool
         ``mesh.wet_mask_vars`` is set.
 
@@ -130,7 +131,7 @@ def run_facts(config) -> RunFacts:
     gives ``composition = None`` here; the run refuses it itself, before any
     output.
     """
-    from ..readers._declare import velocity_layout, vertical_form
+    from ..readers._declare import declaration, velocity_layout, vertical_form
     if not config.mode.Fdrift3D:
         vertical = "2d"
     else:
@@ -164,7 +165,8 @@ def run_facts(config) -> RunFacts:
                     var_uv_set=bool(getattr(mode, "var_u", None))
                     and bool(getattr(mode, "var_v", None)),
                     clock_declared=(getattr(data_cfg, "time_averaging", None) is not None
-                                    or getattr(data_cfg, "time_stamp", None) is not None),
+                                    or getattr(data_cfg, "time_stamp", None) is not None
+                                    or declaration(mesh.type).clock_from_files),
                     wet_mask_vars_set=bool(getattr(mesh, "wet_mask_vars", None)),
                     uv_vertical=str(getattr(mode, "uv_vertical", "layer")),
                     aux_streams=_stream_facts(getattr(data_cfg, "aux_streams", None)),

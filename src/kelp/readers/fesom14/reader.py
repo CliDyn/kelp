@@ -204,7 +204,8 @@ class Fesom14Reader:
             value).
         mode_cfg : ModeConfig, optional
             ``var_u`` names the u variable whose first record gives the wet
-            mask of a mesh built from cell polygons (default ``"uo"``).
+            mask of a mesh built from cell polygons (default ``"uo"``, taken too
+            where ``var_u`` has no levels or is not in these files: the ice).
 
         Returns
         -------
@@ -302,7 +303,7 @@ class Fesom14Reader:
                     "are geographic; remove mesh.input_rotation")
             var_u = (getattr(mode_cfg, "var_u", None) if mode_cfg is not None
                      else None) or DEFAULT_VAR_U
-            parts = _from_polygons(path, var_u)
+            parts = _from_polygons(path, _mesh_variable(path, var_u))
         return _assemble(parts, path, tracking_angles, float(r_earth))
 
     @staticmethod
@@ -451,7 +452,8 @@ class Fesom14Reader:
         roles = [r for r in roles if holders[r.name]]
         opened: Dict[str, xr.Dataset] = {}
         try:
-            ds = _open_consumed(roles, holders, opts, opened)
+            ds = _open_consumed(roles, holders, opts, opened,
+                                surface=mode_cfg is not None and not _is_3d(mode_cfg))
         except BaseException:
             for f in opened.values():
                 f.close()
@@ -592,7 +594,8 @@ class Fesom14Reader:
             surface to each node's bed (trapezoids between the kept wet
             levels, the last kept level held constant down to the bed when
             ``mode.max_levels`` cut the column; a column wet at the surface
-            only gives its surface value), else level 0. With
+            only gives its surface value), else level 0; u, v with one value per 2-D
+            node (the ice, a surface current) as they are. With
             ``mesh.rotation``, u/v are in the tracking frame. ``eta``: the
             sea-surface height, float64 ``(N,)``; 0 everywhere when the
             files have none. ``az``: None, or the vertical diffusivity in m2/s
@@ -618,9 +621,16 @@ class Fesom14Reader:
         is_3d = _is_3d(mode_cfg)
         names = _uvw_names(mode_cfg)
         vd = np.float32 if velocity_float32 else np.float64
-        u_full = _record_kn(ds, names[0], "mode.var_u", timestep, st, record)
-        v_full = _record_kn(ds, names[1], "mode.var_v", timestep, st, record)
-        if is_3d:
+        surface = not is_3d and _is_surface(ds, names[0])
+        if not surface:
+            u_full = _record_kn(ds, names[0], "mode.var_u", timestep, st, record)
+            v_full = _record_kn(ds, names[1], "mode.var_v", timestep, st, record)
+        if surface:
+            _refuse_layer_of_surface(names[0], mode_cfg)
+            u, v = (_record_2d(ds, n, key, timestep, st, record)
+                    for n, key in ((names[0], "mode.var_u"), (names[1], "mode.var_v")))
+            w, placement = None, "layer"
+        elif is_3d:
             if no_water_w(mode_cfg):
                 w = np.zeros((st.k_kept, mesh.n_nodes), dtype=vd)
             else:
@@ -847,6 +857,8 @@ class Fesom14Reader:
             _eta_layout(ds, mode_cfg, st, _is_levelwise(ds))
             if not _is_3d(mode_cfg):
                 _layer_index(mode_cfg, st)
+                if _is_surface(ds, name := _uvw_names(mode_cfg)[0]):
+                    _refuse_layer_of_surface(name, mode_cfg)
         return "node"
 
 
@@ -1103,6 +1115,21 @@ def _variable_names(path: Path) -> List[str]:
             f"fesom14: {path} cannot be opened as a NetCDF file ({exc}); "
             "every *.nc file of a mesh.meshpath directory must be readable "
             "(move other files out of it)") from exc
+
+
+def _mesh_variable(path: Path, var_u: str) -> str:
+    """The variable of the mesh files that gives the levels and the wet mask: ``var_u``, or the
+    ocean's :data:`DEFAULT_VAR_U` in a run with speeds of one value per 2-D node (the ice)."""
+    if var_u == DEFAULT_VAR_U:
+        return var_u
+    files = [path] if path.is_file() else sorted(path.glob("*.nc"))
+    held = set()
+    for f in files:
+        with _open(f) as ds:
+            if var_u in ds.variables and (ds[var_u].ndim == 3 or ds[var_u].dims[-1] == "nodes_3d"):
+                return var_u
+            held.update(map(str, ds.variables))
+    return DEFAULT_VAR_U if DEFAULT_VAR_U in held else var_u
 
 
 def _polygon_sources(path: Path, var_u: str) -> Tuple[Path, Optional[Path]]:
@@ -1541,8 +1568,11 @@ def _open_lazy(path: str) -> xr.Dataset:
 
 
 def _layout(role: _Role, path: str, da: xr.DataArray,
-            levelwise: bool = False) -> str:
+            levelwise: bool = False, surface: bool = False) -> str:
     """``"levelwise"``, ``"nodes3d"`` or ``"2d"`` (``(time, <horizontal>)``).
+
+    ``surface``: a 2-D run, whose u and v may have one value per 2-D node (the speed of the
+    ice, a surface current).
 
     A sampled ``(time, nodes_3d)`` variable is a vector over the 3-D nodes,
     unless u is level-wise (``levelwise``): there it is a 2-D field over a
@@ -1557,7 +1587,7 @@ def _layout(role: _Role, path: str, da: xr.DataArray,
                 f"{dims}; the sea-surface height must be (time, <horizontal>) "
                 f"with <horizontal> one of {HORIZONTAL_DIMS}. {_role_hint(role)}")
         return "2d"
-    if (role.kind in _SCALAR_KINDS and is_2d
+    if ((role.kind in _SCALAR_KINDS or (surface and role.kind in ("u", "v"))) and is_2d
             and (levelwise or dims != (TIME_DIM, "nodes_3d"))):
         return "2d"
     try:
@@ -1575,8 +1605,8 @@ def _describe_layout(da: xr.DataArray) -> str:
 
 
 def _check_layouts(roles: List[_Role],
-                   files: Dict[str, List[Tuple[_Head, xr.Dataset]]]) -> str:
-    """Every variable has one layout across its files; every 3-D variable the
+                   files: Dict[str, List[Tuple[_Head, xr.Dataset]]], surface: bool = False) -> str:
+    """Every variable has one layout across its files; v and every 3-D variable the
     layout of u; shared dimension names have one size. Returns the form.
     u (the first role) is classified first: its form decides what a sampled
     ``(time, nodes_3d)`` variable is."""
@@ -1586,7 +1616,7 @@ def _check_layouts(roles: List[_Role],
         levelwise = u in first and first[u][2] == "levelwise"
         for h, ds in files[r.name]:
             da = ds[r.name]
-            lay = _layout(r, h.path, da, levelwise)
+            lay = _layout(r, h.path, da, levelwise, surface)
             if r.name not in first:
                 first[r.name] = (h.path, da, lay)
                 continue
@@ -1601,7 +1631,7 @@ def _check_layouts(roles: List[_Role],
     pu, dau, form = first[u]
     for r in roles[1:]:
         p, da, lay = first[r.name]
-        if lay == "2d" or (r.kind == "az" and lay == "nodes3d"):
+        if (lay == "2d" and r.kind != "v") or (r.kind == "az" and lay == "nodes3d"):
             # the model writes the diffusivity over the 3-D nodes also beside
             # level-wise velocities; prepare compares its size with the mesh
             continue
@@ -1627,10 +1657,10 @@ def _check_layouts(roles: List[_Role],
                     f"({p0}) but {n} for {r.name!r} ({p}); variables that share a "
                     "dimension name must share its size: leave out the files of "
                     "another mesh or layout")
-        if form == "levelwise" and lay == "2d" and da.shape[-1] != dau.shape[-1]:
+        if form != "nodes3d" and lay == "2d" and da.shape[-1] != dau.shape[-1]:
             raise ValueError(
                 f"fesom14: variable {r.name!r} ({p}) has {da.shape[-1]} nodes "
-                f"({da.dims[-1]!r}), but the level-wise {u!r} ({pu}) has "
+                f"({da.dims[-1]!r}), but {u!r} ({pu}) has "
                 f"{dau.shape[-1]} ({dau.dims[-1]!r}); a 2-D field holds one value "
                 f"per node of the same mesh. "
                 + _role_hint(r, "Leave out the files of another mesh"))
@@ -2098,7 +2128,8 @@ def _close_all(datasets: List[xr.Dataset]) -> None:
 
 
 def _open_consumed(roles: List[_Role], holders: Dict[str, List[_Head]],
-                   opts: TimeOptions, opened: Dict[str, xr.Dataset]) -> xr.Dataset:
+                   opts: TimeOptions, opened: Dict[str, xr.Dataset],
+                   surface: bool = False) -> xr.Dataset:
     """Check, resolve, align and assemble the consumed variables (the files
     opened go into ``opened``)."""
     files: Dict[str, List[Tuple[_Head, xr.Dataset]]] = {}
@@ -2108,7 +2139,7 @@ def _open_consumed(roles: List[_Role], holders: Dict[str, List[_Head]],
             if h.path not in opened:
                 opened[h.path] = _open_lazy(h.path)
             files[r.name].append((h, opened[h.path]))
-    form = _check_layouts(roles, files)
+    form = _check_layouts(roles, files, surface)
     levels = _check_levels(roles, files)
     node_coords = _check_node_coords(roles, files)
 
@@ -2667,6 +2698,21 @@ def _record_2d(ds: xr.Dataset, name: str, key: str, timestep: int,
             "without one); a 2-D field holds a value at every node of the "
             f"mesh, which is wet at the surface everywhere. {_RECORD_FIX}")
     return vals
+
+
+def _is_surface(ds: xr.Dataset, name: str) -> bool:
+    """True when the velocity has one value per 2-D node: the ice, a surface current."""
+    return name in ds.data_vars and _classify(tuple(ds[name].dims), _is_levelwise(ds)) == "2d"
+
+
+def _refuse_layer_of_surface(name: str, mode_cfg: Optional["ModeConfig"]) -> None:
+    """A velocity of one value per 2-D node has no other level and no depth mean."""
+    if getattr(mode_cfg, "sigma_mean", False) or getattr(mode_cfg, "sigma_layer", None):
+        key = "sigma_mean" if getattr(mode_cfg, "sigma_mean", False) else "sigma_layer"
+        raise ValueError(
+            f"fesom14: mode.{key} is set, but the velocity {name!r} has one value per 2-D node "
+            f"and no levels; remove mode.{key}, or set mode.var_u and mode.var_v to velocities "
+            "on the levels")
 
 
 def _kept(full: np.ndarray, st: _Statics, dtype) -> np.ndarray:

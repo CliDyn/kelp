@@ -368,7 +368,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     reader gets them as ``extra_vars`` (assembled like ``mode.sample_vars``
     in the yearly layout, and the pure-ice layout rules), the HEALPix
     reader's ``scalar_names`` end with them (:func:`_scalar_names`); with
-    velocities on the cell sides they are opened like ``passive_vars``.  With
+    velocities on the cell sides, and for a reader that opens only the variables it is
+    named (:data:`_READER_OPENS_CONSUMED`), they are opened like ``passive_vars``.  With
     ``()`` (every other run) nothing changes.
 
     ``passive_vars`` (``ResolvedModules.primary_scalars``: the scalars of the
@@ -454,8 +455,9 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         extra["extra_vars"] = tuple(str(n) for n in extra_vars)
     extra.update(_time_option_kwargs(config))
     extra.update(_dry_mask_kwargs(config))
-    in_mode = ((*extra_vars, *passive_vars) if extra_vars and mesh.sides is not None
-               else passive_vars)
+    in_mode = passive_vars
+    if extra_vars and (config.mesh.type in _READER_OPENS_CONSUMED or mesh.sides is not None):
+        in_mode = (*extra_vars, *passive_vars)
     var_kh = kh_field(diff)
     if var_kh is not None:
         in_mode = (*in_mode, var_kh)

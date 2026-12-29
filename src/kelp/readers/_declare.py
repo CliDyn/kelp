@@ -122,6 +122,9 @@ class ReaderDeclaration:
     node_streams : bool
         The reader opens auxiliary streams on the nodes of its own mesh, which modules sample as any
         field (:mod:`kelp.readers._node_streams`); not only the sea ice on cells and sides.
+    clock_from_files : bool
+        The reader places every record from what the files say of their averaging windows, and refuses
+        files that do not say it: a run whose clock must be declared needs no key for it.
     """
     mesh_options: Tuple[MeshOption, ...] = ()
     velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
@@ -140,6 +143,7 @@ class ReaderDeclaration:
     eddy_velocity: Optional[EddyVelocityNames] = None
     velocity_terms: bool = False
     node_streams: bool = False
+    clock_from_files: bool = False
 
 
 def origin_as_text(raw: dict) -> dict:

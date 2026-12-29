@@ -2,4 +2,4 @@
 from ._declare import ReaderDeclaration
 
 DECLARATION = ReaderDeclaration(var_kh=lambda options: None, var_az=lambda options: None,
-                                velocity_terms=True, node_streams=True)
+                                velocity_terms=True, node_streams=True, clock_from_files=True)

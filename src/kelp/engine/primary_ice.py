@@ -74,8 +74,9 @@ def _seconds_text(x: float) -> str:
 # ---------------------------------------------------------------------------
 
 
-def clock_text(data_cfg) -> str:
-    """The run's declared clock in words.
+def clock_text(data_cfg, from_files: bool = False) -> str:
+    """The run's declared clock in words; ``from_files``: of a reader that places the records
+    from what the files say (``ReaderDeclaration.clock_from_files``).
 
     Parameters
     ----------
@@ -88,7 +89,8 @@ def clock_text(data_cfg) -> str:
         ``"time_averaging: mean (end-stamped means at window midpoints)"``,
         ``"time_averaging: instant"``, or ``"time_stamp: <s>, time_window:
         <w>[, time_offset: <o>] (each record at its window centre)"`` (no
-        suffix for ``time_stamp: instant``: snapshots sit at their stamps).
+        suffix for ``time_stamp: instant``: snapshots sit at their stamps), or
+        ``"the clock of the files (each record at its window centre)"``.
 
     Raises
     ------
@@ -109,6 +111,8 @@ def clock_text(data_cfg) -> str:
         return "time_averaging: mean (end-stamped means at window midpoints)"
     if averaging == "instant":
         return "time_averaging: instant"
+    if from_files:
+        return "the clock of the files (each record at its window centre)"
     raise ValueError(CLOCK_REFUSAL)
 
 
@@ -1343,7 +1347,8 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
     probe = getattr(reader, "probe_uv_layout", None)
     if probe is not None and probe(ds, config.mode, mesh) != ("side" if on_sides else "node"):
         raise ValueError("element u, v are refused: FESIM velocities are node fields")
-    clock = clock_text(config.data)
+    from ..readers._declare import declaration
+    clock = clock_text(config.data, declaration(reader_name).clock_from_files)
     if file_times is None:
         raise ValueError("the time axis of the ice velocity could not be decoded; pure ice "
                          "reads the record times (a time coordinate with a calendar epoch)")
