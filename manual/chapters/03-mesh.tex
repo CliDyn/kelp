@@ -295,7 +295,7 @@ between nodes by more than $10^{-6}$ of the column, a three-dimensional run keep
 (\code{Mesh.sigma\_nodes}) and blends them inside the containing triangle. Where the model ran on a plane, its \code{u} and
 \code{v} lie along the axes of the projection. The reader turns them at each element centre with the formula of the model,
 from the \code{x}, \code{y}, longitude and latitude of its three nodes, unless the files hold the turned pair
-\code{u\_EAST}, \code{v\_NORTH}.
+\code{u\_EAST}, \code{v\_NORTH}. Wind and ice speeds are turned in the same way.
 
 \paragraph{HEALPix, dual mesh.} A HEALPix product stores its fields at the centres of equal-area pixels.
 The default \emph{dual} mesh takes the wet pixel centres as nodes and builds one element around each pixel

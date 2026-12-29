@@ -1206,9 +1206,9 @@ water-column modules (\srcfile{engine/capabilities.py}, \srcfile{engine/resource
 \toprule
 Property & \code{buoyancy} (\conf{law}) & \code{bgc\_traits} & \code{biofouling} & \code{regulated\_}\allowbreak\code{sinking} \\
 \midrule
-Dimensions & 3-D only, z-level, sigma or ROMS layers & 2-D and 3-D, z-level or ROMS layers & 3-D only, z-level or ROMS layers & 3-D only, z-level or ROMS layers \\
-Meshes & FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, 2-D FESOM-C, 2-D FVCOM, 2-D and 3-D side-velocity meshes; in 2-D without a primary scalar also HEALPix \code{pixel} & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 3-D side-velocity meshes \\
-Refused setups & 2-D, \code{rk45}, \code{pixel}, \code{pchip} (if sampled) & sigma (FESOM-C, FVCOM), \code{rk45}; with a primary scalar also \code{pchip}, \code{pixel} & 2-D, sigma (FESOM-C, FVCOM), \code{rk45}, \code{pchip}, \code{pixel}, 2-D fields & 2-D, sigma (FESOM-C, FVCOM), \code{rk45}, \code{pchip} (primary), \code{pixel}, 2-D fields \\
+Dimensions & 3-D only, z-level, sigma or ROMS layers & 2-D and 3-D, z-level, sigma or ROMS layers & 3-D only, z-level, sigma or ROMS layers & 3-D only, z-level, sigma or ROMS layers \\
+Meshes & FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, HEALPix \code{dual}, 2-D NEMO T-point, FESOM-C, FVCOM, 2-D and 3-D side-velocity meshes; in 2-D without a primary scalar also HEALPix \code{pixel} & FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix \code{dual}, 3-D side-velocity meshes & FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix \code{dual}, 3-D side-velocity meshes \\
+Refused setups & 2-D, \code{rk45}, \code{pixel}, \code{pchip} (if sampled) & \code{rk45}; with a primary scalar also \code{pchip}, \code{pixel} & 2-D, \code{rk45}, \code{pchip}, \code{pixel}, 2-D fields & 2-D, \code{rk45}, \code{pchip} (primary), \code{pixel}, 2-D fields \\
 \conf{on\_exhausted:}\allowbreak\code{ cycle} & Allowed & Allowed & Allowed (seam checked) & Allowed (seam checked) \\
 Backward (\code{time\_dir} $<0$) & Allowed only if both outcomes \code{clamp\_alive} & \code{FREEZE\_STATE} (refused with \conf{retire\_below}) & Refused & Refused \\
 \fn{reads\_ts\_}\allowbreak\fn{convention} & \code{True} & \code{False} & \code{True} & \code{False} \\

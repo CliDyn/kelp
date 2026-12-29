@@ -119,10 +119,10 @@ This skill is the way to a correct configuration. What a key means, its default 
      `leastsq`. Decide from the variable's dimension, never from its name.
    - 3-D with velocities on nodes and `rk2`: set `w_interp: barycentric`; the default takes a slow path without a word,
      and on a mesh with ice-shelf cavities it is refused.
-   - 3-D diffusion: horizontal `scheme: uniform` (one number) or `hastings1970` with `var_kh` (z-levels and C-grids; `docs/diffusion/varying_in_3d.md`); vertical mixing is `diffusion.az_enabled: true` with `az_const` or,
+   - 3-D diffusion: horizontal `scheme: uniform` (one number) or `hastings1970` with `var_kh` (`docs/diffusion/varying_in_3d.md`); vertical mixing is `diffusion.az_enabled: true` with `az_const` or,
      where the reader takes a field, `var_az`.
    - `mode.w_positive` is written, with the number that decided it (kelp-run, step 4); unset where the reader computes w
-     (MITgcm, Oceananigans, MOM6, ICON-O, ROMS, NEMO `cgrid`), for `fvcom` (`omega` is positive up) and with `mode.w_source: zero`.
+     (MITgcm, Oceananigans, MOM6, ICON-O, ROMS, NEMO `cgrid`), for `fvcom` (`omega` is positive up) and with `mode.w_source: zero` or `continuity`.
    - a pulsed release: `n_steps` covers the last pulse plus the drift after it, computed and asserted
      ([references/release.md](references/release.md)).
    - `data.eddy_velocity` (FESOM2, 3-D): never guess `axes`; ask for the namelist of the model run. The block and its rules:

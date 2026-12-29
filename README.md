@@ -266,7 +266,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `max_levels` | `null` (all) | 3D: keep only the first N vertical interfaces from the surface |
 | `w_positive` | `auto` | sign of the vertical velocity in the FILE: `up` / `down` / `auto` (CF attributes, else the reader default: FESOM2, FESOM-C, FVCOM, HEALPix and `lonlat_centre` `up`) |
 | `uv_vertical` | `layer` | 3-D: how u and v vary in depth, `layer` (one value per layer) / `linear` (straight lines between the centres of the layers; `docs/vertical/uv_in_depth.md` §2.1) |
-| `w_source` | `null` | 3-D: `null` = the usual way of the reader (files, or computed from the flow) / `file` / `zero` = the water has no vertical motion, no w needed (`docs/vertical/w.md` §3.1) |
+| `w_source` | `null` | 3-D: `null` = the usual way of the reader (files, or computed from the flow) / `file` / `continuity` = computed from u and v (`fvcom` without `omega`) / `zero` = the water has no vertical motion, no w needed (`docs/vertical/w.md` §3.1, §3.2) |
 | `sample_vars` | `[]` | node scalars sampled along trajectories (e.g. `[temp, salt]`) |
 | `track_failure_reason` | `false` | record WHY each particle died (`failure_reason` output variable) |
 
@@ -543,7 +543,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **FVCOM reader** (`mesh.type: fvcom`) — output on triangles, 2D and 3D with
   sigma layers (including levels that differ from node to node) and `omega`,
   vertical mixing from `kh`, projection turning, tidal flats (`dry_nodes`),
-  settling, lift-off and diel vertical migration ([`docs/fvcom.md`](docs/fvcom.md)).
+  all physics modules with the wind and the ice of the files, w computed from u and v
+  where `omega` is missing ([`docs/fvcom.md`](docs/fvcom.md)).
 - **Currents at cell centres** (`mesh.type: lonlat_centre`) — eastward and
   northward velocity on the same points of a longitude-latitude grid, such as
   the products of Copernicus Marine: 2D and 3D, sea floor from the static file,

@@ -1,6 +1,6 @@
 # KELP vertical motion: the vertical velocity `W`
 
-> **Covers:** the sign and the meaning of `W` per reader, the sigma and zstar forms, its interpolation to the particle, and runs without it (`mode.w_source: zero`).
+> **Covers:** the sign and the meaning of `W` per reader, the sigma and zstar forms, its interpolation to the particle, and runs without it in the files (`mode.w_source: zero` or `continuity`).
 > **Index of the guide:** [vertical.md](../vertical.md); the sections keep their numbers over all its pages.
 > **Code:** `src/kelp/numerics/vertical.py:interp_w_spatial`, `src/kelp/numerics/vertical_sigma.py:interp_w_sigma_spatial`, `src/kelp/numerics/vertical_sigma.py:sigma_column_height`, `src/kelp/numerics/sigma_nodes.py:carry`, `src/kelp/readers/__init__.py:resolve_w_sign`, `src/kelp/readers/_w_source.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -176,3 +176,9 @@ where KELP can ([w_reconstruction.md](../w_reconstruction.md)). In a report say 
 
 `file` is the opposite statement: w comes from the files. Readers that compute w from the flow (NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS) refuse
 it. A resumed run must have the same `w_source` as the first one.
+
+### 3.2 w from u and v: `mode.w_source: continuity`
+
+Water keeps its volume, so u and v of all layers give the flow between them. FVCOM files are run in this way where they lack `omega`: [fvcom.md](../fvcom.md) §3.
+The readers named above always do so; there the key changes nothing. FESOM2, FESOM 1.4, FESOM-C, HEALPix and `lonlat_centre` refuse it. For FESOM2 and HEALPix a tool
+computes w before the run ([w_reconstruction.md](../w_reconstruction.md)).

@@ -34,7 +34,7 @@
   with `kh_zonal`/`kh_meridional` (m²/s) and a `seed`. Spatially-varying `Kh`
   from the dataset → in 2-D `scheme: em` (Euler–Maruyama, the safe general choice;
   `m1` only for separable `Kh`, on FESOM2, FESOM-C and HEALPix); in 3-D
-  `scheme: hastings1970` with `var_kh` (z-levels and C-grids; refused on sigma layers `fesomc`/`fvcom`, in 2-D, and with periodic windows; `docs/diffusion/varying_in_3d.md`).
+  `scheme: hastings1970` with `var_kh` (every 3-D mesh but NEMO `tpoint`; `viscofh` of FVCOM needs `var_kh_factor`, skill `kelp-fvcom`; refused in 2-D and with periodic windows; `docs/diffusion/varying_in_3d.md`).
   Vertical Az mixing is separate (`diffusion.az_enabled`, `kelp-config`).
   **Under `mesh.rotation` use ISOTROPIC Kh** (equal scalars/fields; an
   unequal pair rides the rotated axes and the run warns — spatial

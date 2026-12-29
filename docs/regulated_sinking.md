@@ -164,8 +164,8 @@ Total per-particle state is `24` bytes (all carried in restarts; no random draws
 
 ## 8. Supported setups, module combinations, and backward runs
 
-- **3-D only, on z-levels or the layers of `roms`:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or `lonlat_centre`, capability row `side_3d_regulated_sinking`, with `roms` `side_terrain`, `docs/cgrid_modules.md`) with `euler`, `rk2`, or `rk4`.
-  - Refused in 2-D, on sigma meshes (`fesomc`, `fvcom`; capability rows `regulated_sinking_2d` and `sigma_other`), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
+- **3-D only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `fesomc`, `fvcom` (row `sigma_nodes`), `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or `lonlat_centre`, capability row `side_3d_regulated_sinking`, with `roms` `side_terrain`, `docs/cgrid_modules.md`) with `euler`, `rk2`, or `rk4`.
+  - Refused in 2-D (capability row `regulated_sinking_2d`) and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
   - Refused with `numerics.integrator: rk45` (row `rk45`).
   - When reading `din_var` from the primary dataset, `numerics.temporal_reconstruction: pchip` is refused. `time.on_exhausted: cycle` is allowed with either source (checking the cycle seam); `bgc_stream` repeats with the ocean ([aux_streams/repeating.md](aux_streams/repeating.md)).
 - **Incompatible modules:**

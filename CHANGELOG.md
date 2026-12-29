@@ -10,6 +10,16 @@ the tracker was developed privately from 2026-06.
 ### Added
 
 - **FVCOM: a check of new files** (`docs/fvcom.md` §9): whether the speeds of the files balance the water. Where they do not, particles gather at the shore without a physical reason.
+- **All physics modules on sigma layers** (FVCOM and FESOM-C; `docs/fvcom.md` §6, `docs/capabilities.md`): `windage`, `stokes`, `oil`, `iceberg` in 2-D and 3-D, `biofouling`, `regulated_sinking` and
+  `bgc_traits` in 3-D, beside `buoyancy` and `dvm`.
+- **Wind and sea ice of FVCOM files** as streams (`reader: fvcom` in `data.aux_streams`; `docs/aux_streams.md`), and `modules.sea_ice` in both modes on FVCOM.
+- **Horizontal mixing that varies in space on sigma layers**: `scheme: hastings1970` with `var_kh` in 3-D (FVCOM, FESOM-C), `em` and `m1` on FVCOM in 2-D. New key `numerics.diffusion.var_kh_factor`, a number the
+  field is multiplied by; `viscofh` of FVCOM needs it (`docs/fvcom.md` §6).
+- **FVCOM files without `omega` in 3-D**: `mode.w_source: continuity` computes the vertical velocity from `u` and `v` (`docs/fvcom.md` §3).
+
+### Fixed
+
+- **An output in place of the input is refused.** With `data.output_path` or a statistics store at the place of a file the run reads, KELP overwrote that file. Now `kelp run` and `kelp info` stop before anything is opened.
 
 ## [1.7.0] - 2026-12-28
 

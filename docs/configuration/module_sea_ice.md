@@ -105,12 +105,12 @@ and in `kelp info`.
 
 | Key | Default | Valid | Refusal |
 |---|---|---|---|
-| `stream` | required | name of a `data.aux_streams` entry (`fesom2`, `healpix`, `nemo`, or `mitgcm`, matching the run's mesh) with roles `u`, `v`, `conc` | missing: `stream is required in mode: two_state; valid: the name of a data.aux_streams entry with the roles u, v and conc` |
+| `stream` | required | name of a `data.aux_streams` entry (`fesom2`, `healpix`, `nemo`, `mitgcm`, or `fvcom`, matching the run's mesh) with roles `u`, `v`, `conc` | missing: `stream is required in mode: two_state; valid: the name of a data.aux_streams entry with the roles u, v and conc` |
 | `conc_floor` | `0.01` | `0 < conc_floor <= A_out` | `conc_floor <v> is above A_out <v>; valid: 0 < conc_floor <= A_out` |
 | `A_in` | `0.40` | `A_out <= A_in < 1` | `A_in <v> is below A_out <v>; valid: conc_floor <= A_out <= A_in < 1`; `A_in == A_out` emits a `UserWarning` |
 | `A_out` | `0.15` | `conc_floor <= A_out <= A_in` | see `conc_floor` and `A_in` |
 | `n_in`, `N_out`, `N_res_water`, `N_res_ice` | `1` | integer `>= 1` (in steps; `T = N * \|dt\|`) | `<key>: <v>; valid: an integer >= 1` |
-| `z_entrain` | `null` (`mesh.z_levels[1]` in 3-D) | finite `>= 0` (m, positive down) or `null` | refused in 2-D: `z_entrain is a depth and this run is 2-D; valid: leave it out (every particle is in the entrainment window)`; on layers that follow the bottom it must be given ([sea_ice/two_state.md](../sea_ice/two_state.md)) |
+| `z_entrain` | `null` (`mesh.z_levels[1]` in 3-D) | finite `>= 0` (m, positive down) or `null` | refused in 2-D: `z_entrain is a depth and this run is 2-D; valid: leave it out (every particle is in the entrainment window)`; on sigma layers and layers that follow the bottom it must be given ([sea_ice/two_state.md](../sea_ice/two_state.md)) |
 | `H_entrain` | `null` | finite `> 0` (m) or `null` | refused at preflight on a mesh with every depth `<= 0` |
 | `z_release` | `0.0` | `0 <= z_release <= z_entrain` (m, clamped to bed `min(z_release, z_bot)`) | deeper than `z_entrain`: `z_release <v> is deeper than z_entrain <v>; valid: 0 <= z_release <= z_entrain (metres, positive down)`; refused in 2-D when explicitly set |
 | `initial_state` | `water` | `water`, `ice` | `initial_state: '<v>'; valid: water, ice` |

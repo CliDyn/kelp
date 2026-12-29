@@ -42,7 +42,8 @@ numerics/az_substeps.py ← nothing of KELP
 numerics/beaching.py ← core.particles, numerics.diffusion
 numerics/bilinear.py ← nothing of KELP
 numerics/ceiling.py ← core.mesh
-numerics/column_mean.py ← core.mesh, numerics.{ice_drift,integrators,interpolate,sampling,side_velocity}
+numerics/column_mean.py ← core.mesh, numerics.{ice_drift,integrators,interpolate,sampling,side_velocity};
+    lazy: numerics.sigma_nodes
 numerics/diffusion.py ← core.{geometry,mesh}, numerics.interpolate
 numerics/healpix_sampling.py ← numerics.stream_sampling
 numerics/ice_drift.py ← core.{geometry,mesh,particles}, numerics.integrators; lazy: numerics.side_ice
@@ -110,6 +111,7 @@ readers/_healpix_declare.py ← readers._declare
 readers/_kh.py ← core.config; lazy: core.rotation, numerics.{diffusion,sampling}, readers
 readers/_lonlat.py ← readers
 readers/_raster.py ← core.{mesh,side_grid}, readers._sides
+readers/_node_streams.py ← readers.streams
 readers/_records.py ← readers, readers.{_sides,_tiles}
 readers/_sides.py ← core.{mesh,side_grid}, readers._w_source; lazy: readers.streams
 readers/_sigma.py ← nothing of KELP
@@ -126,10 +128,12 @@ readers/fesom14/reader.py ← core.{io,mesh,rotation}, readers, readers.{_w_sour
 readers/fesom2.py ← core.{config,io,mesh}, numerics.ceiling, readers, readers._w_source; lazy: core.rotation,
     numerics.sampling, readers.{_eddy,streams}
 readers/fesomc.py ← core.{config,io,mesh}, readers, readers.{_sigma,_w_source}
+readers/fvcom/_continuity.py ← core.geometry
 readers/fvcom/_declare.py ← readers._declare
-readers/fvcom/_mesh.py ← core.mesh, numerics.sigma_nodes
-readers/fvcom/reader.py ← core.{config,io,mesh}, readers, readers.{_records,_sides,_sigma,_w_source},
-    readers.fvcom._mesh
+readers/fvcom/_ice.py ← nothing of KELP
+readers/fvcom/_mesh.py ← core.mesh, numerics.sigma_nodes, readers._w_source, readers.fvcom._continuity
+readers/fvcom/reader.py ← core.{config,io,mesh}, readers, readers.{_node_streams,_records,_sides,_sigma,_w_source},
+    readers.fvcom.{_continuity,_ice,_mesh}
 readers/healpix.py ← core.{geometry,mesh}, readers, readers._w_source; lazy: core.{io,rotation}, numerics.vertical_uv,
     readers.streams
 readers/lonlat_centre/_declare.py ← readers._declare

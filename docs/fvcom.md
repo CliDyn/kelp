@@ -1,8 +1,8 @@
 # FVCOM: tracks on the triangles of a coastal model
 
-> **Covers:** `mesh.type: fvcom`: which files and variables, the shortest way to a run, layers and vertical velocity, times, tidal flats, modules, messages, what was tested, a check of new files.
+> **Covers:** `mesh.type: fvcom`: which files and variables, the shortest way to a run, layers and vertical velocity, times, tidal flats, modules, wind and ice of the files, mixing, messages, what was tested, a check of new files.
 > **Does not cover:** every key of the configuration ([configuration.md](configuration.md)), the arithmetic of sigma layers ([vertical/layers.md](vertical/layers.md)), settling and lift-off ([buoyancy.md](buoyancy.md), [sediment.md](sediment.md)).
-> **Code:** `src/kelp/readers/fvcom/reader.py:FvcomReader`, `src/kelp/readers/fvcom/_mesh.py:load`, `src/kelp/readers/fvcom/_declare.py`, `src/kelp/readers/_sigma.py:layer_mean`.
+> **Code:** `src/kelp/readers/fvcom/reader.py:FvcomReader`, `src/kelp/readers/fvcom/_mesh.py:load`, `src/kelp/readers/fvcom/_continuity.py:w_from_continuity`, `src/kelp/readers/fvcom/_ice.py`, `src/kelp/readers/fvcom/_declare.py`, `src/kelp/readers/_sigma.py:layer_mean`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 **To set up a run:** copy `examples/config_fvcom.yaml`. Set `mesh.meshpath` to one output file and `data.ncinput` to all of them. Then read the lines
@@ -15,7 +15,7 @@
 | What do depth and vertical velocity mean? Can my run be 3-D? | §3 |
 | Snapshots, means, several files | §4 |
 | Tidal flats, shallow water | §5 |
-| Physics modules, mixing, sampled fields | §6 |
+| Physics modules, wind and ice of the files, mixing, sampled fields | §6 |
 | A run is refused or warns | §7 |
 | What was tested, what is not there | §8 |
 | New files: can I trust the particles at the shore? | §9 |
@@ -32,17 +32,19 @@ NetCDF files as the model writes them. One file holds everything, the mesh as we
 | `lon`, `lat`, `h`, `nv` (or `grid1`) | nodes, triangles | always, in `mesh.meshpath` |
 | `siglev` | levels, nodes | 3-D, `mode.sigma_mean` |
 | `u`, `v` | centres of the triangles, layers | always; for 2-D see §2 |
-| `omega` | nodes, levels | 3-D |
+| `omega` | nodes, levels | 3-D; without it `mode.w_source`, §3 |
 | `zeta` | nodes | 3-D |
 | `wet_nodes` | nodes | tidal flats, §5 |
-| `temp`, `salinity`, `kh`, any other variable at the nodes | nodes | when a run asks for it |
+| `temp`, `salinity`, `kh`, `viscofh`, any other variable at the nodes | nodes | when a run asks for it |
+| `uwind_speed`, `vwind_speed` | centres of the triangles | wind for a module, §6 |
+| `uuice`, `vvice`; `aice`, `vice` | centres of the triangles; nodes | sea ice, §6 |
 
 - The files must hold longitude and latitude. A run on a plane without a place on the earth is refused.
 - Longitudes from 0 to 360 are fine.
 - **Runs in a projection.** With `CoordinateSystem: Cartesian` in the files, `u` and `v` lie along the axes of the projection, although their names say
   eastward and northward. KELP then takes `u_EAST` and `v_NORTH` where the files hold them. Else it turns `u` and `v` itself, with the formula of the model, from
   `x`, `y`, `lon` and `lat` of the nodes. With `GeoReferenced` nothing has to be turned.
-- Variables at the centres of the triangles (the wind of the files, for example) cannot be sampled along the tracks.
+- Variables at the centres of the triangles cannot be sampled along the tracks. Wind and ice reach the modules as streams, §6.
 
 ## 2. 2-D runs
 
@@ -62,7 +64,12 @@ alone it is refused.
 - **Vertical velocity** is `omega`, the flow through the sigma levels. It is positive up and in m/s; the unit `s-1` in the files is wrong (the model's own tracker
   divides it by the depth). KELP does the same. How it is integrated: [vertical/w.md](vertical/w.md).
 - **`ww` is refused.** It is the vertical velocity in space and holds the motion along the sloping layers, which the step already makes.
-- **Files without `omega`**: `mode.w_source: zero` lets particles keep their layer.
+- **Files without `omega`**: `mode.w_source: continuity` computes it from `u` and `v`. Around each node lies a box bounded by lines from the middles of the edges to the centres of the triangles, as in the model (Chen
+  et al. 2003). What flows into the box in a layer and does not lift the surface passes through the levels. The surface may rise and fall: every layer takes its share of it. Two things are not in the result:
+  - *Rain, evaporation, rivers and ground water*, since the files do not hold their volume in a common form.
+  - *The open boundary.* The files do not tell it from the coast. At the nodes on it w is too large, several times the real one; one row of triangles further in it is good. At the mouth of a river, where water comes in through the edge of the mesh, it is wrong at the nodes of the mouth. How near it comes to `omega`: §8.
+
+  `mode.w_source: zero` lets particles keep their layer; it fits particles that sink, rise or swim much faster than the water ([vertical/w.md](vertical/w.md) §3.1).
 - **Levels that depend on the depth** (`GENERALIZED`) are read at every node in 3-D; between the nodes they are blended inside the containing triangle. Set `numerics.w_interp: barycentric`: the depth of the water then comes from the same triangle, while `nearest` and `idw` let a level jump between two nodes. Cutting the column with `mode.max_levels` and taking the mean with `mode.sigma_mean` do not work on such files. Vertical mixing (`var_az: kh`) reads the profile and the levels of the nearest node at the particle's share of the water: over a steep slope the mixed layer can sit too deep or too shallow, while evenly filled water stays even.
 - **A bed that moves** (`h_morpho` in the files) is refused in 3-D.
 
@@ -101,10 +108,40 @@ numerics:
 
 ## 6. Modules, mixing, sampled fields
 
-- **3-D:** `buoyancy` (a given speed or a settling law, lift-off from the bed) and `dvm`. **2-D:** also `bgc_traits`. Others are refused ([capabilities.md](capabilities.md)).
+- **3-D:** all modules run: `buoyancy` (a given speed or a settling law, lift-off from the bed), `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `oil`, `iceberg` and `sea_ice` with
+  `mode: two_state`. **2-D:** `bgc_traits`, `windage`, `stokes`, `oil`, `iceberg` and `sea_ice` in both modes; the others move particles in the vertical ([capabilities.md](capabilities.md)).
+- **Wind of the files** (`uwind_speed`, `vwind_speed`, 10 m above the water) and **ice of the files** come in as streams of `data.aux_streams` with `reader: fvcom`. Wind and waves of other files work as on every mesh ([aux_streams.md](aux_streams.md)).
+
+```yaml
+data:
+  aux_streams:
+    wind:
+      reader: fvcom
+      path: fvcom_*.nc            # the files of the run
+      time_averaging: instant
+      variables: {u10: uwind_speed, v10: vwind_speed}
+    ice:
+      reader: fvcom
+      path: fvcom_*.nc
+      time_averaging: instant
+      variables: {u: uuice, v: vvice, conc: aice, volume: vice}
+modules:
+  windage: {stream: wind, wind_factor: 0.03}
+```
+
+  Files with wind stress alone (`uwind_stress`) do not give a wind. The ice speed at a node is the mean over the triangles that hold ice, by the rule of the model.
+- **Wind and waves push along the layers**, like the current: over a bed that falls, a particle pushed by them keeps its share of the water column.
+- **Drift with the ice alone** (`sea_ice` with `mode: pure`, 2-D): `mode.var_u: uuice`, `mode.var_v: vvice`, `conc_var: aice`, `volume_var: vice`, `numerics.uv_interp: barycentric`.
+- **Two-state ice in 3-D** needs `z_entrain` in metres.
+- **Icebergs:** set `numerics.sample_interp: barycentric` and `boundaries_as_coast: true`, no `mode.max_levels`. The current is the mean over the draft at the place of the iceberg.
+- **Biofouling and regulated sinking** need algae or nitrate at the nodes and layers of the mesh, in the files of the run or in a stream.
 - **Water for settling laws:** `temp_var: temp`, `salt_var: salinity`; keep `data.ts_convention: eos80`.
 - **Vertical mixing of the model:** `numerics.diffusion` with `az_enabled: true` and `var_az: kh`. The model adds a constant background to `kh` when it mixes heat
   and salt (`UMOL`, 1e-5 m²/s unless its namelist says otherwise); the files do not hold it. Not `km`: it mixes momentum.
+- **Horizontal mixing of the model** (`viscofh`): the file does not hold a diffusivity. The model multiplies `viscofh` by `HORIZONTAL_MIXING_COEFFICIENT` of its namelist, and with `HORIZONTAL_MIXING_TYPE = 'closure'` the product is what
+  mixes heat and salt. So `viscofh` needs that number in `numerics.diffusion.var_kh_factor`; without it the run is refused. With `'constant'` the field plays no part: use the coefficient itself as `kh_zonal` and `kh_meridional`.
+  - 3-D: `scheme: hastings1970`, `var_kh: viscofh` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)).
+  - 2-D: `scheme: em`, `var_kh_zonal: viscofh`, `var_kh_meridional: viscofh`; with RK2 or RK4 also `composition: split_rk`.
 - **Sampled fields:** any variable at the nodes in `mode.sample_vars`, for example `temp`.
 
 ## 7. Messages
@@ -114,7 +151,8 @@ numerics:
 | `the sigma levels of this run of the model differ from node to node, and there mode.max_levels: ...` | remove `mode.max_levels`, §3 |
 | `mode.sigma_mean needs the same sigma levels at all nodes` | `mode.var_u: ua`, `mode.var_v: va`, §2 |
 | `siglev of ... does not go from 0 at the surface down to -1 at the bed at node ...` | the mesh file is damaged or of another kind |
-| `omega is not in the files` | take files with `omega`, or `mode.w_source: zero` |
+| `omega is not in the files` | `mode.w_source: continuity` computes it, `zero` goes without, §3 |
+| `viscofh ... var_kh_factor` | the coefficient of the model's namelist, §6 |
 | `km is a viscosity, the mixing of momentum` (warning) | `var_az: kh`, §6 |
 | `... days lie between the stamps ... Where a record is missing` (warning) | a file of the period is missing: add it, §4 |
 | `ww is the vertical velocity in space` | remove `mode.var_w` |
@@ -126,7 +164,7 @@ numerics:
 | `the first record of mesh.meshpath has wet nodes with … m of water` (warning) | `numerics.Dmin`, §5 |
 | `files of another mesh` | `mesh.meshpath` and `data.ncinput` are of two runs |
 
-`mesh.rotation`, `mesh.crop_bbox`, `mode.Vpuls`, `data.ncinput_v`, `data.ncinput_w` and `numerics.diffusion.var_kh_*` are refused.
+`mesh.rotation`, `mesh.crop_bbox`, `mode.Vpuls`, `data.ncinput_v` and `data.ncinput_w` are refused.
 
 ## 8. What was tested
 
@@ -164,10 +202,43 @@ numerics:
   - *Temperature:* from hour 12 to hour 48 the water of the shelf warmed by 0.15 K in the files and by 0.11 K along the tracks.
   - *Lift off the bed:* 1500 grains (15 mm/s, critical stress 0.18 N/m², `roughness: 4e-4`) in water shallower than 60 m were lifted 8393 times in 8 hours; the formula with the speeds and levels
     of the files gives 8449 ± 92.
-- **Not yet on real files:** tidal flats (all water of both data sets is wet) and files of means. These cases ran on synthetic files only.
-- **Not there:** wind and ice of the files as input of modules.
+- **w from `u` and `v`** (`mode.w_source: continuity`) against `omega` of the files, away from the edge of the mesh:
 
-Tests: `tests/test_fvcom_reader.py`, `tests/test_fvcom_node_levels.py`, `tests/test_sigma_nodes.py`.
+  | | Correlation | Difference (rms, share of `omega`) |
+  |---|---|---|
+  | Lake Erie | 0.99999 | 0.5 % |
+  | Gulf of Maine, June and December 1992 | 0.998, 0.997 | 6 %, 8 % |
+
+  On the coast in shallow water the correlation is 0.99. On the open boundary of the Gulf of Maine, deeper than 60 m, the difference is three to five times `omega`; one row of triangles further in it is below 1 %. In Lake Erie
+  it is large at ten nodes only, at the mouths of the Detroit and Niagara rivers.
+
+  20,000 particles followed for 24 hours, the depth and the place at the end against the run with `omega`:
+
+  | | Depth: median, 90 %, 99 % | Place: median, 90 %, 99 % | With `mode.w_source: zero`, depth |
+  |---|---|---|---|
+  | Lake Erie | 0, 3 mm, 11 mm | 99 %: 12 m | 0.18, 1.2, 5.8 m |
+  | Gulf of Maine | 0.02, 0.5, 12 m | 1, 67, 746 m | 4.2, 121, 387 m |
+
+- **Physics modules on sigma layers**, with the fields of the files; SFBOFS is the NOAA forecast for San Francisco Bay, 49 hourly files of 27 to 29 December 2026, 54,120 nodes, 20 layers, without `omega`:
+
+  | Module | Run | Result |
+  |---|---|---|
+  | `windage` | SFBOFS, 2-D, 4000 particles, 3 % of the wind | over one minute the added way is 0.996 and 0.999 times the one by hand (eastward, northward), correlation 0.99 and 0.97 |
+  | `buoyancy` with `resuspend` | SFBOFS, 3-D, `w` from continuity, 4000 grains of 2 mm/s | 30,529 lifts in two days, half of the grains never lifted; the lift itself is checked above on the Gulf of Maine |
+  | `dvm` | SFBOFS, 3-D | swimmers at 2 m in the night and 15 m in the day |
+  | `oil` | SFBOFS, 3-D, waves from the wind | all four samples valid in every step, 18 % evaporated in two days, 45,972 entrained and 45,862 surfaced again |
+  | `bgc_traits` | SFBOFS, 3-D, mortality with `q10` | the numbers left agree within 0.1 % with an integration by hand over the temperature of the records |
+  | `sea_ice` | LEOFS, 24 hours, both modes | pure mode equals an integration by hand; two-state mode 179 entries, 124 releases |
+  | `iceberg` | LEOFS, 2 days, 500 blocks of 60 m with a draft of 3 to 11 m, wind and ice of the files | 101 aground at the end, 2 melted; waves took 18 m of the length |
+  | `biofouling`, `regulated_sinking` | GOM3, 3000 particles, temperature and salinity of the files, *made-up* algae, primary production and nitrate | spheres of 0.1 mm and 920 kg m⁻³ rise to the surface within hours and grow a film; cells sink or rise with the nitrate at their depth and move away from the passive ones |
+  | `scheme: hastings1970` | LEOFS, `viscofh` with a factor, still water, 150,000 particles | an even mixture stays even (chi-square per degree of freedom 1.02 at the end); all particles still there |
+
+  These files hold no algae and no nutrients, so the last two sinking modules are checked for reading and for the vertical step, not for a result.
+- **Tidal flats:** SFBOFS, 2-D, 2000 particles on the flats with `beaching` on `dry_nodes`, two days. At the lowest water of each day up to 1947 and 845 nodes fall dry. Up to 243 particles lay on dry ground at a time and
+  floated again with the water; at the times of the records one floating particle was at a dry node and 24 of 810 stranded ones at a node that had just become wet.
+- **Not yet on real files:** files of means.
+
+Tests: `tests/test_fvcom_reader.py`, `tests/test_fvcom_node_levels.py`, `tests/test_sigma_nodes.py`, `tests/test_fvcom_continuity.py`, `tests/test_sigma_modules.py`, `tests/test_sigma_sea_ice.py`, `tests/test_sigma_icebergs.py`.
 
 ## 9. New files: does the water balance?
 

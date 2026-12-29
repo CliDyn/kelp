@@ -799,7 +799,7 @@ is refused, as is \conf{stokes} with \conf{source: wind\_fraction}.
 \paragraph{Sea-ice velocity ramp (\code{velocity\_lock}, \code{vel\_lock\_kind = "field"}).}
 When \conf{ice\_ramp: true}, \conf{oil} declares a field-kind velocity lock (\fn{oil\_ice\_lock}) on
 \code{statuses = ("SURFACED",)} driven by an \conf{ice\_stream} using the reader of the run's own mesh
-(\code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm}). At every RK stage $k$,
+(\code{fesom2}, \code{fvcom}, \code{healpix}, \code{nemo}, or \code{mitgcm}). At every RK stage $k$,
 \fn{stage\_field\_lock} (\srcfile{engine/velocity\_terms.py}) evaluates ice for every active \code{SURFACED}
 particle regardless of the ocean verdict: on node meshes, \fn{\_stream\_masked\_stage}
 (\srcfile{numerics/ice\_drift.py}) performs one mesh containment for the barycentric ice concentration $A_k$
@@ -1432,10 +1432,10 @@ is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-
 (\srcfile{engine/resources.py}), \fn{Oil.for\_run}, registry checks, and preflight:
 \begin{itemize}[leftmargin=1.5em]
   \item \emph{Meshes and dimensions:} allowed by rows \code{oil\_fesom2\_2d}, \code{oil\_fesom2\_z},
-    \code{oil\_healpix\_2d}, \code{oil\_healpix\_z}, \code{oil\_side\_2d}, \code{side\_3d\_oil}, and \code{side\_terrain} on
-    \code{fesom2}, \code{healpix} (\conf{mesh.healpix\_geometry: dual}), and all side-velocity meshes
+    \code{oil\_healpix\_2d}, \code{oil\_healpix\_z}, \code{oil\_side\_2d}, \code{oil\_nodes}, \code{side\_3d\_oil}, and \code{side\_terrain} on
+    \code{fesom2}, \code{fesomc}, \code{fvcom}, \code{healpix} (\conf{mesh.healpix\_geometry: dual}), and all side-velocity meshes
     (\cref{sec:mesh-sides}) in 2-D and 3-D. On
-    these meshes, temperature and salinity come from the containing cell, linear in depth between the centres of its layers (lowest wet layer holding
+    side-velocity meshes, temperature and salinity come from the containing cell, linear in depth between the centres of its layers (lowest wet layer holding
     at the bed), sea ice comes from a stream using the reader of the run's own mesh, which only NEMO and MITgcm have (\cref{sec:ice-cgrid}),
     wind and waves come from \code{cf\_latlon} or \code{healpix} streams, the droplet bed is the containing cell's floor minus
     \SI{1}{\milli\metre} (\fn{BED\_GAP}, \fn{module\_bed} in \srcfile{numerics/side\_velocity.py}), and steps

@@ -214,6 +214,18 @@ Atlantic with 1/12 degree (Ross et al., 2023; [data](https://doi.org/10.5281/zen
 
 It was not compared with another tracker. The other checks and what was tried on synthetic files only: [mom6.md](mom6.md) §8.
 
+### Reader for FVCOM
+
+`mesh.type: fvcom` was tested on synthetic files with a known answer (`tests/test_fvcom_reader.py`, `tests/test_fvcom_continuity.py`) and on hourly output of three models: the NOAA forecasts for
+Lake Erie and San Francisco Bay and the hindcast of the Gulf of Maine (GOM3).
+
+- Particles spread evenly over the water of Lake Erie stay so for 47 hours; a run back from the end points ends 0.5 mm from the start (median).
+- In shallow water at the shore of the Gulf of Maine particles gather, because the speeds in these files do not balance the water there.
+- The vertical velocity computed from `u` and `v` has a correlation of 0.998 to 0.99999 with `omega` of the files.
+- All physics modules ran on the wind, ice, temperature and salinity of the files, biofouling and regulated sinking with made-up algae and nutrients.
+
+It was not compared with another tracker. All numbers: [fvcom.md](fvcom.md) §8.
+
 ### Reader for ICON-O
 
 `mesh.type: icon` was tested on synthetic files with a known answer (`tests/test_icon_reader.py`) and on one monthly mean of ICON-ESM-LR (CMIP6, `historical`, `r1i1p1f1`;

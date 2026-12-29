@@ -120,6 +120,8 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     \code{Itime2} where the files hold them, because \code{time} in days is wrong by minutes in single precision. The records are
     snapshots; files of means are stamped at the end of their window and need \conf{time\_averaging: mean}. For tidal flats the reader makes the
     mask \code{dry\_nodes}, 1 where \code{wet\_nodes} is 0, for \conf{beaching.dry\_mask\_var}.
+    With \conf{reader: fvcom} in \conf{data.aux\_streams} the same files give the wind and the sea ice (\cref{sec:surf-streams}); files without \code{omega}
+    run in three dimensions with \conf{mode.w\_source: continuity} (\cref{eq:vert-continuity}).
   \item[ROMS and CROCO] (\conf{roms}) \conf{mesh.meshpath} is a history file of the run, or its grid file, which then takes the layers from the first
     data file. \conf{data.ncinput} takes a file, a glob or a list and holds \code{u}, \code{v} and \code{zeta}; \conf{data.ncinput\_v} and
     \conf{data.ncinput\_scalars} are for files of their own. A first record that repeats the last one of the file before is left out. An average is stamped at

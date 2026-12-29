@@ -88,7 +88,7 @@ data:
 | Key | Default | Valid values and refusals |
 |---|---|---|
 | *(stream name)* | — | `[a-z][a-z0-9_]{0,31}`, never `primary` (reserved for the run's own velocity data); never both `x` and `x_time` (their trajectory attributes `aux_stream_x_time` would collide; refused naming both). |
-| `reader` | *(required)* | `cf_latlon` (CF rectilinear latitude-longitude files), `healpix` (HEALPix pixels of any resolution, on any mesh), `fesom2` (on the run's own mesh), `nemo`, or `mitgcm` (sea ice on the run's own C-grid mesh only; any other registered reader with `open_stream` is also accepted). Another registered reader is refused as `"not a stream reader in this version"`; an unknown name raises the reader registry's error. |
+| `reader` | *(required)* | `cf_latlon` (CF rectilinear latitude-longitude files), `healpix` (HEALPix pixels of any resolution, on any mesh), `fesom2` or `fvcom` (on the run's own mesh), `nemo`, or `mitgcm` (sea ice on the run's own C-grid mesh only; any other registered reader with `open_stream` is also accepted). Another registered reader is refused as `"not a stream reader in this version"`; an unknown name raises the reader registry's error. |
 | `path` | *(required)* | A file, a directory, a glob pattern, a Zarr store, a kerchunk reference (`.json`, `.parq`, `.parquet`), or a list of these. Relative paths resolve against the configuration file's directory and a leading tilde expands. GRIB files (`.grib`, `.grb`, `.grib2`, `.grb2`, or regular files starting with the four bytes `GRIB`) are refused: convert to NetCDF or Zarr first. |
 | `variables` | *(required)* | A non-empty mapping from a role name (`[a-z][a-z0-9_]*`) to: a variable name string, a non-empty list of variable name strings (summed elementwise at load, `NaN` where any member is `NaN`), or `{name: <str or list>, units: <str>}`. |
 | `time_averaging` | — | `mean` (end-stamped means shifted to window midpoints) or `instant`. Refused next to `time_stamp`, `time_window`, or `time_offset`, and `none` is refused. |
@@ -270,6 +270,15 @@ share one file-combining path (`readers/streams.py:combine_source_variables`):
   built-in module reads a 3-D field at the stages.
 - Vector roles pass `check_fesom_frame` on every source file before bare
   variables are extracted.
+
+### `fvcom` — wind and ice of the FVCOM files
+
+- Allowed only in a `mesh.type: fvcom` run, with files of the same mesh; `path` may be the files of the run itself.
+- A variable at the nodes is taken as it is. A variable at the centres of the triangles (`uwind_speed`, `vwind_speed`, `uuice`,
+  `vvice`) becomes a value at each node: the mean over the triangles around it, weighted by their area. The speed of the ice takes only
+  the triangles that hold ice, by the rule of the model.
+- In files of a run in a projection the two components are turned to east and north, as the current is ([fvcom.md](fvcom.md) §1).
+- The variables and a ready block: [fvcom.md](fvcom.md) §6.
 
 ### `healpix` — HEALPix pixels of any resolution, on any mesh
 
@@ -594,14 +603,14 @@ of the run counts the particles stopped (`surface_drift/missing_data.md` §4.1).
   fields only; stream fields are not written to trajectory stores.
 - **No period of its own:** under `time.on_exhausted: cycle` a stream repeats with
   the period of the ocean records (§4), not with another one.
-- **Scope with `velocity_add` kernels:** supported on `fesom2`, `healpix`
+- **Scope with `velocity_add` kernels:** supported on `fesom2`, `fesomc`, `fvcom`, `healpix`
   (`dual`), and side-velocity C-grid meshes (every reader of
-  `cgrid_modules.md`) in 2-D and 3-D (z-levels, or the layers of `roms`) with
+  `cgrid_modules.md`) in 2-D and 3-D with
   `mode.uv_vertical: layer`, with integrators `euler`/`rk2`/`rk4`,
   `temporal_reconstruction: linear`, and diffusion off or `split`/`split_rk`
   (`uniform`, or `hastings1970` in 3-D, on side-velocity meshes, isotropic `kh_zonal == kh_meridional`
   and optional `A_z` in 3-D; not `combined`, not `rk45`, not `pchip`, not
-  `uv_vertical: linear`, not NEMO T-point, not FESOM-C, FVCOM or FESOM 1.4, and not
+  `uv_vertical: linear`, not NEMO T-point, not FESOM 1.4, and not
   combined with a masked primary sea-ice velocity). In runs
   with a `velocity_add` kernel, every in-run statistics consumer of the primary
   horizontal velocity (`u`, `v`, `u_eddy`, `v_eddy`, `delta_u`/`delta_v`,

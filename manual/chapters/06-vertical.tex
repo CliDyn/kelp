@@ -49,6 +49,17 @@ sink or rise much faster than the water, and short runs near the surface; it doe
 \conf{file} states the opposite, that the velocity comes from the files, and is refused where the reader computes it. Unset, every
 reader works as described above. The output carries the attribute \code{w\_source} when the key is set.
 
+\paragraph{Vertical velocity from continuity (FVCOM).} Many archives of FVCOM hold no \code{omega}. \conf{mode.w\_source: continuity}
+computes the flow through the sigma levels from \code{u}, \code{v}, the depth and the surface elevation of the same record. Around every node
+lies the box that the model uses for its tracers, bounded by the lines from the middles of the edges to the centres of the triangles. With $G_k$ the
+volume that enters the box through its sides in layer $k$ per unit time, $A$ the area of the box, $K$ the number of levels and $\sigma_k$ the share of the column below level $k$,
+\begin{equation}\label{eq:vert-continuity}
+  \omega_k = -\frac{1}{A}\Bigl(\,\sum_{j<k} G_j - (1-\sigma_k)\sum_{j<K} G_j\Bigr),
+\end{equation}
+positive up. The second term is the rise of the surface, which every layer takes up by its share, so \code{omega} is zero at the surface and at the
+bed and no second record of the elevation is needed. Rain, evaporation and rivers are not in the sum. At the open edge of the mesh the files do not say how much water
+crosses it, and the result is not reliable at the nodes on that edge. \srcfile{docs/fvcom.md} compares the result with the \code{omega} of two published data sets.
+
 \paragraph{The vertical part of the eddy-induced velocity.} With \conf{data.eddy\_velocity} (\cref{sec:hvel-eddy}) the field
 \code{bolus\_w} on the interfaces of the nodes is added to the vertical velocity of the current. Its sign is resolved from its own
 attributes, otherwise positive up; \conf{mode.w\_positive} speaks of the file of the current only. It cannot be left out: the
@@ -62,7 +73,7 @@ producer (reader) & variable & file convention & conversion \\
 \midrule
 FESOM2 (\code{fesom2}) & \code{w} & positive up; in the zstar coordinate the velocity \emph{through} the moving interfaces & negated \\
 HEALPix products (\code{healpix}) & \code{wo}, \code{avg\_wo} & positive up (``upward sea water velocity'') & negated \\
-FVCOM (\code{fvcom}) & \code{omega} & positive up; the flow through the sigma levels in m\,s$^{-1}$; \code{ww} is refused & negated \\
+FVCOM (\code{fvcom}) & \code{omega} & positive up; the flow through the sigma levels in m\,s$^{-1}$; \code{ww} is refused; from \code{u} and \code{v} with \conf{w\_source: continuity} & negated \\
 FESOM-C (\code{fesomc}) & \code{w} & positive up; the flux through the sigma interfaces per unit area, zero at the surface and the bottom & negated \\
 FESOM~1.4 (\code{fesom14}) & \code{wo} & positive up & negated \\
 currents at cell centres (\code{lonlat\_centre}) & \code{wo} & positive up & negated \\

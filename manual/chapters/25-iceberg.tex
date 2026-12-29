@@ -800,7 +800,7 @@ Key & Units & Default & Valid range and rules \\
 \conf{temp\_var} & --- & req.\ (\conf{decay}) & Temperature variable of the run's own output (\code{units} kelvin or Celsius). \\
 \conf{salt\_var} & --- & req.\ (gate/three eq./rackow2017) & Salinity variable of the run's own output (\code{units} in \si{kg\,kg^{-1}} refused); needed with \conf{basal\_gate: freezing}, \conf{basal\_law: three\_equation} or \conf{side\_melt: rackow2017}. \\
 \conf{atmos\_stream} & --- & required & \conf{data.aux\_streams} name with the 10-m wind, roles \code{u10}, \code{v10}. \\
-\conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm} matching the mesh) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
+\conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2}, \code{fvcom}, \code{healpix}, \code{nemo}, or \code{mitgcm} matching the mesh) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
 \conf{current} & --- & \code{draft\_mean} & \code{draft\_mean} (3-D only) or \code{surface}. \\
 \conf{lock} & --- & \code{true} & The iceberg moves with dense sea ice. \\
 \conf{lock\_strength} & --- & \code{true} & The strength of the ice counts too; \code{false}: the concentration alone. \\
@@ -1175,8 +1175,11 @@ needs no setting, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid 
   \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused. The fragments
     and the meltwater are followed in runs of their own (\cref{sec:berg-meltwater}).
   \item \emph{Forward runs only}, because melt and grounding cannot be undone.
-  \item \emph{A 3-D run on FESOM2, on HEALPix or with currents at cell centres needs the vertical velocity,} although icebergs do
+  \item \emph{A 3-D run on FESOM2, on HEALPix, on FVCOM, on FESOM-C or with currents at cell centres needs the vertical velocity,} although icebergs do
     not use it; without a W file set \conf{mode.w\_source: zero}. On the other C-grid meshes the reader computes $w$ from the side fluxes. \conf{data.eddy\_velocity} is refused.
+  \item \emph{On sigma layers (FESOM-C, FVCOM)} the mean over the draft takes the layers of the water column at the berg: its depth divided by the
+    height of the water there gives the share of the layers it reaches. \conf{mode.max\_levels} is refused, because the lower layers would be missing from the mean.
+    FESOM-C files hold no sea ice.
   \item \emph{The melt at the base of a giant iceberg} depends on \conf{basal\_law} and \conf{slip\_background}. Compare both
     laws, and say which one and which background speed a result has.
   \item \emph{Practical salinity in the freezing point.} With the Absolute Salinity of TEOS-10 output

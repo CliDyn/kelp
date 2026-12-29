@@ -20,7 +20,7 @@ The overview of the whole step is `architecture.md`.
 |---|---|
 | z-levels, sigma, layers of a C-grid; which layer a particle is in | [vertical/layers.md](vertical/layers.md): §1, §2 |
 | u and v in depth: per layer or linear, walls at depth, C-grids, sigma columns, which to take | [vertical/uv_in_depth.md](vertical/uv_in_depth.md): §2.1 |
-| `W`: sign per reader, sigma and zstar, interpolation, runs without w (`mode.w_source: zero`) | [vertical/w.md](vertical/w.md): §3, §3.1 |
+| `W`: sign per reader, sigma and zstar, interpolation, runs without w (`mode.w_source: zero`), w from u and v (`continuity`) | [vertical/w.md](vertical/w.md): §3, §3.1, §3.2 |
 | Depth clamping at the surface and the bed; what is called when in a 3-D step | [vertical/bounds.md](vertical/bounds.md): §4, §5 |
 | FESOM2 meshes with ice-shelf cavities: settings, mesh file, what a particle, a module and the wind do under the ice | [vertical/ice_shelves.md](vertical/ice_shelves.md): §6 |
 

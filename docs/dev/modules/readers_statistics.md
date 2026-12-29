@@ -184,8 +184,10 @@
 - **`readers/_velocities.py`** — what a run says about its velocities: `velocity_line` (the variables taken as u, v and w,
   their files, the direction of w) and `exchanged_uv_text` (a warning when the files label u and v the other way round).
   Notes: [readers/interface.md](../readers/interface.md).
-- **`readers/_w_source.py`** — `no_water_w`, `refuse_w_source`, `w_source_line`, `ZERO_HINT` for
+- **`readers/_w_source.py`** — `no_water_w`, `w_from_flow`, `refuse_w_source`, `w_source_line`, `ZERO_HINT` for
   `mode.w_source`. Notes: [readers/interface.md](../readers/interface.md).
+- **`readers/_node_streams.py`** — `NodeStreams`: auxiliary streams on the nodes of the run's own mesh, `elements_to_nodes`,
+  `element_areas`. Notes: [readers/interface.md](../readers/interface.md), [readers/fvcom.md](../readers/fvcom.md).
 - **`readers/_eddy.py`** — `data.eddy_velocity`: `attach_eddy_velocity` (opens the files and places every record of the
   current between their records), `EddySource.at` (the velocity at a position), the refusals, warnings, line and attributes.
   Notes: [readers/interface.md](../readers/interface.md); user page [../eddy_velocity.md](../../eddy_velocity.md).

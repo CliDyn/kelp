@@ -110,7 +110,7 @@ A pure-ice run sets these core keys in addition to `modules.sea_ice`:
 - `mode.Fdrift2D: true`, `mode.Fdrift3D: false`, and `mode.sigma_layer` null
   or `0`.
 - `mode.var_u` and `mode.var_v` **explicitly named** (e.g., `uice` / `vice` on
-  FESOM2, `avg_siue` / `avg_sivn` on DestinE HEALPix). Leaving either unset is
+  FESOM2, `avg_siue` / `avg_sivn` on DestinE HEALPix, `uuice` / `vvice` on FVCOM). Leaving either unset is
   refused so a pure-ice run cannot silently read ocean velocities.
 - `numerics.uv_interp: barycentric` on node meshes (required by the masked
   stencil), or `numerics.uv_interp: side` on C-grid meshes ([§14](cgrid.md)).

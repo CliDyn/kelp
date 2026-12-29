@@ -37,7 +37,7 @@ Vpuls & bool & \code{false} & FESOM-C 2-D only: add the pulsation velocity to th
 var\_u, var\_v & str & auto & Names of the horizontal velocity variables; set to \code{unod}/\code{vnod} for node-layout FESOM2 velocities (requires \conf{uv\_interp: barycentric}). \\
 var\_w & str & auto & Name of the vertical velocity (3-D). FESOM2 tries \code{w}, \code{wo}, \code{wvel}; FVCOM uses \code{omega}; FESOM-C uses \code{w} (the model's \code{Wvel} on the sigma interfaces) and refuses \code{w\_cart}. Both readers refuse a missing vertical velocity before any output exists and in \code{kelp info}, naming the names tried and the fix (\conf{mode.var\_w}, \conf{data.ncinput\_w}, \code{utils/reconstruct\_w.py} for FESOM2, or \conf{mode.Fdrift3D: false}). \\
 w\_positive & str & \code{auto} & Sign convention of the vertical velocity in the file: \code{auto}, \code{up} or \code{down} (\cref{sec:vert-wsign}); refused where the reader computes $w$ on the cell sides. \\
-w\_source & str & \code{null} & 3-D only: \code{null} (the usual way of the reader), \code{file} ($w$ from the files; refused for NEMO \conf{cgrid}, MITgcm, Oceananigans, MOM6, ICON-O and ROMS, which compute it) or \code{zero} (the water has no vertical motion; not together with \conf{var\_w}, \conf{w\_positive} or \conf{data.ncinput\_w}) (\cref{sec:vert-wsign}). \\
+w\_source & str & \code{null} & 3-D only: \code{null} (the usual way of the reader), \code{file} ($w$ from the files; refused for NEMO \conf{cgrid}, MITgcm, Oceananigans, MOM6, ICON-O and ROMS, which compute it) \code{zero} (the water has no vertical motion) or \code{continuity} ($w$ from \code{u} and \code{v}: FVCOM; no effect where the reader always computes it). The last two not together with \conf{var\_w}, \conf{w\_positive} or \conf{data.ncinput\_w} (\cref{sec:vert-wsign}). \\
 var\_eta & str & auto & Name of the sea-surface height (MITgcm: \code{ETAN}, only with \conf{mesh.moving\_layers: rstar}). \\
 uv\_vertical & str & \code{layer} & Horizontal velocity in depth: \code{layer} (constant within each layer) or \code{linear} (linear between the layer centres; a stencil member whose bed lies above the particle is a wall; \cref{sec:vert-uvdepth}). \code{linear} needs 3-D tracking (refused at load otherwise), a z-level or sigma mesh, \code{euler}, \code{rk2} or \code{rk4}, and \conf{uv\_interp} \code{barycentric} for node layout or \code{leastsq}, \code{edge\_leastsq} or \code{barycentric} for element layout (on side-velocity meshes \conf{uv\_interp} stays unset); FESOM2 element data need the element bottoms and no ice-shelf cavities (\cref{sec:mesh-elem-bottoms}). Refused for \code{fesom14}, whose velocities on the levels are always linear in depth, and together with a module that adds or replaces a horizontal velocity (\code{windage}, \code{stokes}, \code{oil}, \code{iceberg}, \code{sea\_ice} with \code{mode: two\_state}). Recorded as the output attribute \code{uv\_vertical = "linear"}; a resume must keep it (\cref{sec:out-restart}). \\
 sigma\_layer & int & surface & 2-D layered input: which vertical layer to track (\code{fesom14}: a 0-based kept level). \\
@@ -92,10 +92,11 @@ beaching & map & off & Beaching sub-configuration (below). \\
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
 enabled & bool & \code{false} & Master switch; when off, byte-identical to no diffusion. \\
-scheme & str & \code{uniform} & \code{uniform} / \code{hastings1970} (3-D varying $K_h$ on z-levels and C-grids; \cref{sec:diff-schemes}) / \code{em} (2-D Euler--Maruyama) / \code{m1} (2-D Milstein). \\
+scheme & str & \code{uniform} & \code{uniform} / \code{hastings1970} (3-D varying $K_h$; \cref{sec:diff-schemes}) / \code{em} (2-D Euler--Maruyama) / \code{m1} (2-D Milstein). \\
 kh\_zonal, kh\_meridional & float & \code{0.0} & Constant diffusivities (\code{uniform}, and \code{hastings1970} with equal values when \conf{var\_kh} is unset), m$^2$/s. Every coast absorbs the \code{uniform} random walk on node and element meshes (and in 2-D on side-velocity meshes) unless beaching closes it (\cref{sec:diff-sphere,sec:life-beach}); in 3-D on side-velocity meshes the two values must be equal, and kicks into dry cells, over closed raster borders, or below the bed are rejected. \\
-var\_kh & str & \code{null} & Dataset horizontal diffusivity variable (\si{\metre\squared\per\second}) for \conf{scheme: hastings1970} in 3-D: one value per node or cell, per column or per layer (FESOM2, FESOM~1.4 column-only, HEALPix dual, NEMO \conf{cgrid}, MITgcm, Oceananigans, MOM6, ICON-O, ROMS/CROCO, \code{lonlat\_centre}); refused on sigma layers (FESOM-C, FVCOM), in 2-D, with periodic windows, or on interfaces/sides/corners. \\
+var\_kh & str & \code{null} & Dataset horizontal diffusivity variable (\si{\metre\squared\per\second}) for \conf{scheme: hastings1970} in 3-D: one value per node or cell, per column or per layer (FESOM2, FESOM~1.4 column-only, FESOM-C, FVCOM, HEALPix dual, NEMO \conf{cgrid}, MITgcm, Oceananigans, MOM6, ICON-O, ROMS/CROCO, \code{lonlat\_centre}); refused in 2-D, with periodic windows, or on interfaces/sides/corners. \\
 var\_kh\_zonal, var\_kh\_meridional & str & auto & Dataset diffusivity variable names (\code{em}/\code{m1}). \\
+var\_kh\_factor & float & \code{null} & Finite number $>0$ that multiplies the field of \conf{var\_kh} or \conf{var\_kh\_zonal}, \conf{var\_kh\_meridional}. Required for \code{viscofh} of FVCOM: \conf{HORIZONTAL\_MIXING\_COEFFICIENT} of the namelist (\cref{sec:diff-schemes}). \\
 dres\_m & float (m) & auto & Central-difference offset for the diffusivity gradient. \\
 seed & int & \code{0} & Counter-based RNG seed (\cref{sec:diff-rng}); restart-safe. \\
 composition & str & \code{split} & How the kick composes with the step: \code{split}/\code{combined}/\code{split\_rk}. \\
@@ -192,7 +193,7 @@ opened.
 \toprule
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
-reader & str & required & Stream reader: \code{cf\_latlon} (CF rectilinear latitude--longitude files, stream-only), \code{fesom2} (node fields on the run's FESOM2 mesh), \code{healpix} (HEALPix pixels of any \code{nside} and ordering, on any mesh), or \code{nemo} / \code{mitgcm} (sea-ice streams on the run's own C-grid mesh alone). \\
+reader & str & required & Stream reader: \code{cf\_latlon} (CF rectilinear latitude--longitude files, stream-only), \code{fesom2} (node fields on the run's FESOM2 mesh), \code{fvcom} (wind and sea ice of the files of the run's own mesh), \code{healpix} (HEALPix pixels of any \code{nside} and ordering, on any mesh), or \code{nemo} / \code{mitgcm} (sea-ice streams on the run's own C-grid mesh alone). \\
 path & str or list & required & File, directory, glob pattern, Zarr store, kerchunk reference (\code{.json}, \code{.parq}, \code{.parquet}), or list of these. Relative paths resolve against the configuration directory; leading home-directory shorthand expands. GRIB files (by suffix or leading bytes \code{GRIB}) are refused. \\
 variables & map & required & Non-empty mapping from role name (\code{[a-z][a-z0-9\_]*}) to a variable name string, a non-empty list of variable name strings (summed elementwise at load, NaN where any member is NaN), or \code{\{name: <str or list>, units: <str>\}}. \\
 time\_averaging & str & --- & Stream clock: \code{mean} (end-stamped means shifted to consecutive-stamp midpoints) or \code{instant}. Exactly one clock form is required; refused next to \conf{time\_stamp}, \conf{time\_window}, or \conf{time\_offset}, and as \code{none}. \\
@@ -507,7 +508,7 @@ write\_phase & bool & \code{false} (\code{solar\_switch}) & Writes the \code{uin
 \end{longtable}
 
 \subsection*{\texttt{modules.sea\_ice} --- sea-ice drift and two-state ocean/ice switching}
-Built-in module id~34, version~\code{"3"} (\cref{ch:seaice}); FESOM2 node meshes, HEALPix dual meshes
+Built-in module id~34, version~\code{"3"} (\cref{ch:seaice}); FESOM2 node meshes, FVCOM, HEALPix dual meshes
 (\conf{mesh.healpix\_geometry: dual}), NEMO C-grid (\conf{mesh.nemo\_grid: cgrid}), and MITgcm
 (\conf{mesh.type: mitgcm}), with Euler, RK2, or RK4 time stepping (\code{rk45} and
 \conf{temporal\_reconstruction: pchip} are refused). All concentration thresholds are fractions of~1
@@ -545,7 +546,7 @@ volume\_var & str & \code{null} & Primary-dataset ice volume per unit area in me
 \bottomrule
 \end{longtable}
 
-\noindent\textit{Keys of \code{mode: two\_state}} (2-D or 3-D z-level with \conf{mode.uv\_vertical: layer},
+\noindent\textit{Keys of \code{mode: two\_state}} (2-D or 3-D with \conf{mode.uv\_vertical: layer},
 horizontal diffusion off or \code{uniform} with \code{split}, in 2-D RK2/RK4 also \code{em} or \code{m1}
 with \code{split\_rk}; in 2-D \conf{mode.sigma\_layer} null or~0 and
 \conf{mode.sigma\_mean: false}; in 3-D \code{mesh.z\_levels[0] == 0}):
@@ -555,7 +556,7 @@ with \code{split\_rk}; in 2-D \conf{mode.sigma\_layer} null or~0 and
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
 mode & str & required (\code{two\_state}) & Must be \code{two\_state}; pure-mode keys (\conf{conc\_var}, \conf{conc\_units}, \conf{conc\_min}, \conf{min\_ice\_free\_steps}, \conf{year\_class}, \conf{thickness\_var}, \conf{volume\_var}) are refused. \\
-stream & str & required & Name of a \conf{data.aux\_streams} entry (\code{reader: fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm}) carrying roles \code{u}, \code{v}, and \code{conc}. \\
+stream & str & required & Name of a \conf{data.aux\_streams} entry (\code{reader: fesom2}, \code{fvcom}, \code{healpix}, \code{nemo}, or \code{mitgcm}) carrying roles \code{u}, \code{v}, and \code{conc}. \\
 conc\_floor & float & \code{0.01} & Inclusive stencil mask threshold (fraction), $0 < \text{\conf{conc\_floor}} \le A_{\mathrm{out}}$. \\
 A\_in & float & \code{0.40} & Freeze-in threshold (fraction), $A_{\mathrm{out}} \le A_{\mathrm{in}} < 1$; setting $A_{\mathrm{in}} = A_{\mathrm{out}}$ emits a parse-time warning. \\
 A\_out & float & \code{0.15} & Release threshold (fraction), $\text{\conf{conc\_floor}} \le A_{\mathrm{out}} \le A_{\mathrm{in}}$. \\
@@ -575,8 +576,8 @@ counts & bool & \code{false} & Writes nine \code{int32} per-particle switch coun
 
 \subsection*{\texttt{modules.windage} --- direct wind drag}
 Built-in module id~35 (\cref{sec:surf-windage}); adds horizontal wind drag at every Runge--Kutta stage through
-\code{velocity\_add}. Supported on FESOM2 and HEALPix (\code{dual}) meshes in 2-D (surface only:
-\conf{mode.sigma\_layer} null or 0, \conf{mode.sigma\_mean: false}) or 3-D z-level with \conf{mode.uv\_vertical:
+\code{velocity\_add}. Supported on FESOM2, FESOM-C, FVCOM and HEALPix (\code{dual}) meshes in 2-D (surface only:
+\conf{mode.sigma\_layer} null or 0, \conf{mode.sigma\_mean: false}) or 3-D with \conf{mode.uv\_vertical:
 layer}, and on side-velocity meshes (\cref{sec:mesh-sides}) in 2-D and 3-D, the layers of ROMS included (with the
 coast rule of \cref{sec:mod-sides} and \code{uniform} or 3-D \code{hastings1970} diffusion), with fixed-step \code{euler},
 \code{rk2}, or \code{rk4}, \conf{numerics.temporal\_reconstruction: linear}, and diffusion off or
@@ -618,7 +619,7 @@ max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} (all) & Finite po
 \end{longtable}
 
 \subsection*{\texttt{modules.oil} --- oil spill drift, weathering, and wave entrainment}
-Built-in module id~37 (\cref{ch:oil}); FESOM2, HEALPix dual-mesh, and side-velocity
+Built-in module id~37 (\cref{ch:oil}); FESOM2, FESOM-C, FVCOM, HEALPix dual-mesh, and side-velocity
 (\cref{sec:mesh-sides}) runs in 2-D and 3-D
 (\conf{mode.uv\_vertical: layer}, \conf{euler}, \conf{rk2}, or \conf{rk4}, linear time reconstruction,
 diffusion off or \code{split}, \code{split\_rk}). Unknown keys, booleans for numbers, and non-finite values
@@ -661,7 +662,7 @@ mass\_max\_kg & float (kg) & \code{particle\_\allowbreak mass\_kg} (req.\ with s
 mass\_quantum\_kg & float (kg) & $\text{\conf{mass\_max\_kg}}\cdot 2^{-24}$ & Mass quantum $\ge \text{\code{sys.float\_info.min}}$; $\operatorname{rint}(\text{\conf{mass\_max\_kg}}/q)$ must be $< 2^{53}$ (power of two) or $< 2^{51}$ (otherwise). \\
 atmos\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} supplying vector roles \code{u10}, \code{v10} (\si{m\,s^{-1}}). \\
 waves\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} supplying roles \code{hs} (m) and \code{<period\_kind>} (s). \\
-ice\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} with the reader of the run's own mesh (\code{fesom2}, \code{healpix}, \code{nemo}, or \code{mitgcm}) supplying roles \code{conc}, \code{u}, \code{v}. \\
+ice\_stream & str & \code{null} & Entry of \conf{data.aux\_streams} with the reader of the run's own mesh (\code{fesom2}, \code{fvcom}, \code{healpix}, \code{nemo}, or \code{mitgcm}) supplying roles \code{conc}, \code{u}, \code{v}. \\
 dt\_vert\_s & float (s) & \code{60.0} & Target vertical sub-step $> 0$ for droplet rise ($N_{\mathrm{sub}} = \max(1, \lceil|\dt|/\text{\conf{dt\_vert\_s}}\rceil)$). \\
 max\_forcing\_\allowbreak interval\_h & float (h) & \code{6.0} & $> 0$; the run warns where consecutive \conf{atmos\_stream} or \conf{waves\_stream} records are further apart. \\
 ice\_max\_interval\_d & float (d) & \code{1.0} & $> 0$; the same for the \conf{ice\_stream} records. \\
@@ -671,7 +672,7 @@ seed & int & \code{numerics.\allowbreak diffusion.seed} & Unsigned integer seed 
 
 \subsection*{\texttt{modules.bgc\_traits} --- super-individual weight and mortality}
 Built-in module id~38 (\cref{sec:col-bgc-traits}); 2-D and 3-D runs on the \code{default},
-\code{side\_3d\_bgc\_traits} and \code{side\_terrain} capability rows (refused on the sigma layers of FESOM-C and FVCOM and with \code{rk45}; primary scalars also
+\code{side\_3d\_bgc\_traits}, \code{side\_terrain} and \code{sigma\_nodes} capability rows (refused with \code{rk45}; primary scalars also
 refuse \code{pchip} and HEALPix \code{pixel}). Carries per-particle weight \code{bgc\_n} (initialized on all slots from the fifth seed column or \conf{n0}) decaying exponentially on \code{ALIVE} particles; exactly one mortality source (\conf{m0}, \conf{m0\_median}/\conf{m0\_sigma\_ln}, or a rate field) is required. Keys given as \code{null} count as unset.
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.20\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.15\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.45\linewidth}@{}}
@@ -695,7 +696,7 @@ retire\_below & float & unset & Finite real $>0$: proposes \code{(RETIRED, MORTA
 
 \subsection*{\texttt{modules.biofouling} --- algal biofouling of microplastic spheres}
 Built-in module id~39 (\cref{sec:col-biofouling}); forward 3-D runs only (\code{fesom2},
-\code{fesom14}, \code{healpix} \code{dual}, and side-velocity meshes, the layers of ROMS included;
+\code{fesom14}, \code{fesomc}, \code{fvcom}, \code{healpix} \code{dual}, and side-velocity meshes, the layers of ROMS included;
 \code{euler}/\code{rk2}/\code{rk4}; \code{linear} temporal reconstruction; refused backward, with
 \conf{modules.oil}, and with any other writer of \code{velocity.vertical}). Advances \code{bf\_a}, \code{bf\_r\_tot}, \code{bf\_rho\_tot}, and \code{bf\_w} in \code{update\_state} with exponential sub-steps; declares 1-D \code{int32} counters \code{bf\_invalid\_ts\_steps}, \code{bf\_invalid\_bgc\_steps}, and \code{bf\_layer\_}\allowbreak\code{cross\_steps}; reads \conf{data.ts\_convention}.
 
@@ -732,7 +733,7 @@ max\_bgc\_interval\_s & float (s) & \code{432000.0} & $>0$ (5~days); the run war
 
 \subsection*{\texttt{modules.regulated\_sinking} --- nutrient-regulated phytoplankton sinking}
 Built-in module id~40 (\cref{sec:col-regulated}); forward 3-D runs only (\code{fesom2},
-\code{fesom14}, \code{healpix} \code{dual}, and side-velocity meshes, the layers of ROMS included;
+\code{fesom14}, \code{fesomc}, \code{fvcom}, \code{healpix} \code{dual}, and side-velocity meshes, the layers of ROMS included;
 \code{euler}/\code{rk2}/\code{rk4}; refused backward, with \conf{modules.oil}, and with any other writer of
 \code{velocity.vertical}). Advances sinking index \code{rs\_s} in $[0,1]$ and velocity \code{rs\_w} (\si{m\,s^{-1}}, positive down) from 3-D DIN; declares 1-D \code{int32} counters \code{rs\_invalid\_din\_steps} and \code{rs\_layer\_\allowbreak cross\_steps}. Keys belonging to the other law are refused.
 
@@ -759,7 +760,7 @@ max\_bgc\_interval\_s & float (s) & \code{432000.0} & $>0$ (5~days); the run war
 \end{longtable}
 
 \subsection*{\texttt{modules.iceberg} --- icebergs}
-Built-in module id~41 (\cref{ch:iceberg}); FESOM2, HEALPix dual-mesh, and side-velocity (\cref{sec:mesh-sides}; ROMS in 2-D only) runs in 2-D and 3-D z-levels, forward
+Built-in module id~41 (\cref{ch:iceberg}); FESOM2, FESOM-C, FVCOM, HEALPix dual-mesh, and side-velocity (\cref{sec:mesh-sides}; ROMS in 2-D only) runs in 2-D and 3-D, forward
 only, without diffusion and without any other physics module. All 47 keys with their defaults and ranges are in
 \cref{tab:berg-keys}. The companion command-line tool \srcfile{utils/iceberg\_seeds.py} (\code{fragments} and
 \code{meltwater} subcommands; \cref{sec:berg-meltwater}) turns iceberg trajectory stores into seed files for fragment

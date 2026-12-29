@@ -261,16 +261,16 @@ output.
 Because both modules declare `velocity_add` kernels, they inherit the
 `velocity_add` run scope ([aux_streams.md](../aux_streams.md) §9):
 
-- **Supported:** `mesh.type: fesom2` or `healpix` (`dual`) in 2-D or 3-D
-  z-level with `mode.uv_vertical: layer`, and side-velocity C-grid meshes
+- **Supported:** `mesh.type: fesom2`, `fesomc`, `fvcom` or `healpix` (`dual`) in 2-D or 3-D
+  with `mode.uv_vertical: layer`, and side-velocity C-grid meshes
   (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or
   `lonlat_centre`, [cgrid_modules.md](../cgrid_modules.md)) in 2-D and 3-D, also on
   the layers of `roms` that follow the bottom (with diffusion off, `uniform` horizontal diffusion
   -- isotropic `kh_zonal == kh_meridional` in 3-D -- or 3-D `hastings1970`, and vertical `A_z` mixing
   in 3-D); integrators `euler`, `rk2`, or `rk4`, `temporal_reconstruction: linear`,
-  diffusion off or `split`/`split_rk` (`fesom2` and `healpix`), vertical `A_z`
+  diffusion off or `split`/`split_rk` (`fesom2`, `fesomc`, `fvcom` and `healpix`), vertical `A_z`
   kick (3-D), and any `mesh.rotation`.
-- **Refused:** `fesomc`, `fvcom`, `fesom14`, `nemo` with `nemo_grid: tpoint`,
+- **Refused:** `fesom14`, `nemo` with `nemo_grid: tpoint`,
   HEALPix `pixel`, `rk45`, `pchip`, `uv_vertical: linear`, `combined`
   diffusion, `stokes` with `source: wind_fraction`
   in 3-D, and in-run statistics consumers of horizontal velocity (`sums`

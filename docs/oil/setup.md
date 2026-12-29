@@ -143,11 +143,12 @@ output records the value for wind and waves.
 
 ### 6.4 2-D and 3-D scope
 
-`oil` runs in 2-D and in 3-D, on z-levels or the layers of `roms` (`mode.uv_vertical: layer`), on:
+`oil` runs in 2-D and in 3-D (`mode.uv_vertical: layer`), on:
 
 - `mesh.type: fesom2` (capability rows `oil_fesom2_2d`, `oil_fesom2_z`),
 - `mesh.type: healpix` with `mesh.healpix_geometry: dual` (`oil_healpix_2d`,
-  `oil_healpix_z`), and
+  `oil_healpix_z`),
+- `mesh.type: fesomc` and `fvcom` (`oil_nodes`), on sigma layers in 3-D, and
 - meshes with velocities on the cell sides: `mesh.type: nemo` with
   `mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre` (`oil_side_2d` in 2-D,
   `side_3d_oil` in 3-D, with `roms` `side_terrain`),
@@ -162,9 +163,8 @@ repeat with the ocean ([aux_streams/repeating.md](../aux_streams/repeating.md)).
 
 The following are refused before any output and in `kelp info`:
 
-- `fesomc`, `fvcom`, `fesom14`, and `nemo` with `nemo_grid: tpoint` (capability row
-  `oil_other`: `"oil runs on fesom2, on healpix or on meshes with velocities on
-  the cell sides in this version"`);
+- `fesom14`, and `nemo` with `nemo_grid: tpoint` (capability row
+  `oil_other`: `"oil does not run on this mesh in this version"`);
 - HEALPix `pixel` geometry (`"modules.oil: a once-per-step sample of '<var>'
   from the run's own output is not available on the HEALPix pixel geometry in
   this version; valid: mesh.healpix_geometry: dual, or the module's settings

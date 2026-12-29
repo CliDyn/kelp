@@ -205,6 +205,13 @@ deep keel the water is often much colder or warmer than that.
 
 ---
 
+### 6.1 Sigma layers (FVCOM, FESOM-C)
+
+A 3-D run on sigma layers takes the mean over the draft from the layers at the place of the iceberg: the depth of the bed and the elevation of the sea surface are
+blended from the nodes around it. `numerics.sample_interp` must be `barycentric` or `nearest`, and `mode.max_levels` is refused. Grounding compares the keel with the water depth at the
+nearest node, as on every mesh with values at the nodes. An iceberg on the ground takes its melt from the water around its draft, not from the bed. FVCOM files hold wind and sea ice
+themselves ([fvcom.md](../fvcom.md) §6); FESOM-C output holds no sea ice, so it needs `lock: false`.
+
 ## 7. Coasts, regional meshes, ice shelves, and C-grid runs
 
 **Coast.** A coast stops only the motion against it. When the step of an iceberg would end

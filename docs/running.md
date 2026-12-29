@@ -364,7 +364,8 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
 Set `data.output_path` to stream trajectories to disk (backend by extension:
 `.nc` → NetCDF, `.zarr` → Zarr; empty = keep in RAM). A run without `--resume`
 **replaces** an output that already exists there, the statistics store included;
-`kelp run` and `kelp info` name every file it replaces. Enable periodic restart
+`kelp run` and `kelp info` name every file it replaces. An output at the place of a file or folder
+the run reads is refused. Enable periodic restart
 checkpoints with `numerics.checkpoint_freq: N` (written into the same file).
 
 ```python

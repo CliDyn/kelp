@@ -166,7 +166,8 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/icon/` | ICON-O | [readers/icon](readers/icon.md) |
 | `readers/roms/` | ROMS and CROCO | [readers/roms](readers/roms.md) |
 | `readers/lonlat_centre/` | currents at the cell centres of a lon-lat grid | [readers/cgrid](readers/cgrid.md) |
-| `readers/_w_source.py` | `mode.w_source`: water without vertical motion | [readers/interface](readers/interface.md) |
+| `readers/_w_source.py` | `mode.w_source`: water without vertical motion, w from u and v |
+| `readers/_node_streams.py` | streams on the nodes of the run's own mesh (`NodeStreams`), variables on elements to nodes | [readers/interface](readers/interface.md), [readers/fvcom](readers/fvcom.md) | [readers/interface](readers/interface.md) |
 | `readers/_eddy.py` | `data.eddy_velocity`: files, clock, refusals and the sum's records | [readers/interface](readers/interface.md) |
 | `statistics/` | statistics counted during the run (its own index) | [statistics](statistics.md) |
 

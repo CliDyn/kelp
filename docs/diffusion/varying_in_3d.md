@@ -19,11 +19,12 @@ and otherwise the particle stays where the flow has left it. No spatial derivati
 A kick is also not done when:
 
 - its end lies on land, outside the mesh, below the sea bed, in the ice of an ice shelf, or where `K = 0`;
+- it starts or ends where the nearest node is dry: not deeper than `numerics.Dmin` with the tide (sigma layers only);
 - its straight line meets a coast or an open edge of the mesh, unless the water leads round it ([beaching.md](../beaching.md) §7).
 
 Because both rules are symmetric between a kick and the return kick, this walk ends no particle and strands none; only the flow and the physics modules carry particles out of the domain or onto a coast. Note that this differs from `uniform`, which lets a kick cross an open edge and end the particle as `OUTSIDE`.
 
-`K` is the value of the layer the particle is in, without interpolation in depth, of the nearest node (FESOM2, FESOM 1.4, HEALPix) or of the containing cell (C-grids). The scheme also accepts one constant number (`kh_zonal == kh_meridional`, with `var_kh` unset), in which case it differs from `uniform` only at coasts and open edges (and reduces to the exact same bits as `uniform` away from them).
+`K` is the value of the layer the particle is in, without interpolation in depth, of the nearest node (FESOM2, FESOM 1.4, FESOM-C, FVCOM, HEALPix) or of the containing cell (C-grids). The scheme also accepts one constant number (`kh_zonal == kh_meridional`, with `var_kh` unset), in which case it differs from `uniform` only at coasts and open edges (and reduces to the exact same bits as `uniform` away from them).
 
 **Composition, vertical mixing, and random numbers.** `hastings1970` always uses `composition: split` and runs with `euler`, `rk2`, and `rk4` (and with `temporal_reconstruction: pchip` on FESOM2 and HEALPix). It composes with vertical `A_z` mixing (`az_enabled: true`), physics modules, velocity locks, and ice-shelf cavities. The proposal kick uses the horizontal component (`COMP_HORIZONTAL = 0`) and the acceptance uniform uses `COMP_HORIZONTAL_ACCEPT = 3` (`numerics/rng.py`), so parallel runs, shards, and restarts stay bit-identical.
 
@@ -52,7 +53,7 @@ numerics:
     seed: 1
 ```
 
-`var_kh` must hold one finite value `>= 0` (m²/s) per node (FESOM2, FESOM 1.4, HEALPix) or per cell (C-grids), either one value for the whole column or one for each layer (`0` means no mixing). Fields located on layer interfaces, cell sides, or corners are refused: average them onto nodes or cell centres first.
+`var_kh` must hold one finite value `>= 0` (m²/s) per node (FESOM2, FESOM 1.4, FESOM-C, FVCOM, HEALPix) or per cell (C-grids), either one value for the whole column or one for each layer (`0` means no mixing). Fields located on layer interfaces, cell sides, or corners are refused: average them onto nodes or cell centres first. `var_kh_factor` multiplies the field by a number.
 
 Before any output is written (in `kelp run`, `kelp info`, and `FlowSampler`), KELP checks the records read by the first step of every realization (both ends of the bracket, plus the next record in discrete runs and one more on each side under `pchip`), and checks later records as they enter the cache. A missing, infinite, or negative value in a wet layer stops the run with the variable name, location (longitude, latitude, node or cell index), layer, and record. Dry slots are ignored.
 
@@ -65,18 +66,18 @@ Before any output is written (in `kelp run`, `kelp info`, and `FlowSampler`), KE
 | `healpix` (`dual`) | yes | From `data.ncinput` or `data.ncinput_scalars`. Values are continued downward on reading, so a missing `var_kh` in the lowest water of a pixel is not reported; the value above holds. |
 | `nemo` (`nemo_grid: cgrid`) | yes | Cell-centre field from `data.ncinput` or `data.ncinput_scalars`. Requires `nemo_partial_cells: shrunk`. Refused with `nemo_grid: tpoint`. |
 | `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre` | yes | Cell-centre (or triangle-centre for ICON-O, rho-point for ROMS) field from `data.ncinput` or `data.ncinput_scalars`. |
-| `fesomc`, `fvcom` | no | Sigma layers: `hastings1970` is refused in this version; use `scheme: uniform`. |
+| `fesomc`, `fvcom` | yes | On sigma layers; the kick keeps the depth in metres and takes the bed and the layers of both ends at the end of the step. `viscofh` of FVCOM needs `var_kh_factor`: [fvcom.md](../fvcom.md) §6. |
 
 **Refusals and warnings:**
 
 - Refused at load: `var_kh` with `enabled: false`, with another scheme, or beside `kh_zonal > 0` or `kh_meridional > 0`; `var_kh_zonal`, `var_kh_meridional`, or `dres_m` with `hastings1970`; `kh_zonal != kh_meridional`; `composition` other than `split`.
-- Refused before output (and in `kelp info` and `FlowSampler`): 2-D runs (`mode.Fdrift3D: false`; use `em` in 2-D), sigma layers (`fesomc`, `fvcom`), `numerics.periodic_lon` or `periodic_lat`, `nemo_grid: tpoint`, `nemo_partial_cells: porous`, `integrator: rk45`, and any field on interfaces, sides, or corners or with missing/negative wet values.
+- Refused before output (and in `kelp info` and `FlowSampler`): 2-D runs (`mode.Fdrift3D: false`; use `em` in 2-D), `numerics.periodic_lon` or `periodic_lat`, `nemo_grid: tpoint`, `nemo_partial_cells: porous`, `integrator: rk45`, and any field on interfaces, sides, or corners or with missing/negative wet values.
 - Warning: `mode.max_levels` with a layered `var_kh` warns that below the last kept layer its value holds.
-- Output and resume: `kelp info` and the run log print `Kh=var '<name>'` (or `Kh=<value> m^2/s` for a constant); when `var_kh` is set, trajectory output records the global attribute `diffusion_var_kh` and the run record stores `var_kh` for resume checks.
+- Output and resume: `kelp info` and the run log print `Kh=var '<name>'` (or `Kh=<value> m^2/s` for a constant); when `var_kh` is set, trajectory output records the global attribute `diffusion_var_kh` (and `diffusion_var_kh_factor`) and the run record stores both for resume checks.
 
 ## 4. Real-data checks and cost
 
-Evenly filled water stayed even on output of FESOM2, HEALPix, NEMO (SalishSeaCast), and ROMS (Hood Canal, https://doi.org/10.5281/zenodo.10810102), with a diffusivity computed from the shear of the current; kicks that ended beside a coast or slope followed the rule. Against `uniform`, `hastings1970` cost about 20 % more per step on HEALPix and ROMS and about 5 % more on NEMO.
+Evenly filled water stayed even on output of FVCOM (the mixing of the model itself, [fvcom.md](../fvcom.md) §8), and of FESOM2, HEALPix, NEMO (SalishSeaCast), and ROMS (Hood Canal, https://doi.org/10.5281/zenodo.10810102), with a diffusivity computed from the shear of the current; kicks that ended beside a coast or slope followed the rule. Against `uniform`, `hastings1970` cost about 20 % more per step on HEALPix and ROMS and about 5 % more on NEMO.
 
 ## 5. References
 

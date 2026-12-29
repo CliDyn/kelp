@@ -19,13 +19,13 @@ states:
 The ocean velocity is the run's primary field, and the sea-ice velocity (`u`,
 `v`) and concentration (`conc`) come from an auxiliary forcing stream on the
 run's own mesh (`data.aux_streams` with `reader: fesom2`, `healpix`, `nemo`,
-or `mitgcm`, matching the run's mesh; [aux_streams.md](../aux_streams.md),
+`mitgcm`, or `fvcom`, matching the run's mesh; [aux_streams.md](../aux_streams.md),
 [§14](cgrid.md)). Ready template: `examples/config_sea_ice_two_state.yaml`.
 
 ### 10.1 Supported scope and configuration
 
-Two-state mode runs in **2-D or 3-D z-level** (`mode.uv_vertical: layer`) on
-`mesh.type: fesom2` (node-layout ice stream), `mesh.type: healpix`
+Two-state mode runs in **2-D or 3-D** (`mode.uv_vertical: layer`) on
+`mesh.type: fesom2` (node-layout ice stream), `mesh.type: fvcom` (stream from its own files, sigma layers in 3-D), `mesh.type: healpix`
 (`mesh.healpix_geometry: dual`, ice stream on the same `nside`, ordering, and
 pixel set as the ocean mesh), and meshes with velocities on the cell sides
 (`mesh.type: nemo` with `nemo_grid: cgrid`, and `mesh.type: mitgcm`; ice stream
@@ -50,7 +50,7 @@ with the run's own reader on the same grid, [§14](cgrid.md)), with:
   tracking frame at load; side speeds on C-grid meshes need no vector rotation;
   booked switch positions are un-rotated back to geographic).
 
-Sigma coordinates (`fesomc`, `fvcom`), NEMO `tpoint`, `fesom14`, HEALPix `pixel`
+`fesomc` (its files hold no ice), NEMO `tpoint`, `fesom14`, HEALPix `pixel`
 geometry, `mode.uv_vertical: linear`, and `cf_latlon` ice streams are refused
 before any output and in `kelp info`.
 
