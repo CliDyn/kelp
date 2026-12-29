@@ -248,7 +248,7 @@ class IconReader:
 
         sampled, az, cells = getattr(mode_cfg, "sample_vars", None), wanted(mode_cfg, diffusion), (u.shape[-1],)
         if az:
-            zw = None if mesh is None or mesh.sides.vertical is None else mesh.sides.vertical.zw
+            zw = None if mesh is None or mesh.sides.vertical is None else mesh.sides.vertical.nominal
             az = AzField(HEAD, az, raws, s_raws, _AZ, lambda raw, var: _off_the_interfaces(raw, var, *cells, zw))
         names, take = with_az(az, sampled if scalar_names is None else scalar_names, sampled, taken, cells, ("cell",))
         scalars, sources = open_scalars(
