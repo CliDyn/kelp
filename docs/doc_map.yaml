@@ -1770,7 +1770,7 @@ sea_ice_more_models:
   - src/kelp/readers/_sides.py:ice_from_centres
   - src/kelp/readers/_sides.py:side_of_ice
   - src/kelp/readers/_sides.py:IceCover
-  - src/kelp/readers/icon/_grid.py:Transfer.speeds
+  - src/kelp/readers/icon/_grid.py:Transfer
   doc: docs/sea_ice/more_models.md
   verified_at: c0d262c0
 sea_ice_data_checks:

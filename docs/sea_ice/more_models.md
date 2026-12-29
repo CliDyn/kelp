@@ -2,7 +2,7 @@
 
 > **Covers:** which ice files of `icon`, `mom6`, `roms` and `lonlat_centre` fit, their variable names, how speeds at the cell centres go to the cell sides, limits, YAML configurations.
 > **Index of the guide:** [sea_ice.md](../sea_ice.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/readers/_sides.py:ice_from_centres`, `src/kelp/readers/_sides.py:side_of_ice`, `src/kelp/readers/_sides.py:IceCover`, `src/kelp/readers/icon/_grid.py:Transfer.speeds`.
+> **Code:** `src/kelp/readers/_sides.py:ice_from_centres`, `src/kelp/readers/_sides.py:side_of_ice`, `src/kelp/readers/_sides.py:IceCover`, `src/kelp/readers/icon/_grid.py:Transfer`.
 
 ## 15. ICON-O, MOM6, ROMS, `lonlat_centre`
 
