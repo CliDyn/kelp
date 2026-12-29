@@ -13,6 +13,7 @@ from kelp.core.mesh import Mesh, build_node_to_elems, build_search, find_nearest
 from kelp.core.particles import make_state
 from kelp.numerics import integrators as I
 from kelp.numerics import read_columns as RC
+from kelp.numerics.interpolate import get_interpolator
 
 Z = np.array([0.0, 5.0, 15.0, 40.0, 90.0, 200.0, 500.0])
 STEPS = {"euler": I._euler_step_unfused, "rk2": I._rk2_step_unfused, "rk4": I._rk4_step_unfused}
@@ -144,6 +145,27 @@ def test_the_mesh_has_particles_whose_element_is_in_the_second_ring():
     elem, ok = find_containing_elements(mesh, st.lon, st.lat, st.nearest_node)
     far = ok & ~(mesh.elem_nodes[elem] == st.nearest_node[:, None]).any(1)
     assert far.sum() > 10
+
+
+@pytest.mark.parametrize("placement", ["layer", "layer_linear"])
+def test_the_fallback_of_leastsq_reads_an_element_of_the_second_ring(monkeypatch, placement):
+    """The nearest node touches one element, too few for a plane; the point lies in another element."""
+    lon, lat = 0.01 * np.array([[0, -0.5], [-2, 0], [2, -0.25], [2, 0], [0, 3], [3, 3]]).T
+    tri = np.array([[0, 2, 1], [1, 2, 3], [1, 3, 4], [3, 5, 4]], dtype=np.int32)
+    table, count = build_node_to_elems(6, tri)
+    mesh = Mesh(name="four", nodes_lon=lon, nodes_lat=lat, depth=np.full(6, 500.0), elem_nodes=tri,
+                elem_center_lon=lon[tri].mean(1), elem_center_lat=lat[tri].mean(1), node_to_elems=table,
+                node_to_elems_count=count, sigma=Z.copy(), vertical_coord="zlevel",
+                metadata=dict(uv_data_last_elem=np.full(4, 5), elem_bed=np.full(4, 500.0)))
+    build_search(mesh)
+    st = make_state(np.array([0.0]), np.array([0.002]), np.array([20.0]))
+    recs = _records(mesh, "element", placement)
+    monkeypatch.setattr(RC, "WHOLE_ABOVE", np.inf)
+    start, layer = LazyLerpField(*recs, 0.3), np.array([2])
+    got = RC.reading_columns(get_interpolator("leastsq"), "leastsq")(st, mesh, start, np.array([0]), 1.0, layer)
+    want = get_interpolator("leastsq")(st, mesh, LazyLerpField(*recs, 0.3), np.array([0]), 1.0, layer)
+    assert want[2][0] and "u" not in vars(start)
+    assert [x.tobytes() for x in got] == [x.tobytes() for x in want]
 
 
 def test_a_step_that_raises_leaves_no_old_values(monkeypatch):
