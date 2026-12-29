@@ -218,7 +218,8 @@ to be compared, take the open ocean away from the floor and the first day.
 periodic in longitude; `rk45`, `pchip`, and the other options that no C-grid run has
 ([cgrid_modules.md](cgrid_modules.md) §1).
 
-**Sea ice.** The reader gives no stream of sea ice, and an ice drift must lie on the mesh of the run. So `modules.sea_ice`, the ice options of
+**Sea ice.** The reader gives no stream of sea ice: the ice of Oceananigans is a package of its own (ClimaSeaIce.jl), and no published output with it
+is known to us to build the reading on and to check it with. An ice drift must lie on the mesh of the run. So `modules.sea_ice`, the ice options of
 `modules.oil` and `modules.iceberg` with `ice_stream` do not run on this mesh. Wind, waves and light come from
 `reader: cf_latlon` or `reader: healpix` streams as on every mesh ([aux_streams.md](aux_streams.md)); they need dates (§5).
 
