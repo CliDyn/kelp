@@ -113,7 +113,7 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     files of their own. The model counts seconds: the date of second 0 comes from the global attribute \code{start\_date} or from
     \conf{mesh.time\_origin}, else the run works without dates. In files of averages (\code{AveragedTimeInterval}) the first record is a
     snapshot of the start, not an average, and is left out. \conf{data.ncinput\_w} is refused.
-  \item[MOM6] (\conf{mom6}) \conf{mesh.meshpath} is the static file of the run, \conf{data.ncinput} the files of \code{umo}, \code{vmo} and
+  \item[MOM6] (\conf{mom6}) \conf{mesh.meshpath} is the static file of the run, or a CMIP6 \code{deptho} file with cell corners; \conf{data.ncinput} holds the files of \code{umo}, \code{vmo} and
     \code{ssh}, for a 2-D run of \code{ssu} and \code{ssv}, in any order. The model stamps a mean at the centre of its window: set
     \conf{data.time\_stamp: centre} and \conf{data.time\_window}. \conf{data.ncinput\_w} is refused.
   \item[ICON-O] (\conf{icon}) \conf{mesh.meshpath} is the grid file of the ocean or an output file with the corners of the triangles, \conf{data.ncinput} the files
@@ -134,14 +134,15 @@ without loading the field arrays, and a snapshot is materialized only when a ste
   \item[Currents at cell centres] (\conf{lonlat\_centre}) \conf{data.ncinput} takes a file, a store, a glob or a list; the velocities are
     found by their CF \code{standard\_name}, then by the names \code{uo}, \code{vo}, \code{wo}. \conf{data.ncinput\_v},
     \conf{data.ncinput\_w} and \conf{data.ncinput\_scalars} name other files on the same points and times. The static file with the
-    sea floor is \conf{mesh.meshpath}, required in three dimensions.
+    sea floor is \conf{mesh.meshpath}, required in three dimensions and for pure sea-ice runs.
 \end{description}
 A reader may supply a light \fn{ReaderDeclaration} (\srcfile{readers/\_declare.py}) naming its own keys of
 the \conf{mesh} section, its velocity layout, the form of its layers (\code{vertical}), any YAML spelling normalizations, transport-seeding checks,
 its default \conf{time\_averaging} and stamp hint, whether the model stamps its means at the centre of the
 averaging window (\code{stamps\_centred}), whether it reads \conf{diffusion.var\_az} (\code{var\_az}),
 whether it accepts \conf{data.ncinput\_scalars} (\code{scalar\_files}), whether it computes $\Wvel$ from continuity
-(\code{computes\_w}) and how an eddy-induced velocity is called in the files (\code{eddy\_velocity}), without importing \code{xarray} or
+(\code{computes\_w}, or on request via \code{w\_from\_continuity}), whether it declares \code{velocity\_terms},
+\code{node\_streams} or \code{clock\_from\_files}, and how an eddy-induced velocity is called in the files (\code{eddy\_velocity}), without importing \code{xarray} or
 the reader itself; a separate \conf{data.ncinput\_u} is accepted by any reader whose \fn{open\_dataset} takes
 \code{u\_path}. A reader may also provide optional static methods: \fn{check\_run} (run-level refusals before
 the dataset is opened, called through \fn{refuse\_run} in \srcfile{side\_checks.py}), \fn{check\_var\_az}
@@ -396,8 +397,11 @@ stencil and the read-ahead window and releases the rest (\cref{sec:temp-prefetch
 fraction $\interpfrac$ the step receives a lazy view of the pair rather than an interpolated field: each field
 is blended, $(1-\interpfrac)\,a+\interpfrac\,b$, the first time a consumer reads it and is then cached, and a
 field that no consumer reads is never blended --- the two-dimensional fused kernels, the
-three-dimensional barycentric RK2 kernel and the three-dimensional steps on C-grid meshes read none, the fused three-dimensional Euler kernel reads the
-blended velocities, and the beaching hook the surface height and a dry mask. At a snapshot, to within $10^{-12}$ in $\interpfrac$, the snapshot itself is passed. With the
+three-dimensional barycentric RK2 kernel, the three-dimensional steps on C-grid meshes, and the unfused
+three-dimensional steps with linear time interpolation (\srcfile{numerics/read\_columns.py}, which also
+takes over from the fused three-dimensional Euler kernel when column blending is cheaper) read no
+whole-field velocity blend, whereas a whole-field blend is formed when many particles sit on a small mesh,
+under PCHIP on unfused paths, or when the beaching hook reads the surface height and a dry mask. At a snapshot, to within $10^{-12}$ in $\interpfrac$, the snapshot itself is passed. With the
 view come the target snapshot and the time to it (\cref{sec:temp-linear}). Large blends run as a parallel
 loop that is bit-identical to the array expression; fields stored in single precision are blended serially.
 
@@ -413,7 +417,8 @@ HEALPix hook and the rule for the vertical axes are \fn{HealpixReader.prepare}, 
 \fn{\_level\_rule} in \srcfile{readers/healpix.py}; the
 midpoint shift (\fn{\_shift\_to\_midpoints}), the start date (\fn{\_resolve\_start\_date}), the payload
 (\fn{\_build\_vel\_payload}) and the cache \fn{\_VelCache} are in \srcfile{tracking.py}; the lazy view
-\fn{LazyLerpField} and its blend are in \srcfile{core/io.py}.}
+\fn{LazyLerpField} and its blend are in \srcfile{core/io.py}; on-demand three-dimensional column blending
+is in \srcfile{numerics/read\_columns.py}.}
 
 \section{Sharing snapshots between processes}\label{sec:input-shared}
 

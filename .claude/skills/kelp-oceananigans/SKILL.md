@@ -73,7 +73,7 @@ A complete file: `examples/config_oceananigans.yaml`.
 - **Sampled `T` and `S` are those of the cell of the particle**, in 3-D linear in depth between the centres of its layers, not interpolated from cell to cell.
   Leave `numerics.sample_interp` unset; `nearest` gives the value of the layer, `barycentric` and `idw` only a warning.
 - **u, v inside a layer (3-D)**: constant by default. `mode.uv_vertical: linear` (straight lines between the centres of the layers) for tracks near
-  the surface and in strong shear, `layer` for transports and volumes (`docs/vertical/uv_in_depth.md` §2.1). Refused with modules that add a velocity (`windage`, `stokes`, `oil`, `iceberg`).
+  the surface and in strong shear, `layer` for transports and volumes (`docs/vertical/uv_in_depth.md` §2.1).
 - **TEOS-10** in the model: `data.ts_convention: teos10` for modules and statistics that need the density.
 - **Comparison with `LagrangianParticles`**: single tracks differ, because the model interpolates in another way (`docs/oceananigans.md` §7). Set
   `mode.uv_vertical: linear`, which is much closer near the surface, and compare clouds and statistics.

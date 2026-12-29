@@ -623,7 +623,7 @@ from primary \conf{temp\_var} or auxiliary \conf{temp\_stream} role \code{temp})
   x_{\max} = \frac{700.0}{\lvert\ln Q_{10}\rvert}.
 \end{equation}
 The exponent clip $x_{\max}$ prevents overflow in $Q_{10}^x$ (for $Q_{10} = 2$, $x_{\max} \approx 1010$,
-far outside ocean temperatures). Temperature \code{units} must match the same 13 kelvin or Celsius
+far outside ocean temperatures). Temperature \code{units} must match the same 14 kelvin or Celsius
 spellings as \srcfile{api/seawater.py} (offset \SI{273.15}{K} or \SI{0.0}{K}; missing or other units are
 refused). Primary scalars are sampled once at step start (position, 3-D depth, and linear time blend
 matching the step-start velocity, or the single step record in discrete mode).
@@ -1181,7 +1181,7 @@ HEALPix \code{pixel} geometry; on side-velocity meshes (\cref{sec:mesh-sides}),
 primary scalars are read in the containing cell, linear in depth between the centres of its layers, and the bed and layer
 thickness belong to that cell (\cref{sec:samp-modules,sec:mod-sides}). Under
 \conf{time.\allowbreak on\_exhausted: cycle} an auxiliary stream repeats with the ocean. In 2-D runs \conf{biofouling},
-\conf{regulated\_\allowbreak sinking}, and \conf{buoyancy} with a settling law are refused by the capability rows. On sigma meshes (FESOM-C, FVCOM) the settling laws run (row \code{buoyancy\_v3\_sigma}) and the other two are refused. On the layers of
+\conf{regulated\_\allowbreak sinking}, and \conf{buoyancy} with a settling law are refused by the capability rows. On sigma meshes (FESOM-C, FVCOM) all four modules run (rows \code{buoyancy\_v3\_sigma}, \code{buoyancy\_resuspend\_sigma}, and \code{sigma\_nodes}). On the layers of
 ROMS, which follow the bottom, all four modules run (row \code{side\_terrain}), \conf{buoyancy} with \conf{resuspend} included.
 
 Two sets of pair rules in \fn{PAIR\_RULES} (\srcfile{engine/resources.py}) enforce physical exclusivity:

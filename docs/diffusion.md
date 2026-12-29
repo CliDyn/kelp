@@ -408,8 +408,7 @@ directions.
 
 ### Constant `A_z` (`az_const`)
 
-With a constant diffusivity `az_const` (m^2/s, available on every reader and the
-only source on NEMO `tpoint`), each sub-step adds a Brownian
+With a constant diffusivity `az_const` (m^2/s, available on every reader), each sub-step adds a Brownian
 kick and folds the depth back into the local column by specular reflection
 (`diffusion_az_step_meters`, `reflect_depth`):
 
@@ -498,7 +497,7 @@ Two sources are selected per run:
 
 - `az_const` (m^2/s): a constant, works with every reader and both vertical
   coordinate systems;
-- `var_az` (dataset variable name): a full 3-D field on the vertical interfaces, supported on **every 3-D reader except NEMO `tpoint`**:
+- `var_az` (dataset variable name): a full 3-D field on the vertical interfaces, supported on **every 3-D reader**:
   - **FESOM2**: node-based `(K, N)` on `nz` interfaces (same layout and `max_levels` trim as `w`, e.g. `Av`); non-finite entries are zeroed, `nz1` mid-layers are refused, and each particle reads its nearest node. `max_levels` above the floor makes the last kept interface the bottom of the kick (with a warning).
   - **FESOM 1.4**: `Kv` in `<runid>.<year>.oce.diag.nc` (3-D `(time, nodes_3d)`, entry `k` = segment between levels `k` and `k+1`, needs ASCII mesh) or a level-wise field. Segments map onto levels (linear through segment midpoints; end segments at surface/bed; 0 below bed; `max_levels` trims after) and snapshots blend onto `u`'s records. Broken diagnostic `time` (`~1e-317`) is refused until rewritten from `iter` times model step; negative wet values are refused. No published FESOM 1.4 output with `Kv` is known to us.
   - **FESOM-C**: on nodes and sigma interfaces, `(time, sigma, node)` or `(time, node, sigma)`, as `w`, from `data.ncinput` or `data.ncinput_w`. Either `snu` or `Kv` (in FESOM-C `Kv = PR_num * snu`, where `PR_num` varies between code copies from `0.5` down to `1e-4`, and some closures add a `0.01` factor — check `fv_var.F90` and prefer `snu` or a field of your own if `Kv` is tiny). Layer or element variables (`Av`) are refused; missing values are zero; `max_levels` trims as on FESOM2; nearest node is read.

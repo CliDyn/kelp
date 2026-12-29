@@ -18,8 +18,10 @@ operations are separate routines, called in turn from Python, with the intermedi
 passed between them as whole arrays: all stage-one positions, then all stage-one velocities, and so
 on. Each of these passes is itself a parallel compiled loop --- the stage interpolations of RK2 and
 RK4 feed the stage positions to the vectorised interpolators --- so the unfused path also uses every
-core; it pays for the extra passes over memory and, on a time-dependent flow, for materialising the
-velocity field at each stage time. The fused path exists for speed; the unfused path exists for
+core; it pays for the extra passes over memory and, on a time-dependent flow with PCHIP or in two
+dimensions, for materialising the velocity field at each stage time (in three dimensions with linear time
+interpolation, \srcfile{numerics/read\_columns.py} blends only the columns read by the particles when
+cheaper than a whole-field blend). The fused path exists for speed; the unfused path exists for
 generality, covering every combination of options for which no fused kernel is provided. Without Numba every step is unfused; RK45 has
 one kernel only and runs it in plain Python.
 
@@ -106,7 +108,7 @@ When configured physics modules attach \code{velocity\_add} or \code{velocity\_l
 integrators dispatch instead through the generic Runge--Kutta driver (\fn{generic\_step} in
 \srcfile{backends/numba/rk\_driver.py}), which mirrors ten fused twin families in contiguous particle blocks
 and runs the unfused paths (including the depth-linear z-level families linear in time) and the steps on cell sides through hooks of their own; it refuses PCHIP
-and \conf{em}/\conf{m1} diffusion (\cref{sec:surf-rk-twins}).
+and the \code{combined} diffusion composition (\cref{sec:surf-rk-twins}).
 
 \section{Bit-identity}\label{sec:fused-identity}
 

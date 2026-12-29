@@ -586,7 +586,7 @@ percentile of $q_n$ exceeds $0.5$, KELP emits a \code{UserWarning} advising a sm
 \section{Two-State Ocean and Sea-Ice Drift}\label{sec:ice-two-state}
 
 In \conf{mode: two\_state}, the ocean velocity is the run's primary field (2-D or 3-D with
-\conf{mode.uv\_vertical: layer}) and the sea-ice velocity (\code{u}, \code{v}), concentration (\code{conc}),
+\conf{mode.uv\_vertical} \code{layer} or \code{linear}, unset on \code{fesom14}) and the sea-ice velocity (\code{u}, \code{v}), concentration (\code{conc}),
 and optional thickness (\code{thickness}) or volume (\code{volume}) arrive through a mesh-aligned auxiliary
 stream in \conf{data.aux\_streams} (\code{reader: fesom2}, \code{fesom14}, \code{fvcom}, \code{healpix}, or that of the run's
 C-grid mesh). Particles switch
@@ -1036,7 +1036,7 @@ with \conf{numerics.uv\_interp: side} set automatically:
   \item \emph{Modes and streams.} \conf{mode: pure} runs in 2-D with the sea-ice velocities as the run's own
     primary velocity (\fn{side\_ice\_step} in \srcfile{numerics/side\_ice.py}, dispatched by
     \fn{\_ice\_dispatch} in \srcfile{numerics/integrators.py}). \conf{mode: two\_state} runs in 2-D and 3-D
-    z-level with the ocean velocity as primary forcing and the sea-ice fields supplied by a
+    (z-level and the bottom-following layers of ROMS) with the ocean velocity as primary forcing and the sea-ice fields supplied by a
     \conf{data.aux\_streams} stream using the reader of the run's own mesh (via \fn{SideStreams} in \srcfile{readers/\_sides.py}; stage evaluation in
     \fn{side\_lock\_stage} and \fn{side\_step\_records}).
   \item \emph{Normal speeds at the U and V points.} Sea-ice velocity files of NEMO, MITgcm and ROMS must provide the normal speeds at
@@ -1221,7 +1221,7 @@ modules:
 \subsection{Supported scope and refusals}\label{sec:ice-scope}
 
 \fn{SeaIce.capability\_name()} reports \code{"sea\_ice/pure"} or \code{"sea\_ice/two\_state"} to the
-capability matrix (\fn{ROWS} in \srcfile{engine/capabilities.py}), whose rows are \code{side\_3d\_sea\_ice}, \code{side\_terrain}
+capability matrix (\fn{ROWS} in \srcfile{engine/capabilities.py}), whose rows are \code{side\_3d\_sea\_ice}, \code{side\_terrain}, \code{sigma\_sea\_ice},
 and those between \code{sigma\_other} and \code{default}. \Cref{tab:ice-scope}
 summarizes what is supported and what is refused before any output by the capability matrix, the run-facts
 checks (\fn{\_check\_primary\_mask\_facts} and \fn{\_check\_velocity\_terms} in \srcfile{engine/registry.py}),

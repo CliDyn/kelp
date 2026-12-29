@@ -313,7 +313,8 @@ annotated template: [`config.yaml`](config.yaml).
 | `enabled` | `false` | turn diffusion on |
 | `scheme` | `uniform` | `uniform` (scalar Kh) / `hastings1970` (3-D varying Kh via `var_kh`, or scalar) / `em` / `m1` (2-D spatial Kh from the dataset) |
 | `kh_zonal`, `kh_meridional` | `0.0` | m²/s, `uniform` (and `hastings1970` with equal values when `var_kh` is unset) |
-| `var_kh` | `null` | 3-D horizontal diffusivity variable name (`hastings1970`, m²/s; z-levels and C-grids) |
+| `var_kh` | `null` | 3-D horizontal diffusivity variable name (`hastings1970`, m²/s; z-levels, sigma layers and C-grids) |
+| `var_kh_factor` | `null` | positive number multiplying `var_kh` or `var_kh_zonal`/`var_kh_meridional` (required for FVCOM `viscofh`) |
 | `var_kh_zonal`, `var_kh_meridional` | `null` | dataset Kh variable names (`em`/`m1`) |
 | `dres_m` | `null` (mesh-derived) | central-difference offset (m) for Kh gradients |
 | `seed` | `0` | counter-RNG seed (reproducible, thread- and restart-independent) |
@@ -322,7 +323,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `az_enabled` | `false` | vertical Az diffusion (3D only): Itô-drift kick with reflective surface/bottom boundaries |
 | `az_const` | `0.0` | constant vertical diffusivity (m²/s), used when `var_az` unset |
 | `az_dt_sub_max` | `null` | longest sub-step of the vertical kick (s); unset: 300 s with `var_az`, one kick per step with `az_const` |
-| `var_az` | `null` | dataset Az variable on vertical interfaces (e.g. FESOM2 `Av`, FESOM 1.4 `Kv`, FESOM-C `snu`, FVCOM `kh`, NEMO `cgrid` `votkeavt`/`avt`/`difvho`, MITgcm `KPPdiffT`/`GGL90Kr`, MOM6 `Kd_interface`/`Kd_heat`, ICON-O `A_tracer_v_to`/`difvho`, Oceananigans `κc`, ROMS `AKs`/`AKt`, HEALPix, `lonlat_centre`; every 3-D reader except NEMO `tpoint`, [`docs/diffusion.md`](docs/diffusion.md) §7) |
+| `var_az` | `null` | dataset Az variable on vertical interfaces (e.g. FESOM2 `Av`, FESOM 1.4 `Kv`, FESOM-C `snu`, FVCOM `kh`, NEMO `cgrid` `votkeavt`/`avt`/`difvho`, MITgcm `KPPdiffT`/`GGL90Kr`, MOM6 `Kd_interface`/`Kd_heat`, ICON-O `A_tracer_v_to`/`difvho`, Oceananigans `κc`, ROMS `AKs`/`AKt`, HEALPix, `lonlat_centre`; every 3-D reader, [`docs/diffusion.md`](docs/diffusion.md) §7) |
 
 `numerics.beaching` (`enabled: false` → byte-identical to no beaching):
 
@@ -332,7 +333,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `criteria` | `[depth]` | subset of `depth` / `coastal_element` / `on_failure` / `stochastic` (OR-combined) |
 | `depth_min` | `0.3` | m; beach when raw column height < `depth_min` |
 | `use_eta` | `false` | add per-timestep SSH to depth (needs an ssh/eta/zos variable) |
-| `dry_mask_var` | `null` | node variable; `> 0.5` = dry |
+| `dry_mask_var` | `null` | node variable (cell variable on C-grids, e.g. `dry_rho` on ROMS); `> 0.5` = dry |
 | `zone_depth` | `null` (`2·depth_min`) | stochastic-zone height (m) |
 | `t_beach` | `86400.0` | s; stochastic beaching timescale |
 | `resuspension` | `never` | `never` / `auto` / `stochastic` / `auto_or_stochastic` |
@@ -346,7 +347,7 @@ annotated template: [`config.yaml`](config.yaml).
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `type` | `fesomc` | **required**: `fesomc` / `fesom2` / `fesom14` / `fvcom` / `nemo` / `mitgcm` / `oceananigans` / `mom6` / `icon` / `roms` / `lonlat_centre` / `healpix` |
-| `meshpath` | `""` | **required**: mesh-diag `.nc` / `.zarr` / ASCII dir (FESOM2); single NetCDF (FESOM-C, FVCOM); ASCII mesh dir, or level-wise data with cell polygons (FESOM 1.4 — the triangles are recovered from the polygons); `mesh_mask.nc`/`domain_cfg.nc` (NEMO); single NetCDF/Zarr grid file with `XG`/`YG`/`hFac*`/`dxG`/`dyG`/`drF`/`rA` (MITgcm — may be the data file itself); an output file with the grid (Oceananigans); the static file of the run (MOM6); the grid file, or an output file with the corners of the triangles (ICON-O); a history file or the grid file (ROMS); the static file with `deptho` (`lonlat_centre`, required in 3-D only); the u/v data store itself (HEALPix — the mesh is derived from the data) |
+| `meshpath` | `""` | **required**: mesh-diag `.nc` / `.zarr` / ASCII dir (FESOM2); single NetCDF (FESOM-C, FVCOM); ASCII mesh dir, or level-wise data with cell polygons (FESOM 1.4 — the triangles are recovered from the polygons); `mesh_mask.nc`/`domain_cfg.nc` (NEMO); single NetCDF/Zarr grid file with `XG`/`YG`/`hFac*`/`dxG`/`dyG`/`drF`/`rA` (MITgcm — may be the data file itself); an output file with the grid (Oceananigans); the static file of the run or the `deptho` file of a CMIP6 archive (MOM6); the grid file, or an output file with the corners of the triangles (ICON-O); a history file or the grid file (ROMS); the static file with `deptho` (`lonlat_centre`, required in 3-D only); the u/v data store itself (HEALPix — the mesh is derived from the data) |
 | `r_earth` | `null` (family default) | Earth radius (m); set only to match a non-default model build |
 | `rotation` | `null` | FESOM2 + HEALPix + FESOM 1.4 + NEMO (`nemo_grid: cgrid`) + MITgcm + Oceananigans + MOM6 + ICON-O + ROMS + `lonlat_centre`: pole-safe rotated frame — `null` / `fesom2` / `[α, β, γ]` (deg) |
 | `nemo_grid` | `tpoint` | NEMO only: `tpoint` (2-D, E/N-aligned grids) / `cgrid` (exact C-grid, 2-D and 3-D, global ORCA; `docs/nemo.md`) |
@@ -382,7 +383,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set (NEMO means: `centre`), and for FESOM 1.4 (the reader resolves each record's time; refused); `lonlat_centre` requires the other two |
 | `time_stamp`, `time_window`, `time_offset` | `null` | where each stamp sits in its averaging window, for every mesh type: `start`/`centre`/`end`/`instant` + `calendar_month`/`calendar_year`/`calendar_day`/`"<n> <s\|min\|h\|d>"`, and a fixed `"<±n> <unit>"` shift of the raw stamps; each record then sits at its window centre (e.g. means stamped at the window start: `start` + `calendar_day`). FESOM 1.4 needs them only for files that do not say what their stamps mean |
 | `ts_convention` | `eos80` | what the model's temperature and salinity are, for `statistics.derived` and the modules that need the density of seawater: `eos80` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, ROMS, MITgcm with EOS-80, NEMO with `ln_eos80`) or `teos10` (Conservative Temperature and Absolute Salinity: NEMO with `ln_teos10`, MITgcm or Oceananigans with TEOS-10); exact case-sensitive match, set from the model run's namelist |
-| `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, `fesom14`, `fvcom`, `healpix`, or `nemo`/`mitgcm` for sea ice on the run's C-grid mesh) read on their own clocks for physics modules (e.g. light for `modules.dvm`, 10-m wind for `modules.windage` and `modules.oil`, waves for `modules.stokes`, sea ice for `modules.sea_ice` and `modules.oil`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
+| `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, `fesom14`, `fvcom`, `healpix`, or `nemo`/`mitgcm`/`mom6`/`icon`/`roms`/`lonlat_centre` for sea ice on the run's C-grid mesh) read on their own clocks for physics modules (e.g. light for `modules.dvm`, 10-m wind for `modules.windage` and `modules.oil`, waves for `modules.stokes`, sea ice for `modules.sea_ice` and `modules.oil`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
 | `maps` | `null` | static maps on a longitude-latitude grid, so far the relief of the sea bed for the grounding of icebergs ([`docs/iceberg/inputs.md`](docs/iceberg/inputs.md)) |
 | `eddy_velocity` | `null` | FESOM2, 3-D: the eddy-induced velocity of a coarse model run (`bolus_u`, `bolus_v`, `bolus_w`), added to the current; `axes` is required ([`docs/eddy_velocity.md`](docs/eddy_velocity.md)) |
 
@@ -579,8 +580,11 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   vertical (3D): constant-`A_z` Brownian walk with reflective surface/bottom
   boundaries, or a Metropolis-adjusted Langevin step in transformed coordinate
   `s` (Roberts and Tweedie, 1996; Hastings, 1970; Bou-Rabee, Donev and
-  Vanden-Eijnden, 2014) for a model `A_z` field (FESOM2 `Av`, FESOM-C `snu`, FVCOM `kh`, ROMS
-  `AKs`/`AKt` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho`); counter-based RNG,
+  Vanden-Eijnden, 2014) for a model `A_z` field (every 3-D reader:
+  FESOM2 `Av`, FESOM 1.4 `Kv`, FESOM-C `snu`, FVCOM `kh`, HEALPix, NEMO `cgrid`
+  `votkeavt`/`avt`/`difvho`, MITgcm `KPPdiffT`/`GGL90Kr`, MOM6 `Kd_interface`/`Kd_heat`,
+  ICON-O `A_tracer_v_to`/`difvho`, Oceananigans `κc`, ROMS `AKs`/`AKt`, and
+  `lonlat_centre`); counter-based RNG,
   so results are reproducible regardless of thread count.
 - **Water under ice shelves** — on a FESOM2 mesh with cavities the base of the ice is
   the upper limit of the water and the front of the shelf is a wall

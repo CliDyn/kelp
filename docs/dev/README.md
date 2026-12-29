@@ -21,8 +21,8 @@ The documentation for users is one level up, in `docs/` (entry point [../archite
 | [engine.md](engine.md) | `engine/status.py`, `engine/coast.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/maps.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_cadence.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`, `seawater.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/oil.py`, `modules/oil_record.py`, `modules/bgc_traits.py`, `modules/biofouling.py`, `modules/regulated_sinking.py`, `modules/iceberg.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py`, `backends/numba/rk_driver.py` |
 | [writers.md](writers.md) | `writers.py` |
-| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/column_mean.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/sigma_nodes.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/az_substeps.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/bilinear.py`, `numerics/map_sampling.py`, `numerics/stream_sampling.py`, `numerics/healpix_sampling.py`, `numerics/side_velocity.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
-| [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`, `backends/numba/rk_driver.py`; the 3-D step of `numerics/side_velocity.py`; the ice step of `numerics/ice_drift.py` |
+| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/column_mean.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/sigma_nodes.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/varying_kh.py`, `numerics/az_substeps.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/bilinear.py`, `numerics/map_sampling.py`, `numerics/stream_sampling.py`, `numerics/healpix_sampling.py`, `numerics/side_velocity.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
+| [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/read_columns.py`, `numerics/temporal_reconstruct.py`, `backends/numba/rk_driver.py`; the 3-D step of `numerics/side_velocity.py`; the ice step of `numerics/ice_drift.py` |
 | [tracking.md](tracking.md) | `tracking.py`, `side_checks.py`, `resume.py`, `cli/main.py` |
 | [readers.md](readers.md) | `readers/` |
 | [visualization.md](visualization.md) | `visualization/` |
@@ -126,12 +126,15 @@ Entries: [modules/numerics.md](modules/numerics.md).
 | `numerics/temporal_reconstruct.py` | blend of four records in time | [integrators](integrators.md) |
 | `numerics/rng.py` | component codes of the random draws | [numerics](numerics.md) |
 | `numerics/diffusion.py` | horizontal and vertical random walk | [numerics](numerics.md), [config](config.md) |
+| `numerics/varying_kh.py` | 3-D spatially varying horizontal random walk (`hastings1970`) | [numerics](numerics.md), [config](config.md) |
 | `numerics/az_substeps.py` | sub-steps of the vertical random walk | [numerics](numerics.md) |
 | `numerics/beaching.py` | when a particle strands and when it returns | [numerics](numerics.md), [tracking](tracking.md) |
 | `numerics/sampling.py` | scalars at the particles | [numerics](numerics.md), [tracking](tracking.md) |
 | `numerics/stream_sampling.py` | values of a lon-lat stream at the particles, rotation of vectors | [numerics](numerics.md), [engine](engine.md) |
+| `numerics/healpix_sampling.py` | values of a HEALPix stream at the particles, rotation of vectors | [numerics](numerics.md), [engine](engine.md) |
 | `numerics/bilinear.py` | bilinear value of a lon-lat field between cell centres (statistics fields, maps) | [numerics](numerics.md), [statistics](statistics.md) |
 | `numerics/map_sampling.py` | value of a map of `data.maps` at a point, least value under a disc | [numerics](numerics.md) |
+| `numerics/read_columns.py` | lazy per-particle temporal blending of 3-D fields at each stage | [integrators](integrators.md) |
 | `numerics/integrators.py` | Euler, RK2, RK4, RK45; which compiled path a run takes | [integrators](integrators.md), [readers](readers.md) |
 | `numerics/ice_drift.py` | interpolation of the ice velocity with a mask, the ice step | [numerics](numerics.md), [integrators](integrators.md) |
 | `numerics/side_velocity.py` | velocity, w and scalars on C-grid cells | [numerics](numerics.md), [integrators](integrators.md) |
@@ -153,7 +156,10 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/maps.py` | static user maps (`data.maps`): box slicing, bed units and sign | [readers/streams](readers/streams.md) |
 | `readers/cf_latlon.py` | auxiliary streams on a lon-lat grid | [readers/streams](readers/streams.md) |
 | `readers/_velocities.py` | the lines of a run on its velocity variables, a warning when u and v are exchanged | [readers/interface](readers/interface.md) |
-| `readers/_declare.py`, `_fesom2_declare.py`, `_fesomc_declare.py`, `_healpix_declare.py` | options and layout a reader declares | [readers/interface](readers/interface.md), [config](config.md) |
+| `readers/_declare.py`, `_fesom2_declare.py`, `_fesom14_declare.py`, `_fesomc_declare.py`, `_healpix_declare.py` | options and layout a reader declares | [readers/interface](readers/interface.md), [config](config.md) |
+| `readers/_az.py` | shared validation and reading of interface vertical diffusivity (`var_az`) | [readers/interface](readers/interface.md), [readers/cgrid](readers/cgrid.md) |
+| `readers/_kh.py` | shared validation of 3-D horizontal diffusivity (`var_kh`) | [readers/interface](readers/interface.md), [config](config.md) |
+| `readers/_sigma.py` | thickness-weighted mean over sigma layers | [readers/fvcom](readers/fvcom.md) |
 | `readers/_sides.py` | array helpers for C-grid readers | [readers/cgrid](readers/cgrid.md) |
 | `readers/_raster.py` | the mesh from quadrilateral cells or a raster of cell corners | [readers/cgrid](readers/cgrid.md) |
 | `readers/_tiles.py` | corners and joints of grids stored as several tiles | [readers/cgrid](readers/cgrid.md) |
@@ -165,9 +171,10 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/mom6/` | MOM6 | [readers/mom6](readers/mom6.md) |
 | `readers/icon/` | ICON-O | [readers/icon](readers/icon.md) |
 | `readers/roms/` | ROMS and CROCO | [readers/roms](readers/roms.md) |
+| `readers/fvcom/` | FVCOM | [readers/fvcom](readers/fvcom.md) |
 | `readers/lonlat_centre/` | currents at the cell centres of a lon-lat grid | [readers/cgrid](readers/cgrid.md) |
-| `readers/_w_source.py` | `mode.w_source`: water without vertical motion, w from u and v |
-| `readers/_node_streams.py` | streams on the nodes of the run's own mesh (`NodeStreams`), variables on elements to nodes | [readers/interface](readers/interface.md), [readers/fvcom](readers/fvcom.md) | [readers/interface](readers/interface.md) |
+| `readers/_w_source.py` | `mode.w_source`: water without vertical motion, w from u and v | [readers/interface](readers/interface.md) |
+| `readers/_node_streams.py` | streams on the nodes of the run's own mesh (`NodeStreams`), variables on elements to nodes | [readers/interface](readers/interface.md), [readers/fvcom](readers/fvcom.md) |
 | `readers/_eddy.py` | `data.eddy_velocity`: files, clock, refusals and the sum's records | [readers/interface](readers/interface.md) |
 | `statistics/` | statistics counted during the run (its own index) | [statistics](statistics.md) |
 

@@ -758,8 +758,7 @@ serves them, with a table of thicknesses for each cell in place of one for all. 
 files do not name the transform, \conf{mesh.vertical\_transform} must. The depth of a particle counts from the moving surface, and a seed deeper than
 $h+\zeta$ lies below the bed. The variable \code{w} of the files is refused: it holds the motion along the sloping layers, which the particle
 has already by staying in its layer. In the output of a tidal fjord that would be an error of 44 to 81\,\% of \code{w} (rms). The computed flow through the
-layers together with the motion of the layers gives \code{w} of the files to 1 to 3\,\% (\srcfile{docs/roms/layers.md}). The statistic \code{w} and three-dimensional icebergs are
-refused on such layers.
+layers together with the motion of the layers gives \code{w} of the files to 1 to 3\,\% (\srcfile{docs/roms/layers.md}). The statistic \code{w} is refused on such layers; three-dimensional icebergs are supported, taking their draft means from the layers of the containing cell (\cref{sec:berg-column}).
 
 \codeanchor{The decision is \fn{\_decide\_moving\_layers} (\srcfile{readers/nemo/reader.py}); \fn{cell\_stretch},
 \fn{side\_stretch} and \fn{close\_surface} are in \srcfile{readers/\_sides.py}; the step is \fn{side\_step\_3d}

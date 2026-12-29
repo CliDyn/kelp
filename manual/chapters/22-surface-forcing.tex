@@ -471,7 +471,9 @@ checks every active stream across every realization (\conf{time.num\_runs}, stag
     (requiring identical stripped text across all variables of a list role). An override that differs from the
     file attribute wins with a warning naming both. Accumulated energies per unit area (\code{J m-2},
     \code{J m**-2}, \code{J m\^{}-2}, \code{J/m2}, \code{J/m\^{}2}, \code{J.m-2}) are refused with guidance to
-    divide by the accumulation period or use the mean-rate variable.
+    divide by the accumulation period or use the mean-rate variable. Stresses and pressures (\code{Pa},
+    \code{Pascal}, \code{N m-2}, \code{N m**-2}, \code{N/m2}, \code{N/m\^{}2}) are likewise refused where a
+    wind or current speed is required.
 \end{itemize}
 
 \begin{table}[htbp]
@@ -488,7 +490,7 @@ Units class & Accepted spellings \\
 \code{W m-2} & \code{W m-2}, \code{W m**-2}, \code{W m\^{}-2}, \code{W/m2}, \code{W/m\^{}2}, \code{W.m-2}, \code{watt m-2} \\
 \code{umol m-2 s-1} & \code{umol m-2 s-1}, \code{\textmu mol m-2 s-1}, \code{umol/m2/s}, \code{micromol m-2 s-1}, \code{uE m-2 s-1}, \code{\textmu E m-2 s-1}, \code{umol photons m-2 s-1} \\
 \code{mg m-3} & \code{mg m-3}, \code{mg/m3}, \code{mg m**-3}, \code{mg m\^{}-3}, \code{mg Chl m-3}, \code{mg chl m-3}, \code{mg Chl/m3} \\
-\code{m s-1} & \code{m s-1}, \code{m/s}, \code{m s**-1}, \code{m s\^{}-1}, \code{m.s-1} \\
+\code{m s-1} & \code{m s-1}, \code{m/s}, \code{m s**-1}, \code{m s\^{}-1}, \code{m.s-1}, \code{meters s-1}, \code{metres s-1}, \code{meter s-1}, \code{metre s-1} \\
 \code{m} & \code{m}, \code{meter}, \code{metre}, \code{meters}, \code{metres} \\
 \code{s} & \code{s}, \code{second}, \code{seconds}, \code{sec} \\
 \bottomrule
@@ -528,12 +530,15 @@ an \code{area:} line gives its extent and the share of the mesh and the seeds ou
 \fn{MeshGrid}, \fn{LatLonGrid}, \fn{HealpixGrid}, \fn{stream\_paths}, \fn{combine\_source\_variables}
 (\srcfile{readers/streams.py}). Readers: \fn{CfLatLonReader} (\srcfile{readers/cf\_latlon.py});
 \fn{Fesom2Reader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/fesom2.py});
+\fn{open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/fesom14/\_streams.py});
+\fn{NodeStreams} (\srcfile{readers/\_node\_streams.py}); \fn{FvcomReader} (\srcfile{readers/fvcom/reader.py},
+\srcfile{readers/fvcom/\_ice.py});
 \fn{HealpixReader.open\_stream}, \fn{stream\_grid}, \fn{read\_stream\_record} (\srcfile{readers/healpix.py});
 \fn{SideStreams}, \fn{refuse\_speeds\_on\_land} (\srcfile{readers/\_sides.py}).
 Placement, coverage, regularity, cadence, attributes, and \code{kelp info}: \fn{place\_stream},
 \fn{stream\_records}, \fn{planned\_steps}, \fn{records\_bound}, \fn{check\_coverage}, \fn{check\_mean\_stamps},
 \fn{check\_cadence}, \fn{resolve\_streams}, \fn{stream\_attributes}, \fn{info\_lines}
-(\srcfile{engine/streams.py}). Units: \fn{UNIT\_CLASSES}, \fn{ACCUMULATED\_SPELLINGS}, \fn{check\_units}
+(\srcfile{engine/streams.py}). Units: \fn{UNIT\_CLASSES}, \fn{ACCUMULATED\_SPELLINGS}, \fn{STRESS\_SPELLINGS}, \fn{check\_units}
 (\srcfile{engine/units.py}). Spatial sampling and vector rotation: \fn{healpix\_locate}, \fn{sample\_healpix\_stage}, \fn{sample\_healpix\_vector\_stage} (\srcfile{numerics/healpix\_sampling.py}), \fn{latlon\_locate}, \fn{latlon\_value},
 \fn{sample\_latlon}, \fn{sample\_latlon\_vector}, \fn{sample\_latlon\_stage}, \fn{sample\_latlon\_vector\_stage},
 \fn{rotate\_record\_vectors} (\srcfile{numerics/stream\_sampling.py}). Runtime cache: \fn{\_StreamCache}

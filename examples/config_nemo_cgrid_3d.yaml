@@ -54,4 +54,4 @@ data:
 time:
   start_time_idx: 0
   n_steps: 720
-  on_exhausted: stop           # cycle is refused with calendar_month windows
+  on_exhausted: stop           # cycle repeats the forcing over the sum of the monthly windows (with temporal_interp: true)

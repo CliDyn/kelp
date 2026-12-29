@@ -1648,7 +1648,7 @@ The built-in \conf{dvm} module (\srcfile{modules/dvm.py}, \fn{DielMigration}, \c
 \code{module\_id = 33}) models active diel vertical migration of zooplankton, micronekton, or phototactic
 organisms \citep{richards1996diel,cisewski2010seasonal,bianchi2016global,archibald2019modeling,bandara2021two}.
 It writes \code{velocity.vertical}, declares no boundary outcomes or random streams, and runs on 3-D z-level
-meshes (including side-velocity meshes; \cref{sec:mod-sides}) and 3-D sigma meshes (FESOM-C, FVCOM). The only optional per-particle output is the diagnostic \code{dvm\_phase}
+meshes (including side-velocity meshes; \cref{sec:mod-sides}), 3-D sigma meshes (FESOM-C, FVCOM), and the bottom-following layers of ROMS. The only optional per-particle output is the diagnostic \code{dvm\_phase}
 (\code{uint8}, \code{restart=False}, flags \code{0: night}, \code{1: day}) written via \code{update\_state}
 when \conf{write\_phase: true} under \conf{rule: solar\_switch}. Because band attraction is non-invertible,
 \fn{backward\_policy()} returns \code{BackwardPolicy.REFUSE}.
@@ -1903,16 +1903,16 @@ with the sea ice of the run's own reader), and \conf{iceberg} (alone, forward, d
 three-dimensional runs support beaching (\conf{numerics.beaching} with \conf{on\_failure} in \conf{criteria};
 \cref{sec:life-beach}). Three-dimensional runs also support horizontal diffusion
 (\conf{uniform} with \conf{kh\_zonal} $= \conf{kh\_meridional}$, or \conf{hastings1970} with \conf{var\_kh}, both with shrunk partial cells) and vertical mixing $A_z$
-(\conf{az\_const} on every side-velocity reader, W-point \conf{var\_az} on NEMO \conf{cgrid}, and \code{AKs} or \code{AKt} on ROMS;
+(\conf{az\_const} and interface \conf{var\_az} on every side-velocity reader;
 \cref{ch:diffusion}). Still refused on a side-velocity mesh are \conf{iceberg} with diffusion or another
 module or \conf{boundaries\_as\_coast: true}, \conf{sea\_ice} (\code{mode: pure}) in 3-D or with diffusion,
-beaching without \conf{on\_failure} or with \conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth},
+beaching without \conf{on\_failure}, with \conf{depth} but no \conf{dry\_mask\_var}, or with \conf{use\_eta}/\conf{zone\_depth},
 unequal $K_h$ or porous partial cells with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45},
 \conf{pchip}, and plain (non-ice) auxiliary fields on C-grid stream readers (their
 streams carry sea ice on the run's own mesh alone; use \code{cf\_latlon} or \code{healpix} for wind, waves, light, or other
 scalars). Oceananigans gives no sea-ice stream, so \conf{sea\_ice}, the ice options of \conf{oil} and
-\conf{iceberg} with an \conf{ice\_stream} do not run on its mesh. On the layers of ROMS, which follow the bottom, one capability row, \code{side\_terrain}, admits the modules of a
-three-dimensional run; an iceberg is refused there (\srcfile{docs/roms/modules.md}).
+\conf{iceberg} with an \conf{ice\_stream} do not run on its mesh. On the layers of ROMS, which follow the bottom, capability rows \code{side\_terrain} and \code{iceberg\_side} admit all ten modules of a
+three-dimensional run, including three-dimensional icebergs (\srcfile{docs/roms/modules.md}).
 
 \paragraph{Fields of the cell.}
 Scalars of the run's own output read once per step by a module (temperature, salinity, nitrate, plankton)
@@ -1985,7 +1985,7 @@ silent fallbacks:
     (\code{source: waves}), \conf{oil}, \conf{sea\_ice} (\code{mode: two\_state}), and \conf{iceberg} are supported
     (\cref{tab:mod-capabilities,sec:mod-sides}). On 3-D sigma
     meshes (FESOM-C, FVCOM) the same modules run, \conf{sea\_ice} on FVCOM only, whose files hold ice.
-    The field \conf{var\_az} is supported on every 3-D reader except NEMO \conf{tpoint} (\cref{sec:diff-vertical}). Runs with \code{velocity\_add} or
+    The field \conf{var\_az} is supported on every 3-D reader (\cref{sec:diff-vertical}). Runs with \code{velocity\_add} or
     \code{velocity\_lock} (the generic RK driver) are restricted to \code{fesom2}, \code{fesom14}, \code{fesomc}, \code{fvcom}, \code{healpix} dual meshes,
     and side-velocity meshes (2-D via the unfused path, 3-D via \fn{side\_step\_3d}) on Euler, RK2, and RK4
     with linear time reconstruction, no \code{combined} diffusion, and no

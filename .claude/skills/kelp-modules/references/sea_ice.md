@@ -65,7 +65,7 @@ stop` (`two_state` also `cycle`: the ice repeats with the ocean), and a calendar
   in 2-D RK2/RK4 runs on `fesom2`/`fvcom`/`healpix` also `em`/`m1` with `split_rk`
   (suppressed while locked via `kh_scale = 0`, `combined`
   refused); `windage` and `stokes` are allowed (discarded while locked);
-  `buoyancy` and `dvm` are allowed in 3-D z-level runs (skipped while locked
+  `buoyancy` and `dvm` are allowed in 3-D runs (skipped while locked
   in ice; in water they act from `min(z_release, z_bot)`; `buoyancy`
   `reentrain` owns `SURFACE_HIT` only). Backward runs require
   `backward: symmetric`. Particles switch between `ALIVE` (water) and

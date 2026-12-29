@@ -153,8 +153,8 @@ NEMO-specific points to check before running:
 - **A `sample_vars` typo** is refused by `kelp info` and at the start of a run, not silently dropped.
 - **Refused combinations**: `mode.w_source: file`, `data.eddy_velocity`, `rk45`, `temporal_reconstruction: pchip`, `em`/`m1`,
   unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
-  `nemo_partial_cells: porous`, beaching without `on_failure` or with `depth` /
-  `use_eta` / `zone_depth`,
+  `nemo_partial_cells: porous`, beaching without `on_failure` or with `use_eta` /
+  `zone_depth` or `depth` without `dry_mask_var`,
   `mode.max_levels` below the mesh's full
   interface count in 3-D, `Fdrift3D` / `var_az` / `ncinput_scalars` with
   `tpoint`, `var_az` not on W points or with missing values in wet cells at a

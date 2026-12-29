@@ -412,7 +412,7 @@ guide \srcfile{docs/roms.md} leads from the files to a run.
 longitude--latitude grid, averaged from the grid of the model, as the products of Copernicus Marine do. With \conf{mesh.type:
 lonlat\_centre} each point becomes the centre of a cell whose corners lie half way to the next points. The velocity through a side is
 the mean of the two cells beside it, 0 where one of them is land and 0 below the floor of the shallower one, so the coast is a wall as on a
-C-grid. Land is what has no number in the first record of the currents. A three-dimensional run needs the depth of the sea floor from
+C-grid. Land is what has no number in the first record of the currents (or what has no floor in the static file for a pure sea-ice run, where open water has no speed). A three-dimensional run (and a pure sea-ice run) needs the depth of the sea floor from
 the static file of the product (\conf{mesh.meshpath}, \code{deptho}); it cuts the lowest layer. The averaged velocities no longer conserve
 volume with the vertical velocity of the model, so $w$ is read from the files and never computed. It is linear between its
 levels and 0 at the surface and at the floor. Polar and other curvilinear grids are refused. The page \srcfile{docs/lonlat\_centre.md}
@@ -630,17 +630,17 @@ schemes other than \code{uniform} in two dimensions or \code{uniform} and \code{
 (\code{cell\_metres = "porous"});
 beaching without \conf{on\_failure} in \conf{beaching.criteria}, with \conf{depth} but no \conf{dry\_mask\_var}, or with
 \conf{use\_eta} or \conf{zone\_depth} (beaching with \conf{on\_failure}, optionally combined with
-\conf{coastal\_element} or \conf{stochastic}, is supported in two and three dimensions;
+\conf{coastal\_element}, \conf{stochastic}, or \conf{depth} with \conf{dry\_mask\_var}, is supported in two and three dimensions;
 \cref{sec:life-beach}); \conf{mode.max\_levels} smaller than the
 mesh's full interface count in three dimensions; and three-dimensional runs on a mesh without
 \code{sides.vertical} or with a vertical grid other than \fn{ZLevelSides} or \fn{TerrainSides}. Uniform isotropic horizontal
-diffusion, spatially varying horizontal diffusion (\conf{scheme: hastings1970}, \conf{var\_kh}), velocities linear in depth (\conf{mode.uv\_vertical: linear}, \cref{sec:vert-uvdepth}) and vertical $A_z$ mixing (\conf{az\_const} on every side-velocity reader, W-point \conf{var\_az}
-on NEMO \conf{cgrid}, and \code{AKs} or \code{AKt} on ROMS) are supported in three dimensions (\cref{ch:diffusion}); horizontal kicks onto or across
+diffusion, spatially varying horizontal diffusion (\conf{scheme: hastings1970}, \conf{var\_kh}), velocities linear in depth (\conf{mode.uv\_vertical: linear}, \cref{sec:vert-uvdepth}) and vertical $A_z$ mixing (\conf{az\_const} and interface \conf{var\_az}
+on every side-velocity reader) are supported in three dimensions (\cref{ch:diffusion}); horizontal kicks onto or across
 land (or below the end cell's bed) are rejected (\fn{stopped\_on\_the\_way} in \srcfile{engine/coast.py}). Each reader may add its own
 refusals through \fn{check\_run} and its \fn{ReaderDeclaration} (\code{var\_az} and \code{scalar\_files}; for
 example, the NEMO reader refuses three-dimensional T-point runs, mesh files without partial-cell thicknesses,
 and \conf{var\_az} or \conf{data.ncinput\_scalars} on \conf{tpoint}; the MITgcm reader refuses
-\conf{diffusion.var\_az}, \conf{mode.var\_w}, \conf{mode.var\_eta} (read with \conf{mesh.moving\_layers: rstar}), \conf{mode.sigma\_layer},
+\conf{mode.var\_w}, \conf{mode.var\_eta} (read with \conf{mesh.moving\_layers: rstar}), \conf{mode.sigma\_layer},
 \conf{mode.sigma\_mean}, \conf{mode.w\_positive}, \conf{data.ncinput\_w} and \conf{mesh.crop\_bbox}).
 \fn{check\_layout} further verifies that the reader declaration, \code{Mesh.sides} and the probed record
 layout agree, and in three dimensions that \code{mesh.sigma} equals \code{sides.vertical.nominal}, the depths of the interfaces at rest;

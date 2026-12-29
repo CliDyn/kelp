@@ -23,7 +23,8 @@ in chunk-sized increments and a killed run loses at most one chunk of records; a
 run flush the buffer. For multi-hour runs that one may wish to monitor, Zarr is the more convenient choice.
 
 A run without \code{--resume} replaces an output that already exists at \conf{data.output\_path}, the statistics store
-included; \code{kelp run} and \code{kelp info} name every file it replaces.
+included; \code{kelp run} and \code{kelp info} name every file it replaces, and refuse any output path that
+would overwrite an input file or directory read by the run (\fn{refuse\_output\_over\_input} in \srcfile{resume.py}).
 
 \paragraph{The Zarr layout.} Each variable is chunked in blocks of $n_t$ particles by $n_o$ records,
 \begin{equation}\label{eq:out-chunks}
