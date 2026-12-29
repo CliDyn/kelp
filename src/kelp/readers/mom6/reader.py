@@ -22,10 +22,11 @@ from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, set_meshpath
 from .._az import AzField, check_az, off_levels, record_az, wanted, with_az
-from .._records import (cell_scalars, decode, decode_with_bounds, files, held, join, open_raw_file, open_scalars,
+from .._records import (cell_scalars, decode, decode_with_bounds, files, held, join, open_scalars,
                         open_stream_file, side_speeds, uneven_records, with_dims)
 from .._sides import (SideStreams, gather, ice_from_centres, layers_that_move, refuse_other_times,
                       stretch_of_height, velocity_names, vertical_velocity)
+from ._cmip6 import open_file
 from ._grid import (CENTRE, FACES, HEAD, ON_U, ON_V, ReaderData, build_mesh, level_axis, lies, load_grid,
                     refuse_below_the_surface)
 
@@ -254,9 +255,9 @@ class Mom6Reader(SideStreams):
         if getattr(mode_cfg, "Fdrift3D", False):
             if not getattr(data_cfg, "ncinput", None):
                 raise ValueError(f"{HEAD}: a 3-D mesh needs data.ncinput, which holds the levels")
-            raws = [open_raw_file(p) for p in files(data_cfg.ncinput, "ncinput", HEAD)]
+            raws = [open_file(p) for p in files(data_cfg.ncinput, "ncinput", HEAD)]
             v_spec = getattr(data_cfg, "ncinput_v", None)
-            v_raws = [open_raw_file(p) for p in files(v_spec, "ncinput_v", HEAD)] if v_spec else raws
+            v_raws = [open_file(p) for p in files(v_spec, "ncinput_v", HEAD)] if v_spec else raws
             try:
                 name, _ = _names(raws, v_raws, mode_cfg, True)
                 if len(next(r for r in raws if name in r.variables)[name].dims) != 4:
@@ -323,10 +324,10 @@ class Mom6Reader(SideStreams):
             raise ValueError("data.ncinput_w is not used by mesh.type mom6: W comes from the transports "
                              "through the sides; remove it")
         paths = files(path, "ncinput", HEAD)
-        raws = [open_raw_file(p) for p in paths]
-        v_raws = [open_raw_file(p) for p in files(v_path, "ncinput_v", HEAD)] if v_path else raws
+        raws = [open_file(p) for p in paths]
+        v_raws = [open_file(p) for p in files(v_path, "ncinput_v", HEAD)] if v_path else raws
         s_paths = files(scalar_paths, "ncinput_scalars", HEAD) if scalar_paths else []
-        s_raws = [open_raw_file(p) for p in s_paths]
+        s_raws = [open_file(p) for p in s_paths]
         three_d = bool(getattr(mode_cfg, "Fdrift3D", False))
         u_name, v_name = _names(raws, v_raws, mode_cfg, three_d)
 
@@ -442,17 +443,17 @@ class Mom6Reader(SideStreams):
         in the order of their times, with openers that keep the bounds of the time.  ``"u"`` is the velocity
         of the run, under the name it is read by."""
         def opener(path, name):
-            return decode_with_bounds(open_raw_file(path), name, HEAD, TIME_DIMS)
+            return decode_with_bounds(open_file(path), name, HEAD, TIME_DIMS)
 
         for key in ("ncinput", "ncinput_scalars"):
             spec = getattr(config.data, key, "")
             if not spec:
                 continue
             paths = files(spec, key, HEAD)
-            raws, name = [open_raw_file(p) for p in paths], var
+            raws, name = [open_file(p) for p in paths], var
             if var == "u" and key == "ncinput":
                 v_spec = getattr(config.data, "ncinput_v", None)
-                v_raws = [open_raw_file(p) for p in files(v_spec, "ncinput_v", HEAD)] if v_spec else raws
+                v_raws = [open_file(p) for p in files(v_spec, "ncinput_v", HEAD)] if v_spec else raws
                 name, _ = _names(raws, v_raws, config.mode, bool(config.mode.Fdrift3D))
                 for r in v_raws if v_spec else ():
                     r.close()

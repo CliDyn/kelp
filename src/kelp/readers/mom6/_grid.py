@@ -6,6 +6,10 @@ west and v on its south side.  *Not symmetric*: as many as cells, the corner nor
 east and v on the north side; the first row and column of cells then have no south or west side.
 A part cut out of a symmetric file can have equal numbers too, so the places of the corners decide,
 not the numbers (:func:`_corner_shift`).
+
+On a global grid the last column of cells borders the first one.  North of some latitude it has two
+poles on land; its last row of corners runs from one of them to the other and back, and v there stands
+twice in the files, with opposite signs (:func:`_joints`).
 """
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ import numpy as np
 from ...core.mesh import Mesh
 from .._raster import RasterGrid, build_raster_mesh
 from .._records import held, open_raw_file
+from ._cmip6 import static_of
 
 HEAD = "MOM6 reader"
 
@@ -47,6 +52,8 @@ class Grid:
     lon_q: np.ndarray           #: corners (deg)
     lat_q: np.ndarray
     shift: int                  #: 0: symmetric, 1: not (:func:`_corner_shift`)
+    wrap: bool                  #: the last column of cells borders the first one
+    fold: Optional[int]         #: ``RasterGrid.fold`` of the corners
     depth: np.ndarray           #: (ny, nx) m, 0 on land
     area: np.ndarray            #: (ny, nx) m2
     width_u: np.ndarray         #: m, on the u points
@@ -101,14 +108,22 @@ def _corner_shift(lon_q, lat_q, lon, lat, wet, path) -> int:
     return int(share > 0.5)
 
 
-def _refuse_whole_earth(lon, path) -> None:
-    """A grid whose last column of cells borders the first one."""
+def _joints(lon, lon_q, lat_q, shift: int) -> Tuple[bool, Optional[int]]:
+    """Whether the last column of cells borders the first one, and ``RasterGrid.fold`` where the last row of
+    corners is folded: each corner there lies at the place of another one."""
+    nx = lon.shape[1]
     step = np.abs((np.diff(lon, axis=1) + 180.0) % 360.0 - 180.0)
     seam = np.abs((lon[:, 0] - lon[:, -1] + 180.0) % 360.0 - 180.0)
-    if lon.shape[1] > 3 and np.nanmedian(seam) < 1.5 * np.nanmedian(step):
-        raise ValueError(f"{HEAD}: the columns of {path} close around the Earth: a global grid with its "
-                         "fold in the north is not supported yet; cut out a region of the static file and "
-                         "of the output, with the same rows and columns")
+    if nx < 4 or not np.nanmedian(seam) < 1.5 * np.nanmedian(step):
+        return False, None
+    fold = nx - 2 if shift else 0
+    if nx % 2:
+        return True, None
+    row = _xyz(lon_q[-1, :nx], lat_q[-1, :nx])
+    apart = np.linalg.norm(row - row[:, (fold - np.arange(nx)) % nx], axis=0)
+    along = np.linalg.norm(np.diff(row, axis=1), axis=0)
+    seen = np.isfinite(apart).any() and np.isfinite(along).any()
+    return True, fold if seen and np.nanmedian(apart) < 0.1 * np.nanmedian(along) else None
 
 
 def level_axis(raws, name: str) -> np.ndarray:
@@ -169,14 +184,14 @@ def load_grid(path, zw: Optional[np.ndarray] = None) -> Grid:
     ValueError
         Naming what is missing or not supported.
     """
-    with open_raw_file(path) as ds:
+    with static_of(open_raw_file(path), _joints) as ds:
         def values(*names, needed=True):
             name = next((n for n in names if n in ds.variables), None)
             if name is None:
                 if not needed:
                     return None
                 raise ValueError(f"{HEAD}: {path} holds no {' or '.join(names)}; mesh.meshpath is the static "
-                                 f"file of the run (ocean_static.nc). It holds {held([ds])}")
+                                 f"file of the run (ocean_static.nc), or the file of deptho of a CMIP6 archive. It holds {held([ds])}")
             var = ds[name]
             a = np.squeeze(var.values).astype(np.float64)
             if a.ndim != 2:
@@ -191,8 +206,8 @@ def load_grid(path, zw: Optional[np.ndarray] = None) -> Grid:
         wet = values("wet", needed=False)
         depth = np.where((depth > 0) & (True if wet is None else np.nan_to_num(wet) > 0.5), depth, 0.0)
         shift = _corner_shift(lon_q, lat_q, lon, lat, depth > 0, path)
-        _refuse_whole_earth(lon, path)
-        width_u, width_v = (np.nan_to_num(values(n)) for n in ("dyCu", "dxCv"))
+        wrap, fold = _joints(lon, lon_q, lat_q, shift)
+        width_u, width_v = (np.nan_to_num(values(*n)) for n in (("dyCuo", "dyCu"), ("dxCvo", "dxCv")))
         # they say which sides of the edge and of masked cells let water in
         open_u, open_v = (np.nan_to_num(values(n)) > 0.5 for n in ("wet_u", "wet_v"))
         axes = {str(d): ds[d].values.astype(np.float64) for d in ds.dims
@@ -208,7 +223,7 @@ def load_grid(path, zw: Optional[np.ndarray] = None) -> Grid:
         if a.shape != want:
             raise ValueError(f"{HEAD}: {name} of {path} has {a.shape} points, {want} are needed for "
                              f"{ny} x {nx} cells and {nyq} x {nxq} corners")
-    return Grid(lon_q=lon_q, lat_q=lat_q, shift=shift, depth=depth, area=area, width_u=width_u, width_v=width_v,
+    return Grid(lon_q=lon_q, lat_q=lat_q, shift=shift, wrap=wrap, fold=fold, depth=depth, area=area, width_u=width_u, width_v=width_v,
                 open_u=open_u, open_v=open_v, axes=axes, zw=zw, rho0=rho)
 
 
@@ -249,23 +264,34 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
     ValueError
         No wet cell; a wet cell at a pole or with a corner without a place.
     """
-    (ny, nx), (Ny, Nx), o = grid.depth.shape, grid.lon_q.shape, grid.shift
+    (ny, nx), (Ny, file_x), o = grid.depth.shape, grid.lon_q.shape, grid.shift
+    # around the Earth: a column of corners for each of cells, the one more of a symmetric file is the first
+    Nx = nx if grid.wrap else file_x
     # the cell with the corner [J, I] in its south-west is [J + o, I + o]
     j, i = (np.arange(n) + o for n in (Ny, Nx))
+    if grid.wrap:
+        i %= nx
     has_cell = np.zeros((Ny, Nx), bool)
-    has_cell[:-1, :-1] = ((j < ny)[:, None] & (i < nx))[:-1, :-1]
+    has_cell[:-1] = ((j < ny)[:, None] & (i < nx))[:-1]
+    if not grid.wrap:
+        has_cell[:, -1] = False
+    # the column across the fold of the sides in the last row
+    mirror = None if grid.fold is None else (grid.fold - 1 - np.arange(Nx)) % Nx
 
     def on_raster(a, dj, di):
         """``a[J + dj, I + di]`` at every corner, 0 beyond the edge of the file."""
         out = np.zeros((Ny, Nx), a.dtype)
-        part = a[dj:dj + Ny, di:di + Nx]
+        part = a[dj:dj + Ny, (np.arange(Nx) + di) % Nx] if grid.wrap else a[dj:dj + Ny, di:di + Nx]
         out[:part.shape[0], :part.shape[1]] = part
         return out
 
     depth, area = on_raster(grid.depth, o, o), on_raster(grid.area, o, o)
-    placed = np.isfinite(grid.lon_q) & np.isfinite(grid.lat_q)
+    placed = (np.isfinite(grid.lon_q) & np.isfinite(grid.lat_q))[:, :Nx]
+    pair = placed & np.roll(placed, -1, axis=1)
     corners = np.zeros_like(placed)
-    corners[:-1, :-1] = placed[:-1, :-1] & placed[:-1, 1:] & placed[1:, :-1] & placed[1:, 1:]
+    corners[:-1] = pair[:-1] & pair[1:]
+    if not grid.wrap:
+        corners[:, -1] = False
     wet = depth > 0
     blank = int(np.count_nonzero(wet & has_cell & ~corners))
     if blank:
@@ -278,7 +304,10 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
     def side_depth(axis, mask):
         here = np.where(has_cell, depth, 0.0)
         behind = np.roll(here, 1, axis=axis)
-        behind[(slice(None),) * axis + (0,)] = 0.0
+        if axis == 0 or not grid.wrap:
+            behind[(slice(None),) * axis + (0,)] = 0.0
+        if axis == 0 and mirror is not None:
+            here[-1] = here[-2, mirror]
         lower, one = np.minimum(here, behind), np.maximum(here, behind)
         beyond = mask & (lower == 0) & (one > 0)
         return np.where(mask, np.where(beyond, one, lower), 0.0), beyond
@@ -288,7 +317,7 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
     # no land cell behind an open boundary
     land = ~wet & corners
     land &= ~(beyond_u | beyond_v)
-    land[:, :-1] &= ~beyond_u[:, 1:]
+    land &= ~np.roll(beyond_u, -1, axis=1)          # column 0 of a grid that is not closed has no cell behind
     land[:-1] &= ~beyond_v[1:]
 
     def of(a):
@@ -302,11 +331,12 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
     def columns(cells, u_ids, v_ids):
         return of(depth)(cells), of(depth_u)(u_ids), of(depth_v)(v_ids)
 
-    lon, lat = np.where(placed, grid.lon_q, 0.0), np.where(placed, grid.lat_q, 0.0)
+    lon, lat = (np.where(placed, a[:, :Nx], 0.0) for a in (grid.lon_q, grid.lat_q))
     mesh, ids = build_raster_mesh(
-        RasterGrid(*((lon, lat) if rotate is None else rotate(lon, lat)), wrap=False, has_cell=has_cell,
+        RasterGrid(*((lon, lat) if rotate is None else rotate(lon, lat)), wrap=grid.wrap, has_cell=has_cell,
                    wet=wet, land=land, width_u=on_raster(grid.width_u, o, 0),
-                   width_v=on_raster(grid.width_v, 0, o), area=area, zw=grid.zw),
+                   width_v=on_raster(grid.width_v, 0, o), area=area, zw=grid.zw,
+                   fold=grid.fold),
         name, HEAD, columns, r_earth)
 
     (uj, ui), (vj, vi) = divmod(ids.used[:ids.n_u], Nx), divmod(ids.used[ids.n_u:] - Ny * Nx, Nx)
@@ -315,12 +345,14 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
     edge = int(np.count_nonzero((mesh.sides.side_cells[:, 1] < 0) & (ids.side_levels > 0)))
     lost = int(np.count_nonzero(grid.depth > 0)) - n
     mesh.reader_data = ReaderData(
-        cells=np.minimum(cj + o, ny - 1) * nx + np.minimum(ci + o, nx - 1),
-        u_ids=(uj + o) * Nx + ui, v_ids=vj * nx + vi + o, side_levels=ids.side_levels,
-        depth=depth.reshape(-1)[ids.cells[:n]], shape=(ny, nx), shape_q=(Ny, Nx),
+        cells=np.minimum(cj + o, ny - 1) * nx + ((ci + o) % nx if grid.wrap else np.minimum(ci + o, nx - 1)),
+        u_ids=(uj + o) * file_x + ui, v_ids=vj * nx + (vi + o) % nx, side_levels=ids.side_levels,
+        depth=depth.reshape(-1)[ids.cells[:n]], shape=(ny, nx), shape_q=(Ny, file_x),
         axes=grid.axes, rho0=grid.rho0 if rho0 is None else rho0,
         layout=(f"{ny} x {nx} cells (rows x columns), {'not symmetric' if o else 'symmetric'} (corner [j, i] "
                 f"{'north-east' if o else 'south-west'} of cell [j, i]), "
+                + ("closed around the Earth, " if grid.wrap else "")
+                + ("folded in the north, " if grid.fold is not None else "")
                 + (f"{K} levels, " if K else "") + f"{edge} open sides at the edge"
                 + (f"; {lost} wet cells at the edge of the files have no side there and are left out" if lost else "")))
     return mesh

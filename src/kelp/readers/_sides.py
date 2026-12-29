@@ -536,6 +536,18 @@ def side_of_ice(first: np.ndarray, second: np.ndarray, part_first, part_second) 
                         np.where(np.isnan(first), second / part_second, first + second))
 
 
+def _against_the_side(sides: SideGrid) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    """For the two cells of ``side_cells``: whether the speed stored for the side is positive against the own
+    axis of the cell, as beyond a fold.  None where it is so for no cell."""
+    n = sides.n_wet
+    against = sides.cell_side_sign[:n] < 0
+    if not against.any():
+        return None
+    cell, slot = np.nonzero(against)
+    side = sides.cell_sides[cell, slot]
+    return tuple(np.isin(np.arange(len(sides.side_cells)), side[sides.side_cells[side, k] == cell]) for k in (0, 1))
+
+
 def ice_from_centres(ds: xr.Dataset, timestep: int, mesh: Mesh, cells: np.ndarray, n_u: int,
                      closed: np.ndarray, cover: Optional[IceCover], dtype=np.float64) -> np.ndarray:
     """One record of ice speeds at the centres of a raster, on the sides of the mesh.
@@ -569,9 +581,13 @@ def ice_from_centres(ds: xr.Dataset, timestep: int, mesh: Mesh, cells: np.ndarra
     a, b = mesh.sides.side_cells.T
     b = np.where(b < 0, a, b)
     out = np.empty(a.size, dtype)
+    turned = _against_the_side(mesh.sides)
     for speeds, part in ((u, slice(None, n_u)), (v, slice(n_u, None))):
         speeds = np.where(ice, speeds, np.nan)
-        out[part] = side_of_ice(0.5 * speeds[a[part]], 0.5 * speeds[b[part]], 0.5, 0.5)
+        ab = [0.5 * speeds[c[part]] for c in (a, b)]
+        if turned is not None:
+            ab = [np.where(t[part], -s, s) for t, s in zip(turned, ab)]
+        out[part] = side_of_ice(*ab, 0.5, 0.5)
     out[closed] = 0.0
     return out
 
