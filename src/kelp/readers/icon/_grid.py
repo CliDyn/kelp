@@ -18,6 +18,7 @@ import numpy as np
 from ...core.mesh import Mesh
 from .._raster import QuadGrid, build_quad_mesh
 from .._records import held, open_raw_file
+from .._sides import side_of_ice
 from .._tiles import join_corners, on_sphere
 
 HEAD = "mesh.type icon"
@@ -53,7 +54,7 @@ class Transfer:
     inner: np.ndarray           #: (S_i, 2) the two edges a side inside a triangle takes its speed from
     share: np.ndarray           #: (S_i, 2) their weights
 
-    def speeds(self, u: np.ndarray, v: np.ndarray, k: int) -> Tuple[np.ndarray, int]:
+    def speeds(self, u: np.ndarray, v: np.ndarray, k: int, ice: bool = False) -> Tuple[np.ndarray, int]:
         """The speeds of one level on the sides.
 
         Parameters
@@ -61,6 +62,9 @@ class Transfer:
         u, v : np.ndarray, (C,)
             Level ``k`` in the triangles; NaN where the files have no number.
         k : int
+        ice : bool
+            NaN is a triangle without ice: an edge takes the speed of the other one, and is NaN where
+            both have none (:func:`~kelp.readers._sides.side_of_ice`).
 
         Returns
         -------
@@ -71,7 +75,12 @@ class Transfer:
         """
         a, b = self.cells.T
         w = self.weights
-        edge = w[:, 0] * u[a] + w[:, 1] * v[a] + w[:, 2] * u[b] + w[:, 3] * v[b]
+        if ice:
+            # east and north are unit vectors: the length of their two weights is the part of the triangle
+            edge = side_of_ice(w[:, 0] * u[a] + w[:, 1] * v[a], w[:, 2] * u[b] + w[:, 3] * v[b],
+                               np.hypot(w[:, 0], w[:, 1]), np.hypot(w[:, 2], w[:, 3]))
+        else:
+            edge = w[:, 0] * u[a] + w[:, 1] * v[a] + w[:, 2] * u[b] + w[:, 3] * v[b]
         edge[k >= self.levels] = 0.0
         return np.concatenate([edge[self.outer], (self.share * edge[self.inner]).sum(axis=1)]), int(np.isnan(edge).sum())
 
@@ -84,6 +93,7 @@ class ReaderData:
     centres: np.ndarray         #: (C, 3) on the unit sphere
     transfer: Transfer
     layout: str
+    land_moves: bool = False    #: files without missing values: land is what never moves
 
 
 def _angle(a, b) -> np.ndarray:

@@ -3,7 +3,8 @@ file of the run, 2-D and 3-D, on regional grids.
 
 A 3-D run takes the transports of the model through the cell sides, ``umo`` and ``vmo``; they hold
 the eddy transports too.  The vertical velocity comes from their continuity: the model writes none.
-Velocities stay on the cell sides (``uv_layout="side"``).
+Velocities stay on the cell sides (``uv_layout="side"``).  The sea ice model SIS2 writes its speeds
+there too (``UI``, ``VI``) or at the cell centres (``siu``, ``siv``), along the axes of the grid.
 """
 from __future__ import annotations
 
@@ -22,10 +23,10 @@ from ...core.mesh import Mesh
 from .. import register, set_meshpath
 from .._az import AzField, check_az, off_levels, record_az, wanted, with_az
 from .._records import (cell_scalars, decode, decode_with_bounds, files, held, join, open_raw_file, open_scalars,
-                        side_speeds, uneven_records, with_dims)
-from .._sides import (gather, layers_that_move, refuse_other_times, stretch_of_height, velocity_names,
-                      vertical_velocity)
-from ._grid import (CENTRE, FACES, HEAD, ON_U, ON_V, build_mesh, level_axis, lies, load_grid,
+                        open_stream_file, side_speeds, uneven_records, with_dims)
+from .._sides import (SideStreams, gather, ice_from_centres, layers_that_move, refuse_other_times,
+                      stretch_of_height, velocity_names, vertical_velocity)
+from ._grid import (CENTRE, FACES, HEAD, ON_U, ON_V, ReaderData, build_mesh, level_axis, lies, load_grid,
                     refuse_below_the_surface)
 
 TIME_DIMS = ("time",)
@@ -68,12 +69,24 @@ def _kind(da: xr.DataArray, three_d: bool) -> str:
     return kind
 
 
+def _not_on_sides(name: str, dims) -> ValueError:
+    return ValueError(f"{HEAD}: {name} {tuple(dims)} does not lie on the cell sides, (yh, xq) for u and (yq, xh) "
+                      "for v: speeds turned to the east and north or brought to the cell centres are not "
+                      "read, nor files with fewer points (_d2)")
+
+
+def _at_centres(ds: xr.Dataset) -> bool:
+    """Whether u and v lie at the cell centres, as the sea ice model may write them."""
+    return all(ds[c].dims[-2:] == ("y", "x") or lies(ds[c].dims, CENTRE) for c in "uv")
+
+
 def _on_sides(raws: list, name: str, place, three_d: bool) -> xr.DataArray:
+    """u or v of the files.  In a 2-D run it may lie at the cell centres: the speeds of the sea ice, which
+    :meth:`Mom6Reader.prepare` tells from those of the water."""
     da = join(raws, name, HEAD, TIME_DIMS, three_d)
-    if da.ndim not in (3, 4) or not lies(da.dims, place):
-        raise ValueError(f"{HEAD}: {name} {da.dims} does not lie on the cell sides, (yh, xq) for u and (yq, xh) "
-                         "for v: speeds turned to the east and north or brought to the cell centres are not "
-                         "read, nor files with fewer points (_d2)")
+    if da.ndim not in (3, 4) or not (lies(da.dims, place) or da.ndim == 3 and not three_d
+                                     and lies(da.dims, CENTRE)):
+        raise _not_on_sides(name, da.dims)
     if three_d and da.ndim != 4:
         raise ValueError(f"{HEAD}: {name} {da.dims} has no levels; a 3-D run needs them")
     if da.ndim == 4 and not three_d:
@@ -223,8 +236,9 @@ def _transports(ds, timestep: int, mesh: Mesh, sides: _ModelSides, stretch, kind
 
 
 @register("mom6")
-class Mom6Reader:
+class Mom6Reader(SideStreams):
     """Reader for the output of one MOM6 run."""
+    ICE_AT_CENTRES = True
 
     @staticmethod
     def load_mesh(mesh_cfg, mode_cfg=None, data_cfg=None) -> Mesh:
@@ -327,6 +341,9 @@ class Mom6Reader:
         kinds = _kind(u, three_d), _kind(v, three_d)
         if kinds[0] != kinds[1]:
             raise ValueError(f"{HEAD}: {u_name} is a {kinds[0]} and {v_name} a {kinds[1]}; both must be the same")
+        centres = [lies(da.dims, CENTRE) for da in (u, v)]
+        if centres[0] != centres[1]:
+            raise _not_on_sides(*((u_name, u.dims) if centres[0] else (v_name, v.dims)))
         cells, levels = (u.shape[-2], v.shape[-1]), str(u.dims[1]) if u.ndim == 4 else None
         sampled, az = getattr(mode_cfg, "sample_vars", None), wanted(mode_cfg, diffusion)
         if az:
@@ -343,7 +360,8 @@ class Mom6Reader:
         def taken(da, dims):
             return with_dims(da if three_d or da.ndim == 3 else da[:, 0], ("time", *z, *dims))
 
-        data = {"u": taken(u, ("y", "xq")), "v": taken(v, ("yq", "x")), **scalars}
+        data = {"u": taken(u, ("y", "x" if centres[0] else "xq")),
+                "v": taken(v, ("y" if centres[1] else "yq", "x")), **scalars}
         eta = _surface_height(raws, getattr(mode_cfg, "var_eta", None), u) if three_d else None
         if eta is not None:
             data["eta"] = eta
@@ -379,16 +397,44 @@ class Mom6Reader:
         """The records must be those of the grid of ``mesh.meshpath``."""
         rd = mesh.reader_data
         got = (u.shape[-2], v.shape[-1]), (v.shape[-2], u.shape[-1])
-        if got != (rd.shape, rd.shape_q):
+        if got != (rd.shape, rd.shape if lies(u.dims, CENTRE) else rd.shape_q):
             raise ValueError(f"{HEAD}: the velocities have {got[0]} cells and {got[1]} corners, mesh.meshpath "
                              f"{rd.shape} and {rd.shape_q}: cut the static file and the output alike")
         for da in (u, v):
-            for dim in map(str, da.dims[-2:]):
-                want = rd.axes.get(dim)
-                if want is not None and dim in da.coords and not np.allclose(da[dim].values, want, atol=1e-4):
-                    raise ValueError(f"{HEAD}: the axis {dim} of {da.name} runs from {da[dim].values[0]:g} to "
-                                     f"{da[dim].values[-1]:g}, that of mesh.meshpath from {want[0]:g} to "
-                                     f"{want[-1]:g}: files of another region")
+            Mom6Reader._refuse_other_axes(da, rd)
+
+    @staticmethod
+    def _refuse_other_axes(da, rd) -> None:
+        for dim in map(str, da.dims[-2:]):
+            # the sea ice model calls its axes T and B
+            want = rd.axes.get(dim.replace("T", "h").replace("B", "q"))
+            if want is not None and dim in da.coords and not np.allclose(da[dim].values, want, atol=1e-4):
+                raise ValueError(f"{HEAD}: the axis {dim} of {da.name} runs from {da[dim].values[0]:g} to "
+                                 f"{da[dim].values[-1]:g}, that of mesh.meshpath from {want[0]:g} to "
+                                 f"{want[-1]:g}: files of another region")
+
+    @staticmethod
+    def _open_stream_file(path) -> xr.Dataset:
+        return open_stream_file(path, TIME_DIMS)
+
+    @staticmethod
+    def _stream_shapes(mesh, role) -> list:
+        rd = mesh.reader_data
+        if not isinstance(rd, ReaderData):
+            return []
+        (ny, nx), (nyq, nxq) = rd.shape, rd.shape_q
+        return [(ny, nx), *{"u": [(ny, nxq)], "v": [(nyq, nx)]}.get(role, [])]
+
+    @classmethod
+    def open_stream(cls, spec, mesh, mode_cfg, *, vector_roles=()) -> xr.Dataset:
+        """:meth:`~kelp.readers._sides.SideStreams.open_stream`; refuses files of another region."""
+        ds = super().open_stream(spec, mesh, mode_cfg, vector_roles=vector_roles)
+        for name in ds.data_vars:
+            try:
+                cls._refuse_other_axes(ds[name], mesh.reader_data)
+            except ValueError as exc:
+                raise ValueError(f"{spec.prefix}{exc}") from None
+        return ds
 
     @staticmethod
     def variable_files(config, var) -> list:
@@ -426,15 +472,14 @@ class Mom6Reader:
     def prepare(mesh, ds, *, mode_cfg=None, keep_gaps=False) -> None:
         """Refuse mass transports without a density; read the first record, say how much of the transport
         was brought above the floors, and compare the density with the speeds of the files."""
-        if keep_gaps:
-            raise ValueError(f"{HEAD}: the speeds of the sea ice cannot be the velocity of the run: "
-                             "this reader takes the currents of the model")
         rd, kind = mesh.reader_data, ds["u"].attrs.get("kind")
+        if _at_centres(ds) and not keep_gaps:
+            raise _not_on_sides(ds["u"].attrs["name_in_files"], ("yh", "xh"))
         if kind == "mass" and rd.rho0 is None:
             raise ValueError(f"{HEAD}: {ds['u'].attrs['name_in_files']} is a mass transport (kg s-1), and the "
                              "reference density of the run is not in the static file: set mesh.rho0. It is RHO_0 "
                              "in MOM_parameter_doc.all of the run, 1035.0 unless the run changed it")
-        Mom6Reader.read_velocities(ds, 0, mesh, mode_cfg)
+        Mom6Reader.read_velocities(ds, 0, mesh, mode_cfg, keep_gaps=keep_gaps)
         if not bool(getattr(mode_cfg, "Fdrift3D", False)):
             return
         sides = _ModelSides(mesh)
@@ -464,8 +509,13 @@ class Mom6Reader:
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
-                        velocity_float32=False) -> VelocityField:
-        """One record.  The speeds of a 3-D run are the transports of the model over the sides at rest."""
+                        velocity_float32=False, keep_gaps=False, cover=None) -> VelocityField:
+        """One record.  The speeds of a 3-D run are the transports of the model over the sides at rest.
+
+        ``keep_gaps``: the speeds are those of the sea ice, on the sides, where those without a number stay
+        so, or at the cell centres, from which a side takes them from its cells with ice alone: those with a
+        number where the concentration ``cover`` (:class:`~kelp.readers._sides.IceCover`) reaches its floor.
+        """
         three_d, dtype = bool(getattr(mode_cfg, "Fdrift3D", False)), np.float32 if velocity_float32 else np.float64
         rd, stretch = mesh.reader_data, None
         if three_d:
@@ -479,9 +529,14 @@ class Mom6Reader:
                 face = mesh.sides.side_width * sides.mesh(k)
                 u[k] = np.divide(u[k], face, out=np.zeros(face.size), where=face > 0)
             u = u.astype(dtype, copy=False)
+        elif keep_gaps and _at_centres(ds):
+            u = ice_from_centres(ds, timestep, mesh, rd.cells, rd.u_ids.size, rd.side_levels == 0, cover, dtype)
         else:
+            for c, own, place, name in zip("uv", (("y", "xq"), ("yq", "x")), (ON_U, ON_V), velocity_names(mode_cfg)):
+                if not (ds[c].dims[-2:] == own or lies(ds[c].dims, place)):
+                    raise _not_on_sides(name, ds[c].dims[-2:])
             u = side_speeds(ds, timestep, rd.u_ids, rd.v_ids, None, rd.side_levels == 0, head=HEAD, three_d=False,
-                            dtype=dtype, names=velocity_names(mode_cfg))
+                            dtype=dtype, names=velocity_names(mode_cfg), keep_gaps=keep_gaps)
         return VelocityField(
             u=u, v=np.empty(0, u.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
             w=vertical_velocity(u, mesh.sides, mode_cfg) if three_d else None, stretch=stretch,

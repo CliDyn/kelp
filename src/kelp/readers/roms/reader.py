@@ -22,9 +22,9 @@ from .. import register, set_meshpath
 from .._az import AzField, check_az, record_az, wanted
 from .._records import (cell_scalars, decode, files, held, iso_date, join, once, open_raw_file,
                         open_scalars, side_speeds, uneven_records, with_dims)
-from .._sides import (layers_that_move, refuse_other_times, side_stretch, stretch_of_height,
+from .._sides import (SideStreams, layers_that_move, refuse_other_times, side_stretch, stretch_of_height,
                       velocity_names, vertical_velocity)
-from ._grid import HEAD, build_mesh, load_grid
+from ._grid import HEAD, ReaderData, build_mesh, load_grid
 
 #: the time of a file: the names of its dimension and of its variable
 CLOCKS = ("ocean_time", "time", "scrum_time")
@@ -153,7 +153,7 @@ def _side_stretch(J: np.ndarray, outer: np.ndarray, mesh: Mesh) -> np.ndarray:
 
 
 @register("roms")
-class RomsReader:
+class RomsReader(SideStreams):
     """Reader for the output of one run of ROMS or CROCO."""
 
     @staticmethod
@@ -325,18 +325,30 @@ class RomsReader:
     @staticmethod
     def prepare(mesh, ds, *, mode_cfg=None, keep_gaps=False) -> None:
         """Refuse records of another grid, read the first record."""
-        if keep_gaps:
-            raise ValueError(f"{HEAD}: the speeds of the sea ice cannot be the velocity of the run: "
-                             "this reader takes the currents of the model")
         RomsReader._refuse_other_shape(ds, mesh, bool(getattr(mode_cfg, "Fdrift3D", False)))
-        RomsReader.read_velocities(ds, 0, mesh, mode_cfg)
+        RomsReader.read_velocities(ds, 0, mesh, mode_cfg, keep_gaps=keep_gaps)
+
+    @staticmethod
+    def _open_stream_file(path) -> xr.Dataset:
+        return xr.decode_cf(_on_time(open_raw_file(path), None, path), decode_times=False, decode_coords=False)
+
+    @staticmethod
+    def _stream_shapes(mesh, role) -> list:
+        rd = mesh.reader_data
+        if not isinstance(rd, ReaderData):
+            return []
+        ny, nx = rd.shape
+        return [(ny - (role == "v"), nx - (role == "u"))]
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
-                        velocity_float32=False) -> VelocityField:
+                        velocity_float32=False, keep_gaps=False) -> VelocityField:
         """One record.  The speeds of a 3-D run are times the thickness of the side now over that at
         rest, so that they carry the transport of the model through the sides at rest.  Refused where
-        water crosses a side of land that is not known as a river."""
+        water crosses a side of land that is not known as a river.
+
+        ``keep_gaps``: the speeds are those of the sea ice; a side without a number stays so, but no ice
+        leaves through a river."""
         rd, three_d = mesh.reader_data, bool(getattr(mode_cfg, "Fdrift3D", False))
 
         def no_other_river(speeds):
@@ -351,7 +363,10 @@ class RomsReader:
         closed = np.broadcast_to(rd.closed, (rd.n_layers, rd.closed.size)) if three_d else rd.closed
         u = side_speeds(ds, timestep, rd.u_ids, rd.v_ids, None, closed, head=HEAD, three_d=three_d,
                         dtype=np.float32 if velocity_float32 else np.float64,
-                        names=velocity_names(mode_cfg), look=no_other_river)
+                        names=velocity_names(mode_cfg), look=None if keep_gaps else no_other_river,
+                        keep_gaps=keep_gaps)
+        if keep_gaps:
+            u[rd.rivers] = np.nan_to_num(u[rd.rivers])
         stretch = None
         if three_d:
             stretch, outer = _stretch(ds, timestep, mesh)

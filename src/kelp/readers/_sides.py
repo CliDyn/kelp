@@ -24,7 +24,7 @@ sides.
 from __future__ import annotations
 
 import dataclasses
-from typing import Callable, Optional, Sequence, Tuple
+from typing import Callable, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 import xarray as xr
@@ -500,6 +500,82 @@ def refuse_speeds_on_land(speeds: np.ndarray, names: Tuple[str, str]) -> None:
                          f"speeds at the U and V points of the grid ({', '.join(names)})")
 
 
+class IceCover(NamedTuple):
+    """Which cells of a file have sea ice."""
+    names: Tuple[str, ...]      #: the variables whose sum is the concentration
+    scale: float                #: the factor that makes a fraction of it
+    floor: float                #: a cell with this fraction, or more, has ice
+
+    def reached(self, ds: xr.Dataset, timestep: int) -> np.ndarray:
+        """bool, one value for each cell of the file, in its order; False where it has no number."""
+        parts = (np.asarray(ds[n].isel(time=timestep).values, np.float64).reshape(-1) for n in self.names)
+        return sum(map(np.nan_to_num, parts)) * self.scale >= self.floor
+
+
+def side_of_ice(first: np.ndarray, second: np.ndarray, part_first, part_second) -> np.ndarray:
+    """The speeds of the ice through the sides between two cells each.
+
+    A model that writes the ice speeds at the cell centres holds in water without ice the speed 0, an
+    old one or no number.  None of them is a speed of the ice, so a side takes it from its cells with
+    ice alone.
+
+    Parameters
+    ----------
+    first, second : np.ndarray, (S,)
+        The speed of each cell normal to the side, times its weight; NaN without ice.
+    part_first, part_second : float or np.ndarray, (S,)
+        The weights; their sum is 1.
+
+    Returns
+    -------
+    np.ndarray, (S,)
+        NaN where neither cell has ice.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(np.isnan(second), first / part_first,
+                        np.where(np.isnan(first), second / part_second, first + second))
+
+
+def ice_from_centres(ds: xr.Dataset, timestep: int, mesh: Mesh, cells: np.ndarray, n_u: int,
+                     closed: np.ndarray, cover: Optional[IceCover], dtype=np.float64) -> np.ndarray:
+    """One record of ice speeds at the centres of a raster, on the sides of the mesh.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        ``u`` and ``v`` along the axes of the cells, ``(time[, z], row, column)``, and the variables of
+        ``cover``.
+    timestep : int
+    mesh : Mesh
+    cells : np.ndarray of int, (E,)
+        Flat index of each cell in the raster.
+    n_u : int
+        The first sides carry u (W, E), the others v.
+    closed : np.ndarray of bool, (S,)
+    cover : IceCover, optional
+        None: a cell has ice where its speeds are numbers.
+
+    Returns
+    -------
+    np.ndarray, (S,)
+        0 on closed sides, else that of the cells with ice (:func:`side_of_ice`), of both the mean.
+    """
+    ids = cells[:mesh.sides.n_wet]
+    first = ds.isel(time=timestep, **({"z": 0} if "z" in ds.dims else {}))
+    u, v = (np.asarray(first[c].values, np.float64).reshape(-1)[ids] for c in "uv")
+    ice = np.isfinite(u) & np.isfinite(v)
+    if cover is not None:
+        ice &= cover.reached(ds, timestep)[ids]
+    a, b = mesh.sides.side_cells.T
+    b = np.where(b < 0, a, b)
+    out = np.empty(a.size, dtype)
+    for speeds, part in ((u, slice(None, n_u)), (v, slice(n_u, None))):
+        speeds = np.where(ice, speeds, np.nan)
+        out[part] = side_of_ice(0.5 * speeds[a[part]], 0.5 * speeds[b[part]], 0.5, 0.5)
+    out[closed] = 0.0
+    return out
+
+
 class SideStreams:
     """The sea ice of a C-grid model as an auxiliary stream (:mod:`kelp.readers.streams`) on the
     run's own mesh: a mixin of its reader.
@@ -513,7 +589,22 @@ class SideStreams:
       dimension named ``time``;
     - ``_stream_shapes(mesh, role) -> list of tuple``: the raster shapes a variable of the role
       may have; empty for a mesh that this reader did not make.
+
+    A model that writes the ice speeds at the cell centres sets ``ICE_AT_CENTRES``; its
+    ``read_velocities`` has the keyword ``cover`` too (:class:`IceCover`; None: a cell has ice where its
+    speed is a number) and brings them to the sides by :func:`side_of_ice`.
     """
+    ICE_AT_CENTRES = False
+
+    @classmethod
+    def ice_read_kwargs(cls, *, conc_var: str, floor: float, scale: float, thick_var=None,
+                        thick_is_volume=False) -> dict:
+        """The keywords of ``read_velocities`` where the velocity of the run is that of the ice."""
+        return {"keep_gaps": True, **cls._cover_kwargs((conc_var,), scale, floor)}
+
+    @classmethod
+    def _cover_kwargs(cls, names, scale: float, floor: float) -> dict:
+        return {"cover": IceCover(tuple(names), scale, floor)} if cls.ICE_AT_CENTRES else {}
 
     @classmethod
     def open_stream(cls, spec, mesh, mode_cfg, *, vector_roles=()) -> xr.Dataset:
@@ -578,7 +669,9 @@ class SideStreams:
 
         ``u``: the speeds of all sides ``(S,)``, NaN where the file has no number, 0 on closed
         sides; ``v``: empty; every other role: the cells ``(E,)``, its variables summed.
-        ``open_water_ok`` and ``ice_guard`` change nothing: a missing side is not refused.
+        ``ice_guard`` ``(role of the cover, "u", "v", factor to a fraction, floor)`` says which cells
+        have ice, for speeds at the cell centres.  ``open_water_ok`` changes nothing: a missing side is
+        not refused.
         """
         from .streams import role_names, stream_record, surface_view
         members, mode, out = role_names(names), surface_view(mode_cfg), {}
@@ -588,11 +681,15 @@ class SideStreams:
             return xr.Dataset({n: r.set_dims(("time", *r.dims)) for n, r in recs.items()}).load()
 
         if "u" in members and "v" in members:
-            (u,), (v,) = members.pop("u"), members.pop("v")
+            (u,), (v,), more = members.pop("u"), members.pop("v"), {}
+            if ice_guard is not None:
+                role, _, _, scale, floor = ice_guard
+                more = cls._cover_kwargs(members[role], scale, floor)
+            cover = more["cover"].names if more else ()
             try:
                 out["u"] = cls.read_velocities(
-                    record(u=u, v=v), 0, grid.mesh, dataclasses.replace(mode, var_u=u, var_v=v),
-                    keep_gaps=True).u
+                    record(u=u, v=v, **{n: n for n in cover}), 0, grid.mesh,
+                    dataclasses.replace(mode, var_u=u, var_v=v), keep_gaps=True, **more).u
             except ValueError as exc:
                 raise ValueError(f"data.aux_streams.{ds.attrs.get('kelp_stream', '?')}: {exc}") from None
             out["v"] = out["u"][:0]

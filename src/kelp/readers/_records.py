@@ -23,7 +23,7 @@ from ._sides import gather, refuse_other_times, refuse_speeds_on_land
 from ._tiles import tile_dim, tiles_first
 
 __all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "iso_date", "join", "once",
-           "open_raw_file", "open_scalars", "side_speeds", "with_dims"]
+           "open_raw_file", "open_scalars", "open_stream_file", "side_speeds", "with_dims"]
 
 #: a message lists no more variables of the files than this
 MOST_NAMES = 15
@@ -55,6 +55,14 @@ def open_raw_file(path, drop: Sequence[str] = ()) -> xr.Dataset:
     """One file as it is, without the variables ``drop``: only the variables of the run are decoded
     (:func:`decode`)."""
     return xr.open_dataset(path, engine=_detect_engine(path), decode_cf=False, drop_variables=list(drop))
+
+
+def open_stream_file(path, time_dims: Sequence[str]) -> xr.Dataset:
+    """One file of sea ice for :class:`kelp.readers._sides.SideStreams`: its numbers decoded, its times
+    not, its time dimension named ``time``."""
+    raw = xr.open_dataset(path, engine=_detect_engine(path), decode_times=False, decode_coords=False)
+    dim = next((d for d in raw.dims if is_time(d, time_dims)), "time")
+    return raw if dim == "time" else raw.rename({dim: "time"})
 
 
 def iso_date(text, what: str, head: str) -> Optional[str]:

@@ -83,6 +83,7 @@ class ReaderData:
     v_ids: np.ndarray
     closed: np.ndarray          #: (S,) bool
     walls: np.ndarray           #: the closed sides of water
+    rivers: np.ndarray          #: the open sides behind which is land
     shape: Tuple[int, int]      #: rows and columns of rho
     n_layers: int               #: 0 in a 2-D run
     rim: Optional[Rim]          #: None in a 2-D run
@@ -421,7 +422,9 @@ def build_mesh(grid: Grid, name: str, *, rotate=None, r_earth: Optional[float] =
     closed, of_water = ids.side_levels == 0, np.zeros(ids.side_levels.size, bool)
     of_water[sides.cell_sides[:sides.n_wet]] = True
     mesh.reader_data = ReaderData(
-        cells=cells, u_ids=u_ids, v_ids=v_ids, closed=closed, walls=np.flatnonzero(closed & of_water), shape=(ny, nx),
+        cells=cells, u_ids=u_ids, v_ids=v_ids, closed=closed, walls=np.flatnonzero(closed & of_water),
+        rivers=np.flatnonzero(np.concatenate([grid.river_u.reshape(-1)[u_ids], grid.river_v.reshape(-1)[v_ids]])),
+        shape=(ny, nx),
         n_layers=0 if grid.layers is None else grid.layers.C.size - 1, rim=rim, time_origin=time_origin,
         layout=_layout(grid, outside[wet[outside]], time_origin))
     return mesh

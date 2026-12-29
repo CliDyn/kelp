@@ -3167,19 +3167,10 @@ def _run_single_realization(
             thick_is_volume=(_thick is not None and modules.ice_source.thick_is_volume))
         # the coastal flags of the post-step evaluation, built once
         build_boundary_info(mesh)
-        from .readers import _READERS
-        if reader is _READERS.get("healpix"):
-            from .readers.healpix import IceReadArgs
-            ice_read_kwargs = {"ice": IceReadArgs(conc_var=ice_decision.conc_var,
-                                                  floor=ice_decision.floor,
-                                                  scale=ice_decision.scale,
-                                                  thick_var=_primary_thick(modules))}
-        elif mesh.sides is not None:
-            ice_read_kwargs = {"keep_gaps": True}
-        elif hasattr(reader, "ice_read_kwargs"):
-            ice_read_kwargs = reader.ice_read_kwargs(
-                conc_var=ice_decision.conc_var, floor=ice_decision.floor,
-                scale=ice_decision.scale, thick_var=_thick, thick_is_volume=ice_args.thick_is_volume)
+        from .readers import ice_read_kwargs as _ice_kwargs
+        ice_read_kwargs = _ice_kwargs(
+            reader, mesh, conc_var=ice_decision.conc_var, floor=ice_decision.floor,
+            scale=ice_decision.scale, thick_var=_thick, thick_is_volume=ice_args.thick_is_volume)
     # a value missing in a scalar a module reads stays missing (the module counts it)
     _module_scalars = tuple(getattr(modules, "primary_scalars", ()))
     if _module_scalars and hasattr(reader, "module_read_kwargs"):
@@ -5913,13 +5904,12 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
 
         def first_record():
             kw = {}
-            if run_modules.primary_mask is not None and config.mesh.type == "healpix":
-                from .readers.healpix import IceReadArgs
-                d = decision_of(start, starts.index(start))
-                kw["ice"] = IceReadArgs(conc_var=d.conc_var, floor=d.floor, scale=d.scale,
-                                        thick_var=_primary_thick(run_modules))
-            elif run_modules.primary_mask is not None and mesh.sides is not None:
-                kw["keep_gaps"] = True
+            if run_modules.primary_mask is not None:
+                from .readers import ice_read_kwargs
+                d, thick = decision_of(start, starts.index(start)), _primary_thick(run_modules)
+                kw = ice_read_kwargs(
+                    reader, mesh, conc_var=d.conc_var, floor=d.floor, scale=d.scale, thick_var=thick,
+                    thick_is_volume=thick is not None and run_modules.ice_source.thick_is_volume)
             return reader.read_velocities(ds, idx0, mesh, config.mode,
                                           diffusion=config.numerics.diffusion, **kw)
 

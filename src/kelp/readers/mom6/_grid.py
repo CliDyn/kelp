@@ -25,9 +25,11 @@ HEAD = "MOM6 reader"
 THIN = 0.1
 #: names of the depth and the area of the cells in the static file
 DEPTH, AREA = ("deptho", "depth_ocean"), ("areacello", "area_t")
-#: the last two dimensions of a variable at the cell centres, on the u and on the v sides
-CENTRE, ON_U, ON_V = (re.compile(p) for p in (r"[yj]h(_sub\d+)? [xi]h(_sub\d+)?", r"[yj]h(_sub\d+)? [xi]q(_sub\d+)?",
-                                              r"[yj]q(_sub\d+)? [xi]h(_sub\d+)?"))
+#: the last two dimensions of a variable at the cell centres, on the u and on the v sides, in files of
+#: the ocean (yh, xh, yq, xq) and of its sea ice (yT, xT, yB, xB)
+CENTRE, ON_U, ON_V = (re.compile(p) for p in (
+    r"[yj][hT](_sub\d+)? [xi][hT](_sub\d+)?", r"[yj][hT](_sub\d+)? [xi][qB](_sub\d+)?",
+    r"[yj][qB](_sub\d+)? [xi][hT](_sub\d+)?"))
 #: the levels in metres to which the model brings its own layers
 LEVELS = re.compile(r"z\w*_l")
 #: and their interfaces
