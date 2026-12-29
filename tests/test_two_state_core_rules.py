@@ -205,8 +205,7 @@ def test_reentrainment_owns_surface_hit():
 # 4. the capability rows
 # ---------------------------------------------------------------------------
 
-_OTHER = ("two-state ice runs on fesom2, on healpix or on meshes with velocities on the cell sides "
-          "in this version")
+_OTHER = "two-state ice does not run on this mesh in this version"
 
 
 def test_rows():

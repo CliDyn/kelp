@@ -144,15 +144,18 @@ Horizontal diffusion in 3-D uses `uniform` on every mesh, or `hastings1970` (one
 | biofouling_2d | any | any | 2d | any | any | biofouling | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
 | regulated_sinking_2d | any | any | 2d | any | any | regulated_sinking | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
 | sigma_nodes | numba | nodes | sigma | any | any | biofouling, regulated_sinking, bgc_traits, windage, stokes | yes | the surface, the bed and the layer of the sigma column of the particle |
-| sigma_other | numba | any | sigma | any | any | any | no | on sigma layers a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes and oil in this version |
+| sigma_sea_ice | numba | node_streams | sigma | any | any | sea_ice/two_state | yes | two-state ice above sigma layers: a particle in the ice lies at the surface |
+| sigma_other | numba | any | sigma | any | any | any | no | on sigma layers a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and two-state sea_ice in this version |
 | sea_ice_two_state_fesom2 | numba | fesom2 | any | any | any | sea_ice/two_state | yes | two-state ice on the FESOM2 node mesh |
 | sea_ice_two_state_healpix | numba | healpix | any | any | any | sea_ice/two_state | yes | two-state ice on the HEALPix dual mesh |
 | sea_ice_two_state_side | numba | side | 2d | any | any | sea_ice/two_state | yes | two-state ice of the containing cell |
-| sea_ice_two_state_other | any | any | any | any | any | sea_ice/two_state | no | two-state ice runs on fesom2, on healpix or on meshes with velocities on the cell sides in this version |
+| sea_ice_two_state_nodes | numba | node_streams | any | any | any | sea_ice/two_state | yes | two-state ice of the nodes around the particle |
+| sea_ice_two_state_other | any | any | any | any | any | sea_ice/two_state | no | two-state ice does not run on this mesh in this version |
 | sea_ice_fesom2 | numba | fesom2 | 2d | any | off | sea_ice/pure | yes | pure-ice mode on the FESOM2 node mesh |
 | sea_ice_healpix | numba | healpix | 2d | any | off | sea_ice/pure | yes | pure-ice mode on the HEALPix dual mesh |
 | sea_ice_side | numba | side | 2d | any | off | sea_ice/pure | yes | pure-ice mode with the ice of the containing cell |
-| sea_ice_other | any | any | any | any | any | sea_ice/pure | no | pure-ice mode runs 2-D on fesom2, on healpix or on meshes with velocities on the cell sides, with horizontal diffusion off, in this version |
+| sea_ice_nodes | numba | node_streams | 2d | any | off | sea_ice/pure | yes | pure-ice mode with the ice of the nodes around the particle |
+| sea_ice_other | any | any | any | any | any | sea_ice/pure | no | pure-ice mode runs in 2-D with horizontal diffusion off, where the reader gives the ice at the nodes or on the cell sides |
 | default | any | any | any | any | any | any | yes | the fixed-step Euler, RK2 and RK4 paths |
 
 The first matching row decides.

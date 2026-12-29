@@ -18,10 +18,12 @@ from ...core.config import az_kick_runs
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import _TIME_UNIT_SECONDS, register, resolve_w_sign, set_meshpath
+from .._node_streams import NodeStreams, element_areas, elements_to_nodes
 from .._records import decode, files, held, join, once, open_raw_file
 from .._sides import refuse_other_times
 from .._sigma import layer_mean
 from .._w_source import ZERO_HINT, no_water_w
+from ._ice import elements_with_ice
 from ._mesh import HEAD, load
 
 TIME_DIMS = ("time",)
@@ -29,6 +31,8 @@ TIME_DIMS = ("time",)
 CLOCKS = ("time", "Itime", "Itime2", "Times", "iint")
 #: arrays over a dimension of their own name, which older versions of xarray refuse; the mesh reads them
 LEVELS = ("siglay", "siglev")
+#: the speed of the ice in the files, and what says where there is ice
+ICE_SPEED, COVER = ("uuice", "vvice"), "aice"
 #: 1 where a node is dry, made from ``wet_nodes`` of the files
 DRY = "dry_nodes"
 #: (u, v) of the model, the first pair in the files is taken; the depth mean only by its name
@@ -148,8 +152,27 @@ def _one_layer(da: xr.DataArray, mode_cfg) -> xr.DataArray:
 
 
 @register("fvcom")
-class FvcomReader:
+class FvcomReader(NodeStreams):
     """Reader for the output of one run of FVCOM."""
+
+    STREAM_PLACES = {"node": "node", "nele": "element", "siglay": "layer", "siglev": "interface"}
+    STREAM_ICE = ("vice", "vsno")
+    _elements_with_ice = staticmethod(elements_with_ice)
+
+    @staticmethod
+    def _open_stream_files(paths) -> dict:
+        raws = [_on_time(open_raw_file(p, drop=LEVELS), p) for p in paths]
+        paths, raws, _ = once(paths, raws, HEAD, TIME_DIMS)
+        return {p: xr.decode_cf(r, decode_times=False, decode_coords=False).chunk({"time": 1})
+                for p, r in zip(paths, raws)}
+
+    @staticmethod
+    def _along_projection(ds) -> bool:
+        return str(ds.attrs.get("CoordinateSystem", "")) == "Cartesian"
+
+    @staticmethod
+    def _stream_turn(mesh):
+        return mesh.reader_data.turn
 
     @staticmethod
     def load_mesh(mesh_cfg, mode_cfg=None) -> Mesh:
@@ -254,6 +277,10 @@ class FvcomReader:
             da = _field(raws, "wet_nodes" if made else name, f"the sampled variable {name}", "node",
                         ("", "siglay", "siglev"))
             data[name] = 1 - da if made else da
+        if u_name == ICE_SPEED[0]:
+            what = "the speed of the ice needs the ice cover, which tells it from open water"
+            for name in (COVER, *(n for n in FvcomReader.STREAM_ICE if _in_files(raws, n))):
+                data.setdefault(name, _field(raws, name, what, "node", ("",)))
         times = data["u"]["time"].values
         for name, da in data.items():
             refuse_other_times(HEAD, names.get(name, name), da["time"].values, u_name, times)
@@ -295,7 +322,8 @@ class FvcomReader:
 
     @staticmethod
     def probe_uv_layout(ds, mode_cfg=None, mesh=None) -> str:
-        return "element"
+        """``"node"`` for the speed of the ice, which :meth:`read_velocities` brings to the nodes."""
+        return "node" if ds["u"].attrs["name_in_files"] == ICE_SPEED[0] else "element"
 
     @staticmethod
     def prepare(mesh, ds, *, mode_cfg=None) -> None:
@@ -328,6 +356,11 @@ class FvcomReader:
         if ds.attrs["along_projection"]:
             a = mesh.reader_data.turn
             u, v = a[0] * u + a[1] * v, a[2] * u + a[3] * v
+        layout = FvcomReader.probe_uv_layout(ds)
+        if layout == "node":
+            extra = {name: read(name) for name in FvcomReader.STREAM_ICE if name in ds}
+            weights = element_areas(mesh) * elements_with_ice(read(COVER), extra, u, v, mesh)
+            u, v = (elements_to_nodes(a, weights, np.asarray(mesh.elem_nodes), mesh.n_nodes) for a in (u, v))
         w = az = None
         if three_d:
             w = np.zeros((n, mesh.n_nodes)) if "w" not in ds else (
@@ -336,7 +369,7 @@ class FvcomReader:
                 az = read(diffusion.var_az, n)
         return VelocityField(
             u=u.astype(dtype, copy=False), v=v.astype(dtype, copy=False),
-            w=None if w is None else w.astype(dtype, copy=False), az=az, uv_layout="element",
+            w=None if w is None else w.astype(dtype, copy=False), az=az, uv_layout=layout,
             eta=read("eta") if "eta" in ds else np.zeros(mesh.n_nodes),
             scalars=(FvcomReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))

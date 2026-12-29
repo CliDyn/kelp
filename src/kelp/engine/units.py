@@ -29,7 +29,8 @@ UNIT_CLASSES: Dict[str, Tuple[str, ...]] = {
                      "uE m-2 s-1", "µE m-2 s-1", "umol photons m-2 s-1"),
     "mg m-3": ("mg m-3", "mg/m3", "mg m**-3", "mg m^-3", "mg Chl m-3", "mg chl m-3",
                "mg Chl/m3"),
-    "m s-1": ("m s-1", "m/s", "m s**-1", "m s^-1", "m.s-1"),
+    "m s-1": ("m s-1", "m/s", "m s**-1", "m s^-1", "m.s-1", "meters s-1", "metres s-1",
+              "meter s-1", "metre s-1"),
     "m": ("m", "meter", "metre", "meters", "metres"),
     "s": ("s", "second", "seconds", "sec"),
 }

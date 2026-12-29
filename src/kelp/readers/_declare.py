@@ -117,6 +117,9 @@ class ReaderDeclaration:
         The mesh has its scalars on the nodes and u, v on the nodes or the elements, and the reader is
         checked with modules that add a velocity (wind, waves, oil, ...).  Velocities on the cell sides
         have their own way and need no word here.
+    node_streams : bool
+        The reader opens auxiliary streams on the nodes of its own mesh, which modules sample as any
+        field (:mod:`kelp.readers._node_streams`); not only the sea ice on cells and sides.
     """
     mesh_options: Tuple[MeshOption, ...] = ()
     velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
@@ -133,6 +136,7 @@ class ReaderDeclaration:
     computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False
     eddy_velocity: Optional[EddyVelocityNames] = None
     velocity_terms: bool = False
+    node_streams: bool = False
 
 
 def origin_as_text(raw: dict) -> dict:
@@ -177,6 +181,13 @@ def velocity_term_types() -> Tuple[str, ...]:
     from . import _DECLARATIONS, _KNOWN_READERS
     return tuple(name for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
                  if declaration(name).velocity_terms)
+
+
+def node_stream_types() -> Tuple[str, ...]:
+    """The mesh types that declare ``node_streams``."""
+    from . import _DECLARATIONS, _KNOWN_READERS
+    return tuple(name for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
+                 if declaration(name).node_streams)
 
 
 def _owners(option: str) -> str:

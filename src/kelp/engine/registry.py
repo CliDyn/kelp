@@ -141,10 +141,6 @@ _LAYER_INPUTS: Tuple[str, ...] = ("layer", "layer_dz", "on_bed")
 #: expanded at resolution, exempt from the reader rule, evaluated by the core (the ice lock
 #: and the end-of-step evaluation)
 _STREAM_EVALUATORS: Tuple[str, ...] = ("masked_uv", "conc_at")
-#: the stream readers whose fields the core samples for a module: a latitude-longitude grid,
-#: the pixels of a HEALPix grid, and the nodes of the run's own mesh.  Any other reads the sea
-#: ice on the cells and sides of that mesh (``readers._sides.SideStreams``)
-_SAMPLED_STREAM_READERS: Tuple[str, ...] = ("cf_latlon", "fesom2", "healpix")
 #: the fixed head of the outputs of a post_step kernel: a status proposal and, optionally, its
 #: depth; the writes (properties of the kernel's module and mask.<name> outputs) follow the head
 POST_STEP_OUTPUTS: Tuple[Tuple[str, ...], ...] = (("status", "reason", "z"), ("status", "reason"))
@@ -1632,7 +1628,9 @@ def _check_stream_requirement(name: str, req: FieldRequirement,
         if req.params is not None:
             raise ValueError(f"{head}: params are read by an evaluator; valid: params=None "
                              "without one")
-        if reader not in _SAMPLED_STREAM_READERS:
+        from ..readers._declare import node_stream_types
+        # any other reads the sea ice on the cells and sides of its mesh (readers._sides.SideStreams)
+        if reader not in ("cf_latlon", *node_stream_types()):
             raise ValueError(f"modules.{name}: data.aux_streams.{req.stream} has the reader "
                              f"{reader}, whose streams carry the sea ice of the run's own mesh "
                              f"alone, and the module reads the {named} as a plain field; valid: "
@@ -1645,8 +1643,7 @@ def _check_stream_requirement(name: str, req: FieldRequirement,
             raise ValueError(f"modules.{name}: the ice velocity ({named}) of data.aux_streams."
                              f"{req.stream} must be on the run's own mesh, and the stream has the "
                              f"reader {reader}; valid: an aux stream with the reader of the "
-                             "run's mesh (fesom2, healpix, or one with velocities on the cell "
-                             "sides)")
+                             "run's mesh")
         params = req.params
         if req.evaluator == "masked_uv":
             shaped = (req.role == "active_stage" and params is not None

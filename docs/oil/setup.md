@@ -190,7 +190,7 @@ The following are refused before any output and in `kelp info`:
 - an `ice_stream` with `reader: cf_latlon` (`"modules.oil: the ice velocity
   (...) of data.aux_streams.<name> must be on the run's own mesh, and the
   stream has the reader cf_latlon; valid: an aux stream with the reader of the
-  run's mesh (fesom2, healpix, or one with velocities on the cell sides)"`);
+  run's mesh"`);
 - any seed row with a non-zero release depth (`"release depth <z> m at seed row
   <n>; valid: 0 (a surface release; subsurface releases arrive in a later
   version)"`);
