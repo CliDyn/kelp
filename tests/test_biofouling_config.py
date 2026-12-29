@@ -28,7 +28,7 @@ GROWTHS = {"none": {"growth": "none"}, "npp": {}, "npp_denom": {"npp_denom_vars"
 NOT_FINITE = "; valid: a finite number"
 STREAM_NAME = "the name of a stream of data.aux_streams"
 TEMP_VALID = ("K, kelvin, Kelvin, degC, deg_C, degree_C, degrees_C, degree_Celsius, degrees_Celsius, celsius, "
-              "Celsius, C, grad C")
+              "Celsius, C, grad C, °C")
 
 
 @pytest.fixture(autouse=True)

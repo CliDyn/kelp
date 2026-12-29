@@ -28,6 +28,8 @@ the tracker was developed privately from 2026-06.
 
 ### Fixed
 
+- **Temperatures with the unit `°C`** are accepted (`docs/buoyancy.md` §5). Oceananigans writes this spelling, so settling laws, oil, fouling, melting
+  icebergs, mortality by temperature and derived densities were refused on its files.
 - **An output in place of the input is refused.** With `data.output_path` or a statistics store at the place of a file the run reads, KELP overwrote that file. Now `kelp run` and `kelp info` stop before anything is opened.
 
 ## [1.7.0] - 2026-12-28

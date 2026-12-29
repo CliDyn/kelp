@@ -142,7 +142,7 @@ File metadata cannot reliably distinguish potential temperature / practical sali
 With `temp_var` and `salt_var`, preflight reads the `units` attribute of `temp_var` from the dataset and never guesses:
 
 - **Kelvin spellings** (`K`, `kelvin`, `Kelvin`): `273.15` is subtracted from every sampled temperature before evaluating density and viscosity (`buoyancy_temp_offset = 273.15`).
-- **Celsius spellings** (`degC`, `deg_C`, `degree_C`, `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`): used as is (`buoyancy_temp_offset = 0.0`).
+- **Celsius spellings** (`degC`, `deg_C`, `degree_C`, `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, `°C`): used as is (`buoyancy_temp_offset = 0.0`).
 - **Missing or other `units` attribute:** refused before any output and in `kelp info` (`the temperature variable <temp_var> has no units attribute` or `has units '<u>'`).
 
 A salinity whose `units` say kg/kg (values near 0.035) is refused; no other text is checked, since models write practical salinity as `psu`, `1`, `1e-3`, `g/kg` or without units. With `fixed_water`, `temp` is always in °C (`buoyancy_temp_offset = 0.0`).
@@ -231,7 +231,7 @@ If `buoyancy_layer_cross_steps` is large in the trajectory store or leg summary,
 - **Supported meshes and integrators:**
   - Settling laws require a **3-D run** (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, FESOM-C, FVCOM, HEALPix, NEMO C-grid with `mesh.nemo_grid: cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS or `lonlat_centre`, `cgrid_modules.md`) with Euler, RK2, or RK4 (`rk45` is refused). On a C-grid mesh, prescribed-speed `w_sink` runs use capability row `side_3d_buoyancy` and settling-law runs use `side_3d_buoyancy_v3`; with `resuspend` either uses `side_3d_buoyancy_resuspend`; on ROMS all three use `side_terrain`.
   - With sampled `temp_var`/`salt_var`, `numerics.temporal_reconstruction: pchip` and `mesh.healpix_geometry: pixel` are also refused (primary passive-scalar rules); with `fixed_water`, no primary scalar is sampled, so PCHIP and HEALPix pixel geometry are accepted.
-  - On sigma meshes (`fesomc`, `fvcom`; capability row `buoyancy_v3_sigma`) the water is taken at the depth of the particle below the moving surface. Between two records each record is read at this depth in the column of its own surface, and the two values are blended in time. FESOM-C writes the unit `grad C` and FVCOM writes `degrees_C`; both are accepted.
+  - On sigma meshes (`fesomc`, `fvcom`; capability row `buoyancy_v3_sigma`) the water is taken at the depth of the particle below the moving surface. Between two records each record is read at this depth in the column of its own surface, and the two values are blended in time. FESOM-C writes the unit `grad C`, Oceananigans `°C`, and FVCOM writes `degrees_C`; both are accepted.
   - 2-D runs are refused, with sampled water or `fixed_water` alike (capability row `buoyancy_v3_2d`). The capability rows come before the check of the `layer_dz` that the sampled-water settling kernel reads.
 
 ---
