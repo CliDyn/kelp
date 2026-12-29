@@ -9,6 +9,7 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **Vertical diffusivity of the model (`numerics.diffusion.var_az`) on MITgcm, MOM6, ICON-O, Oceananigans, `lonlat_centre`, and HEALPix** (`docs/diffusion.md` §7, and each model's guide): 3-D vertical mixing now reads a time-varying interface diffusivity from `data.ncinput` or `data.ncinput_scalars` on every 3-D reader except FESOM 1.4 and NEMO `tpoint`. Values on layer centres are refused, viscosities warn, missing values in wet water at starting records are refused (above 5 % on HEALPix), and on side-velocity meshes `A_z` falls linearly to zero at each cell's sea floor. Checked on published CMIP6 ICON-ESM-LR `historical` currents with the 1995-2014 monthly climatology of `difvho`, and on synthetic files for MITgcm, MOM6, Oceananigans, `lonlat_centre`, and HEALPix.
 - **FVCOM: a check of new files** (`docs/fvcom.md` §9): whether the speeds of the files balance the water. Where they do not, particles gather at the shore without a physical reason.
 - **All physics modules on sigma layers** (FVCOM and FESOM-C; `docs/fvcom.md` §6, `docs/capabilities.md`): `windage`, `stokes`, `oil`, `iceberg` in 2-D and 3-D, `biofouling`, `regulated_sinking` and
   `bgc_traits` in 3-D, beside `buoyancy` and `dvm`.

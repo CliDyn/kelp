@@ -62,6 +62,7 @@ simulation.output_writers[:kelp] = NetCDFWriter(model, outputs;
 | `eta` | the layers move with the sea surface (§4) | `eta = model.free_surface.displacement` in the outputs; the files belong to `data.ncinput` |
 | `start_date` | dates in the output, seasons, light, forcing from other files | `global_attributes`, or later `mesh.time_origin` (§5) |
 | tracers | only when they are sampled or a physics module reads them | `model.tracers` |
+| vertical diffusivity `κc` (or `κᶜ`) | only when `diffusion.var_az` is used | diffusivity of the closure at `(Center, Center, Face)` (`z_aaf` or `r_aaf`) |
 
 The writer splits long output into parts (`_part1.nc`, `_part2.nc`). Give all of them as a glob or a list. The format JLD2 is not
 read.
@@ -76,7 +77,7 @@ read.
 | `mesh.rotation` | `fesom2` for particles north of about 60 degrees ([coordinate_frame.md](coordinate_frame.md)) |
 | `data.ncinput` | a file, a glob or a list. It holds `u`, `eta`, and normally `v` and the tracers |
 | `data.ncinput_v` | only when `v` has files of its own |
-| `data.ncinput_scalars` | tracers in other files, at the same times and levels |
+| `data.ncinput_scalars` | tracers, `var_kh`, or `var_az` in other files, at the same times and cells |
 | `data.time_averaging` | `instant` for snapshots, `mean` for averages (§5) |
 | `data.ts_convention` | `teos10` when the model runs with the TEOS-10 equation of state: its temperature and salinity are then Conservative Temperature and Absolute Salinity |
 | `mode.var_u`, `mode.var_v`, `mode.var_eta` | only for names other than `u`, `v`, `eta` (or the Greek letter that the model uses for the sea surface) |
@@ -169,7 +170,8 @@ All messages begin with `Oceananigans reader:` unless the table shows another be
 | `water crosses the edge of the grid at ... in the record of ..., but the speeds there are 0 in mesh.meshpath, a wall, ...` | the file says nowhere which edge is open; no water crossed this one in the records of `mesh.meshpath` that were looked at (up to six). Checked at the start in six records, then in every record that is read | give as `mesh.meshpath` a file in which water crosses this edge; one record is enough, for example cut from the same output |
 | `... files of another grid` | `mesh.meshpath` and `data.ncinput` are not of one run | give files of one run |
 | `the sea surface is no number above the floor in ... cells of the record of ...` | `eta` reaches the floor, or the model blew up | look at the record; `moving_layers: off` hides the problem |
-| `mesh.type 'oceananigans' runs support the constant az_const only` | `diffusion.var_az` is set | use `az_const` |
+| `diffusion.var_az: ... lies on the layer centres (z_aac)` (or `does not lie at the cell centres`, `is not in the files`) | `diffusion.var_az` is not at `(Center, Center, Face)` on all interfaces | write `κc` (or `κᶜ`) on `z_aaf`/`r_aaf`, or use `az_const` |
+| `diffusion.var_az=...: ... wet cells have no value at an interface above their sea floor` | missing values in wet water in a starting record | check the diffusivity field against the grid and times of `u` |
 
 ### Warnings
 
@@ -177,6 +179,7 @@ All messages begin with `Oceananigans reader:` unless the table shows another be
 |---|---|---|
 | `the layers of the model move with the sea surface (r axes), but the files hold no eta: ...` | §4 | write `eta`; in the deep ocean the error is small |
 | `cell_methods of ... are 'time: mean' ...` | `data.time_averaging: instant` on a file of means | `mean` (§5) |
+| `numerics.diffusion.var_az: ... is a viscosity, the mixing of momentum` | a viscosity (`κu`, `κᵘ`, `ν`) was named as `var_az` | take a tracer diffusivity (`κc`, `κᶜ`) instead |
 
 ## 7. Why single tracks differ from the model's own particles
 
@@ -219,9 +222,9 @@ periodic in longitude; `rk45`, `pchip`, and the other options that no C-grid run
 `modules.oil` and `modules.iceberg` with `ice_stream` do not run on this mesh. Wind, waves and light come from
 `reader: cf_latlon` or `reader: healpix` streams as on every mesh ([aux_streams.md](aux_streams.md)); they need dates (§5).
 
-**The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)). In 3-D, spatially varying horizontal diffusion (`numerics.diffusion.scheme: hastings1970`) reads a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)); vertical mixing uses constant `az_const` only.
+**The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)). In 3-D, spatially varying horizontal diffusion (`numerics.diffusion.scheme: hastings1970`) reads a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)). Vertical mixing uses constant `az_const` or the model's diffusivity field `diffusion.var_az` (`κc` or `κᶜ` of the closure at `(Center, Center, Face)`, from `data.ncinput` or `data.ncinput_scalars`, on the times of `u`; a constant background closure used beside it is not in that field). Values on layer centres are refused, viscosities (`κu`, `κᵘ`, `ν`) warn, missing values in wet water at starting records are refused, and `A_z` falls linearly to 0 at each cell's floor ([diffusion.md](diffusion.md) §7). With moving layers (`r_aaf`), the field stays on the interfaces at rest and the kick scales the column by `J`.
 
 **Tested** on the output of a regional case of 30 days with version 0.120, with layers at rest and with moving layers, and on synthetic files with the names, dimensions and attributes that version 0.120 of the model writes
 (`tests/test_oceananigans_reader.py`). Open boundaries, a grid around the Earth, split output, a clock of dates and files of other
-versions were tested only in this form. The numbers stand in
+versions were tested only in this form. No published Oceananigans files with both currents and a vertical diffusivity were found, so `diffusion.var_az` was checked with synthetic files only (`tests/test_var_az_side_readers.py`). The numbers stand in
 [validation_and_performance.md](validation_and_performance.md) §3.

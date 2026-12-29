@@ -14,4 +14,5 @@ User page: [../../mom6.md](../../mom6.md). The mesh, the records and the shared 
 - *Checks of a run:* `prepare` refuses mass transports without `mesh.rho0`, prints the part brought up in the first record, and compares the columns with `uo`, `vo` where the files hold them on the same axis (`u_speed`, `v_speed`; a warning above 2 %).
 - *2-D:* `refuse_below_the_surface` holds for the velocity and for sampled variables: the first level must begin at 0 m by the interfaces in the files; `zl`, the layers of the model, begin there.
 - *Cells left out:* a cell at the edge of the files without its four corners/sides there is not in the mesh, and `layout` counts the wet ones; a wet cell inside with a blank corner (`geolon_c`, `geolat_c`) is refused.
-- Tests: `tests/test_mom6_reader.py`, files from `tests/_mom6_files.py`.
+- *Vertical diffusivity (`diffusion.var_az`):* uses `readers/_az.py` (`_AZ = ("Kd_interface", "Kd_heat", "Kd_salt", "difvho", "difvso")`, `_off_the_interfaces` accepting `z_i` and refusing `zi`, `zl`, other `*_i` axes, and `z_l` centres; `check_var_az = staticmethod(check_az)`).
+- Tests: `tests/test_mom6_reader.py`, `tests/test_var_az_side_readers.py`, files from `tests/_mom6_files.py`.

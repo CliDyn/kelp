@@ -13,7 +13,7 @@ It answers questions about the paths of grains: where the sand, silt or mud of a
 
 It does not answer how much the sea bed grows or is worn away. A particle stands for a grain, not for a layer of the bed, and the bed itself never changes (§8).
 
-The run must be 3-D and forward, with `bed_outcome: to_settled`. It needs the ocean velocity down to the bed and, in nearly every case, vertical mixing (`numerics.diffusion.az_enabled: true`). Without mixing a lifted grain sinks straight back, and KELP warns. The mixing coefficient of the ocean model (`var_az`) can be read on FESOM2, FESOM-C, FVCOM, NEMO and ROMS; on HEALPix, MITgcm, Oceananigans, MOM6, ICON-O and `lonlat_centre` set a constant (`az_const`).
+The run must be 3-D and forward, with `bed_outcome: to_settled`. It needs the ocean velocity down to the bed and, in nearly every case, vertical mixing (`numerics.diffusion.az_enabled: true`). Without mixing a lifted grain sinks straight back, and KELP warns. The mixing coefficient of the ocean model (`var_az`) can be read on every 3-D reader except FESOM 1.4 and NEMO `tpoint` (where a constant `az_const` is used; [diffusion.md](diffusion.md) §7).
 
 ## 2. Settling speed
 

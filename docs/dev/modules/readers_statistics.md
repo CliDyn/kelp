@@ -113,6 +113,11 @@
   `kh_layers`, `kh_check`, `first_records`, and `check_kh_source`. Notes:
   [numerics/diffusion_and_beaching.md](../numerics/diffusion_and_beaching.md); user guide
   [../diffusion/varying_in_3d.md](../../diffusion/varying_in_3d.md).
+- **`readers/_az.py`** — shared `diffusion.var_az` helper for side-velocity readers
+  (`mitgcm`, `mom6`, `icon`, `oceananigans`, `lonlat_centre`, `roms`): `wanted`,
+  `off_interfaces`, `off_levels`, `AzField`, `with_az`, `read_az`, `record_az`,
+  and `check_az`. Notes: [readers/cgrid.md](../readers/cgrid.md); reader guide
+  [../writing_a_cgrid_reader/records.md](../../writing_a_cgrid_reader/records.md).
 - **`readers/_sigma.py`** — shared sigma-column helper `layer_mean` (thickness-weighted
   mean over sigma layers) used by `readers/fesomc.py` and `readers/fvcom/reader.py`.
 - **`readers/_sides.py`** — model-agnostic helpers for C-grid readers:

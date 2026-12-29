@@ -42,17 +42,21 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   `kelp-mitgcm`, checklist 4); `rstar` needs `ETAN`, and `UVELMASS`/`VVELMASS` are refused without the key.
 - ROMS 3-D: no `mesh.moving_layers`, the layers always move with `zeta`, which must be in `data.ncinput`. `mesh.vertical_transform` only for
   files without `Vtransform` (skill `kelp-roms`, checklist 4).
-- Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
-  `var_az` on FESOM2 z-levels, on FESOM-C sigma (a variable on nodes and
-  interfaces: the eddy viscosity `snu` or the tracer diffusivity `Kv`, which
-  is `snu` times `PR_num` of the model's code, `docs/diffusion.md` §7; `Av` is on
-  elements and refused), on FVCOM sigma (`kh` on nodes and interfaces; `km` is a
-  viscosity and warns), on ROMS 3-D (`AKs` / `AKt`) and on NEMO
-  `cgrid` 3-D W points, naming the `grid_W` file in `data.ncinput_scalars`
-  for NEMO): 3-D only, requires `enabled: true`, rejected with `em`/`m1`;
-  `az_const: 0` with no `var_az` is silently dormant; MITgcm, Oceananigans, MOM6, ICON-O,
-   `lonlat_centre`, HEALPix and FESOM 1.4 support `az_const` only (`var_az` is refused). With `var_az`,
-  `az_dt_sub_max` defaults to `300.0` s (`null` with `az_const`).
+- Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s) or
+  `var_az` (supported on every 3-D reader except FESOM 1.4 and NEMO `tpoint`,
+  which support `az_const` only and refuse `var_az`): on FESOM2 z-levels (`Av`),
+  FESOM-C sigma (`snu` or `Kv` on nodes and interfaces; `Av` on elements refused;
+  `docs/diffusion.md` §7), FVCOM sigma (`kh`; `km` warns), HEALPix dual mesh
+  (on the `K` interfaces, in `ncinput` or `ncinput_scalars`), and all
+  side-velocity readers at cell centres on layer interfaces (from `ncinput` or
+  `ncinput_scalars`; layer centres refused; viscosities warn): NEMO `cgrid`
+  (`votkeavt`/`avt`/`difvho`), MITgcm (`KPPdiffT`/`KPPdiffS`/`GGL90Kr`), MOM6
+  (`Kd_interface`/`Kd_heat`/`Kd_salt`/`difvho`/`difvso` on remapped `z_i`),
+  ICON-O (`A_tracer_v_to`/`A_tracer_v_so`/`difvho`/`difvso`), Oceananigans
+  (`κc`/`κᶜ`), ROMS (`AKs`/`AKt`), and `lonlat_centre`. 3-D only, requires
+  `enabled: true`, rejected with `em`/`m1`; `az_const: 0` with no `var_az` is
+  silently dormant. With `var_az`, `az_dt_sub_max` defaults to `300.0` s (`null`
+  with `az_const`).
 - `em`/`m1` + `rk2`/`rk4` requires explicit `composition: split_rk`.
 - `em`/`m1` + `euler` (auto-`combined`) requires `uv_interp: leastsq` —
   `barycentric`/`edge_leastsq` fail at startup, before the writer.

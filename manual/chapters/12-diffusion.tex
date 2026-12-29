@@ -129,8 +129,8 @@ gradient of the fitted plane should the central difference be unavailable near a
 
 In three dimensions on a z-level, side-velocity, or sigma mesh, a vertical diffusivity $A_z$ adds a vertical
 random walk (\conf{az\_enabled}, with a constant \conf{az\_const} on every reader or a three-dimensional
-interface field \conf{var\_az} on FESOM2 z-level runs, FESOM-C and FVCOM sigma runs, NEMO \conf{cgrid} runs and ROMS runs; HEALPix,
-FESOM~1.4, MITgcm, Oceananigans, MOM6, ICON-O and currents at cell centres support \conf{az\_const} only).
+interface field \conf{var\_az} on every three-dimensional reader except FESOM~1.4 and NEMO \conf{tpoint},
+which support \conf{az\_const} only).
 
 With a constant diffusivity $A_z = \conf{az\_const} > 0$, each kick adds a Brownian increment in positive-down
 depth, $\Delta\depx = \sqrt{2A_z\lvert\dt\rvert}\,\xi$, and reflects any overshoot across the column bounds
@@ -168,17 +168,11 @@ is crossed too slowly even at small sub-steps; and when settling, rising, or swi
 sub-step, operator splitting between the kick and vertical advection introduces a first-order error in $h$
 (which is present with constant $A_z$ as well).
 
-\paragraph{Column profile and bounds.} On node and element meshes the field is taken from the nearest node's
-column, linear between interfaces, clamped to the wet part of the column. On three-dimensional side-velocity
-meshes (\code{Mesh.sides}), the field sits on the containing wet cell's column (\fn{SideGrid.az\_columns} and
-\fn{az\_at\_interfaces}): on NEMO \conf{cgrid}, \conf{var\_az} reads a W-point variable (\code{votkeavt},
-\code{avt}, \code{difvho}) from \conf{data.ncinput} or a \code{grid\_W} file named in
-\conf{data.ncinput\_scalars} (never reading its vertical velocity), clips negative values above the sea floor
-to zero, sets $A_z = 0$ at each wet cell's actual floor across partial bottom cells and bottom cells thicker
-than their reference layer (appending the deepest floor to the $A_z$ axis when it extends below the last
-reference interface), and continues that lowest wet layer's linear profile through all deeper rows so the
-profile reaches zero at the exact floor. On ROMS and CROCO, \conf{var\_az} reads \code{AKs} or \code{AKt} on the interfaces of the layers
-of each cell (\srcfile{docs/roms/mixing.md}). Where the layers move with the sea surface (\cref{sec:vert-moving}) the field is given on the
+\paragraph{Column profile and bounds.} On node and element meshes (FESOM2, HEALPix dual, FESOM-C, FVCOM) the field is taken from the nearest node's
+column, linear between interfaces, clamped to the wet part of the column (on HEALPix, on the $K$ interfaces in
+\conf{data.ncinput} or \conf{data.ncinput\_scalars}, refusing layer fields including padded ones and $>5\%$ missing columns at the interface below the first layer, warning on viscosities; \srcfile{docs/healpix.md}). On three-dimensional side-velocity
+meshes (\code{Mesh.sides}: NEMO \conf{cgrid}, MITgcm, MOM6, ICON-O, Oceananigans, ROMS/CROCO, \code{lonlat\_centre}), the field sits at cell centres on the layer interfaces (one row per layer top or one per interface) in \conf{data.ncinput} or \conf{data.ncinput\_scalars} (\fn{SideGrid.az\_columns} and
+\fn{az\_at\_interfaces}; shared reader helper \srcfile{readers/\_az.py}): values on layer centres are refused, viscosities draw a warning, negative values above the sea floor are clipped to zero, $A_z$ falls linearly to zero at each wet cell's actual floor across partial bottom cells and bottom cells thicker than their reference layer (appending the deepest floor to the $A_z$ axis when it extends below the last reference interface and continuing the lowest wet layer's linear profile through deeper rows so interpolation reaches zero at the exact floor), and missing values at wet interfaces above the floor in starting records are refused. Model variables: NEMO \conf{cgrid} W-point \code{votkeavt}, \code{avt}, \code{difvho} (e.g.\ from a \code{grid\_W} file in \conf{data.ncinput\_scalars}, never reading its vertical velocity); MITgcm \code{KPPdiffT}, \code{KPPdiffS}, \code{GGL90Kr} on upper faces (\code{Zl}/\code{k\_l}/\code{Zld...}; background included, convective adjustment \code{ivdc\_kappa} not in \code{GGL90Kr}); MOM6 \code{Kd\_interface}, \code{Kd\_heat}, \code{Kd\_salt} (CMIP6 \code{difvho}, \code{difvso}) on remapped \code{z\_i} (native \code{zi} and \code{Kd\_layer} refused); ICON-O \code{A\_tracer\_v\_to}, \code{A\_tracer\_v\_so} (written with unit \code{kg/kg}, values in \si{\metre\squared\per\second}; background and convection included) or CMIP6 \code{difvho}, \code{difvso}; Oceananigans $\kappa_c$ at \code{(Center, Center, Face)} (a separate constant background closure is not in it); ROMS/CROCO \code{AKs} or \code{AKt} (\srcfile{docs/roms/mixing.md}); and \code{lonlat\_centre} on interfaces half way between the levels of the currents. Where the layers move with the sea surface (\cref{sec:vert-moving}) the field is given on the
 layers at rest: the kick is made there, at the depth $\depx/J$ with the time $\dt_{\mathrm{sub}}/J^2$, and its result is multiplied by $J$;
 in metres the particles then spread as $A_z$ says, and an even column stays even. Before any output file is created (in \code{kelp run},
 \code{kelp info}, and \fn{FlowSampler}), \fn{readers.check\_az\_source} validates the reader, dimension, step
@@ -206,7 +200,7 @@ source of the run (\code{fv\_var.F90}). With the small value \code{Kv} hardly mi
 field of one's own is the better choice. On FVCOM it is the vertical thermal diffusivity \code{kh} on \code{siglev} (passing a momentum viscosity such as \code{km} draws a warning). A variable on the layers or on the elements, such as the model's viscosity
 \code{Av}, is refused before any output, and a missing value counts as no mixing.
 
-On FESOM2, FESOM-C and uniform-level FVCOM meshes \conf{mode.max\_levels} cuts the field like the vertical velocity (on FVCOM meshes with per-node levels, \conf{mode.max\_levels} is refused). The last interface that is
+On FESOM2, HEALPix, FESOM-C and uniform-level FVCOM meshes \conf{mode.max\_levels} cuts the field like the vertical velocity (on FVCOM meshes with per-node levels and on side-velocity meshes, \conf{mode.max\_levels} below the full interface count is refused). The last interface that is
 kept, on sigma layers a fraction of the depth of the water, is then the bottom of the kick: a particle below it is moved
 up to it, and the run and \code{kelp info} warn.
 
@@ -231,7 +225,7 @@ in passive runs and by \fn{apply\_side\_kicks} (\srcfile{numerics/side\_velocity
 side-velocity meshes, and handed over via \fn{hand\_over\_kick} to \fn{ColumnStep} (\srcfile{engine/column.py})
 when the vertical column step is active; \fn{az\_columns}, \fn{az\_dt\_sub\_max}, \fn{az\_sub\_steps}, and
 \fn{sub\_steps\_text} (\srcfile{numerics/az\_substeps.py}); pre-output validation in \fn{check\_az\_source}
-(\srcfile{readers/\_\_init\_\_.py}) and interface encoding in \fn{az\_at\_interfaces} (\srcfile{readers/\_sides.py}); the FESOM-C field in \fn{\_read\_az} and
+(\srcfile{readers/\_\_init\_\_.py}), interface encoding in \fn{az\_at\_interfaces} (\srcfile{readers/\_sides.py}), shared side-velocity reader helper in \srcfile{readers/\_az.py} (tested in \srcfile{tests/test\_var\_az\_side\_readers.py}), HEALPix support in \srcfile{readers/healpix.py} (tested in \srcfile{tests/test\_healpix\_var\_az.py}), and the FESOM-C field in \fn{\_read\_az} and
 \fn{\_check\_az\_layout} (\srcfile{readers/fesomc.py}), tested in \srcfile{tests/test\_sigma\_az\_field.py}.}
 
 \section{Reproducibility: counter-based random numbers}\label{sec:diff-rng}

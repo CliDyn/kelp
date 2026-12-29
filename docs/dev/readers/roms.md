@@ -47,9 +47,7 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
   (motion of the surface: 1.1e-4).
 - W is `w_from_side_fluxes` and `close_surface`, as in `omega.F`. `w` of the files is the motion in metres; it holds
   `u * grad(z)` of the sloping layers and must not be used. `omega` is not read.
-- **`diffusion.var_az`** (`_diffusivity`): `AKs`, `AKt` or any variable on `(s_w, eta_rho, xi_rho)`, m2/s; another place is refused. Turned to top
-  first, it goes through `az_at_interfaces` onto the interfaces of each cell. The files hold 0 or the background value at the
-  surface and at the bed; the value at the bed is not read, A_z falls to 0 there.
+- **`diffusion.var_az`** (`_diffusivity`, via `readers/_az.py`): `AKs`, `AKt` or any variable on `(s_w, eta_rho, xi_rho)`, m2/s; another place is refused. `AzField(..., momentum=("AKv",))` checks existence and warns on viscosities; turned to top first, `record_az` puts it through `az_at_interfaces` onto the interfaces of each cell, and `check_var_az = staticmethod(check_az)` checks the starting records. The files hold 0 or the background value at the surface and at the bed; the value at the bed is not read, A_z falls to 0 there.
 - `h` on land may be 0 or missing: the least depth of the water stands in for it, because `TerrainSides.cell_h` must be above 0.
 
 ## Records and clock
@@ -65,7 +63,7 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
   side, so a missing number at an open side is refused.
 - A sampled variable lies at the rho points, in the layers of u or at the surface; its place is told by its size, because the names of
   the dimensions differ. `AKs`, `AKt` lie on `s_w` and are refused as samples.
-- `_check_mixing` warns of a `var_az` that is a viscosity by its name or `long_name`. `_records.held` lists at most 15 names in a message.
+- `_records.held` lists at most 15 names in a message.
 
 ## Refused in 3-D
 

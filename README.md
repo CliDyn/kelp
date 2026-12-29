@@ -322,7 +322,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `az_enabled` | `false` | vertical Az diffusion (3D only): Itô-drift kick with reflective surface/bottom boundaries |
 | `az_const` | `0.0` | constant vertical diffusivity (m²/s), used when `var_az` unset |
 | `az_dt_sub_max` | `null` | longest sub-step of the vertical kick (s); unset: 300 s with `var_az`, one kick per step with `az_const` |
-| `var_az` | `null` | dataset Az variable, e.g. FESOM2 `Av`, FESOM-C `snu`, FVCOM `kh`, ROMS `AKs`/`AKt` or NEMO `cgrid` W-point `votkeavt`/`avt`/`difvho` (FESOM2 z-level, FESOM-C and FVCOM sigma, NEMO `cgrid` 3-D and ROMS 3-D runs) |
+| `var_az` | `null` | dataset Az variable on vertical interfaces (e.g. FESOM2 `Av`, FESOM-C `snu`, FVCOM `kh`, NEMO `cgrid` `votkeavt`/`avt`/`difvho`, MITgcm `KPPdiffT`/`GGL90Kr`, MOM6 `Kd_interface`/`Kd_heat`, ICON-O `A_tracer_v_to`/`difvho`, Oceananigans `κc`, ROMS `AKs`/`AKt`, HEALPix, `lonlat_centre`; every 3-D reader except FESOM 1.4 and NEMO `tpoint`, [`docs/diffusion.md`](docs/diffusion.md) §7) |
 
 `numerics.beaching` (`enabled: false` → byte-identical to no beaching):
 
@@ -375,7 +375,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `ncinput_v` | `""` | separate v file (NEMO, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`: a file, glob or list; HEALPix: v's own store) |
 | `ncinput_w` | `""` | separate w file (3D); refused for `nemo`, `mitgcm`, `oceananigans`, `mom6`, `icon` and `roms` (W from continuity) and with `mode.w_source: zero`; HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
 | `ncinput_eta` | `""` | separate SSH store (HEALPix two-store recipes) |
-| `ncinput_scalars` | `""` | HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`: separate file(s), glob(s), or store(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, and files for `diffusion.var_az` (NEMO `cgrid` `grid_W`, ROMS) |
+| `ncinput_scalars` | `""` | HEALPix, NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`: separate file(s), glob(s), or store(s) for sampled scalars, module primary scalars, HEALPix beaching dry masks, `diffusion.var_kh`, and `diffusion.var_az` |
 | `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec] [weight] [cluster]` per line (the weight for `statistics.weights` and as the start value of `oil` and `bgc_traits`, the cluster id for `statistics.pairs`; modules read further columns, `seed_column`) |
 | `particle_offset` | `null` | global index of the file's first particle in a sharded release (default: the shard file's header, else 0) |
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |

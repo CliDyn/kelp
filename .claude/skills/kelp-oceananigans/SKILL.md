@@ -77,9 +77,8 @@ A complete file: `examples/config_oceananigans.yaml`.
 - **TEOS-10** in the model: `data.ts_convention: teos10` for modules and statistics that need the density.
 - **Comparison with `LagrangianParticles`**: single tracks differ, because the model interpolates in another way (`docs/oceananigans.md` §7). Set
   `mode.uv_vertical: linear`, which is much closer near the surface, and compare clouds and statistics.
-- **Mixing in 3-D**: horizontal `uniform` (equal `kh_zonal`/`kh_meridional`) or `hastings1970` with a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` (`docs/diffusion/varying_in_3d.md`); vertical `az_const` only (`diffusion.var_az` is refused).
-- **Keys that are refused**: `data.ncinput_w`, `mode.var_w`, `mode.w_positive`, `mode.w_source: file`, `mode.sigma_layer`, `mode.sigma_mean`, `mode.max_levels` below the full count in 3-D, `rk45`, `pchip`, diffusion `em`/`m1`, `mesh.crop_bbox`,
-  `diffusion.var_az`. `mode.w_source: zero` is allowed.
+- **Mixing in 3-D**: horizontal `uniform` (equal `kh_zonal`/`kh_meridional`) or `hastings1970` with a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` (`docs/diffusion/varying_in_3d.md`); vertical `az_const` or `diffusion.var_az` (`κc` or `κᶜ` at `(Center, Center, Face)` on `z_aaf`/`r_aaf`, from `data.ncinput` or `data.ncinput_scalars`; a separate constant background closure is not in it; layer centres refused, viscosities `κu`/`κᵘ`/`ν` warn; `docs/oceananigans.md` §8).
+- **Keys that are refused**: `data.ncinput_w`, `mode.var_w`, `mode.w_positive`, `mode.w_source: file`, `mode.sigma_layer`, `mode.sigma_mean`, `mode.max_levels` below the full count in 3-D, `rk45`, `pchip`, diffusion `em`/`m1`, `mesh.crop_bbox`. `mode.w_source: zero` is allowed.
 - **Sea ice**: `modules.sea_ice` and the ice options of `oil` and `iceberg` do not run on this mesh.
 
 ## Before the run

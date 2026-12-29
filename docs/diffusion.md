@@ -342,7 +342,7 @@ The kicks never read `u`/`v`, so a horizontal velocity linear in depth
 uniform or `hastings1970` kick and the Az kick unchanged: the deterministic part of the step is
 the depth-linear step, the kicks follow as above; `em`/`m1` stay 2-D only.
 
-On side-velocity meshes (`uv_interp: side`, e.g. NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`), `uniform` (2-D and 3-D, equal `kh_zonal`/`kh_meridional` in 3-D) and `hastings1970` (3-D, [diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)) run with `nemo_partial_cells: shrunk` alongside 3-D `A_z` mixing (`az_const` everywhere, `var_az` on NEMO `cgrid` and ROMS). `em`/`m1`, unequal 3-D `Kh`, and 3-D diffusion with `porous` partial cells are refused (`nemo/vertical_and_mixing.md` §4b, `nemo/refusals.md` §6).
+On side-velocity meshes (`uv_interp: side`, e.g. NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`), `uniform` (2-D and 3-D, equal `kh_zonal`/`kh_meridional` in 3-D) and `hastings1970` (3-D, [diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)) run with `nemo_partial_cells: shrunk` alongside 3-D `A_z` mixing (`az_const` or `var_az`). `em`/`m1`, unequal 3-D `Kh`, and 3-D diffusion with `porous` partial cells are refused (`nemo/vertical_and_mixing.md` §4b, `nemo/refusals.md` §6).
 
 
 ## 6. What is called when
@@ -409,7 +409,7 @@ directions.
 ### Constant `A_z` (`az_const`)
 
 With a constant diffusivity `az_const` (m^2/s, available on every reader and the
-only source on HEALPix, FESOM 1.4, MITgcm, Oceananigans, MOM6, ICON-O and `lonlat_centre`), each sub-step adds a Brownian
+only source on FESOM 1.4 and NEMO `tpoint`), each sub-step adds a Brownian
 kick and folds the depth back into the local column by specular reflection
 (`diffusion_az_step_meters`, `reflect_depth`):
 
@@ -498,48 +498,13 @@ Two sources are selected per run:
 
 - `az_const` (m^2/s): a constant, works with every reader and both vertical
   coordinate systems;
-- `var_az` (dataset variable name, e.g. FESOM2 `Av`, FESOM-C `snu`, FVCOM `kh`, NEMO `votkeavt`,
-  `avt`, `difvho`, or ROMS `AKs`, `AKt`): a full 3-D field, supported on **FESOM2 z-level**, **FESOM-C and FVCOM
-  sigma**, **NEMO `cgrid` 3-D** and **ROMS 3-D** runs:
-  - On **FESOM2**, the reader loads it as a node-based `(K, N)` array on the
-    `nz` interfaces (the same layout and `max_levels` trimming as `w`),
-    zero-fills non-finite (below-bottom) entries, and refuses mid-layer (`nz1`)
-    variables. A `max_levels` cut above the sea floor makes the last kept
-    interface the bottom of the kick: a particle below it is moved up to it, and
-    the run and `kelp info` warn. Each particle reads the column of its nearest node (no
-    horizontal interpolation).
-  - On **FESOM-C**, the variable stands on the nodes and on the interfaces between
-    the sigma layers, `(time, sigma, node)` or `(time, node, sigma)`, as the
-    vertical velocity `w`, in the files of `data.ncinput` or `data.ncinput_w`. It is the
-    eddy viscosity `snu` or the diffusivity of the model's tracers `Kv`, whichever the
-    output holds. In the model's code `Kv` is `snu` times the constant `PR_num`, which
-    was 0.5 in one copy of the code and 1e-4 in another; some of its mixing schemes
-    multiply by a further 0.01. Look it up in the source of
-    your run (`fv_var.F90`): with the small value `Kv` hardly mixes the particles, and
-    `snu` or a field of your own is the better choice. The viscosity `Av` is on the
-    elements. A variable on the layers or on the
-    elements is refused with a text that says where it stands. A missing value
-    counts as no mixing. `mode.max_levels` cuts it like `w`: the last kept
-    interface, a fraction of the depth of the water, is then the bottom of the
-    kick, and the run and `kelp info` warn. Each particle reads the column of its
-    nearest node.
-  - On **FVCOM**, `kh` on the nodes and sigma interfaces (`siglev`); `km` warns
-    as viscosity ([fvcom.md](fvcom.md)).
-  - On **NEMO `cgrid`**, the reader loads a W-point variable (from
-    `data.ncinput` or a `grid_W` file named in `data.ncinput_scalars`) onto
-    the columns of the cells. Negative values above the sea floor count as zero,
-    and `A_z` falls to 0 in a straight line at the actual floor of each cell, also
-    of a partial or a thicker lowest one (`nemo/vertical_and_mixing.md` §4b).
-    Variables not on the W axis or with missing values at wet interfaces above
-    the sea floor in any starting record are refused before output.
-  - On **ROMS and CROCO**, `AKs` or `AKt` on the interfaces of the layers of the particle's cell, 0 at the bed
-    ([roms/mixing.md](roms/mixing.md) §6).
-  - The field is time-blended linearly like the other fields
-    (`VelocityField.az`, lazily in temporal-interp runs). Readers without a
-    vertical diffusivity field (HEALPix, FESOM 1.4, NEMO `tpoint`, MITgcm,
-    Oceananigans, MOM6, ICON-O, `lonlat_centre`) refuse `var_az` before any
-    output via `readers.check_az_source` (in `kelp run`, `kelp info`, and
-    `FlowSampler`), naming `az_const` as the valid alternative.
+- `var_az` (dataset variable name): a full 3-D field on the vertical interfaces, supported on **every 3-D reader except FESOM 1.4 and NEMO `tpoint`**:
+  - **FESOM2**: node-based `(K, N)` on `nz` interfaces (same layout and `max_levels` trim as `w`, e.g. `Av`); non-finite entries are zeroed, `nz1` mid-layers are refused, and each particle reads its nearest node. `max_levels` above the floor makes the last kept interface the bottom of the kick (with a warning).
+  - **FESOM-C**: on nodes and sigma interfaces, `(time, sigma, node)` or `(time, node, sigma)`, as `w`, from `data.ncinput` or `data.ncinput_w`. Either `snu` or `Kv` (in FESOM-C `Kv = PR_num * snu`, where `PR_num` varies between code copies from `0.5` down to `1e-4`, and some closures add a `0.01` factor — check `fv_var.F90` and prefer `snu` or a field of your own if `Kv` is tiny). Layer or element variables (`Av`) are refused; missing values are zero; `max_levels` trims as on FESOM2; nearest node is read.
+  - **FVCOM**: `kh` on nodes and sigma interfaces (`siglev`); `km` warns as viscosity ([fvcom.md](fvcom.md)).
+  - **HEALPix (dual mesh)**: on the `K` interfaces in `data.ncinput` or `data.ncinput_scalars`, as `w`; layer fields (also with an empty last level) are refused, viscosities warn, missing columns above 5 % are refused ([healpix.md](healpix.md) §2, §5b).
+  - **Side-velocity meshes** (NEMO `cgrid`, MITgcm, MOM6, ICON-O, Oceananigans, ROMS, `lonlat_centre`): at cell centres on the layer **interfaces** (one row per layer top, or one per interface), on the times of the velocities, from `data.ncinput` or `data.ncinput_scalars`. Values on layer centres are refused; viscosities warn; missing values in wet water at starting records are refused; `A_z` falls linearly to 0 at each cell's floor, partial cells included ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) §4b). Variable names and model notes: NEMO `cgrid` (`votkeavt`, `avt`, `difvho`, [nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) §4b), MITgcm (`KPPdiffT`, `KPPdiffS`, `GGL90Kr`, [mitgcm/vertical_and_sampling.md](mitgcm/vertical_and_sampling.md) §4), MOM6 (`Kd_interface`, `Kd_heat`, `Kd_salt`, `difvho`, `difvso` on remapped `z_i`, [mom6.md](mom6.md) §6), ICON-O (`A_tracer_v_to`, `A_tracer_v_so`, `difvho`, `difvso`, [icon.md](icon.md) §6), Oceananigans (`κc` / `κᶜ`, [oceananigans.md](oceananigans.md) §8), ROMS (`AKs`, `AKt`, [roms/mixing.md](roms/mixing.md) §6), `lonlat_centre` ([lonlat_centre.md](lonlat_centre.md) §7).
+  - The field is time-blended linearly like the other fields (`VelocityField.az`, lazily in temporal-interp runs). Readers without a field (FESOM 1.4, NEMO `tpoint`) refuse `var_az` before any output via `readers.check_az_source` (in `kelp run`, `kelp info`, and `FlowSampler`), naming `az_const`.
 
 **Reflective column bounds** mirror the deterministic bounds:
 
@@ -608,14 +573,13 @@ dormant (no kick, no startup guards, no extra output attributes). At config
 load, `az_enabled: true` with `enabled: false` or with `scheme: em|m1` is
 refused. With an active source, startup refuses `az_enabled` in 2-D, invalid
 `az_dt_sub_max`, an unsupported reader for `var_az`, a missing `var_az`, a
-layout mismatch (FESOM2 `nz1` mid-layers; FESOM-C and FVCOM layers or elements; NEMO non-W axis; ROMS not on the interfaces), or missing wet
-values in a starting record (NEMO) through `readers.check_az_source` before any
+layout mismatch (layer centres, elements, or non-interface axes), or missing wet
+values in a starting record (side-velocity meshes; above 5 % on HEALPix) through `readers.check_az_source` before any
 output file is created, in `kelp run`, `kelp info`, and `FlowSampler`. A run
 with `var_az` also refuses to fall back to `az_const` if a velocity payload
 lacks the field. Multi-year FESOM2 datasets assemble `<var_az>.fesom.<year>.nc`
-into the family alongside u/v/w/ssh; on NEMO `cgrid`, a `grid_W` file can be
-named in `data.ncinput_scalars` (`nemo/inputs_and_layouts.md` §3). Limitations: no
-horizontal interpolation of `A_z`, no `A_z` field on the readers named under "Constant `A_z`",
+into the family alongside u/v/w/ssh; HEALPix and every side-velocity reader also accept separate `var_az` files or stores in `data.ncinput_scalars` (`configuration/data.md` §5). Limitations: no
+horizontal interpolation of `A_z`, no `A_z` field on FESOM 1.4 or NEMO `tpoint`,
 and `A_z` is blended linearly in time (not PCHIP-reconstructed).
 
 ## 8. References

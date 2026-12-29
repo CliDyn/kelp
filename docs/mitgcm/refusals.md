@@ -24,8 +24,6 @@ Refused by the MITgcm reader:
   velocity ([moving_layers.md](moving_layers.md) §11);
 - `data.ncinput_w`, `mode.w_source: file`, `data.eddy_velocity`, `mode.var_w`, `mode.w_positive` other than `auto`,
   `mode.var_eta` without `mesh.moving_layers: rstar`, `mode.sigma_layer` other than `null`/`0`, and `mode.sigma_mean: true`;
-- `diffusion.var_az` (use constant `diffusion.az_const` instead: the value of
-  MITgcm vertical-diffusivity diagnostics at the sea floor is not established);
 - a subset of levels in 3-D, or a single non-surface level in 2-D;
 - raw `.data`/`.meta` files (convert with `xmitgcm` first).
 
@@ -36,7 +34,7 @@ without `on_failure` in `criteria` or with `depth` / `use_eta` /
 temporal reconstruction,
 cutting `mode.max_levels` in 3-D, `iceberg` with diffusion or another module or
 `boundaries_as_coast: true`, and `data.aux_streams` with `reader: mitgcm`
-for fields other than sea ice (see [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4b, [nemo/refusals.md](../nemo/refusals.md) §6, [cgrid_modules.md](../cgrid_modules.md), [iceberg.md](../iceberg.md) §12, [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14, and [writing_a_cgrid_reader/checks_and_tests.md](../writing_a_cgrid_reader/checks_and_tests.md) §13). For the supported 2-D and 3-D physics modules and auxiliary streams shared by all C-grid meshes, see [cgrid_modules.md](../cgrid_modules.md); for 3-D horizontal mixing (`uniform` or `hastings1970` with `var_kh`, [diffusion/varying_in_3d.md](../diffusion/varying_in_3d.md)) and constant `az_const` vertical mixing, see [vertical_and_sampling.md](vertical_and_sampling.md) §4.
+for fields other than sea ice (see [nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) §4b, [nemo/refusals.md](../nemo/refusals.md) §6, [cgrid_modules.md](../cgrid_modules.md), [iceberg.md](../iceberg.md) §12, [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14, and [writing_a_cgrid_reader/checks_and_tests.md](../writing_a_cgrid_reader/checks_and_tests.md) §13). For the supported 2-D and 3-D physics modules and auxiliary streams shared by all C-grid meshes, see [cgrid_modules.md](../cgrid_modules.md); for 3-D horizontal mixing (`uniform` or `hastings1970` with `var_kh`, [diffusion/varying_in_3d.md](../diffusion/varying_in_3d.md)) and vertical mixing (`az_const` or `var_az`), see [vertical_and_sampling.md](vertical_and_sampling.md) §4.
 
 Accepted with caveats:
 
@@ -104,7 +102,8 @@ with source `MITgcm grid`.
 | `MITgcm reader: <u_name> <dims> and <v_name> <dims> must both be (time, level, y, x) or (time, y, x) with the same levels` | U and V have incompatible rank or different vertical dimensions. | Supply U and V from the same output stream and vertical layout. |
 | `MITgcm reader: <var> has <n> records and <u> <m>; the first difference is record <k>: <a> against <b>. All variables of a run must have the same times` | V, `ETAN` or a sampled scalar has a different record count or timestamp from U. | Use files covering the same timestamps for every variable of the run. Snapshots of `ETAN` beside means of U: make their means over each window ([ecco_v4r4.md](ecco_v4r4.md) §12). |
 | `MITgcm reader: <var> and <u> are at different levels: <a> against <b>` | V or a 3-D sampled scalar has different level depths (`Z`/`RC`) or `diag_levels` from U. | Use variables written on the same vertical levels. |
-| `diffusion.var_az: mesh.type 'mitgcm' runs support the constant az_const only (the value of its diagnostics at the sea floor is not established)` | `diffusion.var_az` is set with `diffusion.az_enabled: true`. | Remove `diffusion.var_az` and use `diffusion.az_const`. |
+| `MITgcm reader: diffusion.var_az: <name> lies on the layer centres (<axis>)` (or `does not lie at the cell centres`, `is not in the files`) | `diffusion.var_az` is missing or not at the cell centres on the layer interfaces (`Zl`, `k_l`, `Zld...`, `Zp1`, `k_p1`). | Name a diffusivity on upper faces (`KPPdiffT`, `KPPdiffS`, `GGL90Kr`), or use `diffusion.az_const` ([vertical_and_sampling.md](vertical_and_sampling.md) §4). Viscosities (`KPPviscA`, `GGL90ArU`, etc.) warn. |
+| `diffusion.var_az='<name>': <n> wet cells have no value at an interface above their sea floor in <record>` | Missing value in wet water at a starting record (or at a later record when read). | Check that the diffusivity file matches the grid and times of U. |
 | `MITgcm reader: <name> (<files>) has <ny'> x <nx'> points, the cells of <u_name> (<u_files>) are <ny> x <nx>` | A variable in `data.ncinput_scalars` does not have the horizontal cell-centre shape `(u.shape[-2], v.shape[-1])` (for example, it carries U's extra column). | Supply cell-centre variables on the `(ny, nx)` grid matching `hFacC`. |
 | `MITgcm reader: the sampled variable '<name>' (mode.sample_vars, statistics.variables or a module) is not in the files of data.ncinput, which hold <vars>` (plus `, nor in those of data.ncinput_scalars, which hold <s_vars>` when `data.ncinput_scalars` is set) | A requested scalar is missing from `data.ncinput` and `data.ncinput_scalars`. | Add the file holding that variable to `data.ncinput` or `data.ncinput_scalars`, or fix its name. |
 | `MITgcm reader: <var> holds level <k> alone; a sampled variable has all layers, or is one of the surface` | A 4-D sampled diagnostic has size 1 in depth with `diag_levels != 1`. | Supply all layers of the variable, or a surface field. |

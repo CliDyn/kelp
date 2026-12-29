@@ -17,4 +17,5 @@ User page: [../../icon.md](../../icon.md). The mesh, the records and the shared 
 - *Time:* `variable_files` hands on the time bounds, by which the shared check tells the centred stamps of CMIP6 from those of the model.
 - *Dates as numbers:* `_open` turns `day as %Y%m%d.%f`, the axis of the default `mode = 2` of `output_nml`, into seconds since a date, bounds included. xarray does not refuse such units, it returns the numbers, and a run would take them for seconds: every file of this reader must be opened by `_open`.
 - *Pole:* five wet cells of the published grid meet at the pole, so a global run needs `mesh.rotation`.
-- Tests: `tests/test_icon_reader.py`, files from `tests/_icon_files.py`.
+- *Vertical diffusivity (`diffusion.var_az`):* uses `readers/_az.py` (`_AZ = ("A_tracer_v_to", "A_tracer_v_so", "difvho", "difvso")`, `_off_the_interfaces` checking triangle centres and interface depths because axis names are generic `depth`/`depth_2`/`lev`; `check_var_az = staticmethod(check_az)`). In `load_mesh`, `raws` is sorted so the file holding `u` is checked first for the level axis when a separate `difvho` file also has a `lev` axis.
+- Tests: `tests/test_icon_reader.py`, `tests/test_var_az_side_readers.py`, files from `tests/_icon_files.py`.

@@ -306,9 +306,9 @@ modules:
     and on 3-D sigma meshes (`fesomc`, `fvcom`; capability row `buoyancy_sigma`: `"the
     vertical column step on the end-of-step sigma column"`, with or
     without `A_z`). An `A_z` field (`numerics.diffusion.var_az`) is
-    supported on FESOM2 z-level, FESOM-C and FVCOM sigma, NEMO `cgrid` 3-D and ROMS 3-D runs; on other readers
-    (including MITgcm) it is refused before output by `readers.check_az_source`,
-    so use `az_const` there. Refused with `numerics.integrator: rk45`.
+    supported on every 3-D reader except FESOM 1.4 and NEMO `tpoint` (where it
+    is refused before output by `readers.check_az_source`, so use `az_const`
+    there; [diffusion.md](../diffusion.md) §7). Refused with `numerics.integrator: rk45`.
   - With `resuspend`: z-level meshes, 3-D side-velocity meshes, the layers of `roms` and sigma meshes (`fesomc`, `fvcom`) (rows
     `default`, `side_3d_buoyancy_resuspend`, `side_terrain` and `buoyancy_resuspend_sigma`); refused in 2-D (`buoyancy_resuspend_2d`), with
     `data.eddy_velocity`, with `temporal_reconstruction: pchip`, on

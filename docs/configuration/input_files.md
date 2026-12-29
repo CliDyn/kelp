@@ -46,7 +46,7 @@ comes from `top_level` / `bottom_level`).
 **MITgcm (`mesh.type: mitgcm`; user page [mitgcm.md](../mitgcm.md))** — no directory scanning.
 `ncinput` (and `ncinput_v` when V lives in separate files) accepts a NetCDF file
 or Zarr store, a glob pattern, or a list of paths and globs (`ncinput_scalars` the
-same, for separate scalar files and for `ETAN`; `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused). Only the
+same, for separate scalar files, `var_kh`, `var_az`, and `ETAN`; `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused). Only the
 variables the run uses (U, V, and any requested cell-centre scalars) are decoded
 and joined along time per variable, ordered by each file's first timestamp (each
 file decoded with its own epoch and calendar; non-increasing timestamps are
@@ -104,7 +104,7 @@ detected from the path:
 - **Separate stores** ([healpix.md](../healpix.md) §2): `ncinput` is u's store;
   `ncinput_v` and `ncinput_w` each name the one store that holds v or w (a list
   is refused), and `ncinput_scalars` one or more stores searched for the
-  sampled variables and the beaching dry mask. Each separate store must have
+  sampled variables, `var_kh`, `var_az`, and the beaching dry mask. Each separate store must have
   `ncinput`'s exact time axis, the same HEALPix grid when both carry `crs`
   attributes, and the same cells (`healpix_index` in both and equal, or in
   neither). Its variable is joined to the dataset (replacing one of the same
@@ -279,9 +279,8 @@ misses them in an interpolated RK run, and options that do not go with the mesh 
 layout of u and v (`uv_interp`, `uv_vertical`, `integrator`). It
 opens the data as a run does, through the same helper: `ncinput` with
 `ncinput_v`/`ncinput_w`, `ncinput_eta`, `ncinput_scalars` (HEALPix, NEMO
-`cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_kh` with `hastings1970` and `var_az` on
-NEMO `cgrid` and ROMS), the diffusion block when it reads a `var_az` field (FESOM2,
-FVCOM, NEMO `cgrid` and ROMS), the `data.time_*` stamp options (passed to the `fesom14` reader,
+`cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_kh` with `hastings1970` and `var_az` with `az_enabled`), the diffusion block when it reads a `var_az` field (FESOM2,
+FVCOM, NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`), the `data.time_*` stamp options (passed to the `fesom14` reader,
 applied to the opened dataset for every other one) and, for `fesom14` and `fvcom` with
 beaching enabled, `beaching.dry_mask_var`; it cuts
 `mode.max_levels` from the levels (the `sigma:` line shows the file's count),

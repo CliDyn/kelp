@@ -58,7 +58,7 @@ The output holds the same line in its attribute `mesh_layout`. A second line nam
 | `data.ncinput` | the currents: a NetCDF file, a Zarr store, a glob, or a list of them | always |
 | `data.ncinput_v` | the northward velocity | only when it has files of its own |
 | `data.ncinput_w` | the vertical velocity | 3-D, when it is in another dataset |
-| `data.ncinput_scalars` | temperature, salinity and other variables to sample | when they are in another dataset |
+| `data.ncinput_scalars` | temperature, salinity, `var_kh`, `var_az`, and other variables to sample | when they are in another dataset |
 | `mesh.meshpath` | the static file with the depth of the sea floor (`deptho`) | required in 3-D, optional in 2-D |
 
 **Names.** The reader finds a velocity by its `standard_name` (`eastward_sea_water_velocity`, `northward_sea_water_velocity`,
@@ -220,7 +220,8 @@ All messages begin with `cell-centre reader:` unless the table shows another beg
 | `mode.w_source: zero reads no vertical velocity; remove ...` | `zero` together with `mode.var_w`, `mode.w_positive` or `data.ncinput_w` | remove one of them |
 | `mesh.crop_bbox is not supported by mesh.type lonlat_centre; cut the files` | the reader does not crop | download a smaller box |
 | `mesh.type lonlat_centre does not support mode.sigma_layer ...` (also `sigma_mean`, `var_eta`) | 2-D uses the top level, and the sea level is not used | remove the keys |
-| `mesh.type 'lonlat_centre' runs support the constant az_const only` | `diffusion.var_az` is set | use `az_const` |
+| `diffusion.var_az: ... lies on the layer centres ...` (or `does not lie on the points of the currents`, `is not in the files`) | `diffusion.var_az` does not lie at the cell centres on the interfaces half way between the levels of the currents | provide a field on those interfaces, or use `az_const` (§7) |
+| `diffusion.var_az=...: ... wet cells have no value at an interface above their sea floor` | missing values in wet water in a starting record | check the diffusivity file against the wet cells and times of `u` |
 
 ### Refusals about the files
 
@@ -246,6 +247,7 @@ All messages begin with `cell-centre reader:` unless the table shows another beg
 | `... is 0 everywhere in ... of the ... records looked at (first, middle, last), but the currents are not` | the file holds an empty `w` | §5 |
 | `... is taken as u, but its standard_name is northward_...` | `mode.var_u` and `mode.var_v` are exchanged | exchange them |
 | `numerics.sample_interp: ... is not read with velocities on the cell sides` | `barycentric` or `idw` is set, but nothing is interpolated from cell to cell on this grid (§2) | remove the key, or set `nearest` for the value of the layer |
+| `numerics.diffusion.var_az: ... is a viscosity, the mixing of momentum` | a viscosity was named as `var_az` | take a tracer diffusivity instead, or `az_const` |
 
 ### At the end of the run
 
@@ -266,9 +268,9 @@ options that no C-grid run has ([cgrid_modules.md](cgrid_modules.md) §1).
 ice options of `modules.oil` and `modules.iceberg` with `ice_stream` do not run on this mesh. Wind, waves and light come
 from `reader: cf_latlon` streams as on every mesh ([aux_streams.md](aux_streams.md)).
 
-**The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)). In 3-D, spatially varying horizontal diffusion (`numerics.diffusion.scheme: hastings1970`) reads a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)); vertical mixing uses constant `az_const` only.
+**The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)). In 3-D, spatially varying horizontal diffusion (`numerics.diffusion.scheme: hastings1970`) reads a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)). Vertical mixing uses constant `az_const` or a field `diffusion.var_az` (m²/s) at the cell centres on the interfaces half way between the levels of the currents (one row per layer top, or one per interface; on the times of the currents, from `data.ncinput` or `data.ncinput_scalars`; `A_z` falls linearly to 0 at each cell's floor; values on the layer levels of the currents or missing in wet water at starting records are refused; viscosities warn; [diffusion.md](diffusion.md) §7). No Copernicus Marine product with a vertical diffusivity on those interfaces is known to us.
 
 **Near the poles** set `mesh.rotation: fesom2` for particles north of about 60 degrees ([coordinate_frame.md](coordinate_frame.md)).
 
-**Tested** on synthetic files (`tests/test_lonlat_centre_mesh.py`, `tests/test_lonlat_centre_records.py`) and on cut-outs of four products
-([validation_and_performance.md](validation_and_performance.md) §3). Not tested on real files: a global file, original files got with `get`, Zarr stores.
+**Tested** on synthetic files (`tests/test_lonlat_centre_mesh.py`, `tests/test_lonlat_centre_records.py`, `tests/test_var_az_side_readers.py`) and on cut-outs of four products
+([validation_and_performance.md](validation_and_performance.md) §3). Not tested on real files: a global file, original files got with `get`, Zarr stores, and `diffusion.var_az` (no published files with currents and a vertical diffusivity on interfaces were found: checked with synthetic data only).

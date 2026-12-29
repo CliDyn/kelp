@@ -61,6 +61,7 @@ static.sel(xh=v.xh, yh=u.yh, xq=u.xq, yq=v.yq, method="nearest").to_netcdf("stat
 | `ssh` | the layers move with the sea surface | module `ocean_model` |
 | `ssu`, `ssv` | the flow of a 2-D run at the surface | module `ocean_model` |
 | `thetao`, `so` on `z_l`, other fields at the cell centres | only when they are sampled or a module reads them | module `ocean_model_z` |
+| `Kd_interface`, `Kd_heat`, `Kd_salt` (CMIP6: `difvho`, `difvso`) on `z_i` | only when `diffusion.var_az` is used | module `ocean_model_z` |
 
 ```
 "ocean_model_z", "umo", "umo", "ocean_daily_z", "all", "mean", "none", 2
@@ -84,7 +85,7 @@ static.sel(xh=v.xh, yh=u.yh, xq=u.xq, yq=v.yq, method="nearest").to_netcdf("stat
 | `mesh.rotation` | `fesom2` for particles north of about 60 degrees ([coordinate_frame.md](coordinate_frame.md)) |
 | `data.ncinput` | file, glob or list: all files with `umo`, `vmo`, `ssh` (2-D: `ssu`, `ssv`), in any order |
 | `data.ncinput_v` | only when `v` shall come from other files |
-| `data.ncinput_scalars` | sampled fields in other files, at the same times and levels |
+| `data.ncinput_scalars` | sampled fields, `var_kh`, or `var_az` in other files, at the same times |
 | `data.time_stamp`, `data.time_window` | for means: `centre` and the length of the window, for example `calendar_month` (§5) |
 | `mode.var_u`, `mode.var_v` | another pair than the first one found. 3-D: `umo`/`vmo`, `uh`/`vh`, `uo`/`vo`, `u`/`v`; 2-D: `ssu`/`ssv`, `uos`/`vos`, `uo`/`vo`, `u`/`v` |
 | `mode.uv_vertical` | `layer` (default) or `linear` ([vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1) |
@@ -127,7 +128,7 @@ MOM6 stamps a mean at the **centre** of its window and a snapshot with its own t
 - **Water for settling laws:** `temp_var: thetao`, `salt_var: so`. `data.ts_convention: eos80` fits as long as the model writes potential temperature and practical salinity;
   a run with conservative temperature needs `teos10`.
 - **Horizontal mixing (3-D):** constant `uniform` (`kh_zonal == kh_meridional`), or `hastings1970` with a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)).
-- **Vertical mixing:** the constant `numerics.diffusion.az_const` only. The model writes its vertical diffusivities on the interfaces, which the reader does not take.
+- **Vertical mixing:** constant `numerics.diffusion.az_const`, or the model's vertical diffusivity field `diffusion.var_az` (`Kd_interface`, `Kd_heat`, `Kd_salt`; CMIP6 names `difvho`, `difvso`), on the interfaces `z_i` of the remapped `z` output (`ocean_model_z`), from `data.ncinput` or `data.ncinput_scalars`, on the times of `u`. Fields on the native moving interfaces (`zi`) and fields on layer centres (`Kd_layer` on `z_l`) are refused; viscosities warn; missing values at wet interfaces above the sea floor in starting records are refused; `A_z` falls linearly to 0 at each cell's floor ([diffusion.md](diffusion.md) §7). With moving layers, the field stays on the interfaces at rest and the kick scales each column by `J`.
 - **Sampled fields** (`mode.sample_vars`): variables at the cell centres, on the levels of the velocity or without levels, for example `[thetao, so]`.
 - **Sea ice** of the coupled model (SIS2) is not read. Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
 
@@ -155,6 +156,10 @@ All messages begin with `MOM6 reader:` unless the table shows another beginning.
 | `the velocities have ... cells and ... corners, mesh.meshpath ...`, `... files of another region` | cut the static file and the output alike |
 | `... have no number at any level at ... open sides`, `... cross ... sides of land` | the static file belongs to another run or region |
 | `... lies on z_i and the velocity on z_l` | a sampled field has the levels of the velocity |
+| `diffusion.var_az: ... lies on zi, the layers of the model itself ...` | take the diffusivity remapped to depths (`z_i`, module `ocean_model_z`) |
+| `diffusion.var_az: ... lies on the layer centres (z_l)` (e.g. `Kd_layer`) | take `Kd_interface`, `Kd_heat`, `Kd_salt`, `difvho` or `difvso` on `z_i`, or use `az_const` |
+| `diffusion.var_az=...: ... wet cells have no value at an interface above their sea floor` | check the diffusivity file against the static file and times of `u` |
+| `numerics.diffusion.var_az: ... is a viscosity, the mixing of momentum` (warning) | take a tracer diffusivity (`Kd_interface`, `Kd_heat`, `Kd_salt`, `difvho`, `difvso`) instead |
 | `the transports are ... times the speeds uo, vo` (warning) | `mesh.rho0` is wrong, or `uo` belongs to another run |
 | `the files hold no ssh: the layers are taken at rest` (warning) | add the files with `ssh` (§4) |
 | `the run takes the speeds ...: the eddy transports of the model are not in them` (warning) | add `umo`, `vmo` where the model wrote them |
@@ -189,9 +194,9 @@ One of the particles came to rest below a step of the bed: a long step can jump 
 Three runs of 10 days on the same files tried the modules: grains that sink 5 mm/s settled on the bed (2764 of 3000, 116 left over the edge) while their number fell as the constant
 mortality says; swimmers with a band of 20 to 60 m were in it at the end (99.95 % of those in the water); with horizontal and vertical mixing no particle was lost inside the region.
 
-**Tried on synthetic files only:** output without `SYMMETRIC_MEMORY_`, snapshots, `uh` and `vh`, `ssu` and `ssv`, sampled fields.
+**Tried on synthetic files only:** output without `SYMMETRIC_MEMORY_`, snapshots, `uh` and `vh`, `ssu` and `ssv`, sampled fields, and `diffusion.var_az` (`tests/test_var_az_side_readers.py`: no published MOM6 files with both currents and a vertical diffusivity were found, so checked with synthetic data only).
 
-**Not there:** global grids; the layers of the model itself and density layers; the vertical mixing coefficients of the model; sea ice. Ice shelves were not tried.
+**Not there:** global grids; the layers of the model itself and density layers; sea ice. Ice shelves were not tried.
 
 ## References
 
