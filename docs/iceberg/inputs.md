@@ -275,21 +275,20 @@ boundaries_as_coast: true, and this mesh knows its open edges: bergs leave there
 **Beaching.** `numerics.beaching` has no effect on icebergs. `kelp info` says so when it is
 switched on.
 
-### 7.1 C-grid configurations (NEMO and MITgcm)
+### 7.1 C-grid configurations
 
-On NEMO (`mesh.nemo_grid: cgrid`) and MITgcm (`mesh.type: mitgcm`), `numerics.uv_interp` is
+On a C-grid (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `icon`, `mom6`, `lonlat_centre`, `oceananigans`, and `roms` in 2-D only), `numerics.uv_interp` is
 set to `side` automatically, `numerics.sample_interp` is not needed for averages over the draft (they add up
 the layers of the containing cell; the option only chooses how the temperature at the keel is
 read: linear in depth, or `nearest` = the value of the layer), and no vertical-velocity file is needed (`w` comes from continuity of side
 fluxes). The 10-m wind comes from a `reader: cf_latlon` stream; sea ice comes from a
-`data.aux_streams` entry using the reader of the run's own mesh (`reader: nemo` or
-`reader: mitgcm`), with normal ice speeds at the U and V points (sea ice from `cf_latlon` and
-cell-centre ice speeds are refused; [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1). Sea-surface
+`data.aux_streams` entry using the reader of the run's own mesh (sea ice from `cf_latlon` is refused): on NEMO and
+MITgcm with normal ice speeds at the U and V points ([sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1), on ICON-O, MOM6, ROMS and
+`lonlat_centre` as [sea_ice/more_models.md](../sea_ice/more_models.md) §15 says. Sea-surface
 elevation is 0 m (in a 3-D run whose layers move with the surface, that of the containing cell), and the bed is the floor of the containing cell on any mesh with levels
 ([§2.7](physics.md)).
 
-`oceananigans`, `mom6`, `icon`, `lonlat_centre` and `roms` (2-D only) take icebergs with the same settings, but these
-readers read no sea ice: leave `ice_stream` out and set `lock: false`.
+Oceananigans writes no sea ice: leave `ice_stream` out there and set `lock: false`. So do runs whose region has none.
 
 **NEMO (`mesh.nemo_grid: cgrid`)**, 3-D with sea ice from `siu`, `siv`, `siconc`, `sithick`
 (for ice volume per area such as `sivol` or `sivolu`, map role `volume` and leave

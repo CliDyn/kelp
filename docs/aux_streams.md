@@ -2,7 +2,7 @@
 
 > **Covers:** auxiliary forcing streams (`data.aux_streams`) — YAML
 > configuration, stream clocks, the stream readers (`cf_latlon`, `fesom2`,
-> `healpix`, `nemo`, `mitgcm`), calendars, coverage, cadence, units, vector frames,
+> `healpix`, `fvcom`, and the readers of C-grid meshes for sea ice), calendars, coverage, cadence, units, vector frames,
 > the `kelp info` block, memory and read-ahead, limits, and how physics
 > modules declare stream requirements, `update_state`, and `velocity_add`
 > kernels.
@@ -88,7 +88,7 @@ data:
 | Key | Default | Valid values and refusals |
 |---|---|---|
 | *(stream name)* | — | `[a-z][a-z0-9_]{0,31}`, never `primary` (reserved for the run's own velocity data); never both `x` and `x_time` (their trajectory attributes `aux_stream_x_time` would collide; refused naming both). |
-| `reader` | *(required)* | `cf_latlon` (CF rectilinear latitude-longitude files), `healpix` (HEALPix pixels of any resolution, on any mesh), `fesom2` or `fvcom` (on the run's own mesh), `nemo`, or `mitgcm` (sea ice on the run's own C-grid mesh only; any other registered reader with `open_stream` is also accepted). Another registered reader is refused as `"not a stream reader in this version"`; an unknown name raises the reader registry's error. |
+| `reader` | *(required)* | `cf_latlon` (CF rectilinear latitude-longitude files), `healpix` (HEALPix pixels of any resolution, on any mesh), `fesom2` or `fvcom` (on the run's own mesh), `nemo`, `mitgcm`, `icon`, `mom6`, `roms`, or `lonlat_centre` (sea ice on the run's own C-grid mesh only; any other registered reader with `open_stream` is also accepted). Another registered reader is refused as `"not a stream reader in this version"`; an unknown name raises the reader registry's error. |
 | `path` | *(required)* | A file, a directory, a glob pattern, a Zarr store, a kerchunk reference (`.json`, `.parq`, `.parquet`), or a list of these. Relative paths resolve against the configuration file's directory and a leading tilde expands. GRIB files (`.grib`, `.grb`, `.grib2`, `.grb2`, or regular files starting with the four bytes `GRIB`) are refused: convert to NetCDF or Zarr first. |
 | `variables` | *(required)* | A non-empty mapping from a role name (`[a-z][a-z0-9_]*`) to: a variable name string, a non-empty list of variable name strings (summed elementwise at load, `NaN` where any member is `NaN`), or `{name: <str or list>, units: <str>}`. |
 | `time_averaging` | — | `mean` (end-stamped means shifted to window midpoints) or `instant`. Refused next to `time_stamp`, `time_window`, or `time_offset`, and `none` is refused. |
@@ -289,22 +289,22 @@ of it. On the dual mesh of a HEALPix run at the same `nside` and ordering the va
 are node fields of that mesh. Interpolation, vectors near the poles, extracts, levels
 and refusals: [aux_streams/healpix.md](aux_streams/healpix.md).
 
-### `nemo` and `mitgcm` — sea-ice streams on the run's own C-grid mesh
+### `nemo`, `mitgcm`, `icon`, `mom6`, `roms`, `lonlat_centre` — sea ice on the run's own C-grid mesh
 
 - Provided by the `readers._sides.SideStreams` mixin (`writing_a_cgrid_reader/declaration.md`
   §11). Allowed only when the stream's `reader` matches the reader of the run's
-  own mesh and that mesh has velocities on the cell sides (`mesh.nemo_grid:
-  cgrid` or `mesh.type: mitgcm`; a `nemo_grid: tpoint` mesh or another reader's
-  mesh is refused).
-- **Sea ice only:** `nemo` and `mitgcm` streams carry sea-ice fields
+  own mesh and that mesh has velocities on the cell sides (a `nemo_grid: tpoint` mesh or
+  another reader's mesh is refused).
+- **Sea ice only:** these streams carry sea-ice fields
   (`masked_uv` and `conc_at` evaluators: `u`, `v`, `conc`, and optional
   `thickness` or `volume`) on the run's own cells and sides. Reading any plain
-  field (such as wind or waves) from a `nemo` or `mitgcm` stream is refused:
+  field (such as wind or waves) from such a stream is refused:
   use `reader: cf_latlon` for atmospheric and wave fields.
 - **Layout and checks:** `u` and `v` must each be a single 2-D variable (a
   length-1 level dimension such as MITgcm `mnc` diagnostics is dropped; more
   levels are refused) on the run's own horizontal raster, storing the normal
-  ice speeds at the U and V points (`sea_ice/cgrid.md` §14). Missing speeds on
+  ice speeds at the U and V points (`sea_ice/cgrid.md` §14). With `icon`, `lonlat_centre` and `mom6`
+  they may lie at the cell centres and are taken to the sides (`sea_ice/more_models.md` §15.2). Missing speeds on
   open sides stay `NaN`, closed sides are zeroed, and finite non-zero speeds on
   closed sides are refused at open (first record with any non-zero speed) and
   at every subsequent record read. Non-velocity roles (`conc`, `thickness`,
@@ -457,7 +457,7 @@ never rotate vectors themselves:
   vector pair is rotated once into the tracking frame when loaded into the
   stream cache (`numerics/stream_sampling.py:rotate_record_vectors`), using the
   mesh nodes' geographic coordinates and the same rotation as the primary
-  readers. On C-grid sea-ice streams (`nemo`, `mitgcm`, `grid.mesh.sides` set),
+  readers. On C-grid sea-ice streams (`grid.mesh.sides` set),
   side speeds are normal to the cell sides and are not rotated.
 - **Streams on a grid of their own (`cf_latlon`, `healpix` on other pixels) under
   `mesh.rotation`:** the sampler un-rotates each sample position to

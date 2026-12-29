@@ -1757,6 +1757,14 @@ sea_ice_cgrid:
   - src/kelp/readers/_sides.py:refuse_speeds_on_land
   doc: docs/sea_ice/cgrid.md
   verified_at: c0d262c0
+sea_ice_more_models:
+  code:
+  - src/kelp/readers/_sides.py:ice_from_centres
+  - src/kelp/readers/_sides.py:side_of_ice
+  - src/kelp/readers/_sides.py:IceCover
+  - src/kelp/readers/icon/_grid.py:Transfer.speeds
+  doc: docs/sea_ice/more_models.md
+  verified_at: c0d262c0
 sea_ice_data_checks:
   code:
   - src/kelp/engine/primary_ice.py:units_scan

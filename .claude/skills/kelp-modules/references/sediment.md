@@ -42,6 +42,7 @@ modules:
 | Critical stress of clean sand and silt | `kelp.modules.buoyancy.critical_stress_soulsby_whitehouse1997(diameter, 2650.0)` | you |
 | Critical stress of mud | no formula; published values usually lie between 0.1 and 5 N m-2 | the owner; without a value run a low and a high one |
 | `roughness` or `drag_coefficient` on `fesomc`, `fvcom` and `roms` (one is required) | `roughness`: 2.0e-4 m for mud, 4.0e-4 m for flat sand (Whitehouse and Chesher 1994); the flat value on ripples too, because grains feel the skin friction only. A `drag_coefficient` when the owner wants one fixed number | you; name the choice in the handback |
+| Range of `roughness` | flat value, then up to `1.0e-2`; on `fvcom` compare the stress with `tauc` of the files times the density | you; report the spread |
 | `rate`, `height` | `1.0e-3` and `1.0`, then `rate` times and divided by 10, `height` times and divided by 3 | you; report the spread |
 | Waves | when grains rest in shallow water and a wave file exists | say it in the handback when they are left out |
 
@@ -74,6 +75,6 @@ modules:
    transition `alive_to_settled`, which counts every arrival.
 5. On `fesomc`, `fvcom` and `roms` `z` counts from the moving surface: a resting grain goes up and down with the tide; `z - eta` with
    `mode.sample_vars: [eta]` (or `zeta` on `roms`) does not.
-6. In the handback name the source of every value, the spread over `rate` and `height`, and the limits: no more mixing by
+6. In the handback name the source of every value, the spread over `roughness`, `rate` and `height`, and the limits: no more mixing by
    waves, no clumping, no sand rolling along the bed, no limited stock, no change of the bed, too little lift on
    tidal flats next to dry cells (`docs/sediment.md` §8).

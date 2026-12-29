@@ -77,7 +77,8 @@ The run says nothing about layers over a slope or about a coast in CROCO files.
 
 KELP counts 111 120 m per degree everywhere. `pm` and `pn` of the files belong to the radius with which the grid was made. In Hood Canal the two agree to 0.01 %. A grid made for a sphere of 6371.3 km has degrees of 111 200 m, and
 KELP's tracks are 0.14 % too fast on it: 14 m on a way of 10 km. (The difference counts twice, because KELP divides the flow through the sides, taken
-from the files, by the area of the cell in its own degrees.) In general expect 0.1 to 0.2 %. `mesh.r_earth` does not change it.
+from the files, by the area of the cell in its own degrees.) In general expect 0.1 to 0.2 %. The grid of the hindcast SVIM (4 km, Nordic Seas) is further off: its spacing is 0.5 % smaller than the distances between its points, and the tracks are 0.9 % too slow. Compare `1/pm` with the distance of two neighbouring rho points
+before a study of travel times. `mesh.r_earth` does not change it.
 
 ### Synthetic files
 

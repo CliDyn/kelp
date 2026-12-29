@@ -130,7 +130,8 @@ MOM6 stamps a mean at the **centre** of its window and a snapshot with its own t
 - **Horizontal mixing (3-D):** constant `uniform` (`kh_zonal == kh_meridional`), or `hastings1970` with a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)).
 - **Vertical mixing:** constant `numerics.diffusion.az_const`, or the model's vertical diffusivity field `diffusion.var_az` (`Kd_interface`, `Kd_heat`, `Kd_salt`; CMIP6 names `difvho`, `difvso`), on the interfaces `z_i` of the remapped `z` output (`ocean_model_z`), from `data.ncinput` or `data.ncinput_scalars`, on the times of `u`. Fields on the native moving interfaces (`zi`) and fields on layer centres (`Kd_layer` on `z_l`) are refused; viscosities warn; missing values at wet interfaces above the sea floor in starting records are refused; `A_z` falls linearly to 0 at each cell's floor ([diffusion.md](diffusion.md) §7). With moving layers, the field stays on the interfaces at rest and the kick scales each column by `J`.
 - **Sampled fields** (`mode.sample_vars`): variables at the cell centres, on the levels of the velocity or without levels, for example `[thetao, so]`.
-- **Sea ice** of the coupled model (SIS2) is not read. Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
+- **Sea ice** of the coupled model SIS2 (`siu`, `siv`, `siconc`, `sithick`): `modules.sea_ice` in both modes, `ice_ramp` of `modules.oil`, `ice_stream` of `modules.iceberg`, with `reader: mom6`
+  ([sea_ice/more_models.md](sea_ice/more_models.md) §15). Archives often hold monthly means alone, which give too slow a drift. Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
 
 ## 7. Messages
 
@@ -196,7 +197,7 @@ mortality says; swimmers with a band of 20 to 60 m were in it at the end (99.95 
 
 **Tried on synthetic files only:** output without `SYMMETRIC_MEMORY_`, snapshots, `uh` and `vh`, `ssu` and `ssv`, sampled fields, and `diffusion.var_az` (`tests/test_var_az_side_readers.py`: no published MOM6 files with both currents and a vertical diffusivity were found, so checked with synthetic data only).
 
-**Not there:** global grids; the layers of the model itself and density layers; sea ice. Ice shelves were not tried.
+**Not there:** global grids; the layers of the model itself and density layers. Ice shelves were not tried.
 
 ## References
 

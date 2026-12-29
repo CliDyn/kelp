@@ -172,7 +172,7 @@ opened, except the HEALPix 5 % guard, which runs when each record is read:
   the run at that read, so `kelp info` does not see it and the output written
   so far stays on disk. On FESOM2 ice streams, `check_fesom_frame` checks the
   `u`/`v` files as for primary velocities, and missing values are read as in
-  "Missing values in FESOM2 ice files" (§7). On C-grid ice streams (`nemo`,
-  `mitgcm`), closed sides are checked for non-zero speeds at open (first record
+  "Missing values in FESOM2 ice files" (§7). On C-grid ice streams with speeds on the sides (`nemo`,
+  `mitgcm`, `roms`), closed sides are checked for non-zero speeds at open (first record
   with any non-zero speed) and on every record read, while missing speeds on
   open sides stay `NaN` ([§14](cgrid.md)).

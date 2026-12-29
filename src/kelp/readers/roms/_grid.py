@@ -136,7 +136,8 @@ class _Statics:
 
 
 def _corners(st: _Statics) -> Tuple[np.ndarray, np.ndarray]:
-    """psi, or the mean of the four rho points around it."""
+    """psi, or the mean of the four rho points around it, also where a file holds psi without
+    values, one number everywhere."""
     if not st.holds("lon_rho") and not st.holds("lon_psi"):
         raise ValueError(f"{HEAD}: there is no lon_rho in {st.paths}"
                          + (", only x_rho in metres: such a box has no place on the Earth"
@@ -144,7 +145,9 @@ def _corners(st: _Statics) -> Tuple[np.ndarray, np.ndarray]:
                             "(history files of CROCO may hold no coordinates)")
                          + "; the reader needs longitudes and latitudes")
     if st.holds("lon_psi") and st.holds("lat_psi"):
-        return st.raster("lon_psi"), st.raster("lat_psi")
+        psi = st.raster("lon_psi"), st.raster("lat_psi")
+        if any(np.ptp(a) > 0 for a in psi) or not st.holds("lon_rho"):
+            return psi
     lon, lat = st.raster("lon_rho"), st.raster("lat_rho")
     lon, lat = (np.stack([a[1:, 1:], a[1:, :-1], a[:-1, 1:], a[:-1, :-1]]) for a in (lon, lat))
     lon = lon[0] + (lon - lon[0] + 180.0) % 360.0 - 180.0       # each four on one side of the date line

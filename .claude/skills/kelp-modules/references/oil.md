@@ -25,7 +25,7 @@ modules:
     # write_fractions: false    # with fractions only: write oil_c1 ... oil_c7
     atmos_stream: atmos         # u10, v10 (m s-1)
     waves_stream: waves         # hs (m), <period_kind> (s; default tp)
-    # ice_stream: ice           # optional stream on the run's mesh (fesom2/healpix/nemo/mitgcm: conc, u, v) only with ice_ramp: true (a stream nobody reads is refused)
+    # ice_stream: ice           # optional stream with the reader of the run's mesh (conc, u, v) only with ice_ramp: true (a stream nobody reads is refused)
     ice_ramp: false             # true enables per-stage alpha = clip((A - 0.3) / 0.5, 0, 1) on slicks
     mass_max_kg: 2.0            # required with seed weight column; default particle_mass_kg (1.0)
     dt_vert_s: 60.0             # droplet rise vertical sub-step, s
@@ -41,7 +41,7 @@ in 3-D with `nemo_partial_cells: shrunk`; `combined` refused). Refused on
 `fesom14`, `nemo` (`tpoint`), HEALPix `pixel`, `rk45`, and `pchip`,
 and in 2-D with `vertical: true`, `sigma_layer` not null/0, or `sigma_mean:
 true`. On C-grid meshes, `oil` reads cell T/S, cell ice speed and concentration
-(`reader: nemo` or `mitgcm`, `docs/sea_ice/cgrid.md` §14), `cf_latlon` or `healpix` wind and
+(the reader of the run's mesh, not `oceananigans`; `docs/sea_ice/cgrid.md` §14, `docs/sea_ice/more_models.md` §15), `cf_latlon` or `healpix` wind and
 waves, and droplet bed `floor - 1 mm`; a step onto or across land strands as
 `BEACHED` with `beaching` (`criteria: [on_failure]`, `resuspension: never`) or
 ends as `OUTSIDE` without beaching, keeping its mass in that status (stranded

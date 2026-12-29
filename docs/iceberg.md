@@ -74,7 +74,7 @@ the valid values. A key set to `null` counts as not given.
 | `temp_var` | — | required with `decay` | The temperature variable of the run's own output. Its `units` must be kelvin or degrees Celsius. |
 | `salt_var` | — | required with `decay` and `basal_gate: freezing`, `basal_law: three_equation` or `side_melt: rackow2017` | The salinity variable of the run's own output. Salinity in `kg/kg` is refused. |
 | `atmos_stream` | — | required | The entry of `data.aux_streams` with the 10-m wind, roles `u10` and `v10` in m s-1. |
-| `ice_stream` | — | required with `lock` | The entry of `data.aux_streams` with the sea ice, roles `conc`, `u`, `v`, and `volume` or `thickness` (`reader: fesom2`, `healpix`, `nemo`, or `mitgcm` matching the run's mesh; the other C-grid readers read no sea ice; [§7](iceberg/inputs.md)). |
+| `ice_stream` | — | required with `lock` | The entry of `data.aux_streams` with the sea ice, roles `conc`, `u`, `v`, and `volume` or `thickness` (the reader of the run's mesh; `oceananigans` and `fesomc` read no sea ice; [§7](iceberg/inputs.md)). |
 | `current` | — | `draft_mean` | `draft_mean` (3-D runs) or `surface`. |
 | `lock` | — | `true` | The iceberg moves with dense sea ice. |
 | `lock_strength` | — | `true` | The strength of the ice counts too; `false`: the concentration alone. |
@@ -101,9 +101,9 @@ the valid values. A key set to `null` counts as not given.
 | `seed` | — | `numerics.diffusion.seed` (default `0`) | Random seed for the Poisson breakup draw; integer in `[0, 2^64)`. Only with `breakup: england2020`; refused otherwise. |
 | `grounding` | — | `true` | Icebergs may run aground. |
 | `bed_map` | — | none | `{map: <name>, under: footprint \| centre}` (`under` defaults to `footprint`). Takes the sea bed for grounding from `data.maps.<name>` ([configuration/data.md](configuration/data.md) §5.3), falling back to the mesh bed where the map has no value ([iceberg/bed_map.md](iceberg/bed_map.md) §15). Refused with `grounding: false`. |
-| `boundaries_as_coast` | — | `false` | Must be `true` on a regional FESOM2 or HEALPix mesh, where every edge then acts as a coast, also the open ones. Refused on C-grid meshes ([§13](#13-scope-and-limits)), which distinguish coasts from open edges ([§7](iceberg/inputs.md)). |
+| `boundaries_as_coast` | — | `false` | Must be `true` on a regional FESOM2 or HEALPix mesh and on FVCOM, where every edge then acts as a coast, also the open ones. Refused on C-grid meshes ([§13](#13-scope-and-limits)), which distinguish coasts from open edges ([§7](iceberg/inputs.md)). |
 | `rho_berg` | kg m-3 | `850.0` | Density of the iceberg; between 800 and 920. |
-| `rho_water` | kg m-3 | `1025.0` | Density of the water; between 1000 and 1040. |
+| `rho_water` | kg m-3 | `1025.0` | Density of the water; from 990 to below 1040. In a lake give that of fresh water, about 1000. |
 | `c_air`, `c_water` | 1 | `1.3`, `0.9` | Drag coefficients of the wind drift; above 0. |
 | `gamma` | 1 | from the densities and drag coefficients: `0.018659` | The wind drift of a small berg per wind speed; 0 to 0.1. A given value replaces the computed one, also in `Lambda`. |
 | `mass_quantum_kg` | kg | `1000.0` | The smallest amount of mass; above 0. Every particle must have at least one quantum and fewer than 2^53. |
@@ -287,7 +287,7 @@ refused.
 **Where it runs.** FESOM2 meshes with node or element velocities, HEALPix meshes with
 `mesh.healpix_geometry: dual`, FVCOM and FESOM-C meshes, and C-grid meshes with velocities on the cell sides
 (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `lonlat_centre`, and `roms` in
-2-D only), in 2-D or 3-D, forward in time. FESOM-C and the last five readers read no sea ice, so
+2-D only), in 2-D or 3-D, forward in time. FESOM-C and Oceananigans have no sea ice, so
 such a run needs `lock: false` and has the erosion of open water. `numerics.integrator` is `euler`, `rk2`
 or `rk4`, `numerics.temporal_reconstruction` `linear`, `mode.uv_vertical` `layer`,
 `numerics.elem_search` `local` or `walk` ([localization.md](localization.md) section 7), and `time.on_exhausted` `stop` or `cycle` (wind and ice repeat with the ocean, for runs

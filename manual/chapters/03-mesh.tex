@@ -647,7 +647,7 @@ hook on starting records) before any output. Physics modules follow the capabili
 (\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity
 mesh runs \code{buoyancy} (constant speeds, settling laws and \conf{resuspend}), \code{dvm}, \code{biofouling},
 \code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, \code{stokes} (\code{source: waves}),
-\code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader, NEMO or MITgcm;
+\code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader, which every one but Oceananigans has;
 row \code{side\_3d} refuses all other modules; on layers that follow the bottom, row \code{side\_terrain}, \code{iceberg} does not run), and in two dimensions \code{windage}, \code{stokes}
 (also with \code{uniform} horizontal diffusion), \code{bgc\_traits}, \code{oil}, \code{iceberg}, and \code{sea\_ice}
 (\code{mode: pure} and \code{mode: two\_state}); icebergs run alone, forward and without diffusion. Plain (non-ice)

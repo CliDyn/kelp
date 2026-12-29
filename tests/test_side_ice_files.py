@@ -488,5 +488,5 @@ def test_a_speed_through_a_side_has_no_frame():
 
 def test_the_refusal_lists_the_readers_that_can(tmp_path):
     """From the registry, a reader made outside the package included."""
-    with pytest.raises(ValueError, match="valid: cf_latlon, fesom14, fesom2, fvcom, healpix, mitgcm, nemo"):
+    with pytest.raises(ValueError, match="valid: cf_latlon, fesom14, fesom2, fvcom, healpix, icon, lonlat_centre, mitgcm, mom6, nemo, roms"):
         _spec("x.nc", reader="fesomc")

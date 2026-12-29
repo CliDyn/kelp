@@ -63,9 +63,9 @@ modules:
     # seed: 7                            # integer in [0, 2**64); breakup: england2020 only
     grounding: true
     # bed_map: {map: bed, under: footprint}  # sea bed from data.maps.bed; under: footprint | centre
-    boundaries_as_coast: false           # true required on regional FESOM2/HEALPix; refused on C-grids
+    boundaries_as_coast: false           # true required on FVCOM and regional FESOM2/HEALPix; refused on C-grids
     rho_berg: 850.0                      # kg m-3, (800, 920)
-    rho_water: 1025.0                    # kg m-3, (1000, 1040)
+    rho_water: 1025.0                    # kg m-3, [990, 1040); fresh water: about 1000
     c_air: 1.3                           # > 0
     c_water: 0.9                         # > 0
     # gamma: 0.018659                    # [0, 0.1]; default derived from densities and drags
@@ -78,8 +78,8 @@ modules:
 - **Where it runs:** `fesom2` (node or element velocities), `healpix` (`dual`),
   and C-grid side-velocity meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `lonlat_centre`),
   2-D or 3-D z-levels, forward in
-  time; `mesh.type: roms` in 2-D only. Sea ice (`ice_stream`) is read with `fesom2`, `healpix`, `nemo` and `mitgcm`; on
-  the other meshes set `lock: false`. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
+  time; `mesh.type: roms` in 2-D only. Sea ice (`ice_stream`) is read with the reader of the run's mesh; `oceananigans` and
+  `fesomc` have none, set `lock: false` there. `numerics.integrator` `euler`, `rk2` or `rk4`; `numerics.elem_search`
   `local` or `walk` ([localization.md](../localization.md) section 7); `numerics.temporal_reconstruction: linear`; `mode.uv_vertical: layer`;
   `time.on_exhausted` `stop` or `cycle` (wind and ice repeat with the ocean,
   [aux_streams/repeating.md](../aux_streams/repeating.md)). On `fesom2` and

@@ -211,6 +211,27 @@ def test_a_missing_side(tmp_path):
     np.testing.assert_array_equal(valid(two, GAP), ~beside)
 
 
+def test_ice_that_comes_or_goes_between_two_records(tmp_path):
+    """A cell with ice in one of the two records alone has the speed of that record, whatever stands in the
+    other: a number, 0 or none.  Mutants, each red: the two records blended (half the speed, or no speed at
+    all); the record with ice taken where both have ice."""
+    from kelp.numerics.side_ice import side_ice
+    mesh, (vel,) = _load(tmp_path, Flow.uniform(0.1, 0.05), amp=(1.0,), flat=True)
+    lon, lat = ((g.ravel() + 0.4) * H for g in np.mgrid[-3:4, -3:4].astype(float))
+    on = np.ones(lon.size, dtype=bool)
+    full, gone = _on_water(mesh, 0.8), _on_water(mesh, 0.0)
+    a, b = vel.u, 3.0 * vel.u
+    one = side_ice(mesh, _records([a], [full]), 0.0, 1.0, lon, lat, on)
+    for other in (b, 0.0 * b, np.where(b == 0, 0.0, np.nan)):
+        for u, conc, s in (([a, other], [full, gone], 0.5 * GAP), ([other, a], [gone, full], 0.5 * GAP)):
+            got = side_ice(mesh, _records(u, conc, (0.0, GAP)), s, 1.0, lon, lat, on)
+            assert got.uv_ok.all()
+            np.testing.assert_allclose([got.u, got.v], [one.u, one.v], rtol=1e-12)
+            np.testing.assert_allclose(got.conc, 0.4)
+    both = side_ice(mesh, _records([a, b], [full, full], (0.0, GAP)), 0.5 * GAP, 1.0, lon, lat, on)
+    np.testing.assert_allclose(both.u, 2.0 * one.u, rtol=1e-12)
+
+
 def test_along_the_coast(tmp_path, monkeypatch):
     """A channel one cell wide between two coasts: the ice goes along it with its full speed and
     not across, and after 100 steps no particle is on land.
@@ -459,8 +480,12 @@ def test_the_end_of_the_step(tmp_path, time_dir):
     wet = run & (mesh.sides.cell_levels[cell] > 0)
     c = np.where(wet, (0.75 * conc[0] + 0.25 * conc[1])[cell], 0.0)
     moves = wet & (c >= 0.01)
-    U, V, _W, _ok = interp_side_velocity_3d(
-        lon, lat, lon, wet, mesh, a.lerp(b, 0.25), find_nearest_nodes(mesh, lon, lat))
+    # a record in which the cell has no ice has no part in the speed
+    iced = np.array([x[cell] >= 0.01 for x in conc]) * np.array([[0.75], [0.25]])
+    share = iced / np.where(moves, iced.sum(0), 1.0)
+    speeds = [interp_side_velocity_3d(lon, lat, lon, wet, mesh, f, find_nearest_nodes(mesh, lon, lat))[:2]
+              for f in (a, b)]
+    U, V = (share[0] * speeds[0][k] + share[1] * speeds[1][k] for k in (0, 1))
     assert set(got) == {"ice_conc", "ice_conc_ok", "ice_speed", "coastal", "ice_end_all_masked",
                         "ice_thick", "ice_thick_ok"}
     assert all(x.dtype == np.float64 for x in got.values())
