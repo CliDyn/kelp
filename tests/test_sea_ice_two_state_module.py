@@ -466,7 +466,7 @@ def test_resolved(mesh):
     with pytest.raises(ValueError, match="combined"):
         _resolve({}, mesh=mesh, diffusion="em", composition="combined")
     with pytest.raises(ValueError, match="sea_ice"):
-        _resolve({}, mesh="fesom14", aux_streams=(("ice", "fesom2", ("u", "v", "conc")),))
+        _resolve({}, mesh="fesomc", aux_streams=(("ice", "fesom2", ("u", "v", "conc")),))
 
 
 # ---------------------------------------------------------------------------

@@ -288,8 +288,8 @@ def test_the_reader_is_found_after_its_declaration():
 def test_the_reader_answers_for_var_az():
     """Whether a run may name an ``A_z`` field is the reader's answer, asked without the reader."""
     from kelp.core.config import var_az_refusal
-    assert var_az_refusal("fesom2") is None and var_az_refusal("fesomc") is None
-    for name in ("healpix", "fesom14", "no_such_model"):
+    assert all(var_az_refusal(name) is None for name in ("fesom2", "fesomc", "fesom14"))
+    for name in ("healpix", "no_such_model"):
         assert var_az_refusal(name, MeshConfig(type=name).options) == (
             f"diffusion.var_az: the reader of mesh.type {name!r} reads no field of the vertical "
             "diffusivity; valid: the constant az_const")

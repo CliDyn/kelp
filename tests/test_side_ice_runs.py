@@ -369,7 +369,7 @@ def test_the_rows():
 @pytest.mark.parametrize("raw", [{}, {"reader": 3}], ids=["none", "a number"])
 def test_a_stream_without_a_reader(raw):
     """The refusal lists the readers of C-grid models too.  Red on a fixed list of three."""
-    with pytest.raises(ValueError, match="valid: cf_latlon, fesom2, fvcom, healpix, mitgcm, nemo"):
+    with pytest.raises(ValueError, match="valid: cf_latlon, fesom14, fesom2, fvcom, healpix, mitgcm, nemo"):
         parse_aux_streams({"ice": {"path": "a.nc", "variables": {"u": "u"}, **raw}}, None)
 
 

@@ -433,8 +433,8 @@ def test_the_scope_of_velocity_terms():
     scope = registry._VelocityScope(("windage",), None)
     for vertical in ("2d", "z_level"):
         registry._check_velocity_terms(scope, _facts(mesh="side", vertical=vertical))
-    with pytest.raises(ValueError, match="on this mesh in this version .mesh fesom14, vertical 2d"):
-        registry._check_velocity_terms(scope, _facts(mesh="fesom14", vertical="2d"))
+    with pytest.raises(ValueError, match="on this mesh in this version .mesh nemo, vertical 2d"):
+        registry._check_velocity_terms(scope, _facts(mesh="nemo", vertical="2d"))
 
 
 @pytest.mark.parametrize("reader,words", [(NAME, ("sea ice", "reader cf_latlon")),

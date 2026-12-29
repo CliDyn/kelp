@@ -59,6 +59,10 @@ are values below the bed set to 0 (u/v/w) or to the last value above the bed
 w positive down; 2-D tracking gets u/v ``(N,)`` from one level
 (``mode.sigma_layer``, level 0 by default) or the depth mean to the bed
 (``mode.sigma_mean``). The sea-surface height is optional (0 without it).
+
+The vertical diffusivity of the model (``numerics.diffusion.var_az``) lies
+between the levels and in snapshots of its own: :mod:`._diffusivity`. The
+streams of ``data.aux_streams`` from FESOM 1.4 files: :mod:`._streams`.
 """
 from __future__ import annotations
 
@@ -74,6 +78,7 @@ import cftime
 import numpy as np
 import xarray as xr
 
+from ...core.config import az_kick_runs
 from ...core.io import VelocityField
 from ...core.mesh import Mesh, build_node_to_elems, build_search
 from ...core.rotation import euler_matrix, unrotate_lonlat
@@ -86,6 +91,8 @@ from ..fesom2 import (
     _warn_near_pole_fesom2,
 )
 from ._ascii_mesh import MESH_FILES, NOD2D, NOD3D, read_ascii_mesh
+from ._diffusivity import (DIAG_VARS, SEGMENT_DIM, TIME_FIX, onto_records, place_records,
+                           refuse_negative, segments_to_levels, snapshot_stamps)
 from ._layout import (DEPTH_DIMS, HORIZONTAL_DIMS, MISSING_TEXT, TIME_DIM,
                       check_record, detect_form, first_node_level,
                       gather_nodes3d, is_data, wet_mask_levelwise)
@@ -305,7 +312,8 @@ class Fesom14Reader:
                      time_stamp: Optional[str] = None,
                      time_window: Optional[str] = None,
                      time_offset: Optional[str] = None,
-                     dry_mask_var: Optional[str] = None) -> xr.Dataset:
+                     dry_mask_var: Optional[str] = None,
+                     diffusion: Optional["DiffusionConfig"] = None) -> xr.Dataset:
         """Open the variables a run consumes, on one exactly resolved time axis.
 
         Only checks intrinsic to the files happen here; every check against
@@ -333,6 +341,15 @@ class Fesom14Reader:
             dry mask is opened like a sampled variable (3-D like the
             velocities, or 2-D), required, with the records of u. Default
             None: no mask is opened.
+        diffusion : DiffusionConfig, optional
+            With the vertical kick on in 3-D tracking, ``var_az`` names the
+            vertical diffusivity: level-wise like the velocities, or the
+            model's vector over the 3-D nodes, whose records are snapshots in
+            a file of its own (``<runid>.<year>.oce.diag.nc``). It is put on
+            the records of u: a record of its own as it is, between two
+            records their linear blend, outside them the nearest one
+            (:mod:`kelp.readers.fesom14._diffusivity`). Otherwise nothing is
+            opened for it.
 
         Returns
         -------
@@ -341,7 +358,9 @@ class Fesom14Reader:
             or alignment: u and v; w for 3-D tracking (``mode.Fdrift3D``;
             without a mode config, when present); the sea-surface height
             when present; every ``mode.sample_vars`` entry; the dry mask
-            ``dry_mask_var`` when given. Other variables and files under
+            ``dry_mask_var`` when given; the vertical diffusivity of
+            ``diffusion`` (a vector over the 3-D nodes on the dimension
+            ``nodes_3d_segments``). Other variables and files under
             ``path`` are ignored. Each variable keeps the
             dimensions of its files: ``(time, <depth>, <horizontal>)``
             (level-wise) or ``(time, nodes_3d)`` (one vector over the 3-D
@@ -384,7 +403,9 @@ class Fesom14Reader:
             A data path does not exist, or a pattern matches no file.
         ValueError
             Invalid or incomplete time options; an unreadable file; a
-            FESOM 1.4 restart file (it holds ``wpot`` or ``iter``) or mean
+            FESOM 1.4 restart file (it holds ``wpot`` or ``iter``; the
+            model's file of mixing snapshots, which holds ``iter`` too, serves
+            ``var_az`` alone) or mean
             output of the older branch (``<runid>.<year>.oce.mean.nc``) that
             holds a consumed variable, or that is the only candidate for a
             missing one; a required variable that no file holds (also a
@@ -424,7 +445,7 @@ class Fesom14Reader:
         opts.validate()                  # before any file is read
         sources = [str(p) for p in (path, v_path, w_path) if p]
         heads = [_header(f) for f in _data_files(sources)]
-        roles = _consumed_roles(mode_cfg, dry_mask_var)
+        roles = _consumed_roles(mode_cfg, dry_mask_var, _var_az(mode_cfg, diffusion))
         holders = _holders(roles, heads, sources)
         eta_name = next(r.name for r in roles if r.eta)
         roles = [r for r in roles if holders[r.name]]
@@ -549,7 +570,8 @@ class Fesom14Reader:
             ``wo``, ``zos``), ``w_positive``, and for 2-D tracking
             ``sigma_layer`` or ``sigma_mean``.
         diffusion : DiffusionConfig, optional
-            Not read: FESOM 1.4 output carries no diffusivity fields.
+            With the vertical kick on in 3-D tracking, ``var_az`` is read into
+            ``VelocityField.az``.
         sample_vars : sequence of str, optional
             Variables read with :meth:`read_scalar_fields` into
             ``VelocityField.scalars``.
@@ -573,12 +595,16 @@ class Fesom14Reader:
             only gives its surface value), else level 0. With
             ``mesh.rotation``, u/v are in the tracking frame. ``eta``: the
             sea-surface height, float64 ``(N,)``; 0 everywhere when the
-            files have none.
+            files have none. ``az``: None, or the vertical diffusivity in m2/s
+            on the levels, float64 ``(K, N)``, C-contiguous, 0 below the bed.
+            A level-wise field is taken on its levels; the entries of the
+            model's vector are the values of the segments between the levels
+            and are brought to the levels.
 
         Raises
         ------
         ValueError
-            A record with no value in a wet slot (NaN, an infinity or a fill
+            A negative diffusivity; a record with no value in a wet slot (NaN, an infinity or a fill
             value) or a value in a dry slot, on any level, also below the
             kept levels; a vector over the 3-D nodes of another length than
             the mesh's 3-D nodes; a sea-surface height that is not one value
@@ -619,12 +645,23 @@ class Fesom14Reader:
         u = np.ascontiguousarray(u, dtype=vd)
         v = np.ascontiguousarray(v, dtype=vd)
         eta = _read_eta(ds, timestep, mesh, mode_cfg, st, record)
+        az = None
+        if name := _var_az(mode_cfg, diffusion):
+            az = np.ascontiguousarray(_az_levels(ds, name, timestep, st, record)[:st.k_kept])
         scalars = None
         if sample_vars:
             scalars = Fesom14Reader.read_scalar_fields(
                 ds, timestep, mesh, list(sample_vars), mode_cfg)
         return VelocityField(u=u, v=v, eta=eta, w=w, uv_layout="node",
-                             scalars=scalars, uv_vertical=placement)
+                             scalars=scalars, uv_vertical=placement, az=az)
+
+    @staticmethod
+    def check_var_az(mesh: Mesh, ds: xr.Dataset, var_az: str, records: Sequence[int]) -> None:
+        """Read the first records of the vertical diffusivity (:func:`kelp.readers.check_az_source`):
+        what a read refuses is refused before any output."""
+        st = _statics(mesh)
+        for t in records:
+            _az_levels(ds, var_az, t, st, _instant(ds, t))
 
     @staticmethod
     def read_scalar_fields(ds: xr.Dataset, timestep: int, mesh: Mesh,
@@ -704,6 +741,71 @@ class Fesom14Reader:
             else:
                 out[name] = _reduce_2d(filled, st, mesh, mode_cfg)
         return out
+
+    # ------------------------------------------------------------------
+    # auxiliary streams (readers/streams.py: the stream protocol)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def open_stream(spec, mesh, mode_cfg, *, vector_roles=()) -> xr.Dataset:
+        """Open a FESOM 1.4 stream on the run's own mesh (:mod:`._streams`).
+
+        ``data.aux_streams.<name>.path`` names files, folders or patterns;
+        each file that holds a variable of the stream is checked against the
+        mesh from its header, its levels and its node coordinates, and refused
+        when it is a restart file, a file of the older branch or the model's
+        file of mixing snapshots.  The first two hold vectors in the rotated
+        frame of the model, all other output holds them to the east and north,
+        so ``vector_roles`` needs no further check.  Every refusal comes before
+        a record is read.
+        """
+        from . import _streams
+        return _streams.open_stream(spec, mesh, mode_cfg)
+
+    @staticmethod
+    def stream_grid(ds: xr.Dataset, spec, mesh, mode_cfg):
+        """The node grid of an opened stream: per variable ``"2d"`` or, on the
+        levels of the mesh's full table, ``"interface"``."""
+        from . import _streams
+        return _streams.stream_grid(ds, spec, mesh)
+
+    @staticmethod
+    def read_stream_record(ds: xr.Dataset, index: int, grid, names, level, mode_cfg, *,
+                           open_water_ok=(), ice_guard=None):
+        """One record of a stream as node arrays, float64.
+
+        A 2-D field is ``(N,)``, NaN where the file has no value.  A 3-D one is
+        read as :meth:`read_scalar_fields` reads it: the kept levels ``(K, N)``
+        of a 3-D run, the last value of the column below its bed; one level or
+        the depth mean in a 2-D run; level 0 with ``level="top"``.  The
+        variables of a key are summed.  Vectors stay to the east and north.
+
+        ``open_water_ok`` and ``ice_guard`` are those of the FESOM2 reader, with
+        its rules: a missing concentration or volume is 0, a missing speed is 0
+        without ice and at the coast, the thickness stays missing.  The model
+        keeps the last speed of ice that is gone: such values stay as they are.
+        """
+        from . import _streams
+        return _streams.read_stream_record(ds, index, grid, names, level, mode_cfg,
+                                           open_water_ok=open_water_ok, ice_guard=ice_guard)
+
+    @staticmethod
+    def variable_files(config, var) -> list:
+        """``[(path, opener)]`` of the files of ``data.ncinput`` (with ``ncinput_v`` and
+        ``ncinput_w``) that hold ``var``, those with records, in the order of their times; ``"u"``
+        is the variable of u.  An opener gives the file with undecoded times."""
+        name = _uvw_names(config.mode)[0] if var == "u" else str(var)
+        sources = [str(p) for p in (config.data.ncinput, config.data.ncinput_v,
+                                    config.data.ncinput_w) if p]
+        found = []
+        for head in map(_header, _data_files(sources)):
+            if name not in head.dims or _file_kind(head):
+                continue
+            with _open_lazy(head.path) as ds:
+                axis = _file_axis(head, ds, name)
+            if np.size(axis.values):
+                found.append((_first_stamp(axis), head.path))
+        return [(p, partial(_open_lazy, p)) for _, p in sorted(found)]
 
     @staticmethod
     def velocity_variables(ds: xr.Dataset, mode_cfg: Optional["ModeConfig"]) -> tuple:
@@ -1202,7 +1304,7 @@ class _Role:
 
     name: str        # the variable's name in the files
     key: str         # the config key that names it (for messages)
-    kind: str        # "u" | "v" | "w" | "eta" | "sample" | "mask"
+    kind: str        # "u" | "v" | "w" | "eta" | "sample" | "mask" | "az"
     required: bool
     eta: bool = False    # it is the sea-surface height (also when sampled)
 
@@ -1273,10 +1375,24 @@ def _header(path: str) -> _Head:
 _SAMPLE_KEY = "mode.sample_vars / statistics.variables"
 
 
+#: The configuration key of the vertical diffusivity in the messages.
+_AZ_KEY = "numerics.diffusion.var_az"
+
+
+def _var_az(mode_cfg: Optional["ModeConfig"],
+            diffusion: Optional["DiffusionConfig"]) -> Optional[str]:
+    """The name of the vertical diffusivity a 3-D run with the kick on reads, or None."""
+    if diffusion is None or not _is_3d(mode_cfg) or not az_kick_runs(diffusion):
+        return None
+    return diffusion.var_az or None
+
+
 def _consumed_roles(mode_cfg: Optional["ModeConfig"],
-                    dry_mask_var: Optional[str] = None) -> List[_Role]:
+                    dry_mask_var: Optional[str] = None,
+                    var_az: Optional[str] = None) -> List[_Role]:
     """The variables the run consumes, u first, each name once; the
-    beaching dry mask ``dry_mask_var`` last."""
+    beaching dry mask ``dry_mask_var`` and the vertical diffusivity ``var_az``
+    last."""
     def cfg(attr: str):
         return getattr(mode_cfg, attr, None) if mode_cfg is not None else None
 
@@ -1294,6 +1410,8 @@ def _consumed_roles(mode_cfg: Optional["ModeConfig"],
     if dry_mask_var:
         roles.append(_Role(str(dry_mask_var), "beaching.dry_mask_var", "mask",
                            True))
+    if var_az:
+        roles.append(_Role(str(var_az), _AZ_KEY, "az", True))
     out: List[_Role] = []
     for r in roles:
         same = [i for i, o in enumerate(out) if o.name == r.name]
@@ -1311,7 +1429,11 @@ def _consumed_roles(mode_cfg: Optional["ModeConfig"],
 
 
 def _file_kind(head: _Head) -> Optional[str]:
-    """``"restart"``, ``"older"`` (the older branch's mean output) or None."""
+    """``"restart"``, ``"diag"`` (snapshots of the mixing beside the mean
+    output), ``"older"`` (the older branch's mean output) or None."""
+    if ("iter" in head.dims and any(n in head.dims for n in DIAG_VARS)
+            and not any(n in head.dims for n in ("wpot", "ssh", *_OLDER_BRANCH_FIELDS))):
+        return "diag"
     if any(name in head.dims for name in _RESTART_VARS):
         return "restart"
     over_3d = [n for n in _OLDER_BRANCH_FIELDS
@@ -1332,6 +1454,12 @@ def _kind_error(head: _Head, kind: str, why: str) -> ValueError:
             "is not mean output, and KELP does not read it as velocity input. "
             "Point data.ncinput at the mean output (<var>_<runid>_<YYYYMMDD>.nc, "
             "one variable per file) or at level-wise files")
+    if kind == "diag":
+        return ValueError(
+            f"fesom14: {head.path} holds snapshots of the model's mixing on a time axis of their "
+            f"own (<runid>.<year>.oce.diag.nc){why}. KELP reads from such a file only the vertical "
+            f"diffusivity of the vertical kick ({_AZ_KEY}), not a variable that needs the "
+            "records of the velocities")
     fields = ", ".join(n for n in (*_OLDER_BRANCH_FIELDS, "ssh") if n in head.dims)
     return ValueError(
         f"fesom14: {head.path} is mean output of the older branch of FESOM 1.4 "
@@ -1348,7 +1476,9 @@ _ROLE_WHAT = {"u": "the eastward velocity", "v": "the northward velocity",
               "w": "the vertical velocity of 3-D tracking",
               "eta": "the sea-surface height",
               "sample": "a variable to sample along the trajectories",
-              "mask": "the dry mask of the beaching model"}
+              "mask": "the dry mask of the beaching model",
+              "az": "the vertical diffusivity (the model writes it to "
+                    "<runid>.<year>.oce.diag.nc)"}
 
 #: roles read like sampled scalars (3-D like the velocities, or 2-D)
 _SCALAR_KINDS = ("sample", "mask")
@@ -1366,7 +1496,7 @@ def _holders(roles: List[_Role], heads: List[_Head],
     holders = {r.name: [h for h in heads if r.name in h.dims] for r in roles}
     for r in roles:
         for h in holders[r.name]:
-            if kinds[h.path]:
+            if kinds[h.path] and (r.kind, kinds[h.path]) != ("az", "diag"):
                 raise _kind_error(h, kinds[h.path],
                                   f", and {r.key} selects its variable {r.name!r}")
     # a file KELP does not read that holds a consumed variable was refused
@@ -1435,7 +1565,8 @@ def _layout(role: _Role, path: str, da: xr.DataArray,
     except ValueError as exc:
         extra = (f" {_SCALAR_WHAT[role.kind]} is 3-D like the velocities or "
                  f"2-D (time, <horizontal>). {_role_hint(role)}."
-                 if role.kind in _SCALAR_KINDS else "")
+                 if role.kind in _SCALAR_KINDS else
+                 " A diffusivity of the vertical kick is 3-D." if role.kind == "az" else "")
         raise ValueError(f"fesom14: {path} ({role.key}): {_strip(exc)}{extra}") from exc
 
 
@@ -1470,7 +1601,9 @@ def _check_layouts(roles: List[_Role],
     pu, dau, form = first[u]
     for r in roles[1:]:
         p, da, lay = first[r.name]
-        if lay == "2d":
+        if lay == "2d" or (r.kind == "az" and lay == "nodes3d"):
+            # the model writes the diffusivity over the 3-D nodes also beside
+            # level-wise velocities; prepare compares its size with the mesh
             continue
         if da.dims != dau.dims or da.shape[1:] != dau.shape[1:]:
             raise ValueError(
@@ -1482,6 +1615,8 @@ def _check_layouts(roles: List[_Role],
     sizes: Dict[str, Tuple[int, str, str]] = {}
     for r in roles:
         p, da, lay = first[r.name]
+        if r.kind == "az" and lay == "nodes3d":
+            continue
         for d, n in zip(da.dims[1:], da.shape[1:]):
             if d not in sizes:
                 sizes[d] = (n, r.name, p)
@@ -1801,6 +1936,43 @@ def _resolve(role: _Role, files: List[Tuple[_Head, xr.Dataset]],
     return ax, ordered
 
 
+def _place_az(role: _Role, files: Dict[str, List[Tuple[_Head, xr.Dataset]]], rax: ResolvedAxis,
+              u: str, opts: TimeOptions) -> Tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Where the records of u (``rax``) lie among those of the vertical diffusivity, and whether
+    it is the model's vector over the 3-D nodes; puts its files in time order and prints one line.
+
+    The vector is a series of snapshots at its stamps.  A level-wise field is resolved like the
+    velocities where its files or the options say what a record is; else its stamps count."""
+    mine = files[role.name]
+    axes = [_file_axis(h, ds, role.name) for h, ds in mine]
+    vector = mine[0][1][role.name].ndim == 2
+    if not vector and (opts.explicit or any(a.bounds is not None or a.schedule is not None
+                                            for a in axes)):
+        ax, files[role.name] = _resolve(role, mine, opts)
+        have = list(ax.instants)
+    else:
+        order, have = snapshot_stamps(axes, opts, role.name)
+        files[role.name] = [mine[i] for i in order]
+    if not len(rax.instants):
+        raise ValueError(f"fesom14: variable {u!r} has no record")
+    i0, i1, w, outside = place_records(rax.instants, rax.windows, have, u, role.name,
+                                       f". {TIME_FIX}" if vector else "")
+    n = len(rax.instants)
+    where = ("the values of the model between two levels, brought to the levels" if vector
+             else "on the levels as in the files")
+    if w.any() or outside:
+        apart = max((b - a for a, b in zip(have[:-1], have[1:])), default=None)
+        when = (f"{len(have)} records" + (f" (at most {apart.total_seconds() / 86400:g} days apart)"
+                                          if apart is not None else "")
+                + f", linear in time to the {n} records of {u!r}")
+        if outside:
+            when += f" ({outside} of {n} outside of them: the nearest)"
+    else:
+        when = f"records of {u!r}"
+    print(f"  FESOM 1.4 data: vertical diffusivity {role.name!r}: {when}; {where}")
+    return i0, i1, w, vector
+
+
 def _schedules(files: List[Tuple[_Head, xr.Dataset]]) -> Dict[tuple, str]:
     """The output schedules of a variable's files: parsed -> as written."""
     out: Dict[tuple, str] = {}
@@ -1941,9 +2113,13 @@ def _open_consumed(roles: List[_Role], holders: Dict[str, List[_Head]],
     node_coords = _check_node_coords(roles, files)
 
     axes: Dict[str, ResolvedAxis] = {}
+    placed = None
     for r in roles:
-        axes[r.name], files[r.name] = _resolve(r, files[r.name], opts)
-    _align(roles, axes, files)
+        if r.kind == "az":
+            placed = _place_az(r, files, axes[roles[0].name], roles[0].name, opts)
+        else:
+            axes[r.name], files[r.name] = _resolve(r, files[r.name], opts)
+    _align([r for r in roles if r.kind != "az"], axes, files)
 
     u = roles[0].name
     data_vars = {}
@@ -1953,6 +2129,9 @@ def _open_consumed(roles: List[_Role], holders: Dict[str, List[_Head]],
         data_vars[r.name] = (parts[0] if len(parts) == 1 else xr.concat(
             parts, dim=TIME_DIM, coords="minimal", compat="override",
             join="override", combine_attrs="override"))
+        if r.kind == "az":
+            da = onto_records(data_vars[r.name], *placed[:3])
+            data_vars[r.name] = (da.rename({"nodes_3d": SEGMENT_DIM}) if placed[3] else da)
     coords = {TIME_DIM: (TIME_DIM, axes[u].instants)}
     # the averaging windows of means (exact_cycle reads them); snapshots
     # have none
@@ -2066,7 +2245,7 @@ def _classify(dims: Tuple[str, ...], levelwise: bool) -> Optional[str]:
         return None
     if len(dims) == 3 and dims[1] in DEPTH_DIMS and dims[2] in HORIZONTAL_DIMS:
         return "levelwise"
-    if dims == (TIME_DIM, "nodes_3d") and not levelwise:
+    if dims == (TIME_DIM, SEGMENT_DIM) or (dims == (TIME_DIM, "nodes_3d") and not levelwise):
         return "nodes3d"
     if len(dims) == 2 and dims[1] in HORIZONTAL_DIMS:
         return "2d"
@@ -2453,6 +2632,19 @@ def _record_kn(ds: xr.Dataset, name: str, key: str, timestep: int,
     except ValueError as exc:
         raise ValueError(f"{exc} {_RECORD_FIX}") from exc
     return arr
+
+
+def _az_levels(ds: xr.Dataset, name: str, timestep: int, st: _Statics, record: str) -> np.ndarray:
+    """One record of the vertical diffusivity on every level, float64
+    ``(K_full, N)``, 0 below the bed."""
+    full = _record_kn(ds, name, _AZ_KEY, timestep, st, record)
+    if ds[name].ndim == 3:
+        refuse_negative(full, st.wet, name, record)
+        return _zeroed(full, st)
+    last = _last_wet(st)
+    # the entry of the bottom node belongs to no water
+    refuse_negative(full, np.arange(st.levels.size)[:, None] < last, name, record)
+    return segments_to_levels(full, st.levels, last)
 
 
 def _record_2d(ds: xr.Dataset, name: str, key: str, timestep: int,

@@ -247,7 +247,7 @@ def test_pure_ice_facts_accepted_values(sandbox):
     (_facts(mesh="side"), "sea_ice_side", True),
     (_facts(mesh="side", diffusion="uniform"), "sea_ice_other", False),
     (_facts(mesh="nemo"), "sea_ice_other", False),
-    (_facts(mesh="fesom14"), "sea_ice_other", False),
+    (_facts(mesh="fesom14"), "sea_ice_nodes", True),
     (_facts(mesh="fesom2", vertical="z_level"), "sea_ice_other", False),
     (_facts(mesh="healpix", vertical="z_level"), "sea_ice_other", False),
     (_facts(mesh="fesom2", diffusion="uniform"), "sea_ice_other", False),

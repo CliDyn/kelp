@@ -509,10 +509,10 @@ def test_resume_across_family_change_bytes_equal(tmp_path, probe):
 # ---------------------------------------------------------------------------
 
 _SCOPE = {
-    "fesom14": (lambda d: d["mesh"].update(type="fesom14"),
+    "nemo": (lambda d: d["mesh"].update(type="nemo"),
                 "modules.stage_probe: no velocity can be added to the current on this mesh in this "
-                "version (mesh fesom14, vertical 2d); valid: mesh.type fesomc, fesom2, fvcom, "
-                "healpix, or a mesh with velocities on the cell sides"),
+                "version (mesh nemo, vertical 2d); valid: mesh.type fesomc, fesom2, fvcom, "
+                "healpix, fesom14, or a mesh with velocities on the cell sides"),
     "pixel": (lambda d: d["mesh"].update(type="healpix", healpix_geometry="pixel"),
               "modules.stage_probe: velocity terms on a HEALPix mesh need the dual geometry "
               "(mesh.healpix_geometry pixel); valid: mesh.healpix_geometry: dual"),
