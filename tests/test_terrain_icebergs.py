@@ -111,6 +111,40 @@ def test_a_berg_on_ground_that_falls_dry(tmp_path):
     assert list(out["berg_n_refloated"]) == [1, 1, 1]
 
 
+@pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
+@pytest.mark.parametrize("dcrit", [None, 0.1])
+def test_a_berg_in_dense_ice(tmp_path, dcrit):
+    """In ice denser than 86 % that is thick enough the berg goes with ``uice`` of the files, against the water; in
+    thin cover with the water.  Mutants: the ice of the files not read in 3-D; no ice where cells can fall dry."""
+    c = Case(h=np.tile(60.0 + 12.0 * np.arange(9), (4, 1)), mask=np.ones((4, 9), int), K=5, south=0.0)
+    flow = np.full((4, c.K, 4, 8), -0.2)
+    make(tmp_path / "a.nc", c, flow, np.zeros((4, c.K, 3, 9)), np.zeros((4, 4, 9)), dcrit=dcrit)
+    clock = xr.open_dataset(tmp_path / "a.nc", decode_cf=False).ocean_time
+    out = {}
+    for name, cover in (("dense", 0.95), ("open", 0.05)):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "a.nc").symlink_to(tmp_path / "a.nc")
+        fill = {"_FillValue": np.float32(1e37)}
+        xr.Dataset({n: (("ocean_time", *d), np.full((4, *shape), x, "f4"), {**fill, "units": unit}) for n, d, shape, x, unit in (
+            ("uice", ("eta_u", "xi_u"), (4, 8), 0.3, "meter second-1"),
+            ("vice", ("eta_v", "xi_v"), (3, 9), 0.0, "meter second-1"),
+            ("aice", ("eta_rho", "xi_rho"), (4, 9), cover, "1"), ("hice", ("eta_rho", "xi_rho"), (4, 9), 3.0 * cover, "meter"))},
+            coords={"ocean_time": clock}).to_netcdf(folder / "ice.nc")
+        sd.wind_file(folder / "calm.nc", T0 + HOUR * np.arange(12), 0.0, 0.0, **AREA)
+        streams = {"atmos": sd.stream(folder / "calm.nc", sd.WIND_ROLES),
+                   "ice": {"reader": "roms", "path": "ice.nc", "time_averaging": "instant",
+                           "variables": {"u": "uice", "v": "vice", "conc": "aice", "volume": "hice"}}}
+        module = {**ic.SIZE_COLUMNS, "atmos_stream": "atmos", "decay": False, "lock": True, "ice_stream": "ice",
+                  "thickness_source": "volume"}
+        out[name] = _track(_yaml(folder, [ic.row(c.west + 4.5 * c.d[0], 0.012, 600.0, 500.0, 40.0)], n_steps=12,
+                                 modules={"iceberg": module}, data={"aux_streams": streams}))
+    way = {n: (o["lon"][0, -1] - o["release_lon"][0]) * 111120.0 * np.cos(np.deg2rad(0.012)) / (12 * 600.0) for n, o in out.items()}
+    held = [int(xr.open_zarr(tmp_path / n / "run.zarr", decode_times=False)["berg_n_locked"][0]) for n in ("dense", "open")]
+    assert held == [12, 0]
+    np.testing.assert_allclose([way["dense"], way["open"]], [0.3, -0.2], atol=0.01)
+
+
 def test_the_row_of_the_table():
     """Mutant: the row that refuses every other module before that of the icebergs."""
     facts = dict(backend="numba", mesh="side", vertical="terrain", integrator="rk2", composition=None, time_dir=1.0)

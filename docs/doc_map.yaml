@@ -981,6 +981,8 @@ dev_readers_mom6:
   - src/kelp/readers/mom6/reader.py:bring_above_the_floor
   - src/kelp/readers/mom6/_grid.py:load_grid
   - src/kelp/readers/mom6/_grid.py:build_mesh
+  - src/kelp/readers/mom6/_grid.py:_joints
+  - src/kelp/readers/mom6/_cmip6.py
   - src/kelp/readers/mom6/_declare.py
   doc: docs/dev/readers/mom6.md
   verified_at: 3d261687
@@ -1506,6 +1508,8 @@ mom6:
   - src/kelp/readers/mom6/reader.py:bring_above_the_floor
   - src/kelp/readers/mom6/_grid.py:load_grid
   - src/kelp/readers/mom6/_grid.py:build_mesh
+  - src/kelp/readers/mom6/_grid.py:_joints
+  - src/kelp/readers/mom6/_cmip6.py
   - src/kelp/readers/mom6/_declare.py
   doc: docs/mom6.md
   verified_at: 3d261687
@@ -1759,6 +1763,14 @@ sea_ice_cgrid:
   - src/kelp/readers/_sides.py:SideStreams
   - src/kelp/readers/_sides.py:refuse_speeds_on_land
   doc: docs/sea_ice/cgrid.md
+  verified_at: c0d262c0
+sea_ice_more_models:
+  code:
+  - src/kelp/readers/_sides.py:ice_from_centres
+  - src/kelp/readers/_sides.py:side_of_ice
+  - src/kelp/readers/_sides.py:IceCover
+  - src/kelp/readers/icon/_grid.py:Transfer.speeds
+  doc: docs/sea_ice/more_models.md
   verified_at: c0d262c0
 sea_ice_data_checks:
   code:

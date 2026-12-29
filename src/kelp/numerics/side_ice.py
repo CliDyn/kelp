@@ -7,7 +7,8 @@ thickness are those of the cell that contains the particle.  That cell also deci
 there is an ice velocity: its concentration reaches the floor and its four side speeds are
 numbers.  Its neighbours are not asked, so the ice moves up to the outer side of the last cell
 with ice; a closed side has the speed 0, so it moves along a coast and not across.  Between two
-records both must have numbers.
+records the speeds are blended where the cell has ice in both, and then both must have numbers;
+where it has ice in one of them alone, the speeds of that record hold.
 
 :func:`side_ice` gives the ice at every particle.  The locks of the state
 (:func:`side_lock_stage`) and of the field (:func:`kelp.engine.velocity_terms.stage_field_lock`),
@@ -21,7 +22,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..core.io import VelocityField
+from ..core.io import LazyLerpField, VelocityField
 from ..core.mesh import build_boundary_info
 from ..core.particles import ParticleStatus
 from . import integrators as _ig
@@ -72,7 +73,9 @@ def side_ice(mesh, records: IceStreamRecords, s: float, time_dir: float, lon, la
     """The ice of the cell that contains each particle, at the time ``s`` of the records.
 
     The velocity is formed on each of the two records around ``s`` and then blended: the scheme
-    is linear in the speeds, so this is the velocity of the blended record.
+    is linear in the speeds, so this is the velocity of the blended record.  A record in which the
+    cell has no ice (its concentration is below the floor) has no part in it: what stands there as
+    a speed is no speed of ice.
 
     Parameters
     ----------
@@ -100,14 +103,19 @@ def side_ice(mesh, records: IceStreamRecords, s: float, time_dir: float, lon, la
     found = np.asarray(mask, dtype=bool) & inside & (ia >= 0)
     cell = np.where(found, cell, 0).astype(np.int32)
 
-    u, v = np.zeros(len(cell)), np.zeros(len(cell))
+    u, v, part = np.zeros(len(cell)), np.zeros(len(cell)), np.zeros(len(cell))
     none = np.empty(0)
     for k, weight in weights:
         field = VelocityField(u=records.u[k], v=none, eta=none, w=None, uv_layout="side")
         du, dv, _w, _ok = interp_side_velocity_3d(lon, lat, lon, found, mesh, field, nearest,
                                                   float(time_dir), elems=cell)
-        u += weight * du
-        v += weight * dv
+        iced = records.conc[k][cell] * records.scale >= records.floor
+        u += np.where(iced, weight * du, 0.0)
+        v += np.where(iced, weight * dv, 0.0)
+        part += np.where(iced, weight, 0.0)
+    alone = (part > 0.0) & (part < 1.0) & (len(weights) == 2)
+    for one in (u, v):
+        np.divide(one, part, out=one, where=alone)
     wet = found & (mesh.sides.cell_levels[cell] > 0)
 
     def of_the_cell(values, missing=np.nan):
@@ -121,7 +129,7 @@ def side_ice(mesh, records: IceStreamRecords, s: float, time_dir: float, lon, la
         return np.where(ok, x, 0.0), ok
     conc, conc_ok = of_the_cell(records.conc, missing=0.0)      # water without a number: no ice
     conc *= records.scale
-    uv_ok = conc_ok & (conc >= records.floor) & np.isfinite(u) & np.isfinite(v)
+    uv_ok = conc_ok & (part > 0.0) & (conc >= records.floor) & np.isfinite(u) & np.isfinite(v)
     if records.thick is None:
         thick, thick_ok = np.zeros(len(cell)), np.zeros(len(cell), dtype=bool)
     else:
@@ -162,12 +170,18 @@ def side_step_records(ice, vel, vel_next, dt_to_next, dt: float,
     ice : IceStepArgs
         Names the concentration and the thickness among the scalars of the fields.
     vel, vel_next, dt_to_next, dt, time_dir
-        As for the step functions.
+        As for the step functions.  Without ``vel_next`` the records are for the start of the step alone.
     """
-    if vel_next is None:
-        fields = [(0.0, vel)]
-    elif ice.discrete:
+    if ice.discrete and vel_next is not None:
         fields = [(0.0, vel_next)]
+    elif isinstance(vel, LazyLerpField) and not ice.discrete:
+        # a step that starts between two records: the records themselves, the blend of their speeds is that
+        # of no ice where the cell has ice in one of them alone
+        ahead = vel.alpha if time_dir < 0 else 1.0 - vel.alpha
+        gap = float(dt_to_next) / ahead if vel_next is not None else 1.0e3 * max(abs(float(dt)), 1.0)
+        fields = [(-vel.alpha * gap, vel.vel_a), ((1.0 - vel.alpha) * gap, vel.vel_b)]
+    elif vel_next is None:
+        fields = [(0.0, vel)]
     else:
         fields = sorted([(0.0, vel), (float(time_dir) * float(dt_to_next), vel_next)],
                         key=lambda f: f[0])

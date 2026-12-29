@@ -77,7 +77,7 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
 ## Refused in 3-D
 
 An ice shelf (`zice` not 0), a moving bed (`bath`, `SED_MORPH`, an `h` with a time),
-`NBQ_MASS`, no `zeta`. The reader has no `SideStreams` yet, so `sea_ice` finds no stream. The options come from the attributes
+`NBQ_MASS`, no `zeta`. The options come from the attributes
 `CPP_options` and `CPP-options`; one with a `!` before it was off. In every run: no longitudes and latitudes, `mesh.crop_bbox`,
 `data.ncinput_w`, `mode.var_w`, `mode.w_positive`, `mode.w_source: file`, `mode.sigma_layer` (also `0`), `mode.sigma_mean`.
 

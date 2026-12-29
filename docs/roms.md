@@ -42,6 +42,6 @@ result, stands in [roms/hood_canal.md](roms/hood_canal.md) §3.
   synthetic files alone ([roms/files.md](roms/files.md) §2).
 - 3-D runs are refused for ice shelves, a bed that moves and output of the non-hydrostatic CROCO (`NBQ_MASS`) ([roms/refusals.md](roms/refusals.md) §9).
 - The files must hold longitudes and latitudes. An idealised box in metres is refused.
-- Sea ice of the model is not read.
-- KELP counts 111 120 m per degree. Where the grid was made for a sphere of 6371.3 km, all tracks are about 0.14 % too fast
+- Sea ice is read from output with `uice`, `vice`, `aice`, `hice` (ice model of Budgell 2005; [sea_ice/more_models.md](sea_ice/more_models.md) §15); that of a coupled CICE is not.
+- KELP counts 111 120 m per degree, and `pm`, `pn` must fit that: where they are 0.5 % off, the tracks are 0.9 % off. Where the grid was made for a sphere of 6371.3 km, all tracks are about 0.14 % too fast
   ([roms/validation.md](roms/validation.md) §10).

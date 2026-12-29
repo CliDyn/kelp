@@ -72,12 +72,12 @@ neither run records nor trajectory attributes carry any stream metadata. When po
 Streams reuse the reader registry (\cref{sec:input-reader}) via a three-method protocol
 (\srcfile{readers/}\allowbreak\srcfile{streams.py}): \fn{open\_stream} opens and combines the files (given the
 stream specification, the run mesh, the mode configuration, and the vector roles), \fn{stream\_grid} describes the
-grid the values sit on, and \fn{read\_stream\_record} reads one record on that grid. Seven readers implement this protocol: \code{cf\_latlon},
-\code{fesom2}, \code{fesom14}, \code{fvcom}, \code{healpix}, \code{nemo}, and \code{mitgcm}. Any other registered reader is refused as not a stream reader, and
-\code{cf\_latlon} sets \code{stream\_only = True} so \conf{mesh.type: cf\_latlon} is refused. The two C-grid
-readers (\code{nemo} and \code{mitgcm}, via \fn{SideStreams} in \srcfile{readers/\_sides.py}) serve sea-ice
+grid the values sit on, and \fn{read\_stream\_record} reads one record on that grid. These readers implement this protocol: \code{cf\_latlon},
+\code{fesom2}, \code{fesom14}, \code{fvcom}, \code{healpix}, \code{nemo}, \code{mitgcm}, \code{icon}, \code{mom6}, \code{roms}, and \code{lonlat\_centre}. Any other registered reader is refused as not a stream reader, and
+\code{cf\_latlon} sets \code{stream\_only = True} so \conf{mesh.type: cf\_latlon} is refused. The C-grid
+readers (the last six, via \fn{SideStreams} in \srcfile{readers/\_sides.py}) serve sea-ice
 streams on the run's own C-grid mesh alone (\cref{sec:ice-cgrid}); requesting a plain (non-ice) auxiliary field
-from either reader is refused by \srcfile{engine/registry.py}.
+from one of them is refused by \srcfile{engine/registry.py}.
 
 All stream readers share a common file-combining function,
 \fn{combine\_}\allowbreak\fn{source\_variables} (\srcfile{readers/}\allowbreak\srcfile{streams.py}),
@@ -166,9 +166,9 @@ The readers differ in how they discover grids, handle vertical axes, and check v
         variable with several levels is read at its top level only, and sea ice is refused, because its mask
         needs the nodes of the run's own mesh.
     \end{itemize}
-  \item \emph{\code{nemo} and \code{mitgcm} (\srcfile{readers/\_sides.py:SideStreams}).} Allowed only in
-    runs on the matching C-grid mesh (\conf{mesh.nemo\_grid: cgrid} or \conf{mesh.type: mitgcm}) for sea-ice
-    fields (\code{masked\_uv} and \code{conc\_at} roles; plain fields are refused). Both validate raster
+  \item \emph{\code{nemo}, \code{mitgcm}, \code{icon}, \code{mom6}, \code{roms}, \code{lonlat\_centre} (\srcfile{readers/\_sides.py:SideStreams}).} Allowed only in
+    runs on the C-grid mesh of the same reader for sea-ice
+    fields (\code{masked\_uv} and \code{conc\_at} roles; plain fields are refused). They validate raster
     shapes against the mesh, verify normal U/V side speeds with \fn{refuse\_speeds\_on\_land} on the first
     record with finite non-zero \code{u} at open and on every later record read, return compact side speeds
     under \code{u} (with empty \code{v}) and cell scalars with missing values preserved as \code{NaN}, and
@@ -1299,7 +1299,7 @@ locked.
 (\cref{sec:mesh-sides}), \conf{windage} and \conf{stokes} execute in 2-D on the unfused path
 of \fn{generic\_step} and in 3-D (\conf{stokes} with \code{source: waves}) through \fn{side\_step\_3d} with
 \code{cf\_latlon} or \code{healpix} auxiliary streams and optional horizontal diffusion (\code{uniform}, isotropic in 3-D, or \code{hastings1970} in 3-D) and
-vertical $A_z$ mixing; \code{nemo} and \code{mitgcm} auxiliary streams carry sea ice on the run's own mesh
+vertical $A_z$ mixing; auxiliary streams of a C-grid reader carry sea ice on the run's own mesh
 alone (\cref{sec:ice-cgrid}) and refuse plain wind or wave fields. In 3-D, the depth
 $d$ is measured below the sea surface (at rest on fixed z-levels, the moving one where the layers move with it) in the cell containing each stage (including partial
 bottom cells; on the full reference layer under \conf{mesh.nemo\_partial\_cells: porous}), and at the end of

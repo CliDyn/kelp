@@ -388,7 +388,7 @@ def test_records_of_another_grid_or_of_ice_are_refused(tmp_path):
     mesh, ds, mode = _open(_run(tmp_path / "one"))
     with pytest.raises(ValueError, match="not on the points and levels of those the mesh was made from"):
         _prepare_dataset(READER, mesh, _open(_run(tmp_path / "two"))[1], mode)
-    with pytest.raises(ValueError, match="the speeds of the sea ice cannot be the velocity of the run"):
+    with pytest.raises(ValueError, match="uo is not known as the velocity of the sea ice"):
         _prepare_dataset(READER, mesh, ds, mode, ice=True)
 
 

@@ -21,10 +21,10 @@ Pure-ice mode therefore masks velocities and decides the ice end strictly from
 the sea-ice concentration field `conc_var`, never from the velocity magnitude.
 On node meshes (FESOM2, FESOM 1.4, FVCOM, HEALPix dual), `u`, `v`, and `A` are evaluated on the
 containing triangle or quad using barycentric or Wachspress vertex weights
-`λ_k`. On C-grid meshes (`mesh.type: nemo` with `nemo_grid: cgrid`, and
-`mesh.type: mitgcm`), ice velocities are read as normal speeds on the cell
-sides and interpolated by the flux scheme, while `A` and thickness are cell
-values ([§14](cgrid.md)).
+`λ_k`. On C-grid meshes, ice velocities are read as normal speeds on the cell
+sides (`nemo` with `nemo_grid: cgrid`, `mitgcm`, `roms`; [§14](cgrid.md)) or taken there from the
+cell centres (`icon`, `mom6`, `lonlat_centre`; [§15](more_models.md)) and interpolated by the flux
+scheme, while `A` and thickness are cell values.
 
 ### Concentration-masked velocity (`masked_uv`)
 
@@ -110,7 +110,7 @@ A pure-ice run sets these core keys in addition to `modules.sea_ice`:
 - `mode.Fdrift2D: true`, `mode.Fdrift3D: false`, and `mode.sigma_layer` null
   or `0`.
 - `mode.var_u` and `mode.var_v` **explicitly named** (e.g., `uice` / `vice` on
-  FESOM2, `siu` / `siv` on FESOM 1.4, `avg_siue` / `avg_sivn` on DestinE HEALPix, `uuice` / `vvice` on FVCOM). Leaving either unset is
+  FESOM2, `siu` / `siv` on FESOM 1.4, `avg_siue` / `avg_sivn` on DestinE HEALPix, `uuice` / `vvice` on FVCOM, `siu` / `siv` on ICON-O and MOM6, `uice` / `vice` on ROMS, `usi` / `vsi` on Copernicus Marine products). Leaving either unset is
   refused so a pure-ice run cannot silently read ocean velocities.
 - `numerics.uv_interp: barycentric` on node meshes (required by the masked
   stencil), or `numerics.uv_interp: side` on C-grid meshes ([§14](cgrid.md)).

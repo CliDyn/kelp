@@ -1,6 +1,6 @@
 # MOM6 output
 
-> **Covers:** `mesh.type: mom6`: what the model must write, the keys, how the transports are read over steps of the bed, moving layers, times, messages, limits, what was tested.
+> **Covers:** `mesh.type: mom6`: what the model must write, regions and global grids, files of CMIP6, the keys, how the transports are read over steps of the bed, moving layers, times, messages, limits, what was tested.
 > **Does not cover:** every key of the configuration ([configuration.md](configuration.md)), physics modules on such a mesh ([cgrid_modules.md](cgrid_modules.md)), the interpolation formulas ([velocity_interpolation.md](velocity_interpolation.md) §8).
 > **Code:** `src/kelp/readers/mom6/reader.py:Mom6Reader`, `src/kelp/readers/mom6/reader.py:bring_above_the_floor`, `src/kelp/readers/mom6/_grid.py:load_grid`, `src/kelp/readers/mom6/_grid.py:build_mesh`, `src/kelp/readers/mom6/_declare.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -10,7 +10,7 @@ and `ssh`. Then read the lines `mesh layout:`, `moving layers:` and `transports:
 
 | Question | Section |
 |---|---|
-| Can my output be used? | §1 |
+| Can my output be used? The whole Earth? CMIP6? | §1 |
 | What must the model write? | §2 |
 | Which keys do I set? | §3 |
 | What happens at steps of the bed? What do depths mean? | §4 |
@@ -33,8 +33,8 @@ axis is called `z_l`, its interfaces `z_i`, and the files usually have `_z` in t
 | on density (`rho2_l`) | refused | refused |
 | turned to east and north, brought to the cell centres, or thinned out (`_d2`) | refused | refused |
 
-The grid must be a **region**. A grid that closes around the Earth is refused; cut a region out of the static file and of the output, with the same rows and columns.
-Curved grids are fine. Output that is cut already, with a static file that is not: the axes say which rows belong together.
+The grid may be a **region** or the **whole Earth** (§1.1). Files of a **CMIP6 archive** are read too (§1.2). Curved grids are fine. To cut a region, take the same rows and columns
+of the static file and of the output. Output that is cut already, with a static file that is not: the axes say which rows belong together.
 
 ```python
 import xarray as xr
@@ -48,15 +48,45 @@ static.sel(xh=v.xh, yh=u.yh, xq=u.xq, yq=v.yq, method="nearest").to_netcdf("stat
   With as many corners as cells the first row and column of cells (in a cut of a symmetric file the last ones) have no side on the edge of the files. They are left out, and `mesh layout:` counts
   the wet ones among them.
 - **Edges.** A side is open where the model's own mask (`wet_u`, `wet_v`) is 1. At an open boundary, and at the edge of a cut, particles leave the grid and end as `OUTSIDE`.
-  This holds also for the fold of a tripolar grid in the north: in a cut that has the cells of both its sides, the water does not pass from one to the other. Keep the seeds away from it.
 - **Vertical velocity.** It is computed from the transports through the sides, so that no water is lost or made in a cell. The model writes no vertical velocity
   that fits. A file for it is refused.
+
+### 1.1 The whole Earth
+
+A global grid is closed by itself: the last column borders the first one, and on a tripolar grid the last row is folded, so that particles cross the Arctic as they do in the model. There is
+no key for it. `mesh layout:` says what was found:
+
+```
+mesh layout: 1080 x 1440 cells (rows x columns), not symmetric (corner [j, i] north-east of cell [j, i]), closed around the Earth, folded in the north, 35 levels, 0 open sides at the edge
+```
+
+- The reader tells it from the places of the points: the first and the last column of cells touch, and the corners of the last row lie in pairs at the same place.
+- Set `mesh.rotation: fesom2`. The grid of the GFDL models has a corner at the North Pole itself, and near the Pole degrees of longitude are no measure.
+- Files cut to all columns but not to the last row are closed around the Earth and open in the north. Files cut in longitude are a region: at the edge, and at the fold of such a cut, the water
+  does not pass from one side to the other. Keep the seeds away from there.
+- A grid of a quarter degree with 35 levels needs about 10 GB of memory.
+
+### 1.2 Files of a CMIP6 archive
+
+Files of a model with MOM6 on the grid of the model itself, `gn` in the name; tried with GFDL-CM4 (§8). Files on `gr` hold speeds that were turned and brought to another grid; do not use them.
+
+| Key | File |
+|---|---|
+| `mesh.meshpath` | `deptho`, from the table `Ofx` of any experiment of the same model |
+| `data.ncinput` | 3-D: `umo`, `vmo` where they exist (with `mesh.rho0`), else `uo`, `vo`; 2-D: `uo`, `vo`, of which the first level is taken |
+| `data.time_stamp`, `data.time_window` | `centre`, `calendar_month` |
+
+- **Where the speeds lie.** The files give all variables on `(y, x)` and name the places of the cell centres, also for `uo` and `vo`. The values are those of the east and the north sides of the cells, and the
+  reader takes them there. The speeds of the sea ice (`siu`, `siv`) do lie at the centres.
+- **The grid** comes from the corners of the cells in the file of `deptho` (`lon_bnds`, `lat_bnds`). Lengths and areas (Van Oosterom and Strackee, 1983) are worked out from them on a sphere of 6378 km, the one of MOM6 (areas of GFDL-CM4: 0.03 % from those of its `areacello`).
+- **The sea surface** cannot be had from `zos` (its mean over the area was taken away). The run warns, and the layers stay at rest: in the open ocean an error of the speeds well below 0.1 %.
+- **Monthly means** have no eddies in them (§5).
 
 ## 2. What the model must write
 
 | Variable | Why | Where |
 |---|---|---|
-| `geolon`, `geolat`, `geolon_c`, `geolat_c`, `deptho` (or `depth_ocean`), `areacello` (or `area_t`), `dyCu`, `dxCv`, `wet_u`, `wet_v` | the grid | the static file (`ocean_static.nc`) |
+| `geolon`, `geolat`, `geolon_c`, `geolat_c`, `deptho` (or `depth_ocean`), `areacello` (or `area_t`), `dyCu`, `dxCv` (or `dyCuo`, `dxCvo`, the open widths, which are taken first), `wet_u`, `wet_v` | the grid | the static file (`ocean_static.nc`) |
 | `umo`, `vmo` on `z_l`, with `z_i` | the flow of a 3-D run | module `ocean_model_z` of the `diag_table` |
 | `ssh` | the layers move with the sea surface | module `ocean_model` |
 | `ssu`, `ssv` | the flow of a 2-D run at the surface | module `ocean_model` |
@@ -130,7 +160,8 @@ MOM6 stamps a mean at the **centre** of its window and a snapshot with its own t
 - **Horizontal mixing (3-D):** constant `uniform` (`kh_zonal == kh_meridional`), or `hastings1970` with a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)).
 - **Vertical mixing:** constant `numerics.diffusion.az_const`, or the model's vertical diffusivity field `diffusion.var_az` (`Kd_interface`, `Kd_heat`, `Kd_salt`; CMIP6 names `difvho`, `difvso`), on the interfaces `z_i` of the remapped `z` output (`ocean_model_z`), from `data.ncinput` or `data.ncinput_scalars`, on the times of `u`. Fields on the native moving interfaces (`zi`) and fields on layer centres (`Kd_layer` on `z_l`) are refused; viscosities warn; missing values at wet interfaces above the sea floor in starting records are refused; `A_z` falls linearly to 0 at each cell's floor ([diffusion.md](diffusion.md) §7). With moving layers, the field stays on the interfaces at rest and the kick scales each column by `J`.
 - **Sampled fields** (`mode.sample_vars`): variables at the cell centres, on the levels of the velocity or without levels, for example `[thetao, so]`.
-- **Sea ice** of the coupled model (SIS2) is not read. Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
+- **Sea ice** of the coupled model SIS2 (`siu`, `siv`, `siconc`, `sithick`): `modules.sea_ice` in both modes, `ice_ramp` of `modules.oil`, `ice_stream` of `modules.iceberg`, with `reader: mom6`
+  ([sea_ice/more_models.md](sea_ice/more_models.md) §15). Archives often hold monthly means alone, which give too slow a drift. Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
 
 ## 7. Messages
 
@@ -141,7 +172,6 @@ All messages begin with `MOM6 reader:` unless the table shows another beginning.
 | `... holds no wet_u; mesh.meshpath is the static file of the run` | give `ocean_static.nc`, complete |
 | `... cells and ... corners; there must be one corner more than cells in each direction, or as many` | cut `xh` and `xq`, `yh` and `yq` alike (§1) |
 | `the corners ... lie neither south-west nor north-east of the cells of the same index` | the corners were cut at another place than the cells |
-| `the columns ... close around the Earth` | cut out a region (§1) |
 | `... wet cells have a corner without a place` | the static file was written without the processors that hold land only; fill `geolon_c` and `geolat_c` from `ocean_hgrid.nc` |
 | `... lies on the axis ..., the layers of the model itself or of another coordinate` | output on `z_l` (§1) |
 | `... lies on the axis rho2_l, whose first layer is not the surface` | 2-D: `ssu`, `ssv`, or speeds on `z_l`; the same for a sampled field |
@@ -194,12 +224,33 @@ One of the particles came to rest below a step of the bed: a long step can jump 
 Three runs of 10 days on the same files tried the modules: grains that sink 5 mm/s settled on the bed (2764 of 3000, 116 left over the edge) while their number fell as the constant
 mortality says; swimmers with a band of 20 to 60 m were in it at the end (99.95 % of those in the water); with horizontal and vertical mixing no particle was lost inside the region.
 
-**Tried on synthetic files only:** output without `SYMMETRIC_MEMORY_`, snapshots, `uh` and `vh`, `ssu` and `ssv`, sampled fields, and `diffusion.var_az` (`tests/test_var_az_side_readers.py`: no published MOM6 files with both currents and a vertical diffusivity were found, so checked with synthetic data only).
+**The whole Earth.** Monthly means of GFDL-CM4 (Held et al., 2019; CMIP6, 1080 x 1440 cells, 35 levels, grid of `gn`; not symmetric files).
 
-**Not there:** global grids; the layers of the model itself and density layers; sea ice. Ice shelves were not tried.
+| Check | Result |
+|---|---|
+| layout | closed around the Earth, folded in the north, all 969 446 wet cells in the mesh, no open side |
+| `w` from `umo`, `vmo` against `wmo` of the same run | correlation 0.99 at 40 m, 0.93 to 0.96 from 175 to 2750 m; at the fold 0.95 to 1.00 |
+| 2-D tracks north of 78 N over 60 days against an integration with three-dimensional vectors, which knows no longitudes and no fold | water: 1.1 km apart after 132 km (median), 1.2 km for those that went over the fold, 1.4 km for those that came within 100 km of the Pole; sea ice: 0.4, 0.6 and 0.7 km after 229 km |
+| 3-D over 360 days, 20 000 particles | 19 997 stay in the water; the fold was crossed 811 times, 77 km at most in the 5 days between two records |
+| there and back over 89.5 days, step of 1 hour | 0.03 m from the start (median), 0.6 km (90 %); with a step of 6 hours 1.4 m and 8.3 km |
+| transports `umo` against speeds `uo` | 2.6 km after 90 days (median), 91 km (90 %) |
+
+73 of the 20 000 particles came to rest below a step of the bed within the year; the temperature sampled along their tracks ends there.
+
+Runs of 30 days with 4000 particles north of 65 N, half of them released within 150 km of the fold, tried the modules on this grid: sinking grains with mortality, swimmers in a band of depth, wind, beaching,
+oil with the drift of the ice, icebergs in the ice, and mixing. No run lost a particle in the water. What can be worked out by hand is the same near the fold and elsewhere: a wind of 8 m/s with a factor of 2 % moves the particles by 69 km in 5 days (69.1 km by
+hand), and a random walk with 100 m²/s spreads them by 13.4 and 14.3 km (rms; 13.1 km by hand, without the shear of the current).
+
+With `uo`, `vo` alone the vertical velocity is poor: correlation with `wmo` 0.03 at 40 m, 0.6 below 900 m. Take `umo`, `vmo` where they exist; not every experiment of the archive has them.
+
+**Tried on synthetic files only:** snapshots, `uh` and `vh`, `ssu` and `ssv`, sampled fields, and `diffusion.var_az` (`tests/test_var_az_side_readers.py`: no published MOM6 files with both currents and a vertical diffusivity were found, so checked with synthetic data only).
+
+**Not there:** the layers of the model itself and density layers. Ice shelves were not tried.
 
 ## References
 
 - Adcroft, A., et al. (2019): The GFDL Global Ocean and Sea Ice Model OM4.0: Model Description and Simulation Features. *Journal of Advances in Modeling Earth Systems*, 11, 3167–3211. https://doi.org/10.1029/2019MS001726
+- Held, I. M., et al. (2019): Structure and Performance of GFDL's CM4.0 Climate Model. *Journal of Advances in Modeling Earth Systems*, 11, 3691–3727. https://doi.org/10.1029/2019MS001829
 - Ross, A. C., et al. (2023): A high-resolution physical–biogeochemical model for marine resource applications in the northwest Atlantic (MOM6-COBALT-NWA12 v1.0). *Geoscientific Model Development*, 16,
   6943–6985. https://doi.org/10.5194/gmd-16-6943-2023
+- Van Oosterom, A., and Strackee, J. (1983): The Solid Angle of a Plane Triangle. *IEEE Transactions on Biomedical Engineering*, BME-30, 125–126. https://doi.org/10.1109/TBME.1983.325207

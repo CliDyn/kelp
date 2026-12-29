@@ -21,15 +21,24 @@ the tracker was developed privately from 2026-06.
 - **Horizontal mixing that varies in space on sigma layers**: `scheme: hastings1970` with `var_kh` in 3-D (FVCOM, FESOM-C), `em` and `m1` on FVCOM in 2-D. New key `numerics.diffusion.var_kh_factor`, a number the
   field is multiplied by; `viscofh` of FVCOM needs it (`docs/fvcom.md` §6).
 - **FVCOM files without `omega` in 3-D**: `mode.w_source: continuity` computes the vertical velocity from `u` and `v` (`docs/fvcom.md` §3).
+- **Sea ice of ICON-O, MOM6, ROMS and Copernicus Marine products** (`docs/sea_ice/more_models.md`): `modules.sea_ice` in both modes, the ice drift of `modules.oil` and icebergs in dense ice.
+  Speeds at the centres of the cells are taken to the sides from the cells that hold ice.
+- **MOM6 output of the whole Earth, and files of a CMIP6 archive** (`docs/mom6.md` §1.1, §1.2): the grid is closed around the Earth and over the fold in the north, so particles cross the Arctic; `mesh.meshpath` may be the file of
+  `deptho` of a CMIP6 archive. Before, a grid around the Earth was refused.
 
 ### Changed
 
+- **Ice that comes or goes between two records on a C-grid** (NEMO `cgrid`, MITgcm): where a cell has ice in only one of the two records, the speed of that record holds between them. Before, it was blended with what the other record
+  holds there, often 0 or nothing: the ice was too slow at its edge, or a particle came free too early.
+- **`kelp info` prints the mixing of a run**, with the fields and the factor, and says when a 3-D run has no vertical mixing.
+- **`modules.iceberg.rho_water` may be that of fresh water** (from 990 kg m⁻³).
 - **FVCOM: a run with the speed of the ice as its velocity** (`mode.var_u: uuice`) reads it at the nodes, from the triangles that hold ice; it needs `aice` in the files and `numerics.uv_interp: barycentric`.
 
 ### Fixed
 
 - **Temperatures with the unit `°C`** are accepted (`docs/buoyancy.md` §5). Oceananigans writes this spelling, so settling laws, oil, fouling, melting
   icebergs, mortality by temperature and derived densities were refused on its files.
+- **ROMS files whose `lon_psi`, `lat_psi` hold no values** (0 everywhere) are read: the corners of the cells follow from the rho points.
 - **An output in place of the input is refused.** With `data.output_path` or a statistics store at the place of a file the run reads, KELP overwrote that file. Now `kelp run` and `kelp info` stop before anything is opened.
 
 ## [1.7.0] - 2026-12-28

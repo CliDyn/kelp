@@ -326,9 +326,9 @@ Own properties and \code{mask.<name>} outputs only (no \code{status}, \code{reas
 \paragraph{Forcing sources: auxiliary streams, primary passive scalars, and ice sources.}
 Modules request external or primary forcing through \fn{required\_fields()}:
 \begin{itemize}[leftmargin=1.5em]
-  \item \emph{Auxiliary forcing streams (\conf{data.aux\_streams}):} configured with one of seven stream readers
-    (\code{cf\_latlon}, \code{fesom2}, \code{fesom14}, \code{fvcom}, \code{healpix}, plus \code{nemo} and \code{mitgcm} for sea-ice streams on
-    the run's own C-grid mesh; \srcfile{readers/streams.py}, \srcfile{readers/\_sides.py},
+  \item \emph{Auxiliary forcing streams (\conf{data.aux\_streams}):} configured with a stream reader
+    (\code{cf\_latlon}, \code{fesom2}, \code{fesom14}, \code{fvcom}, \code{healpix}, plus \code{nemo}, \code{mitgcm}, \code{icon}, \code{mom6},
+    \code{roms} and \code{lonlat\_centre} for the sea ice on the run's own C-grid mesh; \srcfile{readers/streams.py}, \srcfile{readers/\_sides.py},
     \srcfile{engine/streams.py}, \cref{sec:surf-streams}), explicit stream clocks, CF calendar classes,
     closed-span coverage checks, unshifted source-stamp cadence checks, and strict no-conversion verification
     across six unit classes (\code{W m-2}, \code{umol m-2 s-1}, \code{mg m-3}, \code{m s-1}, \code{m}, \code{s}
@@ -352,7 +352,7 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     meshes, declared clocks (resolved from the files on \code{fesom14}), evenly spaced records (with a warning above \SI{1}{\day}), CF time bounds, value-based concentration units per
     file, and FESOM2 vector frames, and (on node/element meshes) warns when the ice of the start record moves
     more than half a mesh edge in one step; Stage~3 dispatches to \fn{ice\_step\_2d} or \fn{side\_ice\_step}. On
-    a \code{fesom2}, \code{fesom14}, \code{fvcom}, \code{healpix}, \code{nemo}, or \code{mitgcm} auxiliary stream (two-state sea ice and oil
+    an auxiliary stream of the run's own mesh (two-state sea ice and oil
     ice ramp; \cref{sec:ice-two-state-stream,sec:oil-drift}), \code{masked\_uv}
     feeds \code{velocity\_lock} and step-end \fn{stream\_\allowbreak ice\_inputs}.
 \end{itemize}
@@ -1894,7 +1894,7 @@ Oceananigans, MOM6, ICON-O, ROMS or \code{lonlat\_centre}; \cref{sec:mesh-sides}
 rather than to its corner nodes. Three-dimensional runs support \conf{buoyancy} (constant speeds, settling
 laws and \conf{resuspend}), \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{bgc\_traits}, \conf{windage},
 \conf{stokes} (\code{source: waves}), \conf{oil} (\cref{ch:oil}), \conf{sea\_ice} (\code{mode: two\_state}
-with a \code{nemo} or \code{mitgcm} sea-ice stream), and \conf{iceberg} (alone, forward, diffusion off;
+with the sea ice of the run's own reader), and \conf{iceberg} (alone, forward, diffusion off;
 \cref{ch:iceberg}; capability rows \code{side\_3d\_*} and \code{iceberg\_side} in
 \cref{tab:mod-capabilities}; every other module is refused by \code{side\_3d}). Two-dimensional runs support
 \conf{windage}, \conf{stokes} (also with \code{uniform} horizontal diffusion), \conf{bgc\_traits}, \conf{oil},
@@ -1908,10 +1908,10 @@ three-dimensional runs support beaching (\conf{numerics.beaching} with \conf{on\
 module or \conf{boundaries\_as\_coast: true}, \conf{sea\_ice} (\code{mode: pure}) in 3-D or with diffusion,
 beaching without \conf{on\_failure} or with \conf{depth}/\conf{use\_eta}/\conf{dry\_mask\_var}/\conf{zone\_depth},
 unequal $K_h$ or porous partial cells with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45},
-\conf{pchip}, and plain (non-ice) auxiliary fields on C-grid stream readers (\code{nemo} and \code{mitgcm}
+\conf{pchip}, and plain (non-ice) auxiliary fields on C-grid stream readers (their
 streams carry sea ice on the run's own mesh alone; use \code{cf\_latlon} or \code{healpix} for wind, waves, light, or other
-scalars). Oceananigans, MOM6, ICON-O, ROMS and \code{lonlat\_centre} give no sea-ice stream, so \conf{sea\_ice}, the ice options of \conf{oil} and
-\conf{iceberg} with an \conf{ice\_stream} do not run on their meshes. On the layers of ROMS, which follow the bottom, one capability row, \code{side\_terrain}, admits the modules of a
+scalars). Oceananigans gives no sea-ice stream, so \conf{sea\_ice}, the ice options of \conf{oil} and
+\conf{iceberg} with an \conf{ice\_stream} do not run on its mesh. On the layers of ROMS, which follow the bottom, one capability row, \code{side\_terrain}, admits the modules of a
 three-dimensional run; an iceberg is refused there (\srcfile{docs/roms/modules.md}).
 
 \paragraph{Fields of the cell.}

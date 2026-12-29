@@ -54,7 +54,7 @@ modules:
     # mass_quantum_kg: 1.1920928955078125e-07   # default mass_max_kg * 2**-24
     atmos_stream: atmos                 # data.aux_streams entry with u10, v10 (m s-1)
     waves_stream: waves                 # data.aux_streams entry with hs (m), <period_kind> (s)
-    # ice_stream: ice                   # stream with the run's mesh reader (fesom2, fesom14, fvcom, healpix, nemo, mitgcm): conc, u, v
+    # ice_stream: ice                   # sea ice, with the reader of the run's mesh: conc, u, v
     dt_vert_s: 60.0                     # s, droplet rise vertical sub-step
     max_forcing_interval_h: 6.0         # h, a warning where wind or wave records are further apart
     ice_max_interval_d: 1.0             # d, the same for ice_stream
@@ -92,7 +92,7 @@ modules:
 | `particle_mass_kg` | `1.0` | Release mass per particle (`> 0`, kg) when the seed file has no fifth column (unused when a weight column is present). |
 | `mass_max_kg` | `particle_mass_kg` (required with seed weight column) | Upper bound on release mass (`> 0`, kg); fixes the mass quantum across shards. |
 | `mass_quantum_kg` | `mass_max_kg * 2^-24` | Mass quantum (`>= sys.float_info.min`, kg); `rint(mass_max_kg / q)` must be `< 2^53` (power of two) or `< 2^51` (otherwise). |
-| `atmos_stream`, `waves_stream`, `ice_stream` | *(unset)* | Names of `data.aux_streams` entries (`atmos_stream` roles `u10`/`v10` in `m s-1`; `waves_stream` roles `hs` in `m` and `<period_kind>` in `s`; `ice_stream` with the reader of the run's own mesh -- `fesom2`, `fesom14`, `fvcom`, `healpix`, `nemo`, or `mitgcm` -- and roles `conc`, `u`, `v`). |
+| `atmos_stream`, `waves_stream`, `ice_stream` | *(unset)* | Names of `data.aux_streams` entries (`atmos_stream` roles `u10`/`v10` in `m s-1`; `waves_stream` roles `hs` in `m` and `<period_kind>` in `s`; `ice_stream` with the reader of the run's own mesh -- `fesom2`, `fesom14`, `fvcom`, `healpix`, `nemo`, `mitgcm`, `icon`, `mom6`, `roms` or `lonlat_centre` -- and roles `conc`, `u`, `v`). |
 | `dt_vert_s` | `60.0` | Target vertical sub-step (`> 0`, s) for droplet rise (`n_sub = max(1, ceil(|dt| / dt_vert_s))`). |
 | `max_forcing_interval_h` | `6.0` | Interval (`> 0`, h) between consecutive `atmos_stream` or `waves_stream` records above which the run warns ([oil/setup.md](../oil/setup.md) §4.2). |
 | `ice_max_interval_d` | `1.0` | The same (`> 0`, d) for `ice_stream` records. |

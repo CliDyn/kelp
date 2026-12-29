@@ -241,6 +241,33 @@ def _prepare_dataset(reader, mesh, ds, mode=None, *, ice: bool = False) -> None:
     prep(mesh, ds, **kw)
 
 
+def ice_read_kwargs(reader, mesh, *, conc_var: Optional[str] = None, floor: float = 0.0,
+                    scale: float = 1.0, thick_var: Optional[str] = None,
+                    thick_is_volume: bool = False) -> dict:
+    """The keywords of ``read_velocities`` where the velocity of the run is that of the sea ice.
+
+    A reader with a hook of this name gives them; any other one on velocities at cell sides
+    leaves a side without a number as it is (``keep_gaps``).
+
+    Parameters
+    ----------
+    reader, mesh
+        Of the run.
+    conc_var : str, optional
+        The concentration; None: not decided yet, the hook is not asked.
+    floor, scale : float
+        The concentration (as a fraction) from which a place has ice, and the factor that makes
+        a fraction of the values in the files.
+    thick_var, thick_is_volume
+        The thickness of the ice, or its volume per area.
+    """
+    hook = getattr(reader, "ice_read_kwargs", None)
+    if hook is not None and conc_var is not None:
+        return hook(conc_var=conc_var, floor=float(floor), scale=float(scale), thick_var=thick_var,
+                    thick_is_volume=thick_is_volume)
+    return {"keep_gaps": True} if mesh.sides is not None else {}
+
+
 def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
     """Cut ``mesh.sigma`` to ``mode.max_levels`` interfaces from the surface.
 

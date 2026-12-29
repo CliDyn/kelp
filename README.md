@@ -525,8 +525,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   layers at rest or moving with the sea surface, open boundaries, averages and
   snapshots. Compared with the model's own particles
   ([`docs/oceananigans.md`](docs/oceananigans.md)).
-- **MOM6 reader** (`mesh.type: mom6`) — regional output on levels in metres, 2D and
-  3D, from the transports of the model (or from its speeds), W from continuity, layers that move with the
+- **MOM6 reader** (`mesh.type: mom6`) — regional and global output on levels in metres (tripolar grids with
+  their fold, files of a CMIP6 archive), 2D and 3D, from the transports of the model (or from its speeds), W from continuity, layers that move with the
   sea surface, open boundaries. Tried on monthly means of the Northwest Atlantic
   ([`docs/mom6.md`](docs/mom6.md)).
 - **ICON-O reader** (`mesh.type: icon`) — output on the triangles of the model,

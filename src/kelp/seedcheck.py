@@ -107,12 +107,14 @@ def count_at_rest(mesh: Mesh, state: ParticleState, *, three_d: bool, stretch=No
                                          three_d, stretch)[1]))
 
 
-def first_record(config, reader, mesh: Mesh, ds):
+def first_record(config, reader, mesh: Mesh, ds, *, ice: bool = False):
     """The ``VelocityField`` of the first record the run uses, None when it cannot be found or
-    read; the run says why when it gets there."""
-    from .readers import start_records
+    read; the run says why when it gets there.  ``ice``: the velocity of the run is that of the
+    sea ice."""
+    from .readers import ice_read_kwargs, start_records
     try:
-        return reader.read_velocities(ds, start_records(config, ds)[0], mesh, config.mode)
+        return reader.read_velocities(ds, start_records(config, ds)[0], mesh, config.mode,
+                                      **(ice_read_kwargs(reader, mesh) if ice else {}))
     except ValueError:
         return None
 
