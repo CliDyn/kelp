@@ -57,6 +57,14 @@ The mean is taken again at every stage of the time integration. In a current tha
 does not change with depth, and without wind and ice, an iceberg follows exactly
 the path of a passive particle in the surface current.
 
+**On FESOM 1.4 (values on the levels).** Horizontal currents, temperature and salinity sit on
+the levels `z_0 = 0 < z_1 < ...` rather than at layer mid-depths, joined by straight lines
+between consecutive levels as in the 3-D step ([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1).
+The draft-mean current and the draft-mean temperature or salinity are the integral of that
+piecewise-linear profile from `0` to `D` divided by `D`: the value of the last wet level holds
+down to the column's bed, and below the bed the current counts as zero while a scalar holds the
+value of the last wet level.
+
 **On C-grid meshes** ([iceberg.md](../iceberg.md) §13 lists them). The one column is the
 containing cell `c` itself, whose layers end at the cell floor `B` (partial bottom cells
 included). At the iceberg's position `(x, y)` in cell `c`, the velocity `U_k` of each wet

@@ -129,8 +129,8 @@ gradient of the fitted plane should the central difference be unavailable near a
 
 In three dimensions on a z-level, side-velocity, or sigma mesh, a vertical diffusivity $A_z$ adds a vertical
 random walk (\conf{az\_enabled}, with a constant \conf{az\_const} on every reader or a three-dimensional
-interface field \conf{var\_az} on every three-dimensional reader except FESOM~1.4 and NEMO \conf{tpoint},
-which support \conf{az\_const} only).
+interface field \conf{var\_az} on every three-dimensional reader except NEMO \conf{tpoint},
+which supports \conf{az\_const} only).
 
 With a constant diffusivity $A_z = \conf{az\_const} > 0$, each kick adds a Brownian increment in positive-down
 depth, $\Delta\depx = \sqrt{2A_z\lvert\dt\rvert}\,\xi$, and reflects any overshoot across the column bounds

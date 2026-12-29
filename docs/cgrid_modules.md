@@ -37,7 +37,7 @@ Every other module is refused in 3-D (capability row `side_3d`).
 
 **Refused options on C-grid runs.** `sea_ice` with `mode: pure` in 3-D or with diffusion, `iceberg` with diffusion or another module or `boundaries_as_coast: true`, beaching criteria without `on_failure` or with `depth`/`use_eta`/`dry_mask_var`/`zone_depth`, unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion and `buoyancy.resuspend.waves` with `nemo_partial_cells: porous`, `em`/`m1` diffusion, `rk45`, `pchip` temporal reconstruction, cutting `mode.max_levels` in 3-D, and `mode.w_source: file` where the reader computes w are refused ([nemo/refusals.md](nemo/refusals.md) §6, [mitgcm/refusals.md](mitgcm/refusals.md) §7, [writing_a_cgrid_reader/checks_and_tests.md](writing_a_cgrid_reader/checks_and_tests.md) §13). When `numerics.elem_search` is unset or `null`, C-grid runs automatically select `walk` in both 2-D and 3-D (bit-identical to `local`, writing `elem_search = "walk"` and `restart_elem`; [localization.md](localization.md) section 7).
 
-**u and v linear in depth.** `mode.uv_vertical: linear` runs in 3-D ([vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1), alone and with `buoyancy`, `dvm`, `biofouling`, `regulated_sinking` and `bgc_traits`. It is refused together with a module that adds a velocity: `windage`, `stokes`, `oil`, `iceberg` and `sea_ice` with `mode: two_state`, as on every mesh.
+**u and v linear in depth.** `mode.uv_vertical: linear` runs in 3-D ([vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1), alone and with every module that runs on C-grids in 3-D.
 
 ## 2. What a module reads: cell scalars, bed, and layer thickness
 

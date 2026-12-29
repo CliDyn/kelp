@@ -267,8 +267,7 @@ with `numerics.uv_interp: barycentric`, and on FESOM2 element-layout u/v
 is 2-D only. On FESOM-C and FVCOM sigma meshes the same table of layouts and
 interpolators: element u/v (`u`/`v`) with `leastsq`, `edge_leastsq` or
 `barycentric`, node u/v with `barycentric` (no element bottoms needed). On C-grids,
-ROMS layers included, `uv_interp` is `side`. No mesh takes `linear` together with a module that adds a
-velocity (`windage`, `stokes`, `oil`, `iceberg`, `sea_ice` with `mode: two_state`). The
+ROMS layers included, `uv_interp` is `side`. Every physics module that runs on a mesh in 3-D runs with `linear` too (with `integrator` `euler`, `rk2` or `rk4` and `temporal_reconstruction: linear` where velocity terms apply). The
 configuration keys and refusals are in `configuration/mode.md` §2.
 
 **FESOM 1.4 is approximated prism-wise.** FESOM 1.4 is a P1 finite-element

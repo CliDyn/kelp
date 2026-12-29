@@ -4,20 +4,20 @@
 
 ## Setup
 
-`modules.windage` and/or `modules.stokes` in 2-D or 3-D (`mode.uv_vertical: layer`) on `fesom2`, `healpix` (`dual`), `fesomc`, `fvcom`, or C-grid meshes (NEMO `cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre`, with `uniform` or 3-D `hastings1970` diffusion -- isotropic in 3-D -- optional vertical `A_z` mixing in 3-D, and the coast rule ending particles pushed onto or across land as `OUTSIDE` or stranding them as `BEACHED` with `numerics.beaching` `criteria: [on_failure]`; `docs/beaching.md` section 7), forward or backward, with `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or `split`/`split_rk` (refused with `modules.sea_ice` in `mode: pure` -- allowed with `mode: two_state`, where locked particles discard them --, with `modules.iceberg`, `windage` also with `modules.oil` -- on `fesom14`/`nemo` `tpoint`/`rk45`/`pchip`, with horizontal-velocity statistics items, and in 2-D with `sigma_layer` not null/0 or `sigma_mean: true`): declare the wind (`u10`/`v10` in `m s-1`) and/or wave (`ust0`/`vst0` in `m s-1`, plus `hs` in `m` and `tm01`/`tm02`/`tp` in `s` in 3-D) archives under `data.aux_streams` (`cf_latlon`, `healpix` with any `nside` on any ocean mesh, or `fesom2`, `fvcom` (`uwind_speed`, `vwind_speed` of its files) on the run's own mesh; coarser forcing than `max_forcing_interval_h`, 6 h by default, runs with a warning and loses the drift by changing winds); set `windage.wind_factor` as a fraction in `[0, 0.1]` (or `{source: seed_column, column: 7}`), plus `windage.stokes_attribution` (`fitted_with_stokes` / `fitted_without_stokes` / `unknown`) whenever `windage` runs beside `stokes` (`source: waves`); for `stokes` without a wave archive in 2-D only, set `source: wind_fraction` with `wind_fraction` in `(0, 0.03]` (refused with `windage`); prefer `on_missing: zero` (default, writing 1-D `stokes_missing_steps`) for coastal wave products and land-filled reanalysis wind for `windage`. Template: `examples/config_surface_drift.yaml`; verify `Modules:`, `Auxiliary streams`, and `Velocity terms:` with `kelp info` (`docs/surface_drift.md`, `docs/configuration/module_surface_drift.md` section 8.4, `docs/configuration/module_surface_drift.md` section 8.5)
+`modules.windage` and/or `modules.stokes` in 2-D or 3-D (`mode.uv_vertical: layer` or `linear`; unset on `fesom14`) on `fesom2`, `fesom14`, `healpix` (`dual`), `fesomc`, `fvcom`, or C-grid meshes (NEMO `cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre`, with `uniform` or 3-D `hastings1970` diffusion -- isotropic in 3-D -- optional vertical `A_z` mixing in 3-D, and the coast rule ending particles pushed onto or across land as `OUTSIDE` or stranding them as `BEACHED` with `numerics.beaching` `criteria: [on_failure]`; `docs/beaching.md` section 7), forward or backward, with `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or `split`/`split_rk` (refused with `modules.sea_ice` in `mode: pure` -- allowed with `mode: two_state`, where locked particles discard them --, with `modules.iceberg`, `windage` also with `modules.oil` -- on `nemo` `tpoint`/`rk45`/`pchip`, with horizontal-velocity statistics items, and in 2-D with `sigma_layer` not null/0 or `sigma_mean: true`): declare the wind (`u10`/`v10` in `m s-1`) and/or wave (`ust0`/`vst0` in `m s-1`, plus `hs` in `m` and `tm01`/`tm02`/`tp` in `s` in 3-D) archives under `data.aux_streams` (`cf_latlon`, `healpix` with any `nside` on any ocean mesh, or `fesom2`, `fesom14`, `fvcom` (`uwind_speed`, `vwind_speed` of its files) on the run's own mesh; coarser forcing than `max_forcing_interval_h`, 6 h by default, runs with a warning and loses the drift by changing winds); set `windage.wind_factor` as a fraction in `[0, 0.1]` (or `{source: seed_column, column: 7}`), plus `windage.stokes_attribution` (`fitted_with_stokes` / `fitted_without_stokes` / `unknown`) whenever `windage` runs beside `stokes` (`source: waves`); for `stokes` without a wave archive in 2-D only, set `source: wind_fraction` with `wind_fraction` in `(0, 0.03]` (refused with `windage`); prefer `on_missing: zero` (default, writing 1-D `stokes_missing_steps`) for coastal wave products and land-filled reanalysis wind for `windage`. Template: `examples/config_surface_drift.yaml`; verify `Modules:`, `Auxiliary streams`, and `Velocity terms:` with `kelp info` (`docs/surface_drift.md`, `docs/configuration/module_surface_drift.md` section 8.4, `docs/configuration/module_surface_drift.md` section 8.5)
 
 ## Keys
 
 ```yaml
 modules:
-  windage:                      # 2-D or 3-D (fesom2, healpix dual, or C-grid; needs data.aux_streams)
+  windage:                      # 2-D or 3-D (fesom2, fesom14, healpix dual, fesomc, fvcom, or C-grid; needs data.aux_streams)
     stream: atmos               # required: data.aux_streams entry with roles u10, v10 (m s-1)
     wind_factor: 0.03           # required: fraction in [0, 0.1] (0.03 = 3 %), or {source: seed_column, column: 7}
     depth: 0.1                  # 3-D taper depth in (0, 10] m, or surface_only (2-D always w = 1)
     relative_wind: false        # true subtracts stage physical ocean velocity
     stokes_attribution: fitted_without_stokes   # required with stokes (source: waves); refused without stokes
     max_forcing_interval_h: 6.0 # hours; a warning where wind records are further apart
-  stokes:                       # 2-D or 3-D (fesom2, healpix dual, or C-grid; needs data.aux_streams)
+  stokes:                       # 2-D or 3-D (fesom2, fesom14, healpix dual, fesomc, fvcom, or C-grid; needs data.aux_streams)
     source: waves               # waves (default) | wind_fraction (2-D only, refused with windage)
     stream: waves               # required: roles ust0, vst0 (+ hs, tm01/tm02/tp in 3-D) or u10, v10 (wind_fraction)
     profile: phillips           # phillips | exponential | monochromatic (waves)
@@ -30,7 +30,7 @@ modules:
 
 ## Rules
 
-2-D or 3-D (`mode.uv_vertical: layer`) on `fesom2`, `healpix`
+2-D or 3-D (`mode.uv_vertical: layer` or `linear`; unset on `fesom14`) on `fesom2`, `fesom14`, `fesomc`, `fvcom`, `healpix`
 (`dual`), or C-grid meshes (`nemo` `cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre`; with
 `uniform` or 3-D `hastings1970` diffusion -- isotropic in 3-D -- and the coast rule ending
 particles pushed onto or across land as `OUTSIDE`, or stranding them as
@@ -38,16 +38,16 @@ particles pushed onto or across land as `OUTSIDE`, or stranding them as
 KELP checks the straight line of each step against the coast (`docs/beaching.md`
 section 7), though `dt` should still stay short against the scales of the flow
 and the coast because a stopped step ends at its start position), `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or
-`uniform` / 3-D `hastings1970` with `split` (2-D RK2/RK4 on `fesom2`/`healpix`: also `em`/`m1`
+`uniform` / 3-D `hastings1970` with `split` (2-D RK2/RK4 on `fesom2`/`fesomc`/`fvcom`/`healpix`: also `em`/`m1`
 with `split_rk`), any `mesh.rotation`, forward or backward
-(refused on `fesom14`, `nemo` `tpoint`,
+(refused on `nemo` `tpoint`,
 HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
 `modules.sea_ice` in `mode: pure` -- allowed with `mode: two_state`, where
 locked particles discard the terms -- with horizontal-velocity statistics
 items, and in 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean:
 true`). Both read
 `data.aux_streams` (`cf_latlon`; `healpix` at any `nside`, on any ocean mesh,
-no remap needed; `fesom2` on the run's own mesh) with
+no remap needed; `fesom2`, `fesom14`, or `fvcom` on the run's own mesh) with
 strict units (`m s-1`, `m`, `s`) and warn where records are further apart than
 `max_forcing_interval_h` (6 h by default; prefer hourly to 6-hourly wind,
 `docs/surface_drift/setup.md` §3.3). `windage.wind_factor` is a **fraction**

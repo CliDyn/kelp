@@ -43,7 +43,7 @@ numerics/beaching.py ← core.particles, numerics.diffusion
 numerics/bilinear.py ← nothing of KELP
 numerics/ceiling.py ← core.mesh
 numerics/column_mean.py ← core.mesh, numerics.{ice_drift,integrators,interpolate,sampling,side_velocity};
-    lazy: numerics.sigma_nodes
+    lazy: numerics.{sigma_nodes,vertical_uv}
 numerics/diffusion.py ← core.{geometry,mesh}, numerics.interpolate
 numerics/healpix_sampling.py ← numerics.stream_sampling
 numerics/ice_drift.py ← core.{geometry,mesh,particles}, numerics.integrators; lazy: numerics.side_ice
@@ -77,9 +77,9 @@ engine/preflight.py ← api, side_checks, core.{config,particles}, engine.regist
     readers.{fesom2,healpix}
 engine/primary_cadence.py ← lazy: engine.{preflight,primary_ice,streams}, readers, readers.{fesom2,healpix}
 engine/primary_ice.py ← lazy: core.{geometry,mesh}, engine.{preflight,streams}, numerics.{ice_drift,side_ice},
-    readers, readers.{fesom2,healpix}
+    readers, readers.{_declare,fesom2,healpix}
 engine/registry.py ← api, api.ids, core.{particles,properties}, engine.{capabilities,primary_ice,resources,status};
-    lazy: core.config, engine.units
+    lazy: core.config, engine.units, readers._declare
 engine/resources.py ← nothing of KELP
 engine/solar_time.py ← nothing of KELP
 engine/status.py ← core.particles
@@ -120,11 +120,13 @@ readers/_velocities.py ← readers, readers.{_declare,_w_source}
 readers/_w_source.py ← nothing of KELP
 readers/cf_latlon.py ← readers, readers.{_lonlat,streams}
 readers/fesom14/_ascii_mesh.py ← nothing of KELP
+readers/fesom14/_diffusivity.py ← readers.fesom14.{_layout,_timeaxis}; lazy: readers.streams
 readers/fesom14/_layout.py ← nothing of KELP
 readers/fesom14/_polygons.py ← core.geometry
+readers/fesom14/_streams.py ← readers.{fesom2,streams}, readers.fesom14.{_layout,reader}
 readers/fesom14/_timeaxis.py ← lazy: readers
-readers/fesom14/reader.py ← core.{io,mesh,rotation}, readers, readers.{_w_source,fesom2},
-    readers.fesom14.{_ascii_mesh,_layout,_polygons,_timeaxis}
+readers/fesom14/reader.py ← core.{config,io,mesh,rotation}, readers, readers.{_w_source,fesom2},
+    readers.fesom14.{_ascii_mesh,_diffusivity,_layout,_polygons,_timeaxis}; lazy: readers.fesom14._streams
 readers/fesom2.py ← core.{config,io,mesh}, numerics.ceiling, readers, readers._w_source; lazy: core.rotation,
     numerics.sampling, readers.{_eddy,streams}
 readers/fesomc.py ← core.{config,io,mesh}, readers, readers.{_sigma,_w_source}

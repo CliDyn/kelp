@@ -800,7 +800,7 @@ Key & Units & Default & Valid range and rules \\
 \conf{temp\_var} & --- & req.\ (\conf{decay}) & Temperature variable of the run's own output (\code{units} kelvin or Celsius). \\
 \conf{salt\_var} & --- & req.\ (gate/three eq./rackow2017) & Salinity variable of the run's own output (\code{units} in \si{kg\,kg^{-1}} refused); needed with \conf{basal\_gate: freezing}, \conf{basal\_law: three\_equation} or \conf{side\_melt: rackow2017}. \\
 \conf{atmos\_stream} & --- & required & \conf{data.aux\_streams} name with the 10-m wind, roles \code{u10}, \code{v10}. \\
-\conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2}, \code{fvcom}, \code{healpix}, \code{nemo}, or \code{mitgcm} matching the mesh) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
+\conf{ice\_stream} & --- & req.\ (\conf{lock}) & \conf{data.aux\_streams} name (\code{fesom2}, \code{fesom14}, \code{fvcom}, \code{healpix}, \code{nemo}, or \code{mitgcm} matching the mesh) supplying \code{conc}, \code{u}, \code{v} (plus \code{volume} or \code{thickness} with \conf{lock\_strength: true}). \\
 \conf{current} & --- & \code{draft\_mean} & \code{draft\_mean} (3-D only) or \code{surface}. \\
 \conf{lock} & --- & \code{true} & The iceberg moves with dense sea ice. \\
 \conf{lock\_strength} & --- & \code{true} & The strength of the ice counts too; \code{false}: the concentration alone. \\
@@ -1144,14 +1144,14 @@ read the maps, the depth of entry and the share of the fragments is shown in \sr
 \section{Scope and Limits}\label{sec:berg-limits}
 
 \begin{sloppypar}
-The module runs forward in time on FESOM2 meshes (node or element velocities), HEALPix meshes with
+The module runs forward in time on FESOM2 meshes (node or element velocities), FESOM~1.4 meshes, FVCOM and FESOM-C meshes, HEALPix meshes with
 \conf{mesh.healpix\_geometry: dual}, and side-velocity meshes (\cref{sec:mesh-sides}), in 2-D and in
-3-D z-levels. On ROMS output it runs in 2-D only: the averages over the draft do not exist on layers that follow the bottom. It needs
+3-D z-levels (and sigma layers on FVCOM and FESOM-C). On ROMS output it runs in 2-D only: the averages over the draft do not exist on layers that follow the bottom. It needs
 \conf{numerics.integrator} \code{euler}, \code{rk2} or \code{rk4}, \conf{numerics.temporal\_reconstruction: linear},
-\conf{mode.uv\_vertical: layer}, \conf{numerics.elem\_search} \code{local} or \code{walk} (\cref{sec:loc-walk}), and \conf{time.on\_exhausted} \code{stop} or \code{cycle} (wind and sea ice repeat with the ocean). A time
+\conf{mode.uv\_vertical} \code{layer} or \code{linear} (unset on \code{fesom14}), \conf{numerics.elem\_search} \code{local} or \code{walk} (\cref{sec:loc-walk}), and \conf{time.on\_exhausted} \code{stop} or \code{cycle} (wind and sea ice repeat with the ocean). A time
 step above one day gives a warning: a step reads the wind at one or a few instants, so where the wind changes within the step the
 icebergs drift too far, and melt and grounding are worked out once per step. A shorter step is more accurate. With
-\conf{breakup: england2020} the limit of 8 breakups per step ends at two days for the default rate. On FESOM2 and HEALPix, \conf{numerics.uv\_interp} is \code{barycentric} or \code{leastsq}; on
+\conf{breakup: england2020} the limit of 8 breakups per step ends at two days for the default rate. On FESOM2, FESOM~1.4, FVCOM, FESOM-C and HEALPix, \conf{numerics.uv\_interp} is \code{barycentric} or \code{leastsq} (\code{barycentric} on \code{fesom14}); on
 C-grid meshes, \conf{numerics.uv\_interp} is set to \code{side} automatically, \conf{numerics.sample\_interp}
 needs no setting, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid configurations for NEMO and MITgcm stand in
 \srcfile{docs/iceberg/inputs.md}, Section~7. Settings that do not fit are refused before any output is written, also by
@@ -1175,7 +1175,7 @@ needs no setting, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid 
   \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused. The fragments
     and the meltwater are followed in runs of their own (\cref{sec:berg-meltwater}).
   \item \emph{Forward runs only}, because melt and grounding cannot be undone.
-  \item \emph{A 3-D run on FESOM2, on HEALPix, on FVCOM, on FESOM-C or with currents at cell centres needs the vertical velocity,} although icebergs do
+  \item \emph{A 3-D run on FESOM2, on FESOM~1.4, on HEALPix, on FVCOM, on FESOM-C or with currents at cell centres needs the vertical velocity,} although icebergs do
     not use it; without a W file set \conf{mode.w\_source: zero}. On the other C-grid meshes the reader computes $w$ from the side fluxes. \conf{data.eddy\_velocity} is refused.
   \item \emph{On sigma layers (FESOM-C, FVCOM)} the mean over the draft takes the layers of the water column at the berg: its depth divided by the
     height of the water there gives the share of the layers it reaches. \conf{mode.max\_levels} is refused, because the lower layers would be missing from the mean.

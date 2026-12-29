@@ -42,12 +42,16 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     tree. Every file's header is read, and the files are grouped by the variables they hold, never by their
     names. Only the variables the run \emph{consumes} are opened: $u$ and $v$ (\conf{mode.var\_u},
     \conf{var\_v}, default \code{uo}, \code{vo}), in three dimensions $\Wvel$ (\code{wo}), the sea-surface
-    height (\code{zos}) when a file holds it, every \conf{mode.sample\_vars} entry and, with beaching enabled,
+    height (\code{zos}) when a file holds it, every \conf{mode.sample\_vars} entry, in three dimensions
+    a vertical diffusivity \conf{diffusion.var\_az} (\code{Kv} in \code{<runid>.<year>.oce.diag.nc} on an ASCII mesh,
+    whose segment values are mapped onto the levels and whose snapshots blend linearly in time onto the records of $u$,
+    or a level-wise field on its levels; broken diagnostic \code{time} axes and negative wet values are refused), and, with beaching enabled,
     \conf{beaching.dry\_mask\_var}; a required variable that no file holds is refused, and the message lists
     what the files do hold. Two data forms are recognised from the dimensions: level-wise files
     $(\text{time},\text{depth},\text{node})$, such as the published CMIP6 output, and the raw writer's
     vectors over the three-dimensional nodes $(\text{time},\text{nodes\_3d})$, which are mapped onto the
-    levels through the index table of the ASCII mesh. Model restart files, the mean files of an older model
+    levels through the index table of the ASCII mesh (plus two-dimensional surface fields such as \code{siu}/\code{siv} in
+    two-dimensional runs). Model restart files, diagnostic mixing files for anything other than \conf{var\_az}, the mean files of an older model
     branch whose frame and time axis cannot be checked, and files whose layouts, levels or node coordinates
     disagree are refused. Every record of every variable is compared with the static wet mask of the mesh
     on every level before anything is changed; only then are $u$, $v$ and $\Wvel$ set to zero below the bed
@@ -57,7 +61,7 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     mean (\conf{mode.sigma\_mean}) or the surface. Without \code{zos} the surface height is zero. The
     reader resolves the time each record represents itself (\cref{sec:input-timeavg}). Refused before the
     output file exists: the \conf{em} and \conf{m1} diffusion schemes, since FESOM~1.4 output holds no
-    diffusivity fields, and \conf{beaching.use\_eta} without a sea-surface height; the offline
+    horizontal diffusivity fields for them, and \conf{beaching.use\_eta} without a sea-surface height; the offline
     reconstruction of $\Wvel$ refuses FESOM~1.4 meshes, whose output holds \code{wo} itself.
   \item[FESOM-C] One NetCDF file carries the mesh and the forcing; separate files for $v$ and $w$ may be
     merged in. A vertical diffusivity named by \conf{diffusion.var\_az} is read on the nodes and the sigma interfaces,

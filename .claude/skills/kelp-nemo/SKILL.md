@@ -155,8 +155,7 @@ NEMO-specific points to check before running:
   unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
   `nemo_partial_cells: porous`, beaching without `on_failure` or with `depth` /
   `use_eta` / `dry_mask_var` / `zone_depth`,
-  `mode.uv_vertical: linear` with `windage`, `stokes`, `oil`, `iceberg` or
-  `sea_ice` in `mode: two_state`, `mode.max_levels` below the mesh's full
+  `mode.max_levels` below the mesh's full
   interface count in 3-D, `Fdrift3D` / `var_az` / `ncinput_scalars` with
   `tpoint`, `var_az` not on W points or with missing values in wet cells at a
   starting record, `iceberg` with diffusion or another module or `boundaries_as_coast: true`, and plain (non-ice) auxiliary fields on a

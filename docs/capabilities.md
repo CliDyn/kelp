@@ -8,8 +8,8 @@
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 The mesh kind `side` in the table stands for every reader with velocities on the cell sides: `nemo` with
-`nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre`. `nodes` stands for `fesom2`, `healpix`, `fesomc` and `fvcom`,
-which have temperature and salinity at the nodes; `node_streams` for those of them that read sea ice (not `fesomc`).
+`nemo_grid: cgrid`, `mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre`. `nodes` stands for `fesom2`, `fesom14`, `healpix`, `fesomc` and `fvcom`,
+which have temperature and salinity at the nodes; `node_streams` for those of them that read sea ice (`fesom2`, `fesom14`, `healpix` and `fvcom`, not `fesomc`).
 
 A physics module written against `kelp.api.Module` and configured under the
 optional `modules:` section (`configuration/modules.md` §8) declares its per-particle
@@ -89,9 +89,7 @@ there a depth for `z_entrain`, since the top layer has another thickness in ever
 sea ice on the cells of the run, which `roms` has not yet. An iceberg takes means over its draft from one table of depths
 for all cells (`numerics/column_mean.py`), which such layers do not have. What was run on real files, and an example: [roms/modules.md](roms/modules.md) §7.
 
-One option of the run has a rule of its own, which the table does not show: `mode.uv_vertical: linear` is refused
-together with every module that adds a velocity (`windage`, `stokes`, `oil`, `iceberg`, `sea_ice` with `mode: two_state`), on
-C-grids as on every mesh. The other modules run with it in 3-D wherever the option itself runs (`vertical/uv_in_depth.md` §2.1).
+`mode.uv_vertical: linear` runs in 3-D with every module that runs on the mesh (`vertical/uv_in_depth.md` §2.1); on `fesom14` the velocities sit on the levels and are always linear in depth (so the key itself is refused there).
 
 The block `data.eddy_velocity` (FESOM2, 3-D) is refused with `iceberg` and with the lift off the bed
 (`buoyancy` with `resuspend`), and warns with `windage`, `stokes` and `oil` (`eddy_velocity.md` §6).

@@ -59,12 +59,12 @@ modules:
     alongside two-state sea ice (`mode: two_state`), where water particles
     receive windage and frozen-in particles discard it.
   - Inherits the `velocity_add` run scope (`docs/aux_streams.md` §9):
-    `fesom2`, `fesomc`, `fvcom`, `healpix` (`dual`), and side-velocity C-grid meshes
+    `fesom2`, `fesom14`, `fesomc`, `fvcom`, `healpix` (`dual`), and side-velocity C-grid meshes
     (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `icon` / `roms` / `lonlat_centre`; [cgrid_modules.md](../cgrid_modules.md)) in
-    2-D and 3-D with `mode.uv_vertical: layer`, `euler`/`rk2`/`rk4`,
+    2-D and 3-D (`mode.uv_vertical: layer` or `linear`; on `fesom14` the velocities sit on the levels, so the key stays unset), `euler`/`rk2`/`rk4`,
     linear time reconstruction, diffusion off or `uniform` with `split`
-    (isotropic `kh_zonal == kh_meridional` in 3-D on side-velocity meshes;
-    in 2-D RK2/RK4 runs on `fesom2`/`healpix` also `em`/`m1` with `split_rk`),
+    (in 3-D also `hastings1970` with `split`; isotropic `kh_zonal == kh_meridional` in 3-D on side-velocity meshes;
+    in 2-D RK2/RK4 runs on `fesom2`/`fesomc`/`fvcom`/`healpix` also `em`/`m1` with `split_rk`),
     any `mesh.rotation`, and no horizontal-velocity
     statistics consumers. Backward runs are allowed (`BackwardPolicy.ALLOW`).
   - A missing wind sample fails the particle (`OUTSIDE` /
