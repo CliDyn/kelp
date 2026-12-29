@@ -14,6 +14,11 @@ import numpy as np
 from ...core.geometry import METERS_PER_DEG_LAT as METRES
 
 
+#: what may be left of the gains of the layers at an open edge of the mesh; at a coast, where little water
+#: crosses the edge, more is left (against ``omega`` in the Gulf of Maine and Lake Erie)
+OPEN = 0.4
+
+
 @dataclass(frozen=True)
 class Boxes:
     """The boxes around the nodes, one part in each triangle.
@@ -77,7 +82,8 @@ def w_from_continuity(u, v, water, box: Boxes) -> np.ndarray:
     Notes
     -----
     The files do not say which edges of the mesh are coast and which are open.  The box of a node there
-    is taken with the water that crosses the edge where its surface then rises or falls less.
+    is taken with the water that crosses the edge where this leaves less than the part :data:`OPEN` of what
+    its layers, one by one, gain and lose without it.
     """
     n, k = water.size, box.levels.shape[0]
     share = np.diff(box.levels, axis=0)
@@ -89,7 +95,7 @@ def w_from_continuity(u, v, water, box: Boxes) -> np.ndarray:
         gain[i] = np.bincount(box.tri.ravel(), (east[:, None] * box.into[0] + north[:, None] * box.into[1]).ravel(), n)
         out = east[box.rim_tri] * box.rim_out[0] + north[box.rim_tri] * box.rim_out[1]
         lost[i] = np.bincount(box.rim_nodes.ravel(), np.repeat(out, 2), n)
-    is_open = np.abs((gain - lost).sum(axis=0)) < np.abs(gain.sum(axis=0))
+    is_open = np.abs(gain - lost).sum(axis=0) < OPEN * np.abs(gain).sum(axis=0)
     gain = np.where(is_open, gain - lost, gain) / box.area
     w = np.zeros((k, n))
     np.cumsum(gain, axis=0, out=w[1:])

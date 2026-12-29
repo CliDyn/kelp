@@ -64,7 +64,7 @@ def _by_hand(case, record=0):
                     across = np.array([other[1] - here[1], here[0] - other[0]]) / 2
                     across *= np.sign(across @ (here - centre))
                     through += thick * (case.u[record, :, e] * across[0] + case.v[record, :, e] * across[1])
-        if abs((leaves + through).sum()) < abs(leaves.sum()):       # the surface rises less: an open boundary
+        if np.abs(leaves + through).sum() < 0.4 * np.abs(leaves).sum():     # the layers are balanced: an open boundary
             leaves = leaves + through
             crossed[n] = True
         out[1:, n] = np.cumsum(leaves) / area
@@ -129,6 +129,15 @@ def test_the_water_that_crosses_an_open_boundary(tmp_path):
     """A current through the whole grid: at the ends the box takes in or loses the water that crosses the edge
     of the mesh, and nothing moves up or down.  Mutant: every edge of the mesh a coast."""
     case = Case(u=lambda x, y, s, t: 0.5 * (1 + s) + 0 * x)
+    got = _read(write(tmp_path / "a.nc", case), tmp_path)
+    assert np.abs(got).max() < 1e-9
+
+
+def test_an_exchange_in_two_layers_through_an_open_boundary(tmp_path):
+    """As much goes out below as comes in above: the whole column is balanced with the water at the edge or
+    without it, the layers only with it.  Mutant: the sums over the column compared."""
+    case = Case(u=lambda x, y, s, t: np.where(s > -0.5, 0.5, -0.5) + 0 * x, siglev=np.array([0.0, -0.25, -0.5, -1.0]))
+    case.u[:, 2] = -(case.u[:, :2] * 0.25).sum(1) / 0.5
     got = _read(write(tmp_path / "a.nc", case), tmp_path)
     assert np.abs(got).max() < 1e-9
 

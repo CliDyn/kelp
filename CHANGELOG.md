@@ -17,6 +17,10 @@ the tracker was developed privately from 2026-06.
   field is multiplied by; `viscofh` of FVCOM needs it (`docs/fvcom.md` §6).
 - **FVCOM files without `omega` in 3-D**: `mode.w_source: continuity` computes the vertical velocity from `u` and `v` (`docs/fvcom.md` §3).
 
+### Changed
+
+- **FVCOM: a run with the speed of the ice as its velocity** (`mode.var_u: uuice`) reads it at the nodes, from the triangles that hold ice; it needs `aice` in the files and `numerics.uv_interp: barycentric`.
+
 ### Fixed
 
 - **An output in place of the input is refused.** With `data.output_path` or a statistics store at the place of a file the run reads, KELP overwrote that file. Now `kelp run` and `kelp info` stop before anything is opened.

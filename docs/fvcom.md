@@ -60,7 +60,7 @@ alone it is refused.
 
 ## 3. Depth and vertical velocity
 
-- **Depth** `z` of a particle is in metres below the moving surface. A particle that only drifts keeps its place among the levels, so its `z` changes with the tide and over a slope. With one table for all nodes that is its share of the water column. With levels that differ from node to node it follows those levels: near the surface, where the layers have the same thickness everywhere, it keeps its depth while the bed falls.
+- **Depth** `z` of a particle is in metres below the moving surface. A particle that only drifts keeps its place among the levels, so its `z` changes with the tide and over a slope. With one table for all nodes that is its share of the water column. With levels that differ from node to node it follows those levels: near the surface, where the layers are about equally thick everywhere, it nearly keeps its depth while the bed falls.
 - **Vertical velocity** is `omega`, the flow through the sigma levels. It is positive up and in m/s; the unit `s-1` in the files is wrong (the model's own tracker
   divides it by the depth). KELP does the same. How it is integrated: [vertical/w.md](vertical/w.md).
 - **`ww` is refused.** It is the vertical velocity in space and holds the motion along the sloping layers, which the step already makes.
@@ -68,6 +68,8 @@ alone it is refused.
   et al. 2003). What flows into the box in a layer and does not lift the surface passes through the levels. The surface may rise and fall: every layer takes its share of it. Two things are not in the result:
   - *Rain, evaporation, rivers and ground water*, since the files do not hold their volume in a common form.
   - *The open boundary.* The files do not tell it from the coast. At the nodes on it w is too large, several times the real one; one row of triangles further in it is good. At the mouth of a river, where water comes in through the edge of the mesh, it is wrong at the nodes of the mouth. How near it comes to `omega`: §8.
+
+  From files of means the result lacks what `u`, `v` and the tide do together within a window: take snapshots, or means over a small part of the tide.
 
   `mode.w_source: zero` lets particles keep their layer; it fits particles that sink, rise or swim much faster than the water ([vertical/w.md](vertical/w.md) §3.1).
 - **Levels that depend on the depth** (`GENERALIZED`) are read at every node in 3-D; between the nodes they are blended inside the containing triangle. Set `numerics.w_interp: barycentric`: the depth of the water then comes from the same triangle, while `nearest` and `idw` let a level jump between two nodes. Cutting the column with `mode.max_levels` and taking the mean with `mode.sigma_mean` do not work on such files. Vertical mixing (`var_az: kh`) reads the profile and the levels of the nearest node at the particle's share of the water: over a steep slope the mixed layer can sit too deep or too shallow, while evenly filled water stays even.
@@ -129,11 +131,11 @@ modules:
   windage: {stream: wind, wind_factor: 0.03}
 ```
 
-  Files with wind stress alone (`uwind_stress`) do not give a wind. The ice speed at a node is the mean over the triangles that hold ice, by the rule of the model.
+  Files with wind stress alone (`uwind_stress`) do not give a wind. The ice speed at a node is the mean over the triangles that hold ice, by the rule of the model. In files of means a triangle that held ice only in a part of the window has a speed that is too small, since the model counts 0 for the rest.
 - **Wind and waves push along the layers**, like the current: over a bed that falls, a particle pushed by them keeps its share of the water column.
 - **Drift with the ice alone** (`sea_ice` with `mode: pure`, 2-D): `mode.var_u: uuice`, `mode.var_v: vvice`, `conc_var: aice`, `volume_var: vice`, `numerics.uv_interp: barycentric`.
 - **Two-state ice in 3-D** needs `z_entrain` in metres.
-- **Icebergs:** set `numerics.sample_interp: barycentric` and `boundaries_as_coast: true`, no `mode.max_levels`. The current is the mean over the draft at the place of the iceberg.
+- **Icebergs:** set `numerics.sample_interp: barycentric` and `boundaries_as_coast: true`, no `mode.max_levels`. The current is the mean over the draft at the place of the iceberg, from the least-squares plane through the triangles around the nearest node, also with `uv_interp: barycentric`.
 - **Biofouling and regulated sinking** need algae or nitrate at the nodes and layers of the mesh, in the files of the run or in a stream.
 - **Water for settling laws:** `temp_var: temp`, `salt_var: salinity`; keep `data.ts_convention: eos80`.
 - **Vertical mixing of the model:** `numerics.diffusion` with `az_enabled: true` and `var_az: kh`. The model adds a constant background to `kh` when it mixes heat
@@ -209,7 +211,7 @@ modules:
   | Lake Erie | 0.99999 | 0.5 % |
   | Gulf of Maine, June and December 1992 | 0.998, 0.997 | 6 %, 8 % |
 
-  On the coast in shallow water the correlation is 0.99. On the open boundary of the Gulf of Maine, deeper than 60 m, the difference is three to five times `omega`; one row of triangles further in it is below 1 %. In Lake Erie
+  On the coast in shallow water the correlation is 0.99. The rule that tells the open boundary from the coast was chosen on these files. On the open boundary of the Gulf of Maine, deeper than 60 m, the difference is three to five times `omega`; one row of triangles further in it is below 1 %. In Lake Erie
   it is large at ten nodes only, at the mouths of the Detroit and Niagara rivers.
 
   20,000 particles followed for 24 hours, the depth and the place at the end against the run with `omega`:
@@ -217,7 +219,7 @@ modules:
   | | Depth: median, 90 %, 99 % | Place: median, 90 %, 99 % | With `mode.w_source: zero`, depth |
   |---|---|---|---|
   | Lake Erie | 0, 3 mm, 11 mm | 99 %: 12 m | 0.18, 1.2, 5.8 m |
-  | Gulf of Maine | 0.02, 0.5, 12 m | 1, 67, 746 m | 4.2, 121, 387 m |
+  | Gulf of Maine | 0.02, 0.5, 12 m | 1, 52, 472 m | 4.2, 121, 387 m |
 
 - **Physics modules on sigma layers**, with the fields of the files; SFBOFS is the NOAA forecast for San Francisco Bay, 49 hourly files of 27 to 29 December 2026, 54,120 nodes, 20 layers, without `omega`:
 
