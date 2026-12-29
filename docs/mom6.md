@@ -78,7 +78,7 @@ Files of a model with MOM6 on the grid of the model itself, `gn` in the name; tr
 
 - **Where the speeds lie.** The files give all variables on `(y, x)` and name the places of the cell centres, also for `uo` and `vo`. The values are those of the east and the north sides of the cells, and the
   reader takes them there. The speeds of the sea ice (`siu`, `siv`) do lie at the centres.
-- **The grid** comes from the corners of the cells in the file of `deptho` (`lon_bnds`, `lat_bnds`). Lengths and areas are worked out from them on a sphere of 6378 km, the one of MOM6 (areas of GFDL-CM4: 0.03 % from those of its `areacello`).
+- **The grid** comes from the corners of the cells in the file of `deptho` (`lon_bnds`, `lat_bnds`). Lengths and areas (Van Oosterom and Strackee, 1983) are worked out from them on a sphere of 6378 km, the one of MOM6 (areas of GFDL-CM4: 0.03 % from those of its `areacello`).
 - **The sea surface** cannot be had from `zos` (its mean over the area was taken away). The run warns, and the layers stay at rest: in the open ocean an error of the speeds well below 0.1 %.
 - **Monthly means** have no eddies in them (§5).
 
@@ -224,12 +224,29 @@ One of the particles came to rest below a step of the bed: a long step can jump 
 Three runs of 10 days on the same files tried the modules: grains that sink 5 mm/s settled on the bed (2764 of 3000, 116 left over the edge) while their number fell as the constant
 mortality says; swimmers with a band of 20 to 60 m were in it at the end (99.95 % of those in the water); with horizontal and vertical mixing no particle was lost inside the region.
 
-**Tried on synthetic files only:** output without `SYMMETRIC_MEMORY_`, snapshots, `uh` and `vh`, `ssu` and `ssv`, sampled fields, and `diffusion.var_az` (`tests/test_var_az_side_readers.py`: no published MOM6 files with both currents and a vertical diffusivity were found, so checked with synthetic data only).
+**The whole Earth.** Monthly means of GFDL-CM4 (Held et al., 2019; CMIP6, 1080 x 1440 cells, 35 levels, grid of `gn`; not symmetric files).
+
+| Check | Result |
+|---|---|
+| layout | closed around the Earth, folded in the north, all 969 446 wet cells in the mesh, no open side |
+| `w` from `umo`, `vmo` against `wmo` of the same run | correlation 0.99 at 40 m, 0.93 to 0.96 from 175 to 2750 m; at the fold 0.95 to 1.00 |
+| 2-D tracks north of 78 N over 60 days against an integration with three-dimensional vectors, which knows no longitudes and no fold | water: 1.1 km apart after 132 km (median), 1.2 km for those that went over the fold, 1.4 km for those that came within 100 km of the Pole; sea ice: 0.4, 0.6 and 0.7 km after 229 km |
+| 3-D over 360 days, 20 000 particles | 19 997 stay in the water; the fold was crossed 811 times, 77 km at most in the 5 days between two records |
+| there and back over 89.5 days, step of 1 hour | 0.03 m from the start (median), 0.6 km (90 %); with a step of 6 hours 1.4 m and 8.3 km |
+| transports `umo` against speeds `uo` | 2.6 km after 90 days (median), 91 km (90 %) |
+
+73 of the 20 000 particles came to rest below a step of the bed within the year; the temperature sampled along their tracks ends there.
+
+With `uo`, `vo` alone the vertical velocity is poor: correlation with `wmo` 0.03 at 40 m, 0.6 below 900 m. Take `umo`, `vmo` where they exist; not every experiment of the archive has them.
+
+**Tried on synthetic files only:** snapshots, `uh` and `vh`, `ssu` and `ssv`, sampled fields, and `diffusion.var_az` (`tests/test_var_az_side_readers.py`: no published MOM6 files with both currents and a vertical diffusivity were found, so checked with synthetic data only).
 
 **Not there:** the layers of the model itself and density layers. Ice shelves were not tried.
 
 ## References
 
 - Adcroft, A., et al. (2019): The GFDL Global Ocean and Sea Ice Model OM4.0: Model Description and Simulation Features. *Journal of Advances in Modeling Earth Systems*, 11, 3167–3211. https://doi.org/10.1029/2019MS001726
+- Held, I. M., et al. (2019): Structure and Performance of GFDL's CM4.0 Climate Model. *Journal of Advances in Modeling Earth Systems*, 11, 3691–3727. https://doi.org/10.1029/2019MS001829
 - Ross, A. C., et al. (2023): A high-resolution physical–biogeochemical model for marine resource applications in the northwest Atlantic (MOM6-COBALT-NWA12 v1.0). *Geoscientific Model Development*, 16,
   6943–6985. https://doi.org/10.5194/gmd-16-6943-2023
+- Van Oosterom, A., and Strackee, J. (1983): The Solid Angle of a Plane Triangle. *IEEE Transactions on Biomedical Engineering*, BME-30, 125–126. https://doi.org/10.1109/TBME.1983.325207

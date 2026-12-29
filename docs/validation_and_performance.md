@@ -212,6 +212,9 @@ Atlantic with 1/12 degree (Ross et al., 2023; [data](https://doi.org/10.5281/zen
 - A run back from the end points ends 0.35 m from the start (median), 203 m (90 %).
 - A step of 1 hour with RK2 and one of 10 minutes with RK4 differ by 90 m after 60 days (median), 0.8 km (90 %).
 
+The grid of the whole Earth was tried on monthly means of GFDL-CM4 (CMIP6, 1/4 degree). North of 78 N, over the Pole and over the fold of the grid, tracks end 1.1 km from those of an integration with three-dimensional
+vectors after 60 days and 132 km (median). The vertical velocity from the transports agrees with that of the model (correlation 0.93 to 0.99 between 40 and 2750 m).
+
 It was not compared with another tracker. The other checks and what was tried on synthetic files only: [mom6.md](mom6.md) §8.
 
 ### Reader for FVCOM
