@@ -290,7 +290,7 @@ def test_other_forms_arrive_later(case):
 _MEAN = "modules.mean_probe: the mean of "
 _UV = "the current over a depth is taken with numerics.uv_interp barycentric or leastsq (got "
 _MESH = ("modules.mean_probe: averages over a depth and samples at a property's depth do not run on "
-         "this mesh in this version (mesh {}); valid: mesh.type fesomc, fesom2, fvcom, healpix (healpix "
+         "this mesh in this version (mesh {}); valid: mesh.type fesomc, fesom2, fvcom, healpix, fesom14 (healpix "
          "with mesh.healpix_geometry: dual), or one with velocities on the cell sides")
 _3D = "modules.mean_probe: {} averages over layers and needs a 3-D run; valid: mode.Fdrift3D: true"
 _REFUSED = {
@@ -309,8 +309,8 @@ _REFUSED = {
     "depth_2d": (KEEL_T, dict(vertical="2d"),
                  "modules.mean_probe: a sample of 'temp' at the depth probe_depth needs a 3-D "
                  "run; valid: mode.Fdrift3D: true"),
-    "mesh": (MEAN_T, dict(mesh="fesom14"), _MESH.format("fesom14")),
-    "mesh_depth": (KEEL_T, dict(mesh="fesom14"), _MESH.format("fesom14")),
+    "mesh": (MEAN_T, dict(mesh="nemo"), _MESH.format("nemo")),
+    "mesh_depth": (KEEL_T, dict(mesh="nemo"), _MESH.format("nemo")),
     "pixel": (MEAN_T, dict(mesh="healpix", healpix_geometry="pixel"),
               _MESH.format("healpix pixel")),
     "uv_interp": (MEAN_UV, dict(uv_interp="edge_leastsq"), _MEAN + _UV + "edge_leastsq)"),
@@ -377,9 +377,9 @@ def test_depth_property_restarted():
 def test_refusal_order():
     """A run that breaks several rules is told them in one order: 3-D run, mesh, velocity
     interpolation, scalar interpolation, reconstruction in time."""
-    broken = dict(vertical="2d", mesh="fesom14", uv_interp="edge_leastsq", sample_interp="idw",
+    broken = dict(vertical="2d", mesh="nemo", uv_interp="edge_leastsq", sample_interp="idw",
                   pchip=True)
-    mended = [("vertical", "z_level", "needs a 3-D run"), ("mesh", "fesom2", "(mesh fesom14)"),
+    mended = [("vertical", "z_level", "needs a 3-D run"), ("mesh", "fesom2", "(mesh nemo)"),
               ("uv_interp", "leastsq", "numerics.uv_interp"),
               ("sample_interp", "nearest", "numerics.sample_interp"),
               ("pchip", False, "pchip")]
