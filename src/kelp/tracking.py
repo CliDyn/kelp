@@ -33,6 +33,7 @@ from .core.config import (
     resolve_time_params,
 )
 from . import seedcheck
+from .numerics import read_columns
 from .numerics.diffusion import DiffusionStepArgs
 from .numerics.integrators import get_integrator
 from .core.geometry import DEG2RAD
@@ -5072,6 +5073,7 @@ def _start_extras(init_state, properties, start_wet_streak, *, beach_enabled, re
 def run_single_realization(*args, **kwargs) -> TrajectoryRecord:
     # Join the reader before the caller can close a writer or dataset.
     with ExitStack() as resources:
+        resources.callback(read_columns.release)
         return _run_single_realization(*args, _resources=resources, **kwargs)
 
 

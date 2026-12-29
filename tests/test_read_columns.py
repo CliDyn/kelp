@@ -195,6 +195,30 @@ def test_a_step_that_raises_leaves_no_old_values(monkeypatch):
     assert RC.buffers() and all(np.isnan(b).all() for b in RC.buffers())
 
 
+def test_a_call_inside_a_call_has_an_array_of_its_own(monkeypatch):
+    mesh, st = _mesh(), _state(_mesh())
+    monkeypatch.setattr(RC, "WHOLE_ABOVE", np.inf)
+    (a, b), at = _records(mesh, "element", "layer"), (st.lon, st.lat, st.nearest_node, st.alive_mask)
+    node = st.nearest_node[1]
+    with RC.w_columns(mesh, LazyLerpField(a, b, 0.3), "nearest", *at) as outer:
+        before = outer[:, node].copy()
+        with RC.w_columns(mesh, LazyLerpField(a, b, 0.8), "nearest", *at) as inner:
+            assert np.array_equal(inner[:, node], 0.19999999999999996 * a.w[:, node] + 0.8 * b.w[:, node])
+        assert np.array_equal(outer[:, node], before)
+
+
+def test_a_run_gives_its_arrays_back(monkeypatch):
+    from kelp import tracking
+    RC._put_back("w", np.full((2, 3), np.nan))
+    monkeypatch.setattr(tracking, "_run_single_realization", lambda *a, **k: "record")
+    assert tracking.run_single_realization() == "record" and RC.buffers() == []
+
+
+def test_without_compiled_code_the_whole_field_is_blended(monkeypatch):
+    monkeypatch.setattr(RC, "_compiled", lambda: False)
+    assert RC._dearer(RC._NEAREST, 1, 1, 10**9)
+
+
 def test_many_particles_blend_the_whole_field(monkeypatch):
     mesh = _mesh()
     recs, st = _records(mesh, "element", "layer_linear"), _state(mesh, 5000)

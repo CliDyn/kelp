@@ -23,8 +23,12 @@ import threading
 import numpy as np
 
 try:
+    import numba
     from numba import njit, prange
+    HAS_NUMBA = True
 except ImportError:  # pragma: no cover
+    HAS_NUMBA = False
+
     def njit(*args, **kwargs):
         def decorator(func):
             return func
@@ -53,18 +57,30 @@ _store = threading.local()
 
 
 def buffers() -> list:
-    """The arrays kept by this thread: NaN everywhere between two calls."""
+    """The arrays kept by this thread: NaN everywhere."""
     return list(vars(_store).values())
 
 
-def _buffer(name, shape):
-    """The array for the field ``name``, kept from call to call."""
-    buf = getattr(_store, name, None)
-    if buf is None or buf.shape != shape:
-        setattr(_store, name, None)         # let the old one go first
-        buf = np.full(shape, np.nan)
-        setattr(_store, name, buf)
-    return buf
+def release() -> None:
+    """Forget the arrays kept by this thread (at the end of a run)."""
+    vars(_store).clear()
+
+
+def _take(name, shape):
+    """The array for the field ``name``, kept from call to call; nobody else gets it before :func:`_put_back`."""
+    kept = vars(_store).pop(name, None)
+    if kept is not None and kept.shape == shape:
+        return kept
+    del kept                                # let the old one go first
+    return np.full(shape, np.nan)
+
+
+def _put_back(name, array):
+    vars(_store)[name] = array
+
+
+def _compiled() -> bool:
+    return HAS_NUMBA and not numba.config.DISABLE_JIT
 
 
 @njit(cache=True)
@@ -186,7 +202,9 @@ def _dearer(kind, particles, rows, values) -> bool:
 
     Costs in ns with 16 threads, measured on meshes of 49,000 to 786,000 nodes: 90 for a particle (its element is
     searched), 8 for a value blended at a random place and emptied again, 1.2 for a value of a whole blend.  Fewer
-    threads slow all three alike."""
+    threads slow all three alike.  Loops that are not compiled cost more than any whole blend."""
+    if not _compiled():
+        return True
     read = {_RING: 7, _EDGES: 4, _VERTEX_RINGS: 18, _VERTICES: 3, _NEAREST: 1, _RING_NODES: 22}[kind]    # typical
     return particles * (90.0 + 8.0 * read * rows) > WHOLE_ABOVE * 1.2 * values
 
@@ -220,14 +238,15 @@ def _filled(mesh, vel, names, kind, lons, lats, nn, mask, elems=None, layer=None
                            np.empty(0, dtype=np.int64) if elems is None else np.asarray(elems, dtype=np.int64),
                            mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes, mesh.nodes_lon,
                            mesh.nodes_lat, neighbors, width)
-    out = [_buffer(name, (total, n_cols)) for name in names]
+    out = [_take(name, (total, n_cols)) for name in names]
     try:
         for buf, part in zip(out, parts):
             _fill(cols, count, first, n_rows, *part, buf)
         yield out
     finally:
-        for buf in out:
+        for name, buf in zip(names, out):
             _empty(cols, count, first, n_rows, buf)
+            _put_back(name, buf)
 
 
 def columns_pay(mesh, vel, particles) -> bool:
