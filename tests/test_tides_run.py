@@ -86,6 +86,37 @@ def test_current_plus_tide_and_back(tmp_path, integrator, near_m):
     assert fwd["vel_v"][0, -1] == pytest.approx(-0.05 + v, abs=1e-6)
 
 
+def test_an_atlas_that_changes_from_place_to_place(tmp_path):
+    """The current is that of the place of the stage: 24 h in a tide whose strength and phase change along the
+    way, against the test's own integration.  Mutant: the place of the start of the step for every stage -> red."""
+    grow = lambda x: 1.0 + 0.5 * (x - 10.0)
+    east = lambda c, x, y: grow(np.asarray(x)) * EAST[c]
+    # nodes 5 degrees apart: linear between those at 10 E and 15 E, and from there to 5 E
+    folder = write_fes(tmp_path / "atlas", CONS, east, lambda c, x, y: 0.4 * (np.asarray(y) - 40.0) * NORTH[c]
+                       + NORTH[c])
+    t = go(tmp_path / "a", patch(tmp_path, 0.1, -0.05), tides(folder), steps=48, dt=1800.0, seeds=[(10.1, 40.1)])
+
+    def current(at, x, y):
+        u, v = tide(at)
+        return 0.1 + grow(x) * u, -0.05 + (1.0 + 0.4 * (y - 40.0)) * v
+    lon, lat = sd.rk4_geo([10.1], [40.1], current, 60.0, 1440)
+    assert km(t, float(lon[0]), float(lat[0])) * 1e3 < 1.0
+
+
+def test_a_calendar_without_the_29th_of_february(tmp_path):
+    """The date of the record counts: on the 1st of March of 2004 a ``noleap`` run has the tide of that day.
+    Mutant: ``noleap`` read as the true calendar -> red (the tide of a day before)."""
+    import xarray as xr
+    mesh, data = patch(tmp_path, hours=60)
+    ds = xr.load_dataset(data, decode_times=False)
+    ds["time"].attrs.update(units="seconds since 2004-02-28 00:00:00", calendar="noleap")
+    ds.to_netcdf(data)
+    t = go(tmp_path / "a", (mesh, data), tides(atlas(tmp_path / "atlas")), steps=24, dt=3600.0, start=30)
+    # 2004-03-01 06:00 is 1520.75 days after 2000-01-01 12:00
+    first = time_factors(CONS, 1520.75)
+    assert t["vel_u"][0, 0] == pytest.approx(sum((EAST[c] * first[k]).real for k, c in enumerate(CONS)), abs=1e-6)
+
+
 def test_both_atlases_and_the_rotated_frame(tmp_path):
     """The other format of files and a run in the rotated frame give the same path.
     Mutant: the vector not turned into the frame of the mesh -> red (hundreds of metres)."""
@@ -123,14 +154,15 @@ def test_land_of_the_atlas(tmp_path):
 # --- with the older options ------------------------------------------------------------------
 
 def test_with_wind_waves_and_diffusion(tmp_path):
-    """The drifts add up; a random walk of equal draws moves the path with the tide by the same way."""
+    """The drifts add up; a random walk of equal draws moves the path with the tide by the same way.  A stream
+    may have any name, that of the constants of an atlas too."""
     times = sd.hourly(12)
     case, folder = patch(tmp_path, 0.05), atlas(tmp_path / "atlas")
     axes = dict(lon=np.arange(9.0, 11.01, 0.5), lat=np.arange(39.0, 41.01, 0.5))
-    streams = {"atmos": sd.stream(sd.wind_file(tmp_path / "w.nc", times, 8.0, -6.0, **axes), sd.WIND_ROLES),
+    streams = {"harmonic": sd.stream(sd.wind_file(tmp_path / "w.nc", times, 8.0, -6.0, **axes), sd.WIND_ROLES),
                "waves": sd.stream(sd.wave_file(tmp_path / "s.nc", times, 0.08, 0.06, **axes),
                                   {"ust0": "ust0", "vst0": "vst0"})}
-    drift = {"windage": {"stream": "atmos", "wind_factor": 0.02, "stokes_attribution": "fitted_without_stokes"},
+    drift = {"windage": {"stream": "harmonic", "wind_factor": 0.02, "stokes_attribution": "fitted_without_stokes"},
              "stokes": {"stream": "waves"}}
     walk = {"diffusion": {"enabled": True, "scheme": "uniform", "kh_zonal": 5.0, "kh_meridional": 5.0, "seed": 3}}
     kw = dict(steps=60, streams=streams, numerics=walk)
@@ -263,20 +295,20 @@ def test_resumed_run(tmp_path):
 
 @pytest.mark.parametrize("change,text", [
     ({"path": "nowhere"}, "path: the folder"),
-    ({"constituents": ["m2", "s2"]}, "constituents: no file for s2"),
+    ({"constituents": ["m2", "s2"]}, "constituents: no file for s2"), ("dry", "only land"),
     ("calendar", "calendar 360_day"), ("epoch", "has no epoch"), ("healpix", "tides_other")])
 def test_refused_before_any_output(tmp_path, change, text):
     """The run and ``kelp info`` refuse the same, and no file is written."""
     import xarray as xr
     mesh, data = patch(tmp_path, hours=6)
-    folder = atlas(tmp_path / "atlas")
+    folder = atlas(tmp_path / "atlas", dry=(lambda x, y: x < 100.0) if change == "dry" else None)
     cfg = sd.config(tmp_path / "a", mesh, data, modules=tides(folder, **(change if isinstance(change, dict) else {})),
                     streams=None, n_steps=3, seeds=[(10.0, 40.0)])
     if change == "healpix":
         doc = yaml.safe_load(cfg.read_text())
         doc["mesh"]["type"] = "healpix"
         cfg.write_text(yaml.safe_dump(doc))
-    elif isinstance(change, str):
+    elif change in ("calendar", "epoch"):
         ds = xr.load_dataset(data, decode_times=False)
         ds["time"].attrs.update({"calendar": {"calendar": "360_day"}, "epoch": {"units": "seconds"}}[change])
         ds.to_netcdf(data)

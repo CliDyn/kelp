@@ -94,7 +94,7 @@ BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
     "tides": "kelp.modules.tides:Tides",
 })
 #: the ``stream`` of a field that is summed from the harmonic constants of an atlas
-HARMONIC = "harmonic"
+HARMONIC = "harmonic constants"
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
 DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity", "post_step",
                                           "update_state", "velocity_add", "velocity_lock",

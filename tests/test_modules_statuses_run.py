@@ -354,7 +354,7 @@ def _record_of(name):
     proposals = [["alive", "none"]] if name == "proposals" else []
     return {"outcomes": {"config": {"bottom": "clamp_alive", "proposals": proposals,
                                     "surface": "clamp_alive", "writes": None},
-                         "id": 42, "version": "1.0"}}
+                         "id": 142, "version": "1.0"}}
 
 
 def test_no_module_status_byte_identical_without_modules(tmp_path, sandbox):
@@ -466,7 +466,7 @@ def test_kelp_info_lines_both_ways(tmp_path, sandbox):
     Mutants: the statuses line printed for every module run (the Probe block
     gains it): red; the outcomes line dropped: red."""
     head = ["  Modules:           outcomes",
-            "    outcomes 1.0 (id 42)",
+            "    outcomes 1.0 (id 142)",
             "      properties:    none"]
     tail = ["      reads:         none",
             "      backward:      allow",

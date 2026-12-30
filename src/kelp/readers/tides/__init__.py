@@ -9,6 +9,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, NamedTuple, Sequence, Tuple
 
+import numpy as np
+
 from ..maps import Box
 from . import fes2014, tpxo9_atlas
 from ._grid import HEAD, Found, HarmonicGrid
@@ -80,4 +82,6 @@ def read_atlas(name: str, path, constituents: Sequence[str], box: Box, over: Box
     """
     found, files = _find(name, path, constituents)
     east, north = found.read(tuple(constituents), box, over)
+    if any(np.isnan(g.z[..., 0]).all() for g in (east, north)):
+        raise ValueError(f"{HEAD}path: {path} has only land over the mesh ({over})")
     return HarmonicAtlas(name, tuple(constituents), east, north, files)

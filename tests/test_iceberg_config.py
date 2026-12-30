@@ -700,7 +700,9 @@ def test_no_other_module(other):
     reason = {"windage": "the wind drift of a berg already contains the wind drag; valid: no "
                          "windage section",
               "stokes": "the wind drift of a berg has no term for the Stokes drift; valid: no "
-                        "stokes section"}.get(
+                        "stokes section",
+              "tides": "the drag on a berg is computed from the current of the run, which does not "
+                       "hold the tide; valid: no tides section"}.get(
         other, "every particle of a run with icebergs is a berg; a run carries one particle type")
     assert text.startswith(f"modules: rule 'iceberg_{other}': ") and text.endswith(f": {reason}")
 

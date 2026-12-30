@@ -17,7 +17,7 @@ streams: a source of its own, asked by the same places.
 
 **Resolution** (`engine/registry.py`): the optional method `harmonics() -> (atlas, folder, constituents)` gives
 `ResolvedModules.harmonics` (`HarmonicUse`), checked by `_check_harmonics`: known names, one atlas per run, no
-`buoyancy.resuspend`. Requirements with `stream == HARMONIC` (`"harmonic"`, a reserved name in `data.aux_streams`) go to
+`buoyancy.resuspend`. Requirements with `stream == HARMONIC` (`"harmonic constants"`, which no name in `data.aux_streams` can be) go to
 `ResolvedModules.harmonic_fields`, never to `stream_fields`: no stream plan, no cadence check, no units check.
 
 **The run** (`tracking.py`): `run_tracking` loads the source and hands it to `run_single_realization(harmonics=...)`, which
@@ -28,8 +28,8 @@ refuses a run without it. Two places ask it:
 - The stages: the source is appended to the active sources of `velocity_terms`. `stage_terms` asks a source that has a method
   `sample` instead of `_sample_source`. Its module never fails a particle, so `StreamStops` has nothing to note.
 
-**The rate of the depth.** `tide_stretch = time_dir ln(H(x + d) / H(x)) / dt`, `d` the way of the tide alone by one midpoint
-step, `H` the nodal `mesh.depth` linear in the triangle (at least `Dmin`). It is measured from the start of the step, not
+**The rate of the depth.** `tide_stretch = time_dir ln(H(x + d) / H(x)) / dt`, `d` the way of the tide alone in one step of
+the integrator of the run (with another scheme a particle would go up or down on a way it does not take), `H` the nodal `mesh.depth` linear in the triangle (at least `Dmin`). It is measured from the start of the step, not
 centred on it: then a run of the tide alone keeps `z / H` exactly, and backward too. `keep_share` returns
 `z (exp(rate dt_sub) - 1) / dt_sub`, so the number of sub-steps does not matter.
 

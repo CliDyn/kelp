@@ -4188,7 +4188,7 @@ def _run_single_realization(
         if harmonics is not None:
             step_samples.update(harmonics.sample_step(
                 mesh, state, _step_start(), dt, float(direction), deep=bool(mode.Fdrift3D),
-                least=numerics.Dmin, covered=covered))
+                least=numerics.Dmin, integrator=numerics.integrator, covered=covered))
         if step_samples is not None:
             _sampled_rows = passive_mask(state.status)
             for _key, (_f, _ok) in step_samples.items():

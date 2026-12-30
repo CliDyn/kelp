@@ -72,14 +72,14 @@ def test_declaration():
         r = _resolve(vertical=vertical)
         assert r.stream_fields == ()
         assert [(f.stream, f.role, f.north, f.kind) for f in r.harmonic_fields] == [
-            ("harmonic", "u_tide", "v_tide", "active_stage"), ("harmonic", "tide_stretch", None, "passive_step")]
+            ("harmonic constants", "u_tide", "v_tide", "active_stage"), ("harmonic constants", "tide_stretch", None, "passive_step")]
         use = r.harmonics
         assert (use.module, use.atlas, use.path, use.constituents[:2]) == ("tides", "fes2014", "/atlas", ("m2", "s2"))
         assert {w for w in r.modules[0].writes if not w.startswith("extras.")} == writes
         assert [(p.name, p.dtype, p.scope) for p in r.properties] == [
             ("tides_missing_steps", "int32", "trajectory")]
         assert registry.column_active(r) is (vertical == "z_level")
-    assert "fields:" in "\n".join(registry.info_lines(r)) and "harmonic u_tide/v_tide" in "\n".join(
+    assert "fields:" in "\n".join(registry.info_lines(r)) and "harmonic constants u_tide/v_tide" in "\n".join(
         registry.info_lines(r))
     assert "tidal current" in registry.velocity_long_names(r)["vel_u"]
     assert _resolve(time_dir=-1.0).velocity_writers == ("tides",)

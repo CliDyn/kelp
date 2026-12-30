@@ -145,8 +145,8 @@ class Tides:
                              "set to zero)"),)
 
     def required_fields(self):
-        return (FieldRequirement("harmonic", "u_tide", "active_stage", north="v_tide", units="m s-1"),
-                FieldRequirement("harmonic", "tide_stretch", "passive_step"))
+        return (FieldRequirement("harmonic constants", "u_tide", "active_stage", north="v_tide", units="m s-1"),
+                FieldRequirement("harmonic constants", "tide_stretch", "passive_step"))
 
     def resources(self) -> Resources:
         return Resources(writes=("velocity.add",) + (("velocity.vertical",) if self.deep else ()))

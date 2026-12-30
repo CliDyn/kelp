@@ -36,9 +36,10 @@ the current of the model.
 
 - **The model has no tides.** Look into the settings of the model run, not into the output. In FESOM2 the switch is
   `use_global_tides` (tidal potential) in `namelist.oce`.
-- **The output is too coarse in time for the tide.** Daily means of a model *with* tides hold next to nothing of the
-  daily and half-daily tide. Then the section puts back what the averaging took out. What the tide leaves behind after
-  averaging (a mean current over banks, stronger mixing) is in such output already.
+- **The model has tides, but its output holds daily means.** Such means hold 4 % of M2 and 8 % of O1, so the default list of constituents can be added as an approximation. Leave out `mf` and `mm`: a daily mean keeps
+  tides of two and four weeks almost whole, and they would count twice. What the tide leaves behind after averaging (a mean
+  current over banks, stronger mixing) is in such output already. Means over a few hours or snapshots of a model with tides
+  still hold the tide: do not use the section with them.
 - **The question is about shelf seas, straits, coasts or days.** In the open ocean the tidal current is some centimetres
   per second and a particle goes round an ellipse of a few hundred metres. In the North Sea it is up to 1 m/s and the
   ellipse is 10 km long.
@@ -131,8 +132,8 @@ Tides (modules.tides):
 - **warning**: a step longer than 1/12 of the shortest period of the list (about 3600 s with the default list, 1800 s with `m4`) follows the tide badly. The
   run goes on.
 
-In the output `vel_u` and `vel_v` hold the current plus the tide. In 3-D `vel_w` holds the vertical speed of §5 too. The
-attributes `tides_atlas`, `tides_constituents` and `tides_reference` name the source. A run can be stopped and resumed
+In the output `vel_u` and `vel_v` hold the current plus the tide. In 3-D `vel_w` stays the vertical velocity of the model;
+the up and down of §5 shows in `z` alone. The attributes `tides_atlas`, `tides_constituents` and `tides_reference` name the source. A run can be stopped and resumed
 ([running.md](running.md)). It goes on only with the same files of the atlas, which may lie in another folder by then.
 
 ## 5. In 3-D
@@ -147,7 +148,7 @@ the triangle.
 - Only the way of the tide counts. The current of the model has its own vertical velocity.
 - The bed of a step in KELP is that of the nearest node. A particle closer to a steep bed than the jump between two
   nodes is held at that bed, as in a run without tides.
-- Below an ice shelf there is no tide, and these steps are not counted as missing.
+- Below an ice shelf there is no tide, and these steps are not counted as missing. The place at the start of a step decides.
 
 ## 6. What is not in it
 
@@ -182,14 +183,15 @@ $$u(x,t)=\sum_k f_k(t)\,A_k(x)\,\cos\bigl(V_k(t)+u_k(t)-G_k(x)\bigr)$$
 
 with the amplitude `A` and the phase lag `G` (Greenwich) of the atlas, the astronomical argument `V`, and the slow corrections `f` and
 `u` for the 18.6-year cycle of the moon after Schureman (1958), as the makers of FES do. The longitudes of sun and moon
-are those of Meeus (1998).
+are those of Meeus (1998). The programs of the TPXO authors use shorter formulas for `f` and `u`. Over the 18.6 years the two differ by
+up to 0.7 % for Q1, 0.2 % for O1 and less than 0.15 % for the others of the default list.
 
 - **In space**: linear between the four nodes of the atlas, on the real and the imaginary part and not on amplitude and
   phase, which jump. Near land the nodes with water share the weight. The files of TPXO9 hold transports; they are divided
   by the depth of the same node, east and north each on their own nodes.
 - **In time**: at the instant of every stage. Nothing is stored between steps.
-- **The slope** (§5): the rate is `ln(H(x + d) / H(x)) / dt`, with `d` the way of the tide alone during the step by one midpoint
-  step.
+- **The slope** (§5): the rate is `ln(H(x + d) / H(x)) / dt`, with `d` the way of the tide alone during the step,
+  computed with the integrator of the run.
 - **On a mesh with `mesh.rotation`** the vector is turned into the frame of the mesh.
 
 Compared:

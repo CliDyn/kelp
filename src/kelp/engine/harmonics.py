@@ -22,11 +22,14 @@ from ..core.geometry import METERS_PER_DEG_LAT, wrap_lon
 from ..core.rotation import euler_matrix, unrotate_lonlat
 from .registry import HARMONIC
 from .solar_time import CALENDAR_MAPPINGS, days_since_j2000
+from .streams import STAGE_C
 
 __all__ = ["HarmonicSource", "harmonic_attributes", "info_lines", "load_run_harmonics"]
 
 #: a step longer than this share of the shortest period gets a warning
 _SHARE_OF_PERIOD = 1.0 / 12.0
+#: the weights of the stages of an integrator, at the instants ``streams.STAGE_C``
+_WEIGHTS = {"euler": (1.0,), "rk2": (0.0, 1.0), "rk4": (1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0)}
 #: the instants whose factors are kept: a step of RK4 has three, the start of the next is the last of them
 _KEEP = 4
 
@@ -89,15 +92,15 @@ class HarmonicSource:
         return {(role, north): got for _mid, role, north in self.fields}
 
     def sample_step(self, mesh, state, t_start: float, dt: float, time_dir: float, *, deep: bool,
-                    least: float, covered: Optional[np.ndarray] = None
+                    least: float, integrator: str, covered: Optional[np.ndarray] = None
                     ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
         """The fields of a step: the rate (1/s) at which ``ln H`` grows along the way of the tide, and
         whether the atlas has a value at the start.
 
         ``H`` is the depth of the nodes, linear in the triangle and at least ``least`` metres; the
-        way is that of the tide alone, one midpoint step.  0 in a 2-D run (``deep`` false), where the
-        way ends outside the mesh, and for the particles below an ice shelf (``covered``; their ``ok``
-        is 1).
+        way is that of the tide alone in one step of ``integrator``, the scheme that moves the
+        particles.  0 in a 2-D run (``deep`` false), where the way ends outside the mesh, and for the
+        particles below an ice shelf (``covered``; their ``ok`` is 1).
         """
         from .velocity_terms import passive_mask
         sel = passive_mask(state.status)
@@ -106,15 +109,16 @@ class HarmonicSource:
         angles = getattr(mesh, "rotation_angles", None)
         lon, lat = (np.ascontiguousarray(a, dtype=np.float64) for a in (state.lon, state.lat))
         rate = np.zeros(lon.size)
+        ok = self.has_value(lon, lat, sel, angles)
         if deep and sel.any():
-            half = t_start + 0.5 * time_dir * dt
-            u, v, ok = self.current(half, lon, lat, sel, angles)
-            u, v, ok_mid = self.current(half, *_moved(lon, lat, u, v, 0.5 * time_dir * dt), sel, angles)
-            grown = np.log(_depth(mesh, *_moved(lon, lat, u, v, time_dir * dt), sel, least)
+            u = v = mean_u = mean_v = np.zeros(lon.size)
+            for c, weight in zip(STAGE_C[integrator], _WEIGHTS[integrator]):
+                ahead = c * time_dir * dt
+                u, v, _ = self.current(t_start + ahead, *_moved(lon, lat, u, v, ahead), sel, angles)
+                mean_u, mean_v = mean_u + weight * u, mean_v + weight * v
+            grown = np.log(_depth(mesh, *_moved(lon, lat, mean_u, mean_v, time_dir * dt), sel, least)
                            / _depth(mesh, lon, lat, sel, least)) * (time_dir / dt)
-            rate = np.where(sel & (ok != 0) & (ok_mid != 0) & np.isfinite(grown), grown, 0.0)
-        else:
-            ok = self.has_value(lon, lat, sel, angles)
+            rate = np.where(sel & np.isfinite(grown), grown, 0.0)
         if covered is not None:
             ok = np.where(covered, 1.0, ok)
         return {(HARMONIC, mid, role): (rate, ok) for mid, role in self.step_fields}

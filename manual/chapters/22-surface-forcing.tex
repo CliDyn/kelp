@@ -1262,7 +1262,7 @@ modules:
 % =====================================================================
 \section{Tidal Currents of an Atlas (\texorpdfstring{\texttt{modules.tides}}{modules.tides})}\label{sec:surf-tides}
 
-Many ocean models run without tides, and daily means average the tide away. The module \conf{tides} (id~42) adds the
+Many ocean models run without tides, and daily means hold only a few per cent of the daily and half-daily ones. The module \conf{tides} (id~42) adds the
 tidal current of an atlas to the current of a FESOM2 run. Its source has no records: the constants of the atlas are
 summed at the place and the time of every stage of the integrator. The model must not contain tides of its own, which
 KELP cannot check.
@@ -1294,8 +1294,8 @@ keeps its share of the depth. The module gives the matching vertical speed,
   w=\frac{z}{\delta t}\Bigl[\exp(\tdir\,r\,\delta t)-1\Bigr],\qquad
   r=\frac{\tdir}{\Delta t}\ln\frac{H(\mathbf{x}+\mathbf{d})}{H(\mathbf{x})},
 \end{equation}
-with the depth $H$ of the nodes, linear in the triangle, the way $\mathbf{d}$ of the tide alone during the step $\Delta t$ (one
-midpoint step), and the vertical sub-step $\delta t$. A run with the tide alone then keeps $z/H$ for every number of
+with the depth $H$ of the nodes, linear in the triangle, the way $\mathbf{d}$ of the tide alone during the step $\Delta t$ (computed
+with the integrator of the run), and the vertical sub-step $\delta t$. A run with the tide alone then keeps $z/H$ for every number of
 sub-steps, forward and backward.
 
 \paragraph{What is left out.} The change of the sea level, the friction layer at the bed, internal tides, tidal mixing, and the

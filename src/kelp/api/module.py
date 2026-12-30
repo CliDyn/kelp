@@ -81,7 +81,7 @@ class Module(Protocol):
       above 1 m counts as 1 m.  ``depth_map_ok`` tells the kernels of this module where.
     - ``harmonics() -> Optional[Tuple[str, str, Tuple[str, ...]]]``: the atlas of tidal currents the
       module asks for, ``(name, folder, constituents)``, or None (the default).  Its requirements on
-      the stream ``"harmonic"`` are then the vector ``u_tide``/``v_tide`` (``active_stage``, m/s) and
+      the stream ``"harmonic constants"`` are then the vector ``u_tide``/``v_tide`` (``active_stage``, m/s) and
       ``tide_stretch`` (``passive_step``, 1/s: the change of ``ln H`` along the way of the tide during
       the step, 0 in 2-D; its ``field_ok`` says whether the atlas has a value at the step start).
 

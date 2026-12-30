@@ -53,29 +53,30 @@ def go(folder, case, modules, seeds, *, dt=600.0, steps=150, **kw):
 def test_share_of_the_depth(tmp_path, integrator, dt, rule):
     """Two tides over a slope of 1 : 210, with the current of the layer or linear in depth: every
     particle keeps z / H, near the surface and near the bed;
-    the backward run gives the depth of the start again.
+    the backward run from the end of the path comes back to the place and the depth of the start.
 
     The bed of a step is that of the nearest node, here up to 2.5 m above the slope: nearer to the
     bed than that a particle is held at it, as in a run without tides.
 
-    Mutants: no vertical term -> red (z / H of the middle one changes by 0.1); the rate of the way of a
-    whole step from the current at its start -> red with 600 s."""
+    Mutants: no vertical term -> red (z / H of the middle one changes by 0.1); the way of a midpoint step
+    for Euler, or that of an Euler step for the others -> red."""
     case, module = slope(tmp_path), tides(tmp_path / "atlas")
     share = np.array([0.02, 0.5, 0.95])
     seeds = [(10.0, 40.0, float(s * depth(10.0))) for s in share]
-    steps = int(24.8 * 3600 / dt)
+    steps = int(24 * 3600 / dt)
     t = go(tmp_path / "f", case, module, seeds, integrator=integrator, dt=dt, steps=steps, uv_vertical=rule)
     assert (t["status"] == 1).all()
     way = t["lon"].max(axis=1) - t["lon"].min(axis=1)
     assert (way > 0.07).all()                                   # the depth changes by 15 m
-    near = 0.02 if integrator == "euler" else 0.002
-    assert np.abs(t["z"] / depth(t["lon"]) - share[:, None]).max() < near
+    assert np.abs(t["z"] / depth(t["lon"]) - share[:, None]).max() < 0.002
     if integrator != "rk4":
         return
     last = [(float(t["lon"][k, -1]), float(t["lat"][k, -1]), float(t["z"][k, -1])) for k in range(3)]
-    # 24 h of the way back to the same hour
     b = go(tmp_path / "b", case, module, last, dt=dt, steps=144, time_dir=-1.0, start=24)
-    assert np.abs(b["z"] / depth(b["lon"]) - share[:, None]).max() < near
+    assert np.abs(b["z"] / depth(b["lon"]) - share[:, None]).max() < 0.002
+    for k in range(3):
+        assert np.hypot(*sd.local_m(*seeds[k][:2], float(b["lon"][k, -1]), float(b["lat"][k, -1]))) < 1.0
+        assert b["z"][k, -1] == pytest.approx(seeds[k][2], abs=0.1)
 
 
 def test_the_sub_steps_of_mixing_do_not_change_it(tmp_path):

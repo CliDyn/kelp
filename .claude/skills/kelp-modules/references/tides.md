@@ -3,8 +3,8 @@
 The guide is `docs/tides.md`, the keys `docs/configuration/module_tides.md`. `mesh.type: fesom2` only.
 
 1. **Ask or look up whether the model run had tides** (FESOM2: `use_global_tides` in `namelist.oce`). With tides in the model
-   and output every few hours the section would count them twice. With daily means the tide is averaged away and the
-   section puts it back.
+   and output every few hours the section would count them twice. Daily means hold only a few per cent of the default
+   constituents, so the section is a fair approximation there; leave out `mf` and `mm`, which such means keep.
 2. **Ask the owner for the folder of the atlas and whether they have the permission to use it.** KELP brings none. Do not
    download one for them, do not copy its files, and do not put numbers from it into a repository or a report.
    Files with heights only cannot be used.
