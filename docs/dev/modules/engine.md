@@ -52,7 +52,7 @@
   [../capabilities.md](../../capabilities.md)). Imports only the standard library,
   `core/config.py:resolve_composition` and, inside `run_facts`, `readers/_declare.py`. Notes: [engine.md](../engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
-  `buoyancy`, `dvm`, `sea_ice`, `windage`, `stokes`, `bgc_traits`, `oil`, `biofouling`, `regulated_sinking`, `iceberg`, lazy import via `_load_builtin`), runtime registration
+  `buoyancy`, `dvm`, `sea_ice`, `windage`, `stokes`, `bgc_traits`, `oil`, `biofouling`, `regulated_sinking`, `iceberg`, `tides`, lazy import via `_load_builtin`), runtime registration
   (`register_module`, `known_modules`; reserves `"column"` and `"column_*"`),
   `resolve_module_paths` (resolves `PATH_KEYS` in `load_config`),
   per-run shape application (`_apply_for_run`, `_canonical_text`: calls optional
@@ -66,7 +66,7 @@
   `ResolvedModules` with run order, kernels, properties, canonical JSON record,
   trajectory attribute, `declared` codes, `needs_reasons`, `primary_mask`,
   `ice_source`, `stream_fields`, `velocity_writers`, `lock_writer`, `field_lock`, `initial`,
-  `frozen_backward`, `primary_cadence`, `primary_cadence_keys`, `column_fields`, `bed_map`),
+  `frozen_backward`, `primary_cadence`, `primary_cadence_keys`, `column_fields`, `bed_map`, `harmonic_fields`, `harmonics`),
   written-property rules (record-scope float or integer dtypes with netCDF
   fills, trajectory-scope summaries in any property dtype, `restart=False`
   diagnostic rules — pattern 1 via `update_state` and pattern 2 via `post_resolve` —
@@ -75,7 +75,7 @@
   under `KernelSpec.write_when` masks, the sea-ice inputs), backward absorbing-outcome and
   status-proposal refusals (`backward_refusal()` first when set, `backward_proposals()` exempts pairs), the 2-D `post_step` rule (no
   `z_top`, `z_bot`, `z`; `SURFACED` proposals allowed when `status.initial` or `velocity.lock` is held, and `SETTLED` needs no depth in 2-D when every `SETTLED` proposal is `GROUNDED`), reasons 0-12 on proposals and `status.initial`, optional method defaults (`OPTIONAL_METHODS`:
-  `boundaries`, `proposals`, `backward_proposals`, `initial_pairs`, `capability_name`, `reads_ts_convention`, `releases_settled`, `refuses_resuspension`, `backward_refusal`, `bed_map`) with validation and resource coupling (`BED_MAP_RULES`, `BedMapUse`, `_check_bed_map`: refuses unknown map, second module asking for a bed map, `depth_map_ok` reader with `bed_map() is None`, or a map in `data.maps` read by no module), and
+  `boundaries`, `proposals`, `backward_proposals`, `initial_pairs`, `capability_name`, `reads_ts_convention`, `releases_settled`, `refuses_resuspension`, `backward_refusal`, `bed_map`, `harmonics`) with validation and resource coupling (`BED_MAP_RULES`, `BedMapUse`, `_check_bed_map`: refuses unknown map, second module asking for a bed map, `depth_map_ok` reader with `bed_map() is None`, or a map in `data.maps` read by no module), and
   `info_lines` for `kelp info` (including `output:` for written record properties
   and `per trajectory:` for trajectory-scope summaries). Imports only the standard library, NumPy,
   `api/`, `core/properties.py`, `core/particles.py`, `engine/resources.py`,

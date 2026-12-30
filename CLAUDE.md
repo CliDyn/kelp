@@ -62,7 +62,8 @@ Physics modules (`modules:` in the configuration, one guide each; §8 of the con
 [sediment](docs/sediment.md)), `dvm` (diel vertical migration,
 [configuration](docs/configuration/module_dvm.md)), [sea_ice](docs/sea_ice.md), [windage and stokes](docs/surface_drift.md),
 [oil](docs/oil.md), [bgc_traits](docs/bgc_traits.md) (mortality), [biofouling](docs/biofouling.md),
-[regulated_sinking](docs/regulated_sinking.md), [iceberg](docs/iceberg.md) (with fragments and meltwater).
+[regulated_sinking](docs/regulated_sinking.md), [iceberg](docs/iceberg.md) (with fragments and meltwater),
+[tides](docs/tides.md) (tidal currents of an atlas added to a FESOM2 run).
 
 What is not there yet: [docs/dev/open_items.md](docs/dev/open_items.md).
 

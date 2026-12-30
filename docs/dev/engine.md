@@ -32,3 +32,4 @@ module that is nearest to yours, preflight.
 | `modules/biofouling.py`: declaration, preflight and tests of the module | [engine/module_biofouling.md](engine/module_biofouling.md) |
 | `modules/regulated_sinking.py`: declaration, preflight and tests of the module | [engine/module_regulated_sinking.md](engine/module_regulated_sinking.md) |
 | `modules/iceberg.py`: declaration, breakup, preflight and tests of the module | [engine/module_iceberg.md](engine/module_iceberg.md) |
+| `modules/tides.py`, `engine/harmonics.py`: tidal currents of an atlas, from the files to the velocity term | [engine/module_tides.md](engine/module_tides.md) |

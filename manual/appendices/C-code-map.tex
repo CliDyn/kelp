@@ -76,6 +76,7 @@ Dynamic statistics weights & statistics/ (weights.py, weights\_kernel.py, config
 Compiled module drivers \& fingerprinting & backends/numba/ (ops\_numba.py, fingerprint.py, driver\_gen.py, hook\_drivers.py) & \cref{sec:mod-drivers} \\
 Built-in physics modules & modules/ (buoyancy.py, dvm.py, sea\_ice.py, windage.py, stokes.py, oil.py, oil\_record.py, bgc\_traits.py, biofouling.py, regulated\_sinking.py, iceberg.py), engine/coast.py, numerics/column\_mean.py & \cref{ch:modules,ch:seaice,ch:surface,ch:column,ch:oil,ch:iceberg} \\
 Iceberg fragment and meltwater seeds & utils/iceberg\_seeds.py & \cref{sec:berg-meltwater} \\
+Tidal currents of an atlas & modules/tides.py, engine/harmonics.py, numerics/tides.py, readers/tides/ & \cref{sec:surf-tides} \\
 \bottomrule
 \end{longtable}
 
@@ -227,6 +228,10 @@ Biofouling, biofilm\_geometry, encounter\_kernel, loss\_rate, phi1, biofilm\_sub
 RegulatedSinking, rs\_relax, rs\_logistic, rs\_w\_term & modules/regulated\_\allowbreak sinking.py & \cref{sec:col-regulated} \\
 Iceberg, fragment\_factor, fragment\_length, foot\_factor, iceberg\_init\_*, iceberg\_drift, iceberg\_lock, iceberg\_lock\_strong, iceberg\_step, iceberg\_step\_2d, iceberg\_book, iceberg\_book\_england, iceberg\_book\_huth & modules/iceberg.py & \cref{ch:iceberg} \\
 Store, release\_seconds, cumulative, portions, last\_size, fragments, meltwater & utils/iceberg\_seeds.py & \cref{sec:berg-meltwater} \\
+Tides, add\_tide, keep\_share, count\_missing & modules/tides.py & \cref{sec:surf-tides} \\
+HarmonicSource, load\_run\_harmonics & engine/harmonics.py & \cref{sec:surf-tides} \\
+time\_factors, harmonic\_vector\_stage, harmonic\_has\_value & numerics/tides.py & \cref{sec:surf-tides} \\
+read\_atlas, atlas\_files & readers/tides/\_\_init\_\_.py & \cref{sec:surf-tides} \\
 keep\_below, refuse\_kicks, place\_released & engine/ceiling.py & \cref{sec:vert-ice-shelf} \\
 along\_the\_ice & engine/coast.py & \cref{sec:vert-ice-shelf} \\
 ceiling\_of, fill\_above & numerics/ceiling.py & \cref{sec:vert-ice-shelf} \\

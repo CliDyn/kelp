@@ -309,8 +309,8 @@ modules:
   (or with `$KELP_GENERATED_DIR` set; raises `ValueError` if neither is given).
 - **Built-in and runtime-registered modules.** `buoyancy` ([§8.1](module_buoyancy.md)), `dvm`
   ([§8.2](module_dvm.md)), `sea_ice` ([§8.3](module_sea_ice.md)), `windage` ([§8.4](module_surface_drift.md)), `stokes` ([§8.5](module_surface_drift.md)), `bgc_traits`
-  ([§8.6](module_bgc_traits.md)), `oil` ([§8.7](module_oil.md)), `biofouling` ([§8.8](module_biofouling.md)), `regulated_sinking` ([§8.9](module_regulated_sinking.md)) and
-  `iceberg` ([§8.10](module_iceberg.md)) have a page each; they are the built-in physics modules shipping in this
+  ([§8.6](module_bgc_traits.md)), `oil` ([§8.7](module_oil.md)), `biofouling` ([§8.8](module_biofouling.md)), `regulated_sinking` ([§8.9](module_regulated_sinking.md)),
+  `iceberg` ([§8.10](module_iceberg.md)) and `tides` ([§8.11](module_tides.md)) have a page each; they are the built-in physics modules shipping in this
   version (each imported lazily when named under `modules:`). Additional custom
   modules may
   still be registered at run time with `kelp.engine.registry.register_module`

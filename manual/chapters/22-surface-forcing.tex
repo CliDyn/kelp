@@ -27,7 +27,8 @@ preflight checks. \Cref{sec:surf-rkdriver} details how \code{velocity\_add} term
 through blocked fused twins and unfused dispatch, together with the zero-term bit-identity guard and the
 benchmark structure. \Cref{sec:surf-windage,sec:surf-stokes} develop the governing equations, discrete
 single-step behaviour, exactness bounds, omissions, and worked configurations of \conf{modules.windage} and
-\conf{modules.stokes}. \Cref{sec:surf-limits} summarizes compatibility, scope refusals, and backward tracking,
+\conf{modules.stokes}. \Cref{sec:surf-tides} describes \conf{modules.tides}, which adds the tidal current of an atlas.
+\Cref{sec:surf-limits} summarizes compatibility, scope refusals, and backward tracking,
 and \cref{sec:surf-validation} records the verification tests and the quantitative bounds they hold.
 
 % =====================================================================
@@ -1257,6 +1258,61 @@ modules:
 \fn{stokes\_exponential\_fail}, \fn{stokes\_monochromatic\_zero}, \fn{stokes\_monochromatic\_fail},
 \fn{stokes\_surface\_zero}, \fn{stokes\_surface\_fail}, \fn{stokes\_wind\_fraction}, \fn{count\_missing},
 \fn{CAVEAT\_WAVES}, \fn{CAVEAT\_WIND\_FRACTION} (\srcfile{modules/stokes.py}).}
+
+% =====================================================================
+\section{Tidal Currents of an Atlas (\texorpdfstring{\texttt{modules.tides}}{modules.tides})}\label{sec:surf-tides}
+
+Many ocean models run without tides, and daily means average the tide away. The module \conf{tides} (id~42) adds the
+tidal current of an atlas to the current of a FESOM2 run. Its source has no records: the constants of the atlas are
+summed at the place and the time of every stage of the integrator. The model must not contain tides of its own, which
+KELP cannot check.
+
+\subsection{Sum of the constituents}\label{sec:surf-tides-sum}
+
+With the amplitude $A_k$ and the Greenwich phase lag $G_k$ of constituent $k$, the current at the place $\mathbf{x}$ and the
+time $t$ is
+\begin{equation}\label{eq:surf-tide}
+  \mathbf{u}_{\text{tide}}(\mathbf{x},t)=\sum_k \operatorname{Re}\bigl[\mathbf{Z}_k(\mathbf{x})\,F_k(t)\bigr],\qquad
+  Z_k=A_k\,\mathrm{e}^{-\mathrm{i}G_k},\qquad F_k=f_k(t)\,\mathrm{e}^{\mathrm{i}\left(V_k(t)+u_k(t)\right)},
+\end{equation}
+where $V_k$ is the astronomical argument and $f_k$, $u_k$ are the corrections for the 18.6-year cycle of the moon
+\citep{schureman1958manual}. The longitudes of sun and moon follow \citet{meeus1998astronomical}. Eighteen constituents are
+known; the default are M2, S2, N2, K2, K1, O1, P1 and Q1. A constituent without a file stops the run.
+
+$Z_k$ is interpolated linearly between the four nodes of the atlas. Amplitude and phase themselves are not, since the
+phase jumps. Nodes on land are left out and the others share the weight; without any node in the water the tide is 0 and the
+step is counted in \code{tides\_missing\_steps}. Two formats are read: FES2014 \citep{lyard2021fes2014}, with currents
+in \si{\centi\metre\per\second}, and the TPXO9 atlas \citep{egbert2002efficient}, with transports that are divided by the depth of
+the same node. On a mesh in the rotated frame (\cref{ch:frame}) the vector is turned into it. KELP brings no atlas; the terms
+of each atlas bind whoever uses it.
+
+\subsection{Three-dimensional runs}\label{sec:surf-tides-depth}
+
+The current of the atlas is the mean over the depth, and every particle gets it. Water that is carried up a slope by the tide
+keeps its share of the depth. The module gives the matching vertical speed,
+\begin{equation}\label{eq:surf-tide-w}
+  w=\frac{z}{\delta t}\Bigl[\exp(\tdir\,r\,\delta t)-1\Bigr],\qquad
+  r=\frac{\tdir}{\Delta t}\ln\frac{H(\mathbf{x}+\mathbf{d})}{H(\mathbf{x})},
+\end{equation}
+with the depth $H$ of the nodes, linear in the triangle, the way $\mathbf{d}$ of the tide alone during the step $\Delta t$ (one
+midpoint step), and the vertical sub-step $\delta t$. A run with the tide alone then keeps $z/H$ for every number of
+sub-steps, forward and backward.
+
+\paragraph{What is left out.} The change of the sea level, the friction layer at the bed, internal tides, tidal mixing, and the
+difference between the depths of the atlas and of the mesh. Below ice shelves the tide is 0. In-run statistics of $u$ and $v$ are
+refused, as with every added velocity.
+
+\begin{lstlisting}[style=cfg,caption={The section \conf{modules.tides}.},label={lst:surf-tides-cfg}]
+modules:
+  tides:
+    atlas: fes2014                # or tpxo9_atlas
+    path: path/to/the/atlas
+    constituents: [m2, s2, n2, k2, k1, o1, p1, q1]
+\end{lstlisting}
+
+\codeanchor{\fn{Tides}, \fn{add\_tide}, \fn{keep\_share}, \fn{count\_missing} (\srcfile{modules/tides.py});
+\fn{HarmonicSource}, \fn{load\_run\_harmonics} (\srcfile{engine/harmonics.py}); \fn{time\_factors},
+\fn{harmonic\_vector\_stage} (\srcfile{numerics/tides.py}); \fn{read\_atlas} (\srcfile{readers/tides/\_\_init\_\_.py}).}
 
 % =====================================================================
 \section{Compatibility, Scope Limits, and Backward Tracking}\label{sec:surf-limits}

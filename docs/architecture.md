@@ -7,7 +7,7 @@
 > `diffusion.md`, `beaching.md`, `coordinate_frame.md`, `field_sampling.md`,
 > `io_and_time.md`, `statistics.md`, `buoyancy.md`, `sea_ice.md`,
 > `aux_streams.md`, `surface_drift.md`, `bgc_traits.md`, `oil.md`,
-> `biofouling.md`, `regulated_sinking.md`, `iceberg.md`); config keys
+> `biofouling.md`, `regulated_sinking.md`, `iceberg.md`, `tides.md`); config keys
 > (see `configuration.md`).
 > **Code:** `src/kelp/tracking.py:run_tracking`,
 > `src/kelp/tracking.py:run_single_realization`.
@@ -217,7 +217,7 @@ optional `kh_scale` from the step-start `(status, reason)`; a field-kind
 `velocity_lock` kernel runs instead inside `VelocityTerms.stage` at each RK
 stage via `FieldLock` and `stage_field_lock`), move the particles (with
 the `kh_scale` horizontal-diffusion restore after the split/`split_rk` kick and
-before any `A_z` kick), let icebergs that ran into a coast or an ice shelf slide along it or hold them
+before the `A_z` kick), let icebergs that ran into a coast or an ice shelf slide along it or hold them
 (`engine/coast.py:hold_at_coast`, only when `ICEBERG` is declared), end or strand the particles whose step led over
 land (`_end_on_land`), keep those that ran into an ice shelf in the water, ALIVE (`engine/ceiling.py:keep_below`; `vertical/ice_shelves.md`), run the vertical
 column step (only when it runs, see
@@ -684,12 +684,13 @@ names the boundaries; the depth lives there.
 - **`regulated_sinking.md`** — nutrient-regulated phytoplankton sinking
   (`modules.regulated_sinking`): relaxation and logistic sinking-index laws
   driven by 3-D dissolved inorganic nitrogen.
-- **`iceberg.md`** — icebergs (`modules.iceberg`): drift with the current over the
+- **`iceberg.md`** — `modules.iceberg`: drift with the current over the
   draft, the wind and the sea ice, melt, capsize, grounding, breakup: keys, choice of
   the melt, refusals, and the index of `iceberg/inputs.md` (fields, seed file, coasts),
   `iceberg/physics.md` (equations), `iceberg/output.md` (output, statistics) and
   `iceberg/meltwater.md` (runs of the fragments and the meltwater).
-- **`interpolation.md`** — formula-level reference for every
+- **`tides.md`** — tidal currents.
+- **`interpolation.md`** — formulas of every
   interpolation method, keyed by config option.
 - **`configuration.md`** — the full YAML configuration reference:
   every option, the file-discovery rules, and the common pitfalls.

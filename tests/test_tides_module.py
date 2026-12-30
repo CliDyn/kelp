@@ -105,6 +105,38 @@ def test_bodies_that_do_not_see_the_tide():
         _resolve(others={"buoyancy": sand(resuspend=_resuspend())}, vertical="z_level")
 
 
+def _others(name):
+    """A small valid section of another module."""
+    return {"dvm": {"rule": "fixed_band", "band": [20.0, 40.0], "w_down": 0.02, "w_up": 0.02},
+            "buoyancy": {"w_sink": {"source": "constant", "value": 1e-4}, "surface_outcome": "clamp_alive",
+                         "bed_outcome": "clamp_alive"},
+            "bgc_traits": {"m0": 0.1, "rate_units": "d-1"},
+            "stokes": {"source": "wind_fraction", "wind_fraction": 0.015, "stream": "atmos"},
+            "biofouling": {"r_pl": 1e-5, "rho_pl": 1000.0, "algae_vars": ["phy"], "npp_vars": ["npp"], "temp_var": "temp",
+                           "salt_var": "salt", "surface_outcome": "clamp_alive", "bed_outcome": "to_settled"},
+            "regulated_sinking": {"law": "relax", "k_n": 0.5, "w_min": 0.1, "w_max": 1.0, "tau": 24.0,
+                                  "din_var": "DIN", "surface_outcome": "clamp_alive", "bed_outcome": "to_settled"},
+            "sea_ice": {"mode": "pure", "conc_var": "a_ice"}}[name]
+
+
+@pytest.mark.parametrize("name", ["dvm", "buoyancy"])
+def test_runs_with(name):
+    """The vertical speeds of the two modules add up."""
+    r = _resolve(others={name: _others(name)}, vertical="z_level")
+    assert {"tides", name} == {m.name for m in r.modules}
+
+
+@pytest.mark.parametrize("name,vertical,text", [
+    ("biofouling", "z_level", "biofouling"), ("regulated_sinking", "z_level", "regulated_sinking"),
+    ("sea_ice", "2d", "velocity")])
+def test_modules_refused(name, vertical, text):
+    """Modules that set the whole vertical speed, and particles that are ice."""
+    with pytest.raises(ValueError) as exc:
+        _resolve(others={name: _others(name)}, vertical=vertical, uv_interp="barycentric",
+                 sample_interp="barycentric", var_uv_set=True, clock_declared=True)
+    assert "tides" in str(exc.value) and text in str(exc.value), str(exc.value)
+
+
 def test_fields_without_an_atlas_refused(monkeypatch):
     """A module that reads harmonic fields and names no atlas."""
     monkeypatch.setattr(Tides, "harmonics", lambda self: None)

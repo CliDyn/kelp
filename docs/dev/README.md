@@ -85,6 +85,7 @@ Entries: [modules/engine.md](modules/engine.md).
 | `engine/preflight.py` | checks of the modules against data and mesh before any output | [engine](engine.md), [tracking](tracking.md) |
 | `engine/column.py` | runs the hooks of the modules, and the vertical column step with its sub-steps | [engine](engine.md), [integrators](integrators.md) |
 | `engine/maps.py` | static sea-bed maps of a run (`data.maps`), clamping, `kelp info` lines | [engine](engine.md) |
+| `engine/harmonics.py` | the atlas of tidal currents as a source of velocity, `kelp info` lines | [engine/module_tides](engine/module_tides.md) |
 | `engine/streams.py` | auxiliary streams on the clock of the run, coverage and record interval | [engine](engine.md) |
 | `engine/units.py` | accepted units of auxiliary streams | [engine](engine.md) |
 | `engine/velocity_terms.py` | sampling of module fields at the step start and in the stages of an integrator | [engine](engine.md) |
@@ -109,6 +110,7 @@ Entries: [modules/physics.md](modules/physics.md).
 | `modules/biofouling.py` | microplastic spheres with a growing algal film | [engine](engine.md) |
 | `modules/regulated_sinking.py` | phytoplankton that sinks by its nutrient state | [engine](engine.md) |
 | `modules/iceberg.py` | icebergs with melt, capsize, grounding and breakup | [engine](engine.md) |
+| `modules/tides.py` | tidal current of an atlas, share of the depth kept in 3-D | [engine/module_tides](engine/module_tides.md) |
 
 ### Math kernels (`numerics/`)
 
@@ -134,6 +136,7 @@ Entries: [modules/numerics.md](modules/numerics.md).
 | `numerics/healpix_sampling.py` | values of a HEALPix stream at the particles, rotation of vectors | [numerics](numerics.md), [engine](engine.md) |
 | `numerics/bilinear.py` | bilinear value of a lon-lat field between cell centres (statistics fields, maps) | [numerics](numerics.md), [statistics](statistics.md) |
 | `numerics/map_sampling.py` | value of a map of `data.maps` at a point, least value under a disc | [numerics](numerics.md) |
+| `numerics/tides.py` | tidal arguments and nodal corrections, sum of the constituents at the particles | [engine/module_tides](engine/module_tides.md) |
 | `numerics/read_columns.py` | lazy per-particle temporal blending of 3-D fields at each stage | [integrators](integrators.md) |
 | `numerics/integrators.py` | Euler, RK2, RK4, RK45; which compiled path a run takes | [integrators](integrators.md), [readers](readers.md) |
 | `numerics/ice_drift.py` | interpolation of the ice velocity with a mask, the ice step | [numerics](numerics.md), [integrators](integrators.md) |
@@ -154,6 +157,7 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/streams.py` | protocol of auxiliary streams | [readers/streams](readers/streams.md) |
 | `readers/_lonlat.py` | shared rectilinear lon-lat grid rules (streams and maps) | [readers/streams](readers/streams.md) |
 | `readers/maps.py` | static user maps (`data.maps`): box slicing, bed units and sign | [readers/streams](readers/streams.md) |
+| `readers/tides/` | harmonic constants of FES2014 and TPXO9 atlases | [engine/module_tides](engine/module_tides.md) |
 | `readers/cf_latlon.py` | auxiliary streams on a lon-lat grid | [readers/streams](readers/streams.md) |
 | `readers/_velocities.py` | the lines of a run on its velocity variables, a warning when u and v are exchanged | [readers/interface](readers/interface.md) |
 | `readers/_declare.py`, `_fesom2_declare.py`, `_fesom14_declare.py`, `_fesomc_declare.py`, `_healpix_declare.py` | options and layout a reader declares | [readers/interface](readers/interface.md), [config](config.md) |

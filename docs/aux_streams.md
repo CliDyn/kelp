@@ -87,7 +87,7 @@ data:
 
 | Key | Default | Valid values and refusals |
 |---|---|---|
-| *(stream name)* | — | `[a-z][a-z0-9_]{0,31}`, never `primary` (reserved for the run's own velocity data); never both `x` and `x_time` (their trajectory attributes `aux_stream_x_time` would collide; refused naming both). |
+| *(stream name)* | — | `[a-z][a-z0-9_]{0,31}`, never `primary` (reserved for the run's own velocity data) or `harmonic` (`modules.tides`); never both `x` and `x_time` (their trajectory attributes `aux_stream_x_time` would collide; refused naming both). |
 | `reader` | *(required)* | `cf_latlon` (CF rectilinear lat-lon), `healpix` (any resolution, any mesh), `fesom2`, `fesom14`, or `fvcom` (run's own mesh), `nemo`, `mitgcm`, `icon`, `mom6`, `roms`, or `lonlat_centre` (sea ice on the run's C-grid mesh only). Others are refused: `"not a stream reader in this version"`. |
 | `path` | *(required)* | File, directory, glob, Zarr store, kerchunk reference (`.json`, `.parq`, `.parquet`), or list of these. Relative paths resolve against the config directory; `~` expands. GRIB files (by suffix or leading `GRIB` bytes) are refused: convert to NetCDF or Zarr first. |
 | `variables` | *(required)* | Non-empty mapping from role (`[a-z][a-z0-9_]*`) to a variable name, a non-empty list of names (summed elementwise, `NaN` if any member is `NaN`), or `{name: <str or list>, units: <str>}`. |
@@ -503,14 +503,14 @@ Auxiliary streams (data.aux_streams):
 ```
 
 When a run includes a `velocity_add` module, `kelp info` and the run summary
-also print:
+print:
 
 ```text
   Velocity terms:    <modules> through the generic RK driver (the family is chosen per step; fused families in blocks of 16384, unfused paths on the whole array)
 ```
 
-Stream refusals print as `error: data.aux_streams.<name>: <message>` on stderr
-and exit with status `1`. Before the block, a time-interpolated RK2/RK4/RK45
+Stream refusals print `error: data.aux_streams.<name>: <message>` on stderr,
+status `1`. Before the block, a time-interpolated RK2/RK4/RK45
 run whose steps do not land on the primary records is refused with the run's
 step-grid message (`error: numerics.dt = ... does not land on the records`,
 exit `1`), as `kelp run` refuses it. Without `numerics.dt` or a step count, `kelp info`

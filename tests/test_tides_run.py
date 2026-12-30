@@ -222,3 +222,24 @@ def test_refused_before_any_output(tmp_path, change, text):
     with run_refusal(ValueError, match=text):
         sd.run(cfg)
     assert not list(Path(cfg).parent.glob("out*"))
+
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_a_particle_frozen_in_gets_no_tide(tmp_path, deep):
+    """Beside sea ice in two states: in dense ice the path has the bits of the run without tides, in the
+    water the tide moves the particle.  Mutant: the module after the lock of the ice -> red."""
+    from tests import _ice_strip as strip
+    folder = atlas(tmp_path / "atlas")
+
+    def go_ice(name, modules, conc, state):
+        return strip.run(strip.strip_case(tmp_path / name, **strip.world_a(
+            times=strip.daily(3), n_steps=48, dt=3600.0, mesh={"x_km": (0.0, 600.0), **(
+                {"levels": (0.0, 50.0, 100.0)} if deep else {})}, conc=conc, modules=modules,
+            module={"initial_state": state})))
+    a, b = (go_ice(n, m, 0.9, "ice") for n, m in (("ice", {}), ("ice_tide", tides(folder))))
+    assert (b.state == strip.ICE).all()
+    for name in ("lon", "lat", "z"):
+        assert np.array_equal(a.t[name], b.t[name]), name
+    assert (b.t["tides_missing_steps"] == 0).all()
+    a, b = (go_ice(n, m, 0.05, "water") for n, m in (("water", {}), ("water_tide", tides(folder))))
+    assert np.abs(a.x_km - b.x_km).max() > 1.0

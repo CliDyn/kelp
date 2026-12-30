@@ -327,6 +327,12 @@ configuration_module_surface_drift:
   - src/kelp/modules/windage.py:Windage
   doc: docs/configuration/module_surface_drift.md
   verified_at: a85431d
+configuration_module_tides:
+  code:
+  - src/kelp/modules/tides.py:Tides
+  - src/kelp/engine/harmonics.py:load_run_harmonics
+  doc: docs/configuration/module_tides.md
+  verified_at: 06583b58
 configuration_modules:
   code:
   - src/kelp/engine/registry.py:resolve_config
@@ -605,6 +611,14 @@ dev_engine_module_surface_drift:
   - src/kelp/modules/stokes.py:Stokes
   doc: docs/dev/engine/module_surface_drift.md
   verified_at: a85431d
+dev_engine_module_tides:
+  code:
+  - src/kelp/modules/tides.py:Tides
+  - src/kelp/engine/harmonics.py:HarmonicSource
+  - src/kelp/numerics/tides.py:harmonic_vector_stage
+  - src/kelp/readers/tides/__init__.py:read_atlas
+  doc: docs/dev/engine/module_tides.md
+  verified_at: 06583b58
 dev_engine_preflight:
   code:
   - src/kelp/engine/preflight.py:preflight_modules
@@ -2048,6 +2062,15 @@ surface_drift_setup:
   - src/kelp/api/specs.py:RunShape
   doc: docs/surface_drift/setup.md
   verified_at: c385dcb8
+tides:
+  code:
+  - src/kelp/modules/tides.py:Tides
+  - src/kelp/modules/tides.py:keep_share
+  - src/kelp/engine/harmonics.py:HarmonicSource
+  - src/kelp/numerics/tides.py:time_factors
+  - src/kelp/readers/tides/__init__.py:read_atlas
+  doc: docs/tides.md
+  verified_at: 06583b58
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step

@@ -56,11 +56,12 @@ temperature scaling and retirement below a threshold; `bgc_traits.md`),
 `biofouling` (`kelp.modules.biofouling`, id `39`: algal biofouling of
 microplastic spheres that sink and rise with their film, 3-D forward runs; `biofouling.md`), `regulated_sinking`
 (`kelp.modules.regulated_sinking`, id `40`: nutrient-regulated phytoplankton
-sinking, 3-D forward runs; `regulated_sinking.md`), and `iceberg`
+sinking, 3-D forward runs; `regulated_sinking.md`), `iceberg`
 (`kelp.modules.iceberg`, id `41`, version `"1"`: icebergs that drift
 with the current averaged over their draft, the wind and dense sea ice, melt,
 capsize, run aground and float again, and slide along coasts and ice shelves;
-`iceberg.md`).
+`iceberg.md`), and `tides` (`kelp.modules.tides`, id `42`: the tidal current of an
+atlas added to a FESOM2 run without tides; `tides.md`).
 Properties are carried, checkpointed (except
 `restart=False` diagnostics and transient flags), and resumed, and runs without
 modules remain byte-identical (except for the FESOM2 rotated-frame vector

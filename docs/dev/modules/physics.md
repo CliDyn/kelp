@@ -198,3 +198,7 @@
   Companion tool `utils/iceberg_seeds.py` turns stores into fragment and
   meltwater seed files. Notes: [engine.md](../engine.md); user guide
   [../iceberg.md](../../iceberg.md), [../configuration/module_iceberg.md](../../configuration/module_iceberg.md) §8.10.
+- **`modules/tides.py`** — built-in physics module (`Tides`, id `42`, version `"1"`): the tidal current of an atlas
+  (`harmonics()`, `engine/harmonics.py`) added at every stage (`velocity_add`), the counter `tides_missing_steps`
+  (`update_state`) and in 3-D the vertical speed that keeps the share of the depth (`vertical_velocity`); `fesom2` only.
+  Notes: [../engine/module_tides.md](../engine/module_tides.md); user guide [../../tides.md](../../tides.md).

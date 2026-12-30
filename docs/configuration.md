@@ -34,6 +34,7 @@ write. A template to copy is `config.yaml` at the root of the repository; runnab
 | `modules.biofouling`: algae on microplastic spheres | [configuration/module_biofouling.md](configuration/module_biofouling.md): §8.8 |
 | `modules.regulated_sinking`: sinking phytoplankton | [configuration/module_regulated_sinking.md](configuration/module_regulated_sinking.md): §8.9 |
 | `modules.iceberg`: icebergs | [configuration/module_iceberg.md](configuration/module_iceberg.md): §8.10 |
+| `modules.tides`: tidal currents of an atlas | [configuration/module_tides.md](configuration/module_tides.md): §8.11 |
 | References of all pages | [configuration/references.md](configuration/references.md): §11 |
 | Loading and checks, overrides on the command line, checklist | this page: §1, §9, §10 |
 
