@@ -51,7 +51,8 @@ def go(folder, case, modules, seeds, *, dt=600.0, steps=150, **kw):
 @pytest.mark.parametrize("integrator,dt,rule", [("rk4", 600.0, "layer"), ("rk2", 600.0, "linear"),
                                                 ("euler", 300.0, "layer")])
 def test_share_of_the_depth(tmp_path, integrator, dt, rule):
-    """Two tides over a slope of 1 : 210, with the current of the layer or linear in depth: every particle keeps z / H, near the surface and near the bed;
+    """Two tides over a slope of 1 : 210, with the current of the layer or linear in depth: every
+    particle keeps z / H, near the surface and near the bed;
     the backward run gives the depth of the start again.
 
     The bed of a step is that of the nearest node, here up to 2.5 m above the slope: nearer to the

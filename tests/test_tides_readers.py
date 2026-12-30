@@ -109,3 +109,16 @@ def test_the_atlases_state_their_source():
     assert set(ATLASES) == {"fes2014", "tpxo9_atlas"}
     for info in ATLASES.values():
         assert "doi:" in info.citation and info.title
+
+
+def test_a_node_that_is_land_for_one_constituent(tmp_path):
+    """In the files of FES2014 one node is land for some constituents and sea for others: it is land for the
+    sum, which is never not a number."""
+    write_fes(tmp_path, ("m2",), lambda c, x, y: 0.3 + 0j, lambda c, x, y: 0.1j)
+    write_fes(tmp_path, ("m4",), lambda c, x, y: 0.02 + 0j, lambda c, x, y: 0.01j,
+              dry=lambda x, y: (x == 10.0) & (y == 40.0))
+    a = read_atlas("fes2014", tmp_path, ("m2", "m4"), Box(0.0, 20.0, 30.0, 50.0), Box(0.0, 20.0, 30.0, 50.0))
+    for grid in (a.east, a.north):
+        j, i = int(np.flatnonzero(grid.lat == 40.0)[0]), int(np.flatnonzero(grid.lon == 10.0)[0])
+        assert np.isnan(grid.z[j, i]).all()
+        assert np.isnan(grid.z).any(axis=2).sum() == 1

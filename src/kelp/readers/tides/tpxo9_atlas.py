@@ -14,7 +14,7 @@ from typing import Tuple
 import numpy as np
 
 from ..maps import Box
-from ._grid import HEAD, Found, HarmonicGrid, check_units, empty, store, window_of
+from ._grid import HEAD, Found, HarmonicGrid, check_units, empty, one_land, store, window_of
 
 TITLE = "TPXO9-atlas"
 CITATION = ("Egbert, G. D., Erofeeva, S. Y. (2002): Efficient inverse modeling of barotropic ocean tides. Journal of "
@@ -59,4 +59,5 @@ def _component(paths, grid: Path, letter: str, box: Box, over: Box) -> HarmonicG
             for name, var in ((f"{letter}Re", real), (f"{letter}Im", imag)):
                 check_units(var, name, "centimeter^2/sec", path)
             store(z, k, per_depth * w.read(real, lon_first=True), per_depth * w.read(imag, lon_first=True))
+    one_land(z)
     return HarmonicGrid(w.lon, w.lat, w.periodic, z)

@@ -87,7 +87,8 @@ def test_current_plus_tide_and_back(tmp_path, integrator, near_m):
 
 
 def test_both_atlases_and_the_rotated_frame(tmp_path):
-    """The other format of files and a run in the rotated frame give the same path.  Mutant: the vector not turned into the frame of the mesh -> red (hundreds of metres)."""
+    """The other format of files and a run in the rotated frame give the same path.
+    Mutant: the vector not turned into the frame of the mesh -> red (hundreds of metres)."""
     case = patch(tmp_path)
     ref = go(tmp_path / "a", case, tides(atlas(tmp_path / "fes")), steps=72)
     tpxo = go(tmp_path / "b", case, tides(atlas(tmp_path / "tpxo", write=write_tpxo), atlas="tpxo9_atlas"), steps=72)

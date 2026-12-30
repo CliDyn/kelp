@@ -15,7 +15,7 @@ HEAD = "modules.tides: "
 class HarmonicGrid(NamedTuple):
     """One component of the current on the nodes ``lon``, ``lat`` (degrees, float64, increasing;
     ``periodic``: round the circle of longitude).  ``z``: ``(lat, lon, 2 nc)`` float32, the real
-    and the imaginary part of ``Z = A exp(-i G)`` of each constituent, m/s, NaN = no value."""
+    and the imaginary part of ``Z = A exp(-i G)`` of each constituent, m/s, all NaN = no value."""
     lon: np.ndarray
     lat: np.ndarray
     periodic: bool
@@ -101,3 +101,12 @@ def store(z: np.ndarray, k: int, real: np.ndarray, imag: np.ndarray) -> None:
     dry = ~(np.isfinite(real) & np.isfinite(imag))
     z[..., 2 * k] = np.where(dry, np.nan, real)
     z[..., 2 * k + 1] = np.where(dry, np.nan, imag)
+
+
+def one_land(z: np.ndarray) -> None:
+    """A node without a value of one constituent has none of any: the sum needs them all, and the files of
+    some constituents have land where the others have water."""
+    dry = np.isnan(z[..., 0])
+    for k in range(2, z.shape[2], 2):
+        dry |= np.isnan(z[..., k])
+    z[dry] = np.nan

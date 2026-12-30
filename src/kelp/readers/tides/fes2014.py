@@ -11,7 +11,7 @@ from typing import Tuple
 import numpy as np
 
 from ..maps import Box
-from ._grid import HEAD, Found, HarmonicGrid, check_units, empty, store, window_of
+from ._grid import HEAD, Found, HarmonicGrid, check_units, empty, one_land, store, window_of
 
 TITLE = "FES2014"
 CITATION = ("Lyard, F. H., Allain, D. J., Cancet, M., Carrere, L., Picot, N. (2021): FES2014 global ocean tide "
@@ -47,4 +47,5 @@ def _component(paths, letter: str, box: Box, over: Box) -> HarmonicGrid:
                 z = empty(w, len(paths))
             a, g = 0.01 * w.read(amplitude), np.radians(w.read(phase))
         store(z, k, a * np.cos(g), -a * np.sin(g))
+    one_land(z)
     return HarmonicGrid(w.lon, w.lat, w.periodic, z)
