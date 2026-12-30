@@ -30,6 +30,7 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **The end of a run names alive particles without a position or a depth** (`docs/running.md`). Such a line means an error in KELP and must never appear.
 - **Faster 3-D steps with few particles on a large mesh** (`docs/performance.md` §1): RK4, speeds on elements (FESOM2, also with RK2 and Euler) and sigma layers (FVCOM, FESOM-C) now blend
   the two records only where a particle reads them, as RK2 on nodes and the C-grids did before. On 197,000 nodes a step with 100 particles takes 0.5 to 2 ms instead of 19 to 68 ms.
   The results have the same bits.
