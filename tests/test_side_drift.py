@@ -6,7 +6,9 @@ the others), the wind and the waves are latitude-longitude files, and the expect
 positions come from :func:`_integrate`, plain float64 code of this file.  Positions
 are in cells of ``H`` degrees around the point where the four tiles meet.
 """
+import gc
 import re
+import weakref
 
 import numpy as np
 import pytest
@@ -445,3 +447,33 @@ def test_refused_wind_on_a_mesh(tmp_path, capsys, reader, words):
     more = _wind(tmp_path, 5.0, 0.0)
     more["data"]["aux_streams"]["atmos"]["reader"] = reader
     _refused(_config(tmp_path, "own", [[0.5, 0.5]], more), capsys, *words)
+
+
+def test_a_wind_file_that_was_replaced_is_read_anew(tmp_path, monkeypatch):
+    """Two runs in one Python process with a new wind file of the same name between them: the
+    second drifts with the new wind, and the stream of the first is gone when it opens its own
+    (xarray 2026.12 gives the old file as long as one opening of it is alive).  The mutant without
+    ``gc.collect`` in ``load_run_mesh`` is red, with any xarray."""
+    from kelp.readers.cf_latlon import CfLatLonReader
+    opened, alive, plain = [], [], CfLatLonReader.open_stream
+
+    def watched(*args, **kwargs):
+        alive.append([r() is not None for r in opened])
+        ds = plain(*args, **kwargs)
+        opened.append(weakref.ref(ds))
+        return ds
+
+    monkeypatch.setattr(CfLatLonReader, "open_stream", staticmethod(watched))
+    _write(tmp_path, Flow.uniform(0.0, 0.0), dt_file=SPAN)
+    was = gc.isenabled()
+    gc.disable()                    # else the collector may come between the two by chance
+    try:
+        path = _config(tmp_path, "one", [[0.5, 0.5]], _wind(tmp_path, 10.0, 0.0))
+        assert kelp(["run", str(path)]) == 0
+        x, y, *_ = _run(_config(tmp_path, "two", [[0.5, 0.5]], _wind(tmp_path, 0.0, 10.0)))
+    finally:
+        if was:
+            gc.enable()
+    assert alive == [[], [False]]
+    np.testing.assert_allclose(x[0, -1], x[0, 0], rtol=0, atol=1e-9)
+    np.testing.assert_allclose((y[0, -1] - y[0, 0]) * M, FACTOR * 10.0 * SPAN, rtol=1e-5)

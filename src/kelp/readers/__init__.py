@@ -52,6 +52,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
 
 import functools
+import gc
 import inspect
 import re
 import warnings
@@ -180,7 +181,13 @@ def load_run_mesh(reader, config):
     ``config.data`` by keyword: a mesh may depend on what is read (the wet cells of a layer), or
     be described by the files of the velocities.  In a run of icebergs alone nothing looks below
     an ice shelf: the mesh says so (:func:`kelp.numerics.ceiling.layers_to_fill`).
+
+    First the files of an earlier run in this process are let go.  Functions that refer to each
+    other keep its auxiliary streams open until the garbage collector comes, and xarray 2026.12
+    gives the data of the old file to all who open its path as long as one opening is alive, also
+    when another file lies there now.
     """
+    gc.collect()
     takes = inspect.signature(reader.load_mesh).parameters
     more = {key: getattr(config, section)
             for key, section in (("mode_cfg", "mode"), ("data_cfg", "data")) if key in takes}
