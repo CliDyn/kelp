@@ -330,6 +330,9 @@ particles that `are below the floor of their cell, where the velocity is zero`: 
 and the few whose step led behind a step of the sea floor. A module that moves particles in the
 vertical (`buoyancy`, `dvm`, ...) brings them back, so that the line is then absent.
 
+The line `alive: ... have no position or no depth (NaN)` must never appear. It means an error in KELP, not in your
+configuration: leave those particles out and report it with the configuration.
+
 ## Optional subsystems
 
 Each is off by default and byte-identical when off. Keys and defaults are in the

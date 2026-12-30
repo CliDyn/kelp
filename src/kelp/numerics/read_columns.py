@@ -39,6 +39,7 @@ except ImportError:  # pragma: no cover
 
 from ..core.io import LazyLerpField, _probe_field
 from ..core.mesh import _find_containing_element_local, build_elem_neighbors
+from .vertical_sigma import _bary_locate
 
 #: The whole field is blended when the marked columns would cost more than this times as much (:func:`_dearer`).
 WHOLE_ABOVE = 1.0
@@ -50,6 +51,8 @@ _VERTEX_RINGS = 2   # u, v on elements, barycentric: the elements around the ver
 _VERTICES = 3       # u, v on nodes, barycentric: the vertices of C
 _NEAREST = 4        # w, nearest: the nearest node
 _RING_NODES = 5     # w, the other schemes: the nodes of the elements around the nearest node (they look no further)
+_TRIANGLE = 6       # w on sigma layers, barycentric: the vertices of the element _bary_locate finds, also one that the
+                    # nearest node is no corner of; without one the nearest node
 _UV = {("leastsq", "element"): _RING, ("edge_leastsq", "element"): _EDGES,
        ("barycentric", "element"): _VERTEX_RINGS, ("barycentric", "node"): _VERTICES}
 
@@ -122,6 +125,16 @@ def _columns(kind, lons, lats, nn, who, elems, node_to_elems, node_to_elems_coun
             for j in range(node_to_elems_count[node]):
                 if node_to_elems[node, j] >= 0:
                     n = _add_vertices(node_to_elems[node, j], elem_nodes, out, n)
+            count[i] = n
+            continue
+        elif kind == _TRIANGLE:
+            verts, _, n = _bary_locate(lons[p], lats[p], node, nodes_lon, nodes_lat, node_to_elems,
+                                       node_to_elems_count, elem_nodes)
+            for j in range(n):
+                out[j] = verts[j]
+            if n == 0:
+                out[0] = node
+                n = 1
             count[i] = n
             continue
         own = elems[p] if elems.size else -1
@@ -205,7 +218,8 @@ def _dearer(kind, particles, rows, values) -> bool:
     threads slow all three alike.  Loops that are not compiled cost more than any whole blend."""
     if not _compiled():
         return True
-    read = {_RING: 7, _EDGES: 4, _VERTEX_RINGS: 18, _VERTICES: 3, _NEAREST: 1, _RING_NODES: 22}[kind]    # typical
+    read = {_RING: 7, _EDGES: 4, _VERTEX_RINGS: 18, _VERTICES: 3, _NEAREST: 1, _RING_NODES: 22,
+            _TRIANGLE: 3}[kind]    # typical
     return particles * (90.0 + 8.0 * read * rows) > WHOLE_ABOVE * 1.2 * values
 
 
@@ -221,7 +235,7 @@ def _filled(mesh, vel, names, kind, lons, lats, nn, mask, elems=None, layer=None
         return
     ring, corners = mesh.node_to_elems.shape[1], mesh.elem_nodes.shape[1]
     width = {_RING: ring + 1, _EDGES: corners + 1, _VERTEX_RINGS: corners * ring, _VERTICES: corners, _NEAREST: 1,
-             _RING_NODES: ring * corners + 1}[kind]
+             _RING_NODES: ring * corners + 1, _TRIANGLE: corners}[kind]
     total, n_cols = parts[0][0].shape
     n_rows = total if layer is None else 1
     if _dearer(kind, who.size, n_rows * len(names), total * n_cols * len(names)):
@@ -284,5 +298,7 @@ def reading_columns(interp_fn, uv_interp):
 def w_columns(mesh, vel, w_interp, lons, lats, nn, mask):
     """``w`` of ``vel`` for the scheme ``w_interp``, with the columns it reads."""
     kind = _NEAREST if w_interp == "nearest" else _RING_NODES
+    if w_interp == "barycentric" and mesh.vertical_coord == "sigma":
+        kind = _TRIANGLE
     with _filled(mesh, vel, ("w",), kind, lons, lats, nn, mask) as w:
         yield vel.w if w is None else w[0]

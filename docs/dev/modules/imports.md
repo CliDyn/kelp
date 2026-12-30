@@ -52,7 +52,7 @@ numerics/integrators.py ← core.{geometry,io,mesh,particles},
     numerics.{ice_drift,side_velocity,sigma_nodes,temporal_reconstruct,varying_kh,vertical_sigma}
 numerics/interpolate.py ← core.{geometry,io,mesh,particles}, numerics.{side_velocity,temporal_reconstruct,vertical_uv}
 numerics/map_sampling.py ← core.geometry, numerics.bilinear
-numerics/read_columns.py ← core.{io,mesh}
+numerics/read_columns.py ← core.{io,mesh}, numerics.vertical_sigma
 numerics/rng.py ← nothing of KELP
 numerics/sampling.py ← core.mesh, numerics.{diffusion,side_velocity,vertical,vertical_sigma}; lazy: numerics.sigma_nodes
 numerics/side_ice.py ← core.{io,mesh,particles}, numerics.{ice_drift,integrators,side_velocity}

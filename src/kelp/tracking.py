@@ -5124,7 +5124,8 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
     run where the coast cannot be told from an open boundary (``coast``), what ``outside``
     holds; ``on_land``: the counts of :func:`_end_on_land` over the call, named when there
     are any; ``at_rest``: the ``ALIVE`` particles of :func:`kelp.seedcheck.count_at_rest`,
-    likewise; ``forcing_end``: :func:`kelp.readers.forcing_end_text` when the run stopped
+    likewise; ``ALIVE`` particles with NaN for a position or a depth are counted too;
+    ``forcing_end``: :func:`kelp.readers.forcing_end_text` when the run stopped
     because the records are used up."""
     line = f"  {'Particles at end:':<19}{describe_statuses(state.status, state.failure_reason)}"
     if done < planned:
@@ -5144,6 +5145,10 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
         "started in a land cell of the mesh")) if n]
     if said:
         lines.append("    outside: " + ", ".join(said))
+    lost = (np.asarray(state.status) == ParticleStatus.ALIVE) & ~np.isfinite(state.lon + state.lat + state.z)
+    if lost.any():
+        lines.append(f"    alive: {np.count_nonzero(lost)} have no position or no depth (NaN), which is an error of "
+                     "the run: do not use them, and report it")
     if at_rest:
         lines.append(f"    alive: {at_rest} are below the floor of their cell, "
                      "where the velocity is zero")

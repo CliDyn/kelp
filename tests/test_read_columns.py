@@ -119,6 +119,80 @@ def test_every_scheme_of_w_reads_marked_columns_only(monkeypatch, w, vertical):
     _check(monkeypatch, "rk2", mesh, _records(mesh, "element", "layer"), _state(mesh), w_interp=w)
 
 
+@pytest.mark.parametrize("vertical", ["zlevel", "sigma"])
+def test_w_of_a_particle_alone(monkeypatch, vertical):
+    """Among many particles the columns a scheme reads may be filled for a neighbour; one particle at a time shows
+    whether its own are.  On sigma layers w beside the long side of an obtuse triangle comes from a triangle that the
+    nearest node is no corner of.
+
+    Mutant: the nodes around the nearest node listed for every scheme (z is NaN)."""
+    from kelp.core.mesh import find_containing_elements
+    from kelp.numerics.integrators import _compute_w
+    mesh, st = _mesh(vertical), _state(_mesh(vertical))
+    elem, ok = find_containing_elements(mesh, st.lon, st.lat, st.nearest_node)
+    far = ok & ~(mesh.elem_nodes[elem] == st.nearest_node[:, None]).any(1) & (st.status == 1)
+    recs = _records(mesh, "element", "layer")
+    monkeypatch.setattr(RC, "WHOLE_ABOVE", np.inf)
+    for scheme in ("nearest", "leastsq", "barycentric", "idw"):
+        for i in [*np.flatnonzero(far)[:12], *np.flatnonzero(ok & ~far & (st.status == 1))[:4]]:
+            one = np.arange(st.lon.size) == i
+            few, whole = LazyLerpField(*recs, 0.3), LazyLerpField(*recs, 0.3)
+            whole.w                                                      # blended before it is read
+            got, want = (_compute_w(v, mesh, st.z, st.nearest_node, one, 1.0, scheme, st.lon, st.lat)
+                         for v in (few, whole))
+            assert "w" not in vars(few) and np.isfinite(want[i]) and got.tobytes() == want.tobytes(), (scheme, i)
+
+
+@pytest.mark.parametrize("layout, uv, placement", [c for c in UV if c[2] != "layer_linear"])
+def test_u_and_v_of_a_particle_alone(monkeypatch, layout, uv, placement):
+    from kelp.core.mesh import find_containing_elements
+    mesh, st = _mesh(), _state(_mesh())
+    elem, ok = find_containing_elements(mesh, st.lon, st.lat, st.nearest_node)
+    far = ok & ~(mesh.elem_nodes[elem] == st.nearest_node[:, None]).any(1) & (st.status == 1)
+    recs, layer, read = _records(mesh, layout, placement), np.zeros(st.lon.size, dtype=np.int64), get_interpolator(uv)
+    monkeypatch.setattr(RC, "WHOLE_ABOVE", np.inf)
+    for i in [*np.flatnonzero(far)[:12], *np.flatnonzero(ok & ~far & (st.status == 1))[:4]]:
+        one = st.replace(status=np.where(np.arange(st.lon.size) == i, 1, 3).astype(st.status.dtype))
+        few, whole = LazyLerpField(*recs, 0.3), LazyLerpField(*recs, 0.3)
+        whole.u, whole.v
+        got = RC.reading_columns(read, uv)(one, mesh, few, st.nearest_node, 1.0, layer)
+        want = read(one, mesh, whole, st.nearest_node, 1.0, layer)
+        assert "u" not in vars(few) and want[2][i] and [x.tobytes() for x in got] == [x.tobytes() for x in want], i
+
+
+@pytest.mark.parametrize("step", ["rk2", "rk4"])
+def test_a_whole_step_of_a_particle_alone_on_sigma_layers(monkeypatch, step):
+    """At the surface, in the middle and at the bed; also where only a later stage lies in a triangle that its nearest
+    node is no corner of.
+
+    Mutant: as above, z is NaN."""
+    from kelp.core.mesh import find_containing_elements
+    mesh, st = _mesh("sigma"), _state(_mesh("sigma"))
+    recs, stages = _records(mesh, "element", "layer"), []
+    read = RC.w_columns
+
+    def seen(mesh, vel, scheme, lons, lats, nn, mask):
+        elem, ok = find_containing_elements(mesh, lons, lats, nn)
+        stages.append(ok & mask & ~(mesh.elem_nodes[elem] == np.asarray(nn)[:, None]).any(1))
+        return read(mesh, vel, scheme, lons, lats, nn, mask)
+
+    monkeypatch.setattr(I, "w_columns", seen)
+    kw = dict(w_interp="barycentric")
+    whole, _ = _step(monkeypatch, 0.0, step, mesh, recs, st, **kw)
+    monkeypatch.setattr(I, "w_columns", read)
+    alive = whole.status == 1
+    later = np.flatnonzero(alive & ~stages[0] & np.any(stages[1:], axis=0))
+    assert later.size >= 2
+    for i in [*later[:6], *np.flatnonzero(alive & ~np.any(stages, axis=0))[:2]]:
+        for share in (0.0, 0.5, 1.0):
+            one = st.replace(status=np.where(np.arange(st.lon.size) == i, 1, 3).astype(st.status.dtype),
+                             z=share * mesh.depth[st.nearest_node])
+            want, _ = _step(monkeypatch, 0.0, step, mesh, recs, one, **kw)
+            got, start = _step(monkeypatch, np.inf, step, mesh, recs, one, **kw)
+            assert not {"u", "v", "w"} & set(vars(start)) and np.isfinite(want.z[i]) and want.status[i] == 1
+            _same(want, got)
+
+
 @pytest.mark.parametrize("step", ["euler", "rk4"])
 def test_the_other_steps(monkeypatch, step):
     mesh = _mesh()
