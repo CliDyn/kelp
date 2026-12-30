@@ -24,5 +24,6 @@ modules:
    mean a coast the atlas does not resolve: tell the owner.
 6. Compare with the same run without the section. For a mean drift take positions a whole number of tides apart
    (12.42 h; 24.84 h), else the ellipse is taken for drift.
-7. Say in the result: the atlas and its citation (`tides_reference` in the output), one current for the whole depth, no friction at
+7. A configuration to copy: `examples/config_tides.yaml`.
+8. Say in the result: the atlas and its citation (`tides_reference` in the output), one current for the whole depth, no friction at
    the bed, no tidal mixing, `tides_missing_steps`.

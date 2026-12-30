@@ -72,7 +72,7 @@ In shallow seas take `m4`, `mn4` and `ms4` too.
 
 ## 3. The configuration
 
-A surface run over 30 days, daily currents without tides on the nodes:
+A surface run over 30 days, daily currents without tides on the nodes (with comments: [examples/config_tides.yaml](../examples/config_tides.yaml)):
 
 ```yaml
 mode:

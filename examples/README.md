@@ -22,6 +22,7 @@ in [docs/configuration.md](../docs/configuration.md).
 | `config_lonlat_centre.yaml` | currents at cell centres, for example Copernicus Marine | 3-D tracks, sea floor from the static file, the two keys of the time stamps |
 | `config_statistics.yaml` | HEALPix | a `statistics:` section: maps, strandings, section and depth crossings, positions at three ages, budget, path records, face transports |
 | `config_surface_drift.yaml` | FESOM2, wind and waves from `cf_latlon` files | wind drag and Stokes drift in 3-D |
+| `config_tides.yaml` | FESOM2 without tides, FES2014 atlas (yours) | the tidal current of an atlas added to daily currents |
 | `config_dvm_field_light.yaml` | FESOM2, short-wave radiation and chlorophyll | diel vertical migration along a light level |
 | `config_sediment.yaml` | FESOM2, hourly; waves from `cf_latlon` files as a commented block | sand, silt and mud that settle, rest on the bed and are lifted again by the current and the waves |
 | `config_sediment_fesomc.yaml` | FESOM-C (sigma layers), hourly | the same on FESOM-C: roughness of the bed, the ocean model's own mixing and dry limit |

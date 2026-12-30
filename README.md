@@ -411,7 +411,7 @@ wind_factor: 0.03}}`. The keys, defaults and refused combinations are in
 [`docs/configuration/modules.md`](docs/configuration/modules.md) section 8; ready templates:
 `examples/config_sea_ice_*.yaml`, `config_surface_drift.yaml`, `config_sediment.yaml`,
 `config_dvm_field_light.yaml`, `config_biofouling.yaml`, `config_bgc_traits.yaml`,
-`config_oil_3d.yaml`, `config_iceberg.yaml`, `config_iceberg_meltwater.yaml`.
+`config_oil_3d.yaml`, `config_iceberg.yaml`, `config_iceberg_meltwater.yaml`, `config_tides.yaml`.
 
 ### `statistics` (optional)
 
