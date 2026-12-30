@@ -13,4 +13,4 @@ __all__ = ["BUILTIN_MODULE_IDS"]
 BUILTIN_MODULE_IDS = MappingProxyType({"buoyancy": 32, "dvm": 33, "sea_ice": 34, "windage": 35,
                                        "stokes": 36, "oil": 37, "bgc_traits": 38,
                                        "biofouling": 39, "regulated_sinking": 40,
-                                       "iceberg": 41})
+                                       "iceberg": 41, "tides": 42})

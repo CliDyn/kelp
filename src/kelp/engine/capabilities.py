@@ -223,6 +223,10 @@ _ICEBERG_DIFFUSION = (
 ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
                   "the adaptive RK45 step has no module hooks"),
+    CapabilityRow("tides_fesom2", "numba", "fesom2", "*", "*", "*", "tides", True,
+                  "tidal currents of an atlas on the FESOM2 mesh"),
+    CapabilityRow("tides_other", "*", "*", "*", "*", "*", "tides", False,
+                  "tidal currents of an atlas are added on the FESOM2 mesh only in this version"),
     CapabilityRow("side_terrain", "numba", "side", "terrain", "*", "*",
                   "buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, "
                   "bgc_traits, windage, stokes, oil, sea_ice/two_state", True,

@@ -1,0 +1,133 @@
+"""The settings of ``modules.tides``, what a run with it is refused for, and its declarations.
+
+Atlases are made up in ``tmp_path`` (``tests/_tides_files.py``).  The numbers of the tide itself are those
+of ``tests/test_tides_arguments.py`` and ``tests/test_tides_sampling.py``."""
+import math
+
+import numpy as np
+import pytest
+
+from kelp.engine import registry
+from kelp.engine.capabilities import RunFacts
+from kelp.modules import tides
+from kelp.modules.tides import Tides
+
+RAW = {"atlas": "fes2014", "path": "/atlas"}
+
+
+def _facts(mesh="fesom2", vertical="2d", integrator="rk4", diffusion="off", **kw):
+    return RunFacts(backend="numba", mesh=mesh, vertical=vertical, integrator=integrator, diffusion=diffusion,
+                    composition=kw.pop("composition", None), time_dir=kw.pop("time_dir", 1.0), **kw)
+
+
+def _resolve(raw=RAW, others=None, **kw):
+    return registry.resolve_modules({"tides": dict(raw), **(others or {})}, _facts(**kw))
+
+
+# --- the settings --------------------------------------------------------------------------
+
+def test_settings():
+    """The defaults; names in any case; the folder is no part of the record (a run may go on with the
+    atlas in another place).  Mutant: ``path`` in the canonical configuration -> red."""
+    m = Tides.parse_config(RAW)
+    assert m.canonical_config() == {
+        "atlas": "fes2014", "constituents": ["m2", "s2", "n2", "k2", "k1", "o1", "p1", "q1"]}
+    m = Tides.parse_config({**RAW, "constituents": ["M2", "k1"]})
+    assert m.canonical_config()["constituents"] == ["m2", "k1"]
+    assert m.harmonics() == ("fes2014", "/atlas", ("m2", "k1"))
+    assert Tides.PATH_KEYS == ("path",)
+
+
+@pytest.mark.parametrize("raw,text", [
+    ({"path": "/a"}, "atlas is required"),
+    ({"atlas": "fes2014"}, "path is required"),
+    ({**RAW, "atlas": 3}, "atlas: 3"),
+    ({**RAW, "constituents": []}, "constituents: []"),
+    ({**RAW, "constituents": "m2"}, "constituents: 'm2'"),
+    ({**RAW, "constituents": ["m2", "M2"]}, "'m2' is given twice"),
+    ({**RAW, "amplitude": 1.0}, "unknown key amplitude"),
+])
+def test_settings_refused(raw, text):
+    with pytest.raises(ValueError) as exc:
+        Tides.parse_config(raw)
+    assert text in str(exc.value)
+
+
+# --- the resolution ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("raw,text", [
+    ({**RAW, "atlas": "atlas9"}, "modules.tides: atlas: 'atlas9'; valid: fes2014, tpxo9_atlas"),
+    ({**RAW, "constituents": ["m2", "zz9"]}, "modules.tides: constituents: 'zz9' is not known; valid: "),
+])
+def test_names_refused(raw, text):
+    with pytest.raises(ValueError) as exc:
+        _resolve(raw)
+    assert text in str(exc.value)
+
+
+def test_declaration():
+    """What the resolution holds: the use of the atlas, its fields apart from those of the streams, one
+    counter per trajectory, a vertical term in 3-D only."""
+    for vertical, writes in (("2d", {"velocity.add"}), ("z_level", {"velocity.add", "velocity.vertical"})):
+        r = _resolve(vertical=vertical)
+        assert r.stream_fields == ()
+        assert [(f.stream, f.role, f.north, f.kind) for f in r.harmonic_fields] == [
+            ("harmonic", "u_tide", "v_tide", "active_stage"), ("harmonic", "tide_stretch", None, "passive_step")]
+        use = r.harmonics
+        assert (use.module, use.atlas, use.path, use.constituents[:2]) == ("tides", "fes2014", "/atlas", ("m2", "s2"))
+        assert {w for w in r.modules[0].writes if not w.startswith("extras.")} == writes
+        assert [(p.name, p.dtype, p.scope) for p in r.properties] == [
+            ("tides_missing_steps", "int32", "trajectory")]
+        assert registry.column_active(r) is (vertical == "z_level")
+    assert "fields:" in "\n".join(registry.info_lines(r)) and "harmonic u_tide/v_tide" in "\n".join(
+        registry.info_lines(r))
+    assert "tidal current" in registry.velocity_long_names(r)["vel_u"]
+    assert _resolve(time_dir=-1.0).velocity_writers == ("tides",)
+
+
+@pytest.mark.parametrize("kw,text", [
+    (dict(mesh="side"), "tides_other"), (dict(mesh="healpix"), "tides_other"),
+    (dict(mesh="side", vertical="terrain"), "tides_other"), (dict(mesh="fesomc", vertical="sigma"), "tides_other"),
+    (dict(integrator="rk45"), "rk45")])
+def test_runs_refused(kw, text):
+    with pytest.raises(ValueError) as exc:
+        _resolve(**kw)
+    assert text in str(exc.value)
+
+
+def test_bodies_that_do_not_see_the_tide():
+    """Forces computed from the current of the run would miss the tide: icebergs and lifted grains."""
+    from tests.test_iceberg_config import resolve, section
+    with pytest.raises(ValueError, match="iceberg_tides"):
+        resolve(section(), others={"tides": dict(RAW)})
+    from tests.test_buoyancy_resuspend import _resuspend, _section as sand
+    with pytest.raises(ValueError, match="modules.tides: .*buoyancy.resuspend"):
+        _resolve(others={"buoyancy": sand(resuspend=_resuspend())}, vertical="z_level")
+
+
+def test_fields_without_an_atlas_refused(monkeypatch):
+    """A module that reads harmonic fields and names no atlas."""
+    monkeypatch.setattr(Tides, "harmonics", lambda self: None)
+    with pytest.raises(ValueError, match="modules.tides: .*harmonics"):
+        _resolve()
+
+
+# --- the kernels ---------------------------------------------------------------------------
+
+def test_kernels_as_functions():
+    """The tide turns with time, is 0 without a value and never fails; the depth changes with the water:
+    whatever the number of parts of the step, the whole change is the ratio of the depths."""
+    assert tides.add_tide(-1.0, 0.2, -0.1, 1.0, 1.0) == (-0.2, 0.1)
+    assert tides.add_tide(1.0, 0.0, 0.0, 0.0, 0.0) == (0.0, 0.0)
+    rate = math.log(1.2) / 600.0
+    for parts in (1, 7):
+        z = 50.0
+        for _ in range(parts):
+            z += tides.keep_share(z, 600.0 / parts, 1.0, rate, 1.0) * 600.0 / parts
+        assert z == pytest.approx(60.0, rel=1e-13)
+    assert tides.keep_share(0.0, 600.0, 1.0, rate, 1.0) == 0.0
+    assert tides.keep_share(50.0, 600.0, 1.0, 0.0, 1.0) == 0.0
+    assert tides.keep_share(50.0, 600.0, -1.0, rate, 1.0) == pytest.approx(50.0 * (1 / 1.2 - 1) / 600.0)
+    assert [tides.count_missing(3.0, s, r, ok) for s, r, ok in (
+        (1.0, 0.0, 1.0), (1.0, 0.0, 0.0), (6.0, float(tides.FROZEN_IN), 0.0), (6.0, 0.0, 0.0))] == [3, 4, 3, 4]
+    assert np.isfinite(tides.keep_share(1.0, 1.0, 1.0, 0.0, 0.0))

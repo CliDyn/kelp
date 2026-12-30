@@ -1,0 +1,241 @@
+"""The tidal current of an atlas as a source of the velocity terms.
+
+An auxiliary stream has records in time; the constants of an atlas have none, their sum is
+known at every instant.  :class:`HarmonicSource` therefore stands beside the streams: it gives the
+fields ``u_tide``, ``v_tide`` at the position and the time of an integrator stage
+(:meth:`HarmonicSource.sample`, called by :mod:`kelp.engine.velocity_terms`) and, once per step, how
+fast the depth of the water changes along the way of the tide (:meth:`HarmonicSource.sample_step`).
+
+A module asks for an atlas by its method ``harmonics()``
+(:class:`kelp.engine.registry.HarmonicUse`); :func:`load_run_harmonics` reads the part over the
+mesh once per run.
+"""
+from __future__ import annotations
+
+import warnings
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+import numpy as np
+
+from ..core.geometry import METERS_PER_DEG_LAT, wrap_lon
+from ..core.rotation import euler_matrix, unrotate_lonlat
+from .registry import HARMONIC
+from .solar_time import CALENDAR_MAPPINGS, days_since_j2000
+
+__all__ = ["HarmonicSource", "harmonic_attributes", "info_lines", "load_run_harmonics"]
+
+#: a step longer than this share of the shortest period gets a warning
+_SHARE_OF_PERIOD = 1.0 / 12.0
+#: the instants whose factors are kept: a step of RK4 has three, the start of the next is the last of them
+_KEEP = 4
+
+
+class HarmonicSource:
+    """The constants of an atlas over the mesh, on the clock of the run.
+
+    Parameters
+    ----------
+    use : HarmonicUse
+        The module, the atlas and the constituents.
+    atlas : kelp.readers.tides.HarmonicAtlas
+    epoch : (str, str)
+        Units and calendar of the clock of the run (``kelp.readers.time_axis_epoch``).
+    fields : sequence of StreamField
+        ``ResolvedModules.harmonic_fields``.
+    """
+    stream = HARMONIC
+
+    def __init__(self, use, atlas, epoch: Tuple[str, str], fields) -> None:
+        self.use = use
+        self.atlas = atlas
+        self.epoch = epoch
+        #: (module id, role, north role) of the fields of a stage
+        self.fields = tuple((int(f.module_id), f.role, f.north) for f in fields
+                            if f.kind == "active_stage")
+        #: (module id, role) of the fields of a step
+        self.step_fields = tuple((int(f.module_id), f.role) for f in fields
+                                 if f.kind == "passive_step")
+        self._factors: Dict[float, Tuple[np.ndarray, np.ndarray]] = {}
+
+    def factors(self, t: float) -> Tuple[np.ndarray, np.ndarray]:
+        """Real and imaginary part of the factors in time at ``t`` (s, the clock of the run)."""
+        from ..numerics.tides import time_factors
+        t = float(t)
+        if t not in self._factors:
+            while len(self._factors) >= _KEEP:
+                self._factors.pop(next(iter(self._factors)))
+            f = time_factors(self.atlas.constituents, float(days_since_j2000([t], *self.epoch)[0]))
+            self._factors[t] = (np.ascontiguousarray(f.real), np.ascontiguousarray(f.imag))
+        return self._factors[t]
+
+    def _grids(self) -> tuple:
+        return tuple(x for g in (self.atlas.east, self.atlas.north) for x in (g.z, g.lon, g.lat, g.periodic))
+
+    def current(self, t: float, lon, lat, sel, angles) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``(u, v, ok)`` at the positions ``sel`` selects, in the tracking frame (its Euler angles
+        ``angles``, or None); 0 in all three elsewhere and where the atlas has no value."""
+        from ..numerics.tides import harmonic_vector_stage
+        return harmonic_vector_stage(*self._grids(), *self.factors(t), *_points(lon, lat, sel), *_frame(angles))
+
+    def has_value(self, lon, lat, sel, angles) -> np.ndarray:
+        """The ``ok`` of :meth:`current`."""
+        from ..numerics.tides import harmonic_has_value
+        return harmonic_has_value(*self._grids(), *_points(lon, lat, sel), *_frame(angles))
+
+    def sample(self, t: float, lon, lat, sel, angles) -> Dict[Tuple[str, Optional[str]], tuple]:
+        """The fields of a stage, as ``velocity_terms._sample_source`` gives those of a stream."""
+        got = self.current(t, lon, lat, sel, angles)
+        return {(role, north): got for _mid, role, north in self.fields}
+
+    def sample_step(self, mesh, state, t_start: float, dt: float, time_dir: float, *, deep: bool,
+                    least: float, covered: Optional[np.ndarray] = None
+                    ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
+        """The fields of a step: the rate (1/s) at which ``ln H`` grows along the way of the tide, and
+        whether the atlas has a value at the start.
+
+        ``H`` is the depth of the nodes, linear in the triangle and at least ``least`` metres; the
+        way is that of the tide alone, one midpoint step.  0 in a 2-D run (``deep`` false), where the
+        way ends outside the mesh, and for the particles below an ice shelf (``covered``; their ``ok``
+        is 1).
+        """
+        from .velocity_terms import passive_mask
+        sel = passive_mask(state.status)
+        if covered is not None:
+            sel = sel & ~covered
+        angles = getattr(mesh, "rotation_angles", None)
+        lon, lat = (np.ascontiguousarray(a, dtype=np.float64) for a in (state.lon, state.lat))
+        rate = np.zeros(lon.size)
+        if deep and sel.any():
+            half = t_start + 0.5 * time_dir * dt
+            u, v, ok = self.current(half, lon, lat, sel, angles)
+            u, v, ok_mid = self.current(half, *_moved(lon, lat, u, v, 0.5 * time_dir * dt), sel, angles)
+            grown = np.log(_depth(mesh, *_moved(lon, lat, u, v, time_dir * dt), sel, least)
+                           / _depth(mesh, lon, lat, sel, least)) * (time_dir / dt)
+            rate = np.where(sel & (ok != 0) & (ok_mid != 0) & np.isfinite(grown), grown, 0.0)
+        else:
+            ok = self.has_value(lon, lat, sel, angles)
+        if covered is not None:
+            ok = np.where(covered, 1.0, ok)
+        return {(HARMONIC, mid, role): (rate, ok) for mid, role in self.step_fields}
+
+
+def _points(lon, lat, sel) -> tuple:
+    return (np.ascontiguousarray(lon, dtype=np.float64), np.ascontiguousarray(lat, dtype=np.float64),
+            np.ascontiguousarray(sel, dtype=bool))
+
+
+def _frame(angles) -> tuple:
+    if angles is None:
+        return np.zeros((3, 3)), False
+    return np.ascontiguousarray(euler_matrix(*angles), dtype=np.float64), True
+
+
+def _moved(lon, lat, u, v, seconds: float) -> Tuple[np.ndarray, np.ndarray]:
+    """The positions after ``seconds`` with ``(u, v)``, by the metric of the integrators."""
+    east = np.maximum(np.cos(np.radians(lat)) * METERS_PER_DEG_LAT, 1.0)
+    return wrap_lon(lon + seconds * u / east), lat + seconds * v / METERS_PER_DEG_LAT
+
+
+def _depth(mesh, lon, lat, sel, least: float) -> np.ndarray:
+    """The depth of the nodes at the selected points, m, at least ``least``; NaN outside the mesh."""
+    from ..numerics.sampling import sample_scalars_bracketed_compact
+    out = np.full(lon.size, np.nan)
+    at = np.flatnonzero(sel)
+    out[at], = sample_scalars_bracketed_compact([mesh.depth], None, 0.0, mesh, lon, lat, at,
+                                                method="barycentric")
+    return np.maximum(out, least)               # NaN stays NaN
+
+
+def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource]:
+    """Read the atlas the modules of a run ask for; None when they ask for none.
+
+    Parameters
+    ----------
+    config : AppConfig
+    mesh : Mesh
+        Its nodes give the part of the atlas that is read.
+    resolved : ResolvedModules or None
+    epoch : (str, str) or None
+        Units and calendar of the clock of the run (``kelp.readers.time_axis_epoch``).
+
+    Raises
+    ------
+    ValueError
+        ``modules.<name>: ...``: a clock without dates or with a calendar whose days are not those
+        of the sky, a 3-D run without the depth of the nodes, and the refusals of
+        :func:`kelp.readers.tides.read_atlas`.
+    """
+    use = getattr(resolved, "harmonics", None)
+    if use is None:
+        return None
+    from ..readers.maps import box_of
+    from ..readers.tides import read_atlas
+    head = f"modules.{use.module}: "
+    valid = ", ".join(c for c, how in CALENDAR_MAPPINGS.items() if how != "day_of_year")
+    if epoch is None:
+        raise ValueError(f"{head}the tide needs the date of every record, and the time axis of the data "
+                         f"has no epoch; valid: a time axis with units 'seconds since <date>' and one of "
+                         f"the calendars {valid}")
+    if CALENDAR_MAPPINGS.get(str(epoch[1]).lower(), "day_of_year") == "day_of_year":
+        raise ValueError(f"{head}the tide needs real dates, and the time axis of the data has the calendar "
+                         f"{epoch[1]}; valid: {valid}")
+    if config.mode.Fdrift3D and not np.any(np.asarray(mesh.depth) > 0.0):
+        raise ValueError(f"{head}a 3-D run needs the depth of the nodes, which the mesh file does not "
+                         "give; valid: a mesh diagnostic with zbar_n_bottom, or mode.Fdrift3D: false")
+    lon, lat = np.asarray(mesh.nodes_lon), np.asarray(mesh.nodes_lat)
+    if getattr(mesh, "rotation_angles", None) is not None:
+        lon, lat = unrotate_lonlat(lon, lat, euler_matrix(*mesh.rotation_angles))
+    atlas = read_atlas(use.atlas, use.path, use.constituents, box_of(lon, lat),
+                       box_of(lon, lat, margin=0.0))
+    return HarmonicSource(use, atlas, epoch, resolved.harmonic_fields)
+
+
+def _long_step(source: HarmonicSource, dt: Optional[float]) -> Optional[str]:
+    """The warning about a step that follows the shortest tide badly, or None."""
+    from ..numerics.tides import CONSTITUENTS
+    name = max(source.atlas.constituents, key=lambda c: CONSTITUENTS[c].speed)
+    period = 360.0 / CONSTITUENTS[name].speed * 3600.0
+    if not dt or abs(dt) <= _SHARE_OF_PERIOD * period:
+        return None
+    return (f"modules.{source.use.module}: the step of {abs(dt):.10g} s is longer than 1/12 of the period "
+            f"of {name} ({period / 3600.0:.2f} h); a step of {_SHARE_OF_PERIOD * period:.0f} s or less "
+            "follows the tide well")
+
+
+def info_lines(source: Optional[HarmonicSource], particles=None, *, dt: Optional[float],
+               warn: bool) -> List[str]:
+    """The ``Tides`` block of ``kelp info`` and of the run summary (empty without an atlas).
+
+    ``particles``: the geographic ``(lon, lat)`` of the release (None: not said).  The warning about
+    a long step is a ``UserWarning`` with ``warn``, else a line of the block.
+    """
+    if source is None:
+        return []
+    from ..readers.tides import ATLASES
+    info, a = ATLASES[source.atlas.name], source.atlas
+    size = (a.east.z.nbytes + a.north.z.nbytes) / 1e6
+    lines = [f"Tides (modules.{source.use.module}):",
+             f"  atlas:         {info.title}, folder {Path(source.use.path).name}, {size:.1f} MB over the mesh",
+             f"  constituents:  {' '.join(a.constituents)}",
+             "  note:          the model must not contain tides of its own; the permission to use the "
+             "atlas and its terms are the user's matter",
+             f"  cite:          {info.citation}"]
+    if particles is not None and len(particles[0]):
+        lon, lat = (np.asarray(x, dtype=np.float64) for x in particles)
+        none = int(np.count_nonzero(source.has_value(lon, lat, np.ones(lon.size, dtype=bool), None) == 0))
+        lines.append(f"  release:       {none} of {lon.size} points without a value (no tide there)")
+    text = _long_step(source, dt)
+    if text is not None and warn:
+        warnings.warn(text, UserWarning, stacklevel=2)
+    elif text is not None:
+        lines.append(f"  warning: {text}")
+    return lines
+
+
+def harmonic_attributes(source: Optional[HarmonicSource]) -> Mapping[str, Any]:
+    """The global attributes of the output that name the source of the constants."""
+    if source is None:
+        return {}
+    from ..readers.tides import ATLASES
+    return {f"{source.use.module}_reference": ATLASES[source.atlas.name].citation}

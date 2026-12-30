@@ -418,6 +418,28 @@ def _map_lines(config, mesh, resolved, seeds=None):
     return info_lines(load_run_map(config, mesh, resolved), seeds, warn=False)
 
 
+def _tide_lines(config, mesh, ds, resolved, seeds=None):
+    """The ``Tides`` block of ``kelp info``: the atlas over the mesh, and the release points on it.
+
+    Raises
+    ------
+    ValueError
+        The run's refusals, each beginning ``modules.<name>:``.
+    """
+    import os
+
+    from ..engine.harmonics import info_lines, load_run_harmonics
+    from ..readers import time_axis_epoch
+    from ..statistics.config import _info_steps
+    path = config.data.inicloud
+    if seeds is None and path and os.path.isfile(path):
+        from ..core.release import read_seeds_with_release
+        seeds = read_seeds_with_release(path)
+    source = load_run_harmonics(config, mesh, resolved, time_axis_epoch(ds))
+    return info_lines(source, None if seeds is None else tuple(seeds[:2]),
+                      dt=_info_steps(config, ds)[1], warn=False)
+
+
 def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     """The ``Modules:`` block of ``kelp info`` and the preflight lines of the
     run's modules, one by one (the resolution's lines come before a refusal
@@ -453,6 +475,9 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     # the map of the bed (only with data.maps), read as the run reads it
     if getattr(resolved, "bed_map", None) is not None:
         yield from _map_lines(config, mesh, resolved, seeds)
+    # the atlas of tidal currents, read as the run reads it
+    if getattr(resolved, "harmonics", None) is not None:
+        yield from _tide_lines(config, mesh, ds, resolved, seeds)
     # the velocity terms (only with a velocity_add kernel)
     terms_line = velocity_terms_line(resolved)
     if terms_line is not None:

@@ -13,7 +13,7 @@ from ..maps import Box
 from . import fes2014, tpxo9_atlas
 from ._grid import HEAD, Found, HarmonicGrid
 
-__all__ = ["ATLASES", "AtlasInfo", "HarmonicAtlas", "HarmonicGrid", "read_atlas"]
+__all__ = ["ATLASES", "AtlasInfo", "HarmonicAtlas", "HarmonicGrid", "atlas_files", "read_atlas"]
 
 
 class AtlasInfo(NamedTuple):
@@ -40,6 +40,23 @@ class HarmonicAtlas(NamedTuple):
     files: Tuple[str, ...]
 
 
+def _find(name: str, path, constituents: Sequence[str]) -> Tuple[Found, Tuple[str, ...]]:
+    folder = Path(path)
+    if not folder.is_dir():
+        raise ValueError(f"{HEAD}path: the folder {folder} does not exist")
+    found: Found = _READERS[name](folder)
+    missing = [c for c in constituents if c not in found.files]
+    if missing:
+        raise ValueError(f"{HEAD}constituents: no file for {', '.join(missing)} in {folder}; it has "
+                         f"{', '.join(sorted(found.files))}")
+    return found, tuple(str(f) for c in constituents for f in found.files[c]) + tuple(map(str, found.shared))
+
+
+def atlas_files(name: str, path, constituents: Sequence[str]) -> Tuple[str, ...]:
+    """The files :func:`read_atlas` reads, with its refusals but those of the values."""
+    return _find(name, path, constituents)[1]
+
+
 def read_atlas(name: str, path, constituents: Sequence[str], box: Box, over: Box) -> HarmonicAtlas:
     """Read the constants of some constituents over a box.
 
@@ -61,14 +78,6 @@ def read_atlas(name: str, path, constituents: Sequence[str], box: Box, over: Box
         ``modules.tides: ...``: no such folder, no files of this atlas in it, a constituent
         without a file, units that are not those of the atlas, no value over the mesh.
     """
-    folder = Path(path)
-    if not folder.is_dir():
-        raise ValueError(f"{HEAD}path: the folder {folder} does not exist")
-    found: Found = _READERS[name](folder)
-    missing = [c for c in constituents if c not in found.files]
-    if missing:
-        raise ValueError(f"{HEAD}constituents: no file for {', '.join(missing)} in {folder}; it has "
-                         f"{', '.join(sorted(found.files))}")
+    found, files = _find(name, path, constituents)
     east, north = found.read(tuple(constituents), box, over)
-    files = tuple(str(f) for c in constituents for f in found.files[c]) + tuple(map(str, found.shared))
     return HarmonicAtlas(name, tuple(constituents), east, north, files)

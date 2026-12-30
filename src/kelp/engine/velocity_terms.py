@@ -213,7 +213,8 @@ class VelocityTerms:
     adds : tuple of AddDriver
         The ``velocity_add`` drivers in module order; may be empty (``S = 0``).
     active : tuple of ActiveSource
-        The active stream sources.
+        The active stream sources; also a source that samples itself
+        (:class:`kelp.engine.harmonics.HarmonicSource`), whose module never fails a particle.
     passive : mapping
         ``(stream, module_id, role) -> (field, ok)``: the held Stage-2 samples
         (float64 arrays of length ``P``, ``field = 0`` where ``ok = 0``).
@@ -674,7 +675,8 @@ def _field_arrays(terms: VelocityTerms, k: int, t_k: float, lon, lat, z, sel, n,
         from_key[(int(mid), role)] = (_float(_part(f, sl)), _float(_part(okf, sl)))
     if terms.active:
         for src in terms.active:
-            samples = _sample_source(src, t_k, lon, lat, z, sel, n, terms.angles)
+            samples = (src.sample(t_k, lon, lat, sel, terms.angles) if hasattr(src, "sample")
+                       else _sample_source(src, t_k, lon, lat, z, sel, n, terms.angles))
             for mid, role, north in src.fields:
                 got = samples[(role, north)]
                 from_key[(int(mid), role)] = (got[0], got[-1])

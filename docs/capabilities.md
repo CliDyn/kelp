@@ -105,6 +105,8 @@ Horizontal diffusion in 3-D uses `uniform` on every mesh, or `hastings1970` (one
 | Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
+| tides_fesom2 | numba | fesom2 | any | any | any | tides | yes | tidal currents of an atlas on the FESOM2 mesh |
+| tides_other | any | any | any | any | any | tides | no | tidal currents of an atlas are added on the FESOM2 mesh only in this version |
 | side_terrain | numba | side | terrain | any | any | buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, sea_ice/two_state | yes | the bed, the layer and the fields of the containing cell, whose layers follow the bottom |
 | side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |

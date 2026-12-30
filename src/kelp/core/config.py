@@ -1011,8 +1011,9 @@ STREAM_READERS: Tuple[str, ...] = ("cf_latlon", "fesom2", "healpix")
 AUX_STREAM_KEYS: Tuple[str, ...] = (
     "reader", "path", "variables", "time_averaging", "time_stamp", "time_window",
     "time_offset", "vector_frame", "lon_name", "lat_name", "time_name", "healpix_zoom")
-#: The stream name the run's own velocity data would take; no stream may use it.
-_RESERVED_STREAM_NAME = "primary"
+#: Stream names with a meaning of their own in the modules: the run's own data, the constants of an atlas.
+_RESERVED_STREAM_NAMES = {"primary": "the run's own velocity data",
+                          "harmonic": "the tidal constants of an atlas"}
 _STREAM_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _ROLE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 _GRIB_SUFFIXES = (".grib", ".grb", ".grib2", ".grb2")
@@ -1204,9 +1205,9 @@ def _parse_aux_stream(name: Any, raw: Any, config_dir: Optional[Path],
     if not isinstance(name, str) or _STREAM_NAME_RE.fullmatch(name) is None:
         raise ValueError(f"{prefix}a stream name is a lower-case letter followed by at most 31 "
                          "lower-case letters, digits or underscores")
-    if name == _RESERVED_STREAM_NAME:
-        raise ValueError(f"{prefix}the name {name!r} is reserved for the run's own velocity "
-                         "data; choose another name")
+    if name in _RESERVED_STREAM_NAMES:
+        raise ValueError(f"{prefix}the name {name!r} is reserved for {_RESERVED_STREAM_NAMES[name]}; "
+                         "choose another name")
     if not isinstance(raw, Mapping):
         raise ValueError(f"{prefix}the settings must be a mapping of keys, got "
                          f"{type(raw).__name__} {raw!r}")

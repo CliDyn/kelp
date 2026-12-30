@@ -1,0 +1,224 @@
+"""Configured runs with ``modules.tides`` over a synthetic FESOM2 mesh and a made-up atlas.
+
+The expected paths come from the test's own integration (``tests/_surface_drift_synth.rk4_geo``) of the
+current and of the sum of the constituents, whose factors in time are checked against other programs in
+``tests/test_tides_arguments.py``.  Everything lies in ``tmp_path``."""
+import io
+import warnings
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+
+from kelp.engine.solar_time import days_since_j2000
+from kelp.numerics.tides import time_factors
+from tests import _oil_case as oc
+from tests import _surface_drift_synth as sd
+from tests._info_refusal import refusal as run_refusal
+from tests._tides_files import write_fes, write_tpxo
+
+H = sd.H
+#: harmonic constants (m/s) of the uniform tide
+EAST = {"m2": 0.5 * np.exp(-1j * np.radians(70.0)), "k1": 0.1 * np.exp(-1j * np.radians(200.0))}
+NORTH = {"m2": 0.3 * np.exp(-1j * np.radians(160.0)), "k1": 0.05 * np.exp(-1j * np.radians(20.0))}
+CONS = ("m2", "k1")
+
+
+@pytest.fixture(autouse=True)
+def _drivers_beside_the_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("KELP_GENERATED_DIR", str(tmp_path / "kelp_generated"))
+
+
+def tide(t, east=EAST, north=NORTH):
+    """The uniform tide (m/s) at ``t`` seconds after 2005-01-01."""
+    f = time_factors(CONS, float(days_since_j2000([t], sd.EPOCH, "standard")[0]))
+    return tuple(float(sum((z[c] * f[k]).real for k, c in enumerate(CONS))) for z in (east, north))
+
+
+def atlas(folder, scale=1.0, write=write_fes, **kw):
+    return write(folder, CONS, lambda c, x, y: scale * EAST[c], lambda c, x, y: scale * NORTH[c], **kw)
+
+
+def tides(folder, **kw):
+    return {"tides": {"atlas": "fes2014", "path": str(folder), "constituents": list(CONS), **kw}}
+
+
+def patch(tmp, u=0.0, v=0.0, *, hours=30, **kw):
+    """The files of a patch of 1 x 1 degree around (10 E, 40 N)."""
+    mesh = sd.fesom2_mesh(tmp / "data", lon0=9.5, lat0=39.5, nx=21, ny=21, step=0.05, **kw)
+    return mesh, sd.fesom2_flow(tmp / "data" / "uv.nc", mesh, sd.hourly(hours), u, v,
+                                None if "z_levels" not in kw else 0.0)
+
+
+def go(folder, case, modules, *, seeds=((10.0, 40.0),), steps=288, dt=300.0, **kw):
+    return sd.traj(sd.run(sd.config(folder, *case, modules=modules, streams=kw.pop("streams", None), dt=dt,
+                                    n_steps=steps, seeds=list(seeds), **kw))["traj"])
+
+
+def km(t, lon, lat):
+    return np.hypot(*sd.local_m(lon, lat, float(t["lon"][0, -1]), float(t["lat"][0, -1]))) / 1e3
+
+
+# --- the path ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("integrator,near_m", [("rk4", 0.05), ("rk2", 1.0)])
+def test_current_plus_tide_and_back(tmp_path, integrator, near_m):
+    """24 h in a steady current and a uniform tide of two constituents: the end is that of the test's own
+    integration, and the backward run comes back to the start.
+
+    Mutants: the tide at the start of the step for every stage -> red; without ``time_dir`` -> red (the
+    way back misses by kilometres); the phase with the other sign -> red."""
+    case, folder = patch(tmp_path, 0.1, -0.05), atlas(tmp_path / "atlas")
+    fwd = go(tmp_path / "f", case, tides(folder), integrator=integrator)
+    lon, lat = sd.rk4_geo([10.0], [40.0], lambda t, x, y: tuple(a + b for a, b in zip((0.1, -0.05), tide(t))),
+                          60.0, 1440)
+    assert km(fwd, float(lon[0]), float(lat[0])) * 1e3 < near_m
+    assert km(fwd, 10.0, 40.0) > 1.0
+    end = (float(fwd["lon"][0, -1]), float(fwd["lat"][0, -1]))
+    back = go(tmp_path / "b", case, tides(folder), integrator=integrator, seeds=[end], start=24, time_dir=-1.0)
+    assert km(back, 10.0, 40.0) * 1e3 < near_m
+    assert (fwd["tides_missing_steps"] == 0).all()
+    # the recorded velocity is that of the last step: current plus tide
+    u, v = tide(287 * 300.0)
+    assert fwd["vel_u"][0, -1] == pytest.approx(0.1 + u, abs=1e-6)
+    assert fwd["vel_v"][0, -1] == pytest.approx(-0.05 + v, abs=1e-6)
+
+
+def test_both_atlases_and_the_rotated_frame(tmp_path):
+    """The other format of files, a run in the rotated frame and one with element velocities give the same
+    path.  Mutant: the vector not turned into the frame of the mesh -> red (hundreds of metres)."""
+    case = patch(tmp_path)
+    ref = go(tmp_path / "a", case, tides(atlas(tmp_path / "fes")), steps=72)
+    tpxo = go(tmp_path / "b", case, tides(atlas(tmp_path / "tpxo", write=write_tpxo), atlas="tpxo9_atlas"), steps=72)
+    turned = go(tmp_path / "c", case, tides(tmp_path / "fes"), steps=72, rotation="fesom2")
+    for other, near_m in ((tpxo, 0.5), (turned, 2.0)):
+        assert km(other, float(ref["lon"][0, -1]), float(ref["lat"][0, -1])) * 1e3 < near_m
+
+
+# --- what stays as it was ------------------------------------------------------------------
+
+def test_a_tide_of_zero_changes_nothing(tmp_path):
+    """The path of a run without the module, bit for bit."""
+    case = patch(tmp_path, lambda t, x, y: 0.1 + 0.2 * (y - 40.0), 0.05)
+    plain = go(tmp_path / "a", case, None, steps=48)
+    still = go(tmp_path / "b", case, tides(atlas(tmp_path / "atlas", 0.0)), steps=48)
+    for name in ("lon", "lat", "status", "vel_u"):
+        assert np.array_equal(plain[name], still[name]), name
+    assert "tides_missing_steps" not in plain
+
+
+def test_land_of_the_atlas(tmp_path):
+    """Where the atlas has no water the tide is 0, every step is counted and the particle goes on.
+    Mutant: a particle without a value fails -> red."""
+    folder = atlas(tmp_path / "atlas", lon=np.arange(0.0, 360.0, 1.0), lat=np.arange(-90.0, 90.1, 1.0),
+                   dry=lambda x, y: (x > 9.0) & (x < 12.0))
+    t = go(tmp_path / "a", patch(tmp_path, 0.01), tides(folder), seeds=[(10.2, 40.0), (9.7, 40.0)], steps=24)
+    assert list(t["tides_missing_steps"]) == [24, 0]
+    assert (t["status"] == 1).all()
+    assert (t["lat"][0] == 40.0).all() and abs(t["lat"][1, -1] - 40.0) > 1e-4
+
+
+# --- with the older options ------------------------------------------------------------------
+
+def test_with_wind_waves_and_diffusion(tmp_path):
+    """The drifts add up; a random walk of equal draws moves the path with the tide by the same way."""
+    times = sd.hourly(12)
+    case, folder = patch(tmp_path, 0.05), atlas(tmp_path / "atlas")
+    axes = dict(lon=np.arange(9.0, 11.01, 0.5), lat=np.arange(39.0, 41.01, 0.5))
+    streams = {"atmos": sd.stream(sd.wind_file(tmp_path / "w.nc", times, 8.0, -6.0, **axes), sd.WIND_ROLES),
+               "waves": sd.stream(sd.wave_file(tmp_path / "s.nc", times, 0.08, 0.06, **axes),
+                                  {"ust0": "ust0", "vst0": "vst0"})}
+    drift = {"windage": {"stream": "atmos", "wind_factor": 0.02, "stokes_attribution": "fitted_without_stokes"},
+             "stokes": {"stream": "waves"}}
+    walk = {"diffusion": {"enabled": True, "scheme": "uniform", "kh_zonal": 5.0, "kh_meridional": 5.0, "seed": 3}}
+    kw = dict(steps=60, streams=streams, numerics=walk)
+    a = go(tmp_path / "a", case, drift, **kw)
+    b = go(tmp_path / "b", case, {**drift, **tides(folder)}, **kw)
+    lon, lat = sd.rk4_geo([10.0], [40.0], lambda t, x, y: tide(t), 60.0, 300)
+    way = sd.local_m(10.0, 40.0, float(lon[0]), float(lat[0]))
+    ends = [sd.local_m(10.0, 40.0, float(t["lon"][0, -1]), float(t["lat"][0, -1])) for t in (a, b)]
+    # 5 h of a tide of 0.5 m/s; the metric of the two paths differs by some metres
+    assert np.hypot(ends[1][0] - ends[0][0] - way[0], ends[1][1] - ends[0][1] - way[1]) < 10.0
+    assert np.hypot(*way) > 1000.0
+
+
+# --- jobs, information, refusals -------------------------------------------------------------
+
+def _info(cfg, code=0):
+    """What ``kelp info`` prints, with its messages of an error; its exit code is ``code``."""
+    from kelp.cli import main as cli
+    out = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(out), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert (cli.main(["info", str(cfg)]) or 0) == code, out.getvalue()
+    return out.getvalue()
+
+
+def test_attributes_and_info(tmp_path):
+    """What the output and ``kelp info`` say: the atlas, its source, the constituents, the points without a
+    value, a long step; no folder of the user in the output."""
+    folder = atlas(tmp_path / "atlas")
+    cfg = sd.config(tmp_path / "a", *patch(tmp_path), modules=tides(folder), streams=None, dt=7200.0, n_steps=3,
+                    seeds=[(10.0, 40.0)], integrator="euler")
+    text = _info(cfg)
+    for part in ("Tides (modules.tides):", "FES2014", "constituents:  m2 k1", "0 of 1 points without a value",
+                 "must not contain tides", "Lyard", "warning: modules.tides: the step of 7200 s is longer"):
+        assert part in text, part
+    out = sd.run(cfg)["traj"]
+    a = sd.attrs(out)
+    assert (a["tides_atlas"], a["tides_constituents"]) == ("fes2014", "m2 k1")
+    assert "Lyard" in a["tides_reference"] and a["velocity_add_modules"] == "tides"
+    assert not any(str(folder) in str(v) for v in a.values())
+
+
+def test_resumed_run(tmp_path):
+    """A run cut in three jobs gives the bytes of one run; it does not go on with another file of the
+    atlas, and does with the same files in another folder."""
+    import shutil
+    case, folder = patch(tmp_path, 0.05), atlas(tmp_path / "atlas")
+
+    def config(name):
+        return sd.config(tmp_path / name, *case, modules=tides(folder), streams=None, dt=300.0, n_steps=30,
+                         seeds=[(10.0, 40.0), (9.8, 40.1)])
+    sd.run(config("whole"))
+    cfg = config("cut")
+    assert oc.kelp("run", cfg, "--resume", "--stop-every", 12)[0] == 75
+    shutil.copytree(folder, tmp_path / "moved")
+    cfg.write_text(cfg.read_text().replace(str(folder), str(tmp_path / "moved")))
+    assert oc.kelp("run", cfg, "--resume", "--stop-every", 12)[0] == 75
+    assert oc.kelp("run", cfg, "--resume")[0] == 0
+    ends = [sd.traj(next((tmp_path / name).glob("out*"))) for name in ("cut", "whole")]
+    for name in ("lon", "lat", "vel_u", "status", "tides_missing_steps"):
+        assert np.array_equal(ends[0][name], ends[1][name], equal_nan=True), name
+    cfg = config("other")
+    assert oc.kelp("run", cfg, "--resume", "--stop-every", 12)[0] == 75
+    atlas(folder, 1.1)
+    with run_refusal(ValueError, match=r"data_stat\.modules\.tides"):
+        oc.kelp("run", cfg, "--resume")
+
+
+@pytest.mark.parametrize("change,text", [
+    ({"path": "nowhere"}, "path: the folder"),
+    ({"constituents": ["m2", "s2"]}, "constituents: no file for s2"),
+    ("calendar", "calendar 360_day"), ("epoch", "has no epoch"), ("healpix", "tides_other")])
+def test_refused_before_any_output(tmp_path, change, text):
+    """The run and ``kelp info`` refuse the same, and no file is written."""
+    import xarray as xr
+    mesh, data = patch(tmp_path, hours=6)
+    folder = atlas(tmp_path / "atlas")
+    cfg = sd.config(tmp_path / "a", mesh, data, modules=tides(folder, **(change if isinstance(change, dict) else {})),
+                    streams=None, n_steps=3, seeds=[(10.0, 40.0)])
+    if change == "healpix":
+        doc = yaml.safe_load(cfg.read_text())
+        doc["mesh"]["type"] = "healpix"
+        cfg.write_text(yaml.safe_dump(doc))
+    elif isinstance(change, str):
+        ds = xr.load_dataset(data, decode_times=False)
+        ds["time"].attrs.update({"calendar": {"calendar": "360_day"}, "epoch": {"units": "seconds"}}[change])
+        ds.to_netcdf(data)
+    assert text in _info(cfg, 1)
+    with run_refusal(ValueError, match=text):
+        sd.run(cfg)
+    assert not list(Path(cfg).parent.glob("out*"))

@@ -320,6 +320,13 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
     if eddy is not None:
         from .core.config import eddy_velocity_paths
         data_stat["eddy_velocity"] = path_fingerprint(list(eddy_velocity_paths(config.data)))
+    if isinstance(getattr(config, "modules", None), Mapping):
+        from .engine.registry import resolve_config
+        use = getattr(resolve_config(config), "harmonics", None)
+        if use is not None:                       # the files of the atlas that are read
+            from .readers.tides import atlas_files
+            data_stat[f"modules.{use.module}"] = path_fingerprint(
+                list(atlas_files(use.atlas, use.path, use.constituents)))
     out["data_stat"] = data_stat
     return out
 
