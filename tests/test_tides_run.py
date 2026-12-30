@@ -258,7 +258,8 @@ def test_attributes_and_info(tmp_path):
                     seeds=[(10.0, 40.0)], integrator="euler")
     text = _info(cfg)
     for part in ("Tides (modules.tides):", "FES2014", "constituents:  m2 k1", "0 of 1 points without a value",
-                 "must not contain tides", "Lyard", "warning: modules.tides: the step of 7200 s is longer"):
+                 "must not contain tides", "Lyard", "warning: modules.tides: the step of 7200 s is longer",
+                 "a step of 3720 s or less"):
         assert part in text, part
     out = sd.run(cfg)["traj"]
     a = sd.attrs(out)

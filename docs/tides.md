@@ -44,7 +44,8 @@ the current of the model.
   per second and a particle goes round an ellipse of a few hundred metres. In the North Sea it is up to 1 m/s and the
   ellipse is 10 km long.
 
-After a whole tide a particle in an even tidal current is back where it was. What stays is what the ellipse makes of the
+After 24.84 h (two tides of the moon) a particle in an even tidal current is nearly back where it was; after 12.42 h the
+daily tide still holds it away. What stays is what the ellipse makes of the
 differences on its way: other currents, a coast, a slope. Spreading by this is real, but only as good as the atlas and
 the mesh near the coast.
 
@@ -53,7 +54,7 @@ the mesh near the coast.
 | `atlas` | Files in `path` | Grid | Constituents | Terms |
 |---|---|---|---|---|
 | `fes2014` | `eastward_velocity/<name>.nc`, `northward_velocity/<name>.nc` | 1/16° | 34 | registration with AVISO+; read the licence there |
-| `tpxo9_atlas` | `u_<name>_tpxo9_atlas_30_v<n>.nc` and `grid_tpxo9_atlas_30_v<n>.nc` | 1/30° | as in your folder | registration with the authors; free for academic use only |
+| `tpxo9_atlas` | `u_<name>_tpxo9_atlas_30_v<n>.nc` and `grid_tpxo9_atlas_30_v<n>.nc` | 1/30° | as in your folder; often without `k2`, `p1`, `q1`: write the list out, e.g. `[m2, s2, n2, k1, o1]` | registration with the authors; free for academic use only |
 
 - **The permission is your own matter.** KELP reads the files where they are and copies nothing. Do not pass the files
   on, and cite the source in your work: `kelp info` prints it, and the output holds it in `tides_reference`.
@@ -109,7 +110,9 @@ time:
 - **`time.on_exhausted: cycle`**: when the data are repeated the tide goes on with the clock of the run and does not repeat.
 - **`numerics.output_freq`**: with one record a day the path looks jagged, as each record hits another phase of the tide.
   Take a record every hour or two when the ellipse matters.
-- **In 3-D** nothing changes in the section (§5).
+- **The step must hit the records** of the data, as in every run ([running.md](running.md)). A step of 1200 s fits FESOM2 files with
+  stamps at 23:40; 3600 s does not. The refusal names the steps that fit.
+- **In 3-D** nothing changes in the section (§5). A mesh with ice shelves needs `numerics.w_interp: barycentric`, as without tides.
 
 ## 4. Checks
 
@@ -125,15 +128,16 @@ Tides (modules.tides):
 ```
 
 - **MB over the mesh**: only the part of the atlas over the mesh is read, and it is held once. A global mesh with eight
-  constituents takes about 2 GB with `fes2014` and three to four times as much with `tpxo9_atlas`.
+  constituents takes about 2 GB with `fes2014` and three to four times as much with `tpxo9_atlas`. For a region cut the mesh
+  and the output first (`utils/extract_fesom_region.py`).
 - **release**: near the coast the atlas can have land where the mesh has water. There the tide is 0. The run goes on and
   counts such steps per particle in `tides_missing_steps`. Many steps there mean that the atlas does not know the
-  region.
+  region. In 3-D the line also counts the points below an ice shelf.
 - **warning**: a step longer than 1/12 of the shortest period of the list (about 3600 s with the default list, 1800 s with `m4`) follows the tide badly. The
   run goes on.
 
 In the output `vel_u` and `vel_v` hold the current plus the tide. In 3-D `vel_w` stays the vertical velocity of the model;
-the up and down of §5 shows in `z` alone. The attributes `tides_atlas`, `tides_constituents` and `tides_reference` name the source. A run can be stopped and resumed
+the up and down of §5 shows in `z` alone. The tide by itself is not written. The attributes `tides_atlas`, `tides_constituents` and `tides_reference` name the source. A run can be stopped and resumed
 ([running.md](running.md)). It goes on only with the same files of the atlas, which may lie in another folder by then.
 
 ## 5. In 3-D
@@ -146,9 +150,12 @@ between surface and bed stays half-way while the tide carries it. The depth come
 the triangle.
 
 - Only the way of the tide counts. The current of the model has its own vertical velocity.
-- The bed of a step in KELP is that of the nearest node. A particle closer to a steep bed than the jump between two
-  nodes is held at that bed, as in a run without tides.
-- Below an ice shelf there is no tide, and these steps are not counted as missing. The place at the start of a step decides.
+- The bed of a step in KELP is that of the nearest node, with and without tides. On a steep slope this node can be much shallower than
+  the triangle at the particle, which is then lifted to that bed and keeps the smaller share of the depth. The tide carries
+  particles to such places more often: on the European slope 5 of 150 particles, released half-way down, were lifted by
+  more than 20 m in three days, without tides none. Look at `z` along the track before you use depths at a steep slope.
+- **KELP adds no tide below an ice shelf in 3-D**, although the atlas may have one there: all added velocities follow this rule. These steps
+  are not counted as missing. The place at the start of a step decides. A 2-D run knows no ice shelves and adds the tide.
 
 ## 6. What is not in it
 

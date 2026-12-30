@@ -4882,6 +4882,10 @@ def _run_single_realization(
     if stage2_missing:
         _names = {m.module_id: m.name for m in modules.modules}
         for (_stream, _mid, _role), (_miss, _total) in stage2_missing.items():
+            if harmonics is not None and _stream == harmonics.stream:
+                print(f"  {'Tidal atlas:':<19}{_miss} of {_total} particle steps without a value "
+                      f"(modules.{_names.get(int(_mid), _mid)})")
+                continue
             print(f"  {'Stage-2 samples:':<19}{_stream}.{_role} "
                   f"({_names.get(int(_mid), _mid)}): {_miss} of {_total} "
                   "particle steps without a value")

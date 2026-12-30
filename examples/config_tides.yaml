@@ -15,7 +15,7 @@ mode:
   track_failure_reason: true
 
 numerics:
-  dt: 1200.0                    # an hour or less; 600 s and less where the tide is strong
+  dt: 1200.0                    # 600 s and less where the tide is strong; must hit the records
   integrator: rk4
   uv_interp: barycentric        # currents on the nodes
   temporal_interp: true         # the tide itself is computed for the instant of every stage

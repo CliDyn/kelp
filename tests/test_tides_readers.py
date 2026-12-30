@@ -72,8 +72,9 @@ def test_transport_is_divided_by_the_depth_of_its_own_node(tmp_path):
 
 def test_a_missing_constituent_names_those_there(atlas, tmp_path):
     name, write = atlas
-    write(tmp_path / "a", ("m2", "k1"), east, north)
-    with pytest.raises(ValueError, match=r"modules\.tides: constituents: no file for p1, k2 .*k1, m2"):
+    """The names it can use, not every file: KELP does not know ``s1``."""
+    write(tmp_path / "a", ("m2", "k1", "s1"), lambda c, x, y: 0.1, lambda c, x, y: 0.1)
+    with pytest.raises(ValueError, match=r"modules\.tides: constituents: no file for p1, k2 .*valid here: k1, m2$"):
         read_atlas(name, tmp_path / "a", ("m2", "p1", "k2"), GLOBE, GLOBE)
 
 

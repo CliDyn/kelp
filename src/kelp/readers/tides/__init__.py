@@ -11,6 +11,7 @@ from typing import Mapping, NamedTuple, Sequence, Tuple
 
 import numpy as np
 
+from ...numerics.tides import CONSTITUENTS
 from ..maps import Box
 from . import fes2014, tpxo9_atlas
 from ._grid import HEAD, Found, HarmonicGrid
@@ -49,8 +50,9 @@ def _find(name: str, path, constituents: Sequence[str]) -> Tuple[Found, Tuple[st
     found: Found = _READERS[name](folder)
     missing = [c for c in constituents if c not in found.files]
     if missing:
-        raise ValueError(f"{HEAD}constituents: no file for {', '.join(missing)} in {folder}; it has "
-                         f"{', '.join(sorted(found.files))}")
+        there = ", ".join(c for c in sorted(found.files) if c in CONSTITUENTS)
+        raise ValueError(f"{HEAD}constituents: no file for {', '.join(missing)} in {folder}; valid here: "
+                         f"{there or 'none'}")
     return found, tuple(str(f) for c in constituents for f in found.files[c]) + tuple(map(str, found.shared))
 
 

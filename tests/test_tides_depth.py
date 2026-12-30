@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from tests import _cavity_case as cavity
+from tests import _oil_case as oc
 from tests import _shelf_case as shelf
 from tests import _surface_drift_synth as sd
 from tests._fesom2_synth import grid_geometry, write_meshdiag
@@ -24,9 +25,11 @@ def depth(lon):
     return np.clip(40.0 + 200.0 * (np.asarray(lon) - 9.8), 40.0, 120.0)
 
 
-def slope(tmp):
-    """Still water over the slope, 1 x 1 degree around (10 E, 40 N)."""
+def slope(tmp, shear=0.0):
+    """Still water over the slope, 1 x 1 degree around (10 E, 40 N); ``shear`` moves the rows of nodes
+    along the parallel, by degrees per degree."""
     lon, lat, tri = grid_geometry(41, 21, 9.5, 39.75, 0.025)
+    lon = lon + shear * (lat - 40.0)
     bed = depth(lon)
     elem = (tri - 1).astype(int)
     cell = bed[elem].max(axis=1)
@@ -79,6 +82,23 @@ def test_share_of_the_depth(tmp_path, integrator, dt, rule):
         assert b["z"][k, -1] == pytest.approx(seeds[k][2], abs=0.1)
 
 
+def test_a_triangle_whose_corners_are_not_the_nearest_node(tmp_path):
+    """Beside the long side of an obtuse triangle the nearest node is no corner of it; the depth is still that
+    of the triangle.  Mutant: the depth of the nearest node there -> red (jumps of z / H)."""
+    from kelp.core.config import MeshConfig
+    from kelp.core.mesh import find_containing_elements, find_nearest_nodes
+    from kelp.readers import get_reader
+    case, module = slope(tmp_path, shear=2.0), tides(tmp_path / "atlas")
+    seeds = [(10.0 + 0.002 * k, 40.012, float(0.5 * depth(10.0 + 0.002 * k))) for k in range(8)]
+    t = go(tmp_path / "a", case, module, seeds, steps=75)
+    mesh = get_reader("fesom2").load_mesh(MeshConfig(type="fesom2", meshpath=str(case[0])))
+    lon, lat = t["lon"].ravel(), t["lat"].ravel()
+    near = find_nearest_nodes(mesh, lon, lat)
+    cell, inside = find_containing_elements(mesh, lon, lat, near)
+    assert inside.all() and (mesh.elem_nodes[cell] != near[:, None]).all(axis=1).sum() > 10
+    assert np.abs(t["z"] / depth(t["lon"]) - 0.5).max() < 0.002
+
+
 def test_the_sub_steps_of_mixing_do_not_change_it(tmp_path):
     """A vertical step cut in parts by a sinking particle: z over a flat bed is that of the sinking alone, over
     the slope the tide adds its part once."""
@@ -96,13 +116,16 @@ def test_the_sub_steps_of_mixing_do_not_change_it(tmp_path):
 
 
 def test_no_tide_below_an_ice_shelf(tmp_path):
-    """Under the ice a particle stands still and is not counted; in the open sea beside it the tide moves
-    it.  Mutant: ``covered`` not looked at -> red."""
+    """Under the ice a particle stands still and is not counted, and the run says so; in the open sea beside
+    it the tide moves it.  Mutant: ``covered`` not looked at -> red."""
     case = cavity.build(tmp_path / "in", cavity.FRONT, u=0.0)
     module = tides(tmp_path / "atlas")
     cfg = shelf.config(case.shelf, tmp_path / "run", [(1.5, 60.2, 200.0), (0.5, 60.2, 200.0)], dt=1800.0,
                        n_steps=12, modules=module)
-    sd.run(cfg)
+    rc, text = oc.kelp("run", cfg)[:2]
+    assert rc == 0
+    assert "0 of 2 points without a value, 1 below an ice shelf (KELP adds no tide there)" in text
+    assert "Tidal atlas:" in text and "0 of 24 particle steps without a value (modules.tides)" in text
     t = sd.traj(tmp_path / "run" / "tracks.nc")
     assert (t["status"] == 1).all()
     assert np.ptp(t["lon"][0]) == 0.0 and np.ptp(t["lon"][1]) > 0.01

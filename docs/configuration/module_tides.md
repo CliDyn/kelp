@@ -30,11 +30,13 @@ The run and `kelp info` refuse, before any output:
 | Message | Remedy |
 |---|---|
 | `path: the folder ... does not exist` | the folder that holds the two subfolders (FES2014) or the `u_*.nc` files (TPXO9) |
-| `constituents: no file for ... it has ...` | leave the name out or get the file |
+| `constituents: no file for ... valid here: ...` | write out the names given after `valid here`, or get the file |
 | `atlas: ...; valid: ...`, `constituents: ... is not known` | a name of the tables above |
 | `the tide needs the date of every record` | a time axis with units `seconds since <date>` |
 | `the time axis of the data has the calendar 360_day` | a run with real dates; `noleap` is accepted |
 | `a 3-D run needs the depth of the nodes` | the `fesom.mesh.diag.nc` of the run as `mesh.meshpath` |
+| rule `masked_primary_add` (with `sea_ice` in `mode: pure`) | leave out `tides`: the particles follow the ice, not the water |
+| row `rk45` | `integrator: rk4`, `rk2` or `euler` |
 | row `tides_other` of [capabilities.md](../capabilities.md) | `mesh.type: fesom2` |
 | rule `iceberg_tides`, `refused with buoyancy.resuspend` | see [tides.md](../tides.md) §7 |
 

@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import warnings
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
 from ..core.geometry import METERS_PER_DEG_LAT, wrap_lon
-from ..core.rotation import euler_matrix, unrotate_lonlat
+from ..core.rotation import euler_matrix, rotate_lonlat, unrotate_lonlat
+from ..numerics.ceiling import ceiling_of
+from .ceiling import points_under_ice
 from .registry import HARMONIC
 from .solar_time import CALENDAR_MAPPINGS, days_since_j2000
 from .streams import STAGE_C
@@ -60,6 +62,8 @@ class HarmonicSource:
         self.step_fields = tuple((int(f.module_id), f.role) for f in fields
                                  if f.kind == "passive_step")
         self._factors: Dict[float, Tuple[np.ndarray, np.ndarray]] = {}
+        #: ``(lon, lat)`` geographic -> which points lie below an ice shelf (3-D runs with cavities, else None)
+        self.below_ice: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None
 
     def factors(self, t: float) -> Tuple[np.ndarray, np.ndarray]:
         """Real and imaginary part of the factors in time at ``t`` (s, the clock of the run)."""
@@ -142,13 +146,19 @@ def _moved(lon, lat, u, v, seconds: float) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def _depth(mesh, lon, lat, sel, least: float) -> np.ndarray:
-    """The depth of the nodes at the selected points, m, at least ``least``; NaN outside the mesh."""
-    from ..numerics.sampling import sample_scalars_bracketed_compact
+    """The depth of the nodes, each at least ``least``, linear in the triangle that holds a selected
+    point, m; NaN outside the mesh.  The sampler of scalars will not do: it knows the triangles around the
+    nearest node only, and beside the long side of an obtuse triangle the nearest node is no corner of it."""
+    from ..core.mesh import find_containing_elements, find_nearest_nodes
+    from ..numerics.vertical_sigma import sigma_column_height
     out = np.full(lon.size, np.nan)
     at = np.flatnonzero(sel)
-    out[at], = sample_scalars_bracketed_compact([mesh.depth], None, 0.0, mesh, lon, lat, at,
-                                                method="barycentric")
-    return np.maximum(out, least)               # NaN stays NaN
+    lon, lat = lon[at], lat[at]
+    near = find_nearest_nodes(mesh, lon, lat)
+    _, inside = find_containing_elements(mesh, lon, lat, near)
+    height = sigma_column_height(mesh, lon, lat, near, np.zeros(mesh.depth.size), inside, "barycentric", least)
+    out[at] = np.where(inside, height, np.nan)
+    return out
 
 
 def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource]:
@@ -192,7 +202,15 @@ def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource
         lon, lat = unrotate_lonlat(lon, lat, euler_matrix(*mesh.rotation_angles))
     atlas = read_atlas(use.atlas, use.path, use.constituents, box_of(lon, lat),
                        box_of(lon, lat, margin=0.0))
-    return HarmonicSource(use, atlas, epoch, resolved.harmonic_fields)
+    source = HarmonicSource(use, atlas, epoch, resolved.harmonic_fields)
+    ceiling = ceiling_of(mesh) if config.mode.Fdrift3D else None
+    if ceiling is not None:
+        def below_ice(lon, lat):
+            if getattr(mesh, "rotation_angles", None) is not None:
+                lon, lat = rotate_lonlat(lon, lat, euler_matrix(*mesh.rotation_angles))
+            return points_under_ice(mesh, ceiling, lon, lat)
+        source.below_ice = below_ice
+    return source
 
 
 def _long_step(source: HarmonicSource, dt: Optional[float]) -> Optional[str]:
@@ -200,10 +218,12 @@ def _long_step(source: HarmonicSource, dt: Optional[float]) -> Optional[str]:
     from ..numerics.tides import CONSTITUENTS
     name = max(source.atlas.constituents, key=lambda c: CONSTITUENTS[c].speed)
     period = 360.0 / CONSTITUENTS[name].speed * 3600.0
-    if not dt or abs(dt) <= _SHARE_OF_PERIOD * period:
+    # in full minutes: 1/12 of the period of K2 is 3590 s
+    most = 60.0 * round(_SHARE_OF_PERIOD * period / 60.0)
+    if not dt or abs(dt) <= most:
         return None
     return (f"modules.{source.use.module}: the step of {abs(dt):.10g} s is longer than 1/12 of the period "
-            f"of {name} ({period / 3600.0:.2f} h); a step of {_SHARE_OF_PERIOD * period:.0f} s or less "
+            f"of {name} ({period / 3600.0:.2f} h); a step of {most:.0f} s or less "
             "follows the tide well")
 
 
@@ -228,7 +248,9 @@ def info_lines(source: Optional[HarmonicSource], particles=None, *, dt: Optional
     if particles is not None and len(particles[0]):
         lon, lat = (np.asarray(x, dtype=np.float64) for x in particles)
         none = int(np.count_nonzero(source.has_value(lon, lat, np.ones(lon.size, dtype=bool), None) == 0))
-        lines.append(f"  release:       {none} of {lon.size} points without a value (no tide there)")
+        ice = 0 if source.below_ice is None else int(np.count_nonzero(source.below_ice(lon, lat)))
+        lines.append(f"  release:       {none} of {lon.size} points without a value"
+                     + (f", {ice} below an ice shelf (KELP adds no tide there)" if ice else " (no tide there)"))
     text = _long_step(source, dt)
     if text is not None and warn:
         warnings.warn(text, UserWarning, stacklevel=2)

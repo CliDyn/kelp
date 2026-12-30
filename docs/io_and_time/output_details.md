@@ -31,6 +31,7 @@ that, and the `long_name` says so:
 |---|---|---|
 | no module, or only modules without a velocity | the current | the vertical velocity of the water |
 | `windage`, `stokes`, `oil` | the velocity that moved the particle: **current plus windage plus Stokes drift** | the water |
+| `tides` | the current **plus the tide** | the water, without the share-of-depth motion of [tides.md](../tides.md) §5 |
 | `iceberg` | the velocity of the iceberg ([iceberg/output.md](../iceberg/output.md)) | NaN: icebergs float |
 | `sea_ice` in `mode: two_state`, `oil` with `ice_ramp` | as above; in the ice the ice velocity (blended with it for oil) | the water |
 | `sea_ice` in `mode: pure` (2-D) | the ice velocity | — |

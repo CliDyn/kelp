@@ -19,11 +19,11 @@ modules:
     constituents: [m2, s2, n2, k2, k1, o1, p1, q1]   # shallow seas: add m4, mn4, ms4
 ```
 
-4. `numerics.temporal_interp: true`, `numerics.dt` 3600 s or less (600 to 1800 s in shelf seas), `integrator: rk4` or `rk2`.
+4. `numerics.temporal_interp: true`, `numerics.dt` 3600 s or less (600 to 1200 s in shelf seas; it must hit the records), `integrator: rk4` or `rk2`.
 5. `kelp info`: the block `Tides` says how much memory the atlas takes and how many release points have no value. Many such points
    mean a coast the atlas does not resolve: tell the owner.
-6. Compare with the same run without the section. For a mean drift take positions a whole number of tides apart
-   (12.42 h; 24.84 h), else the ellipse is taken for drift.
+6. Compare with the same run without the section. For a mean drift take positions 24.84 h apart (or a
+   multiple), else the ellipse is taken for drift. 12.42 h is not enough: the daily tide is then half-way round.
 7. A configuration to copy: `examples/config_tides.yaml`.
 8. Say in the result: the atlas and its citation (`tides_reference` in the output), one current for the whole depth, no friction at
    the bed, no tidal mixing, `tides_missing_steps`.
