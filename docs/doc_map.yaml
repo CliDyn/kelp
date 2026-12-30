@@ -908,17 +908,7 @@ dev_readers_cgrid:
   - src/kelp/readers/lonlat_centre/_grid.py:load
   - src/kelp/readers/lonlat_centre/_declare.py
   doc: docs/dev/readers/cgrid.md
-  verified_at: c385dcb8
-dev_readers_oceananigans:
-  code:
-  - src/kelp/readers/oceananigans/reader.py:OceananigansReader
-  - src/kelp/readers/oceananigans/_grid.py:open_file
-  - src/kelp/readers/oceananigans/_grid.py:load_grid
-  - src/kelp/readers/oceananigans/_grid.py:build_mesh
-  - src/kelp/readers/oceananigans/_grid.py:_joints
-  - src/kelp/readers/oceananigans/_declare.py
-  doc: docs/dev/readers/oceananigans.md
-  verified_at: c385dcb8
+  verified_at: 2c3bf149
 dev_readers_fesom:
   code:
   - src/kelp/readers/fesom2.py:Fesom2Reader
@@ -992,7 +982,17 @@ dev_readers_mom6:
   - src/kelp/readers/mom6/_cmip6.py
   - src/kelp/readers/mom6/_declare.py
   doc: docs/dev/readers/mom6.md
-  verified_at: c385dcb8
+  verified_at: 2c3bf149
+dev_readers_oceananigans:
+  code:
+  - src/kelp/readers/oceananigans/reader.py:OceananigansReader
+  - src/kelp/readers/oceananigans/_grid.py:open_file
+  - src/kelp/readers/oceananigans/_grid.py:load_grid
+  - src/kelp/readers/oceananigans/_grid.py:build_mesh
+  - src/kelp/readers/oceananigans/_grid.py:_joints
+  - src/kelp/readers/oceananigans/_declare.py
+  doc: docs/dev/readers/oceananigans.md
+  verified_at: 2c3bf149
 dev_readers_roms:
   code:
   - src/kelp/readers/roms/reader.py:RomsReader
@@ -1519,7 +1519,7 @@ mom6:
   - src/kelp/readers/mom6/_cmip6.py
   - src/kelp/readers/mom6/_declare.py
   doc: docs/mom6.md
-  verified_at: c385dcb8
+  verified_at: 2c3bf149
 nemo:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader
@@ -1582,7 +1582,7 @@ oceananigans:
   - src/kelp/readers/oceananigans/_declare.py
   - src/kelp/readers/oceananigans/_grid.py:_joints
   doc: docs/oceananigans.md
-  verified_at: c385dcb8
+  verified_at: 2c3bf149
 oil:
   code:
   - src/kelp/modules/oil.py:Oil
