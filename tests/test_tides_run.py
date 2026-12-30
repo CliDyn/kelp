@@ -277,14 +277,14 @@ def test_resumed_run(tmp_path):
     def config(name):
         return sd.config(tmp_path / name, *case, modules=tides(folder), streams=None, dt=300.0, n_steps=30,
                          seeds=[(10.0, 40.0), (9.8, 40.1)])
-    sd.run(config("whole"))
+    whole = sd.run(config("whole"))["traj"]
     cfg = config("cut")
     assert oc.kelp("run", cfg, "--resume", "--stop-every", 12)[0] == 75
     shutil.copytree(folder, tmp_path / "moved")
     cfg.write_text(cfg.read_text().replace(str(folder), str(tmp_path / "moved")))
     assert oc.kelp("run", cfg, "--resume", "--stop-every", 12)[0] == 75
     assert oc.kelp("run", cfg, "--resume")[0] == 0
-    ends = [sd.traj(next((tmp_path / name).glob("out*"))) for name in ("cut", "whole")]
+    ends = [sd.traj(path) for path in (cfg.parent / whole.name, whole)]
     for name in ("lon", "lat", "vel_u", "status", "tides_missing_steps"):
         assert np.array_equal(ends[0][name], ends[1][name], equal_nan=True), name
     cfg = config("other")

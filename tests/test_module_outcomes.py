@@ -327,7 +327,7 @@ def test_two_modules_union_and_any(sandbox):
             "      capability:    allowed (row default)",
         ],
         "outcomes": [
-            "    outcomes 1.0 (id 42)",
+            "    outcomes 1.0 (id 142)",
             "      properties:    none",
             "      writes:        boundary.bottom, boundary.surface",
             "      reads:         none",
@@ -371,7 +371,7 @@ def test_two_stating_modules_union(sandbox, max_age, statuses):
     assert sorted(order) == ["outcomes", "zprop"]
     blocks = {
         "outcomes": [
-            "    outcomes 1.0 (id 42)",
+            "    outcomes 1.0 (id 142)",
             "      properties:    none",
             "      writes:        boundary.bottom, boundary.surface",
             "      reads:         none",
@@ -489,7 +489,7 @@ def test_info_lines_unchanged_without_statements(sandbox):
     got = outcomes_resolved(max_age=True)
     assert registry.info_lines(got) == [
         "  Modules:           outcomes",
-        "    outcomes 1.0 (id 42)",
+        "    outcomes 1.0 (id 142)",
         "      properties:    none",
         "      writes:        none",
         "      reads:         none",
@@ -505,7 +505,7 @@ def test_info_lines_with_statements(sandbox):
     got = outcomes_resolved(surface="to_surfaced", proposals=[("alive", "none")], max_age=True)
     assert registry.info_lines(got) == [
         "  Modules:           outcomes",
-        "    outcomes 1.0 (id 42)",
+        "    outcomes 1.0 (id 142)",
         "      properties:    none",
         "      writes:        boundary.surface, status.proposal",
         "      reads:         none",
