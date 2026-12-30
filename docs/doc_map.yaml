@@ -172,7 +172,7 @@ configuration_data:
   - src/kelp/core/config.py:EddyVelocityConfig
   - src/kelp/core/config.py:parse_eddy_velocity
   doc: docs/configuration/data.md
-  verified_at: c385dcb8
+  verified_at: 559859f2
 configuration_diffusion_and_beaching:
   code:
   - src/kelp/core/config.py:DiffusionConfig
@@ -366,7 +366,7 @@ configuration_time:
   - src/kelp/readers/__init__.py:extract_time_info
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/configuration/time.md
-  verified_at: c385dcb8
+  verified_at: 559859f2
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -763,7 +763,7 @@ dev_modules_readers_statistics:
   code:
   - src/kelp/readers/__init__.py:get_reader
   doc: docs/dev/modules/readers_statistics.md
-  verified_at: c385dcb8
+  verified_at: 559859f2
 dev_modules_top_level:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -880,7 +880,7 @@ dev_readers:
   code:
   - src/kelp/readers/__init__.py:get_reader
   doc: docs/dev/readers.md
-  verified_at: c385dcb8
+  verified_at: 559859f2
 dev_readers_cgrid:
   code:
   - src/kelp/readers/structured.py:build_structured_mesh
@@ -971,7 +971,7 @@ dev_readers_interface:
   - src/kelp/readers/_eddy.py:attach_eddy_velocity
   - src/kelp/readers/_declare.py:EddyVelocityNames
   doc: docs/dev/readers/interface.md
-  verified_at: c385dcb8
+  verified_at: 559859f2
 dev_readers_mom6:
   code:
   - src/kelp/readers/mom6/reader.py:Mom6Reader
@@ -1078,7 +1078,7 @@ dev_statistics_run_and_state:
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics/run_and_state.md
-  verified_at: f27315de
+  verified_at: 559859f2
 dev_statistics_store_and_reading:
   code:
   - src/kelp/statistics/store.py:StatisticsStore
@@ -1119,7 +1119,7 @@ dev_tracking:
   - src/kelp/tracking.py:run_tracking
   - src/kelp/readers/__init__.py:check_az_source
   doc: docs/dev/tracking.md
-  verified_at: f27315de
+  verified_at: 559859f2
 dev_tracking_cli_and_checks:
   code:
   - src/kelp/cli/main.py:main
@@ -1139,7 +1139,7 @@ dev_tracking_loop_and_clock:
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/tracking.py:run_single_realization
   doc: docs/dev/tracking/loop_and_clock.md
-  verified_at: f27315de
+  verified_at: 559859f2
 dev_tracking_modules:
   code:
   - src/kelp/tracking.py:_step_mobile
@@ -1153,7 +1153,7 @@ dev_tracking_options:
   - src/kelp/side_checks.py:_check_linear_element_mesh
   - src/kelp/tracking.py:_apply_beaching_hook
   doc: docs/dev/tracking/options.md
-  verified_at: f27315de
+  verified_at: 559859f2
 dev_tracking_statistics_and_sea_ice:
   code:
   - src/kelp/tracking.py:_statistics_bracket
@@ -1201,7 +1201,7 @@ diffusion:
   - src/kelp/engine/coast.py:stopped_on_the_way
   - src/kelp/engine/coast.py:crossed_land
   doc: docs/diffusion.md
-  verified_at: f27315de
+  verified_at: 559859f2
 diffusion_varying_in_3d:
   code:
   - src/kelp/numerics/varying_kh.py:node_kick
@@ -1269,7 +1269,7 @@ healpix:
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/healpix.md
-  verified_at: 40f5e6ef
+  verified_at: 559859f2
 iceberg:
   code:
   - src/kelp/modules/iceberg.py:Iceberg
@@ -1375,13 +1375,13 @@ io_and_time:
   - src/kelp/readers/__init__.py:get_reader
   - src/kelp/tracking.py:_VelCache
   doc: docs/io_and_time.md
-  verified_at: f27315de
+  verified_at: 559859f2
 io_and_time_finding_files:
   code:
   - src/kelp/readers/__init__.py:_detect_engine
   - src/kelp/readers/fesom2.py:open_dataset
   doc: docs/io_and_time/finding_files.md
-  verified_at: c385dcb8
+  verified_at: 559859f2
 io_and_time_output:
   code:
   - src/kelp/writers.py:TrajectoryWriter
@@ -1414,7 +1414,7 @@ io_and_time_time_axis:
   - src/kelp/readers/fesom14/_timeaxis.py:resolve_axis
   - src/kelp/readers/fesom14/_timeaxis.py:resolve_stamps
   doc: docs/io_and_time/time_axis.md
-  verified_at: c385dcb8
+  verified_at: 559859f2
 localization:
   code:
   - src/kelp/core/mesh.py:Mesh
@@ -1786,7 +1786,7 @@ sea_ice_data_checks:
   - src/kelp/readers/healpix.py:IceReadArgs
   - src/kelp/numerics/ice_drift.py:IceStreamRecords
   doc: docs/sea_ice/data_checks.md
-  verified_at: 40f5e6ef
+  verified_at: 559859f2
 sea_ice_more_models:
   code:
   - src/kelp/readers/_sides.py:ice_from_centres
@@ -2142,7 +2142,7 @@ vertical_w:
   - src/kelp/readers/__init__.py:resolve_w_sign
   - src/kelp/readers/_w_source.py
   doc: docs/vertical/w.md
-  verified_at: c385dcb8
+  verified_at: 559859f2
 w_reconstruction:
   code:
   - src/kelp/w_reconstruct.py:reconstruct_w
