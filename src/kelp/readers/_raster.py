@@ -84,15 +84,15 @@ class RasterGrid:
     fold_in_cells: bool = False
 
 
-def is_folded(lon: np.ndarray, lat: np.ndarray, mirror: np.ndarray) -> bool:
-    """Whether each point of a row (deg) lies at the place of the one in column ``mirror`` of it: closer than a
-    tenth of the usual distance between neighbours.  Points without a place are left out."""
+def is_folded(lon: np.ndarray, lat: np.ndarray, mirror: np.ndarray, near: float = 0.1) -> bool:
+    """Whether each point of a row (deg) lies at the place of the one in column ``mirror`` of it: closer than
+    ``near`` times the usual distance between neighbours.  Points without a place are left out."""
     lon, lat = np.deg2rad(lon), np.deg2rad(lat)
     row = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
     apart = np.linalg.norm(row - row[:, mirror], axis=0)
     along = np.linalg.norm(np.diff(row, axis=1), axis=0)
     seen = np.isfinite(apart).any() and np.isfinite(along).any()
-    return bool(seen and np.nanmedian(apart) < 0.1 * np.nanmedian(along))
+    return bool(seen and np.nanmedian(apart) < near * np.nanmedian(along))
 
 
 @dataclass(frozen=True)

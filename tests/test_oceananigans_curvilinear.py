@@ -152,6 +152,24 @@ def test_walls_and_open_edges_of_a_turned_grid(tmp_path):
     assert np.count_nonzero((s.side_cells[:, 1] < 0) & ~s.closed_sides) == c.ny
 
 
+@pytest.mark.parametrize("alone, edge", (("u", "east"), ("v", "south")))
+def test_a_grid_file_with_one_of_the_speeds_shows_its_open_edges(tmp_path, alone, edge):
+    """u and v in files of their own, ``mesh.meshpath`` is one of them.  Mutant: edges looked at only where the file
+    has both."""
+    c = Shell("turned")
+    speeds = dict(zip("uv", c.speeds()))
+    speeds["u"][..., -1] = 0.3 * (alone == "u")
+    speeds["v"][..., 0, :] = 0.3 * (alone == "v")
+    paths = {n: write(tmp_path / f"{n}.nc", c, *speeds.values(), change=lambda d, other=other: d.drop_vars(other))
+             for n, other in ("uv", "vu")}
+    config = AppConfig(mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+                       mesh=MeshConfig(type="oceananigans", meshpath=str(paths[alone]), rotation="fesom2"),
+                       data=DataConfig(ncinput=str(paths["u"]), ncinput_v=str(paths["v"]), time_averaging="instant"))
+    mesh = load_run_mesh(Reader, config)
+    assert f"open: {edge};" in Reader.mesh_layout(mesh)
+    Reader.prepare(mesh, _open_run_dataset(Reader, mesh, config), mode_cfg=config.mode)
+
+
 def test_a_2d_run_on_a_folded_grid(tmp_path):
     c = Shell("upivot", floor=_away_from_the_turned_pole)
     u, v = c.speeds()
@@ -186,6 +204,30 @@ def test_rows_cut_from_a_folded_grid_are_refused(tmp_path):
 
 def test_columns_cut_from_a_folded_grid_are_refused(tmp_path):
     _refused(tmp_path, "fpivot", lambda d: d.isel(i_caa=slice(0, 20), i_faa=slice(0, 20)), "a part of the grid")
+
+
+def test_two_columns_cut_beside_a_line_of_symmetry_are_refused(tmp_path):
+    """Two cells of one width: the way back over the first is as long as the second.  Mutant: only the length of
+    the last south side compared."""
+    c = Shell("fpivot")
+    a, c.floor[:] = c.nx // 2 - 1, 0.0
+    c.floor[4:6] = 120.0
+    path = write(tmp_path / "a.nc", c, *c.speeds(),
+                 change=lambda d: d.isel(i_caa=slice(a, a + 2), i_faa=slice(a, a + 2)))
+    with pytest.raises(ValueError, match="a part of the grid"):
+        _open(path, rotation=None)
+
+
+def test_the_last_rows_cut_before_a_fold_through_the_corners_are_refused(tmp_path):
+    """Their centres lie close to the fold, not on it: no cell is there twice.  Mutant: the rule for corners, a tenth
+    of the distance between neighbours, for centres too."""
+    c = Shell("fpivot", shape=(96, 16))
+    c.floor[:] = 0.0
+    c.floor[-1, [2, 13]] = 120.0
+    path = write(tmp_path / "a.nc", c, *c.speeds(),
+                 change=lambda d: d.isel(j_aca=slice(-4, None), j_afa=slice(-5, -1)))
+    with pytest.raises(ValueError, match="a part of the grid"):
+        _open(path, rotation=None)
 
 
 def test_a_file_without_its_corners_is_refused(tmp_path):

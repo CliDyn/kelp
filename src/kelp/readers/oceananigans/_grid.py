@@ -178,6 +178,12 @@ def _is_curvilinear(ds) -> bool:
     return any(name in ds.variables for name in (*CORNERS, *CENTRES))
 
 
+def _points(lon, lat) -> np.ndarray:
+    """Places (deg) as points of the unit sphere, the three coordinates first."""
+    lon, lat = np.deg2rad(lon), np.deg2rad(lat)
+    return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
+
 def _joints(corners, centres, width_v, radius: float) -> Tuple[Optional[int], bool]:
     """``RasterGrid.fold`` and ``fold_in_cells`` of a curvilinear grid.  Refused where the sizes of the
     arrays are those of a grid that closes or is folded and the places of the points are not."""
@@ -192,15 +198,21 @@ def _joints(corners, centres, width_v, radius: float) -> Tuple[Optional[int], bo
     chord = np.sqrt(np.sin(0.5 * (lat[:, 1] - lat[:, 0])) ** 2
                     + np.cos(lat[:, 0]) * np.cos(lat[:, 1]) * np.sin(0.5 * (lon[:, 1] - lon[:, 0])) ** 2)
     length = 2.0 * radius * np.arcsin(np.clip(chord, 0.0, 1.0))
-    if np.median(np.abs(length - width_v[:, -1])) > 0.01 * np.median(width_v[:, -1]):
+    # and its centre lies between its two sides of u, not beside them
+    first, last = (_points(*(a[:, k] for a in corners)) for k in (0, -1))
+    middle = (first[:, 1:] + last[:, 1:] + first[:, :-1] + last[:, :-1]) / 4.0
+    off = np.linalg.norm(middle - _points(*(a[:nyf - 1, -1] for a in centres)), axis=0) * radius
+    if (np.median(np.abs(length - width_v[:, -1])) > 0.01 * np.median(width_v[:, -1])
+            or not np.median(off) < 0.5 * np.median(width_v[:, -1])):
         raise ValueError(f"{HEAD}: {nx} columns of cells with {nxf} faces that do not close around the Earth: "
                          f"a box periodic in x, or {part}")
     column = np.arange(nx)
     if nyf > ny:
         return (0 if nx % 2 == 0 and is_folded(corners[0][-1], corners[1][-1], -column % nx) else None), False
-    # a pole of the grid on a side of u, or at the centre of a cell
+    # a pole of the grid on a side of u, or at the centre of a cell.  The two copies of a cell have one place;
+    # the last centres before a fold through the corners are only near to each other
     for fold in (0, nx - 1):
-        if nx % 2 == 0 and is_folded(centres[0][-1], centres[1][-1], (fold - 1 - column) % nx):
+        if nx % 2 == 0 and is_folded(centres[0][-1], centres[1][-1], (fold - 1 - column) % nx, 0.01):
             return fold, True
     raise ValueError(f"{HEAD}: {ny} rows of cells with {nyf} faces, and the last row is not folded: {part}")
 
@@ -223,10 +235,11 @@ def _refuse_open_ends(lon_f, lon_c, lat_f, lat_c) -> None:
 def outer_flow(u, v, wrap: bool, folded: bool = False) -> dict:
     """Edge -> bool per row or column: whether water passes the outermost side of the grid, at any
     level in one of up to six uneven records of ``u`` and ``v`` ``(time[, z], y, x)``.  A record
-    that is not looked at is checked when it is read (:func:`refuse_flow_through_walls`)."""
+    that is not looked at is checked when it is read (:func:`refuse_flow_through_walls`).  One of the two
+    may be None: its edges are then left out."""
     out = {}
     for da, axis, edges in ((u, -1, EDGES[:2]), (v, -2, EDGES[2:])):
-        if axis == -1 and wrap:
+        if da is None or axis == -1 and wrap:
             continue
         n = da.shape[0]
         for edge, end in zip(edges, (0,) if axis == -2 and folded else (0, -1)):
@@ -261,8 +274,7 @@ def _radius(lon, lat, width_u) -> float:
 def _beyond(lon, lat, wrap: bool, north: bool) -> Tuple[np.ndarray, np.ndarray]:
     """The corners with one row or column more at each outer edge, as far away as the last two are apart;
     ``north``: there too."""
-    lon, lat = np.deg2rad(lon), np.deg2rad(lat)
-    p = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+    p = _points(lon, lat)
     if not wrap:
         p = np.concatenate([2 * p[..., :1] - p[..., 1:2], p, 2 * p[..., -1:] - p[..., -2:-1]], axis=2)
     p = np.concatenate([2 * p[:, :1] - p[:, 1:2], p, *((2 * p[:, -1:] - p[:, -2:-1],) if north else ())], axis=1)
@@ -339,10 +351,10 @@ def load_grid(path, var_u: Optional[str] = None, var_v: Optional[str] = None,
         wrap, folded = lon_f.size == lon_c.size, curved.get("fold") is not None
         flow = {e: np.zeros(lat_c.size if e in EDGES[:2] else lon_c.size, bool)
                 for e in EDGES[2 if wrap else 0:3 if folded else 4]}
-        u, v = var_u or "u", var_v or "v"
-        if u in ds.variables and v in ds.variables and ds[u].size:
-            if ds[u].dims[-2:] == ON_U and ds[v].dims[-2:] == ON_V:     # else refused at the opening
-                flow = outer_flow(ds[u], ds[v], wrap, folded)
+        # a file of one of the two shows its own edges; other dimensions are refused at the opening
+        speeds = (ds[n] if n in ds.variables and ds[n].size and ds[n].dims[-2:] == on else None
+                  for n, on in ((var_u or "u", ON_U), (var_v or "v", ON_V)))
+        flow.update(outer_flow(*speeds, wrap, folded))
         return Grid(
             lon_f=lon_f, lat_f=lat_f, lon_c=lon_c, lat_c=lat_c, depth_c=depth_c, zw=zw, levels=levels,
             bottom=np.where(levels > 0, bottom, 0.0), width_u=width_u, width_v=width_v,
