@@ -87,8 +87,7 @@ def test_current_plus_tide_and_back(tmp_path, integrator, near_m):
 
 
 def test_both_atlases_and_the_rotated_frame(tmp_path):
-    """The other format of files, a run in the rotated frame and one with element velocities give the same
-    path.  Mutant: the vector not turned into the frame of the mesh -> red (hundreds of metres)."""
+    """The other format of files and a run in the rotated frame give the same path.  Mutant: the vector not turned into the frame of the mesh -> red (hundreds of metres)."""
     case = patch(tmp_path)
     ref = go(tmp_path / "a", case, tides(atlas(tmp_path / "fes")), steps=72)
     tpxo = go(tmp_path / "b", case, tides(atlas(tmp_path / "tpxo", write=write_tpxo), atlas="tpxo9_atlas"), steps=72)
@@ -142,6 +141,68 @@ def test_with_wind_waves_and_diffusion(tmp_path):
     # 5 h of a tide of 0.5 m/s; the metric of the two paths differs by some metres
     assert np.hypot(ends[1][0] - ends[0][0] - way[0], ends[1][1] - ends[0][1] - way[1]) < 10.0
     assert np.hypot(*way) > 1000.0
+
+
+def test_with_velocities_on_the_elements(tmp_path):
+    """The current of the elements by least squares, plus the tide."""
+    mesh, _ = patch(tmp_path)
+    data = sd.fesom2_flow(tmp_path / "data" / "elem.nc", mesh, sd.hourly(12), 0.1, -0.05, layout="elem")
+    t = go(tmp_path / "a", (mesh, data), tides(atlas(tmp_path / "atlas")), steps=72, uv_interp="leastsq")
+    lon, lat = sd.rk4_geo([10.0], [40.0], lambda t, x, y: tuple(a + b for a, b in zip((0.1, -0.05), tide(t))),
+                          60.0, 360)
+    assert km(t, float(lon[0]), float(lat[0])) * 1e3 < 0.05
+
+
+def test_with_an_oil_slick(tmp_path):
+    """The slick is carried by the tide as well, and loses the same mass."""
+    files = oc.box(tmp_path / "data", hours=8)
+    oil = {"mass_max_kg": 1.0e4, "rho_kgm3": 880.0, "mu_pas": 0.05, "sigma_ow": 0.02, "evaporation": "none",
+           "temp_var": "temp", "salt_var": "salt", "atmos_stream": "atmos", "vertical": False}
+    a, b = (oc.arrays(sd.run(oc.spill_config(tmp_path / n, files, [(4.7, 4.7, 0.0)], oil, n_steps=36,
+                                            aux=oc.streams(files, "atmos"), others=m))["traj"])
+            for n, m in (("a", None), ("b", tides(atlas(tmp_path / "atlas")))))
+    lon, lat = sd.rk4_geo([4.7], [4.7], lambda t, x, y: tide(t), 60.0, 360)
+    way = sd.local_m(4.7, 4.7, float(lon[0]), float(lat[0]))
+    between = sd.local_m(*(float(t[n][0, -1]) for t in (a, b) for n in ("lon", "lat")))
+    assert np.hypot(between[0] - way[0], between[1] - way[1]) < 10.0 < 1000.0 < np.hypot(*way)
+    assert np.array_equal(a["oil_mass"], b["oil_mass"])
+
+
+def test_data_that_repeat_and_two_realizations(tmp_path):
+    """Six hours of records four times over: the tide goes on with the clock of the run.  Both realizations
+    get it.  Mutant: the time of the repeated record -> red."""
+    mesh, data = patch(tmp_path, 0.1, -0.05, hours=7)
+    cfg = sd.config(tmp_path / "a", mesh, data, modules=tides(atlas(tmp_path / "atlas")), streams=None, dt=300.0,
+                    n_steps=288, seeds=[(10.0, 40.0)])
+    doc = yaml.safe_load(cfg.read_text())
+    doc["time"].update(on_exhausted="cycle", num_runs=2)
+    cfg.write_text(yaml.safe_dump(doc))
+    assert oc.kelp("run", cfg)[0] == 0
+    lon, lat = sd.rk4_geo([10.0], [40.0], lambda t, x, y: tuple(a + b for a, b in zip((0.1, -0.05), tide(t))),
+                          60.0, 1440)
+    ends = [km(sd.traj(f), float(lon[0]), float(lat[0])) * 1e3 for f in sorted((tmp_path / "a").glob("out*.nc"))]
+    assert len(ends) == 2 and max(ends) < 0.05
+
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_a_particle_frozen_in_gets_no_tide(tmp_path, deep):
+    """Beside sea ice in two states: in dense ice the path has the bits of the run without tides, in the
+    water the tide moves the particle.  Mutant: the module after the lock of the ice -> red."""
+    from tests import _ice_strip as strip
+    folder = atlas(tmp_path / "atlas")
+
+    def go_ice(name, modules, conc, state):
+        return strip.run(strip.strip_case(tmp_path / name, **strip.world_a(
+            times=strip.daily(3), n_steps=48, dt=3600.0, mesh={"x_km": (0.0, 600.0), **(
+                {"levels": (0.0, 50.0, 100.0)} if deep else {})}, conc=conc, modules=modules,
+            module={"initial_state": state})))
+    a, b = (go_ice(n, m, 0.9, "ice") for n, m in (("ice", {}), ("ice_tide", tides(folder))))
+    assert (b.state == strip.ICE).all()
+    for name in ("lon", "lat", "z"):
+        assert np.array_equal(a.t[name], b.t[name]), name
+    assert (b.t["tides_missing_steps"] == 0).all()
+    a, b = (go_ice(n, m, 0.05, "water") for n, m in (("water", {}), ("water_tide", tides(folder))))
+    assert np.abs(a.x_km - b.x_km).max() > 1.0
 
 
 # --- jobs, information, refusals -------------------------------------------------------------
@@ -222,24 +283,3 @@ def test_refused_before_any_output(tmp_path, change, text):
     with run_refusal(ValueError, match=text):
         sd.run(cfg)
     assert not list(Path(cfg).parent.glob("out*"))
-
-
-@pytest.mark.parametrize("deep", [False, True])
-def test_a_particle_frozen_in_gets_no_tide(tmp_path, deep):
-    """Beside sea ice in two states: in dense ice the path has the bits of the run without tides, in the
-    water the tide moves the particle.  Mutant: the module after the lock of the ice -> red."""
-    from tests import _ice_strip as strip
-    folder = atlas(tmp_path / "atlas")
-
-    def go_ice(name, modules, conc, state):
-        return strip.run(strip.strip_case(tmp_path / name, **strip.world_a(
-            times=strip.daily(3), n_steps=48, dt=3600.0, mesh={"x_km": (0.0, 600.0), **(
-                {"levels": (0.0, 50.0, 100.0)} if deep else {})}, conc=conc, modules=modules,
-            module={"initial_state": state})))
-    a, b = (go_ice(n, m, 0.9, "ice") for n, m in (("ice", {}), ("ice_tide", tides(folder))))
-    assert (b.state == strip.ICE).all()
-    for name in ("lon", "lat", "z"):
-        assert np.array_equal(a.t[name], b.t[name]), name
-    assert (b.t["tides_missing_steps"] == 0).all()
-    a, b = (go_ice(n, m, 0.05, "water") for n, m in (("water", {}), ("water_tide", tides(folder))))
-    assert np.abs(a.x_km - b.x_km).max() > 1.0

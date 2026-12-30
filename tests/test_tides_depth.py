@@ -48,9 +48,10 @@ def go(folder, case, modules, seeds, *, dt=600.0, steps=150, **kw):
                                     three_d=True, **kw))["traj"])
 
 
-@pytest.mark.parametrize("integrator,dt", [("rk4", 600.0), ("rk2", 600.0), ("euler", 300.0)])
-def test_share_of_the_depth(tmp_path, integrator, dt):
-    """Two tides over a slope of 1 : 210: every particle keeps z / H, near the surface and near the bed;
+@pytest.mark.parametrize("integrator,dt,rule", [("rk4", 600.0, "layer"), ("rk2", 600.0, "linear"),
+                                                ("euler", 300.0, "layer")])
+def test_share_of_the_depth(tmp_path, integrator, dt, rule):
+    """Two tides over a slope of 1 : 210, with the current of the layer or linear in depth: every particle keeps z / H, near the surface and near the bed;
     the backward run gives the depth of the start again.
 
     The bed of a step is that of the nearest node, here up to 2.5 m above the slope: nearer to the
@@ -62,7 +63,7 @@ def test_share_of_the_depth(tmp_path, integrator, dt):
     share = np.array([0.02, 0.5, 0.95])
     seeds = [(10.0, 40.0, float(s * depth(10.0))) for s in share]
     steps = int(24.8 * 3600 / dt)
-    t = go(tmp_path / "f", case, module, seeds, integrator=integrator, dt=dt, steps=steps)
+    t = go(tmp_path / "f", case, module, seeds, integrator=integrator, dt=dt, steps=steps, uv_vertical=rule)
     assert (t["status"] == 1).all()
     way = t["lon"].max(axis=1) - t["lon"].min(axis=1)
     assert (way > 0.07).all()                                   # the depth changes by 15 m
