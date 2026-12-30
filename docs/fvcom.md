@@ -245,6 +245,8 @@ modules:
   These files hold no algae and no nutrients, so the last two sinking modules are checked for reading and for the vertical step, not for a result.
 - **Tidal flats:** SFBOFS, 2-D, 2000 particles on the flats with `beaching` on `dry_nodes`, two days. At the lowest water of each day up to 1947 and 845 nodes fall dry. Up to 243 particles lay on dry ground at a time and
   floated again with the water; at the times of the records one floating particle was at a dry node and 24 of 810 stranded ones at a node that had just become wet.
+  In 3-D, with `w` from `u` and `v`, 4000 particles, half of them where the water is less than 2 m deep, 47 hours: up to 231 lay on dry ground at a time, and particles came afloat again 382 times. In 188,000 particle
+  records 5 were afloat at a dry node and 13 at rest at a wet one. Every particle has a depth, none is above the surface.
 - **Not yet on real files:** files of means.
 
 Tests: `tests/test_fvcom_reader.py`, `tests/test_fvcom_node_levels.py`, `tests/test_sigma_nodes.py`, `tests/test_fvcom_continuity.py`, `tests/test_sigma_modules.py`, `tests/test_sigma_sea_ice.py`, `tests/test_sigma_icebergs.py`.
