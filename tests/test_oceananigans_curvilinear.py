@@ -5,8 +5,9 @@ docstring the change of the source (mutant) that turns it red.
 """
 import numpy as np
 import pytest
+import xarray as xr
 
-from kelp.core.config import AppConfig, DataConfig, MeshConfig, ModeConfig
+from kelp.core.config import AppConfig, DataConfig, DiffusionConfig, MeshConfig, ModeConfig, NumericsConfig
 from kelp.core.rotation import euler_matrix, rotate_lonlat
 from kelp.core.side_grid import E, N, S, W
 from kelp.readers import _open_run_dataset, load_run_mesh
@@ -15,6 +16,7 @@ from kelp.tracking import track_particles
 from tests._oceananigans_shells import FOLDED, LAM, PHI, POLE_LAT, POLE_LON, R, Shell, arc, lonlat, write, xyz
 
 KINDS = (*FOLDED, "turned")
+KAPPA = "\u03bac"
 
 
 def _open(path, *, three_d=True, rotation="fesom2", mode=None, **options):
@@ -113,6 +115,29 @@ def test_scalars_belong_to_their_cells(tmp_path, kind):
     n = mesh.sides.n_wet
     got = Reader.read_scalar_fields(ds, 0, mesh, ["T"], mode)["T"]
     np.testing.assert_allclose(got[0, :n], mesh.reader_data.cells[:n])
+
+
+def test_tracers_and_diffusivity_of_a_file_of_their_own(tmp_path):
+    """``data.ncinput_scalars`` on a folded grid.  Mutant: that file opened without the names of the other grid."""
+    c = Shell("upivot", floor=_away_from_the_turned_pole)
+    cells = np.arange(c.ny * c.nx, dtype=float).reshape(1, 1, c.ny, c.nx)
+    both = write(tmp_path / "all.nc", c, *c.speeds(), change=lambda d: d.assign(
+        {KAPPA: (("time", "z_aaf", "j_aca", "i_caa"), 1e-6 * np.repeat(1.0 + cells, 3, 1))}))
+    with xr.open_dataset(both, decode_times=False) as d:
+        d.drop_vars(["T", KAPPA]).to_netcdf(tmp_path / "flow.nc")
+        d.drop_vars(["u", "v"]).to_netcdf(tmp_path / "tracers.nc")
+    config = AppConfig(mode=ModeConfig(Fdrift2D=False, Fdrift3D=True, sample_vars=["T"]),
+                       numerics=NumericsConfig(diffusion=DiffusionConfig(enabled=True, az_enabled=True, var_az=KAPPA)),
+                       mesh=MeshConfig(type="oceananigans", meshpath=str(tmp_path / "flow.nc"), rotation="fesom2"),
+                       data=DataConfig(ncinput=str(tmp_path / "flow.nc"), time_averaging="instant",
+                                       ncinput_scalars=str(tmp_path / "tracers.nc")))
+    mesh = load_run_mesh(Reader, config)
+    ds = _open_run_dataset(Reader, mesh, config)
+    n, cells = mesh.sides.n_wet, mesh.reader_data.cells
+    np.testing.assert_allclose(Reader.read_scalar_fields(ds, 0, mesh, ["T"], config.mode)["T"][0, :n], cells[:n])
+    Reader.prepare(mesh, ds, mode_cfg=config.mode)
+    az = Reader.read_velocities(ds, 0, mesh, config.mode, diffusion=config.numerics.diffusion).az
+    np.testing.assert_allclose(az[1, :n], 1e-6 * (1.0 + cells[:n]), rtol=1e-6)
 
 
 def test_walls_and_open_edges_of_a_turned_grid(tmp_path):
