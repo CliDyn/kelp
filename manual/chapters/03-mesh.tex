@@ -373,11 +373,13 @@ Any subset of the tiles can be used; its rim is an open edge. The layouts that \
 (\srcfile{docs/mitgcm/tiles.md}).
 
 \paragraph{Oceananigans output.} With \conf{mesh.type: oceananigans} the NetCDF output of version 0.96 or later on a
-\code{LatitudeLongitudeGrid} with a sea floor becomes a side-velocity mesh in two and three dimensions. The file holds all
+longitude--latitude, tripolar or rotated grid with a sea floor becomes a side-velocity mesh in two and three dimensions. The file holds all
 faces of the grid, so no row or column is lost. It has the deepest layer first; the reader turns the layers over. The lowest cell is
 partial where \code{bottom\_height} cuts it, and a side is as thick as the thinner one of its two cells. The vertical velocity is
 computed from the fluxes through the sides. The model writes a wall and an open boundary alike: an outer side counts as open when water
-crosses it in one of up to six records of \conf{mesh.meshpath}, spread over the file, else as a wall; a later record with flow through a wall stops the run. Curvilinear grids, boxes in metres,
+crosses it in one of up to six records of \conf{mesh.meshpath}, spread over the file, else as a wall; a later record with flow through a wall stops the run. The last row of a tripolar grid is folded.
+The reader finds the kind of fold from the places of the points: through the last row of cell corners, or through the centres of the last row of cells, which the file then
+holds twice and the mesh once. Particles cross the fold like any other side; there must be land at the poles of the grid. Boxes in metres,
 JLD2 files and ice shelves are refused. The page \srcfile{docs/oceananigans.md} says what the model must write.
 
 \paragraph{MOM6 output.} With \conf{mesh.type: mom6} the output of MOM6 \citep{adcroft2019om4} on levels in metres, for a region or the whole Earth, becomes a

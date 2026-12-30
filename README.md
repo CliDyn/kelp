@@ -522,7 +522,7 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   cell scalar sampling, and the shared C-grid physics modules. Compared with
   independent tracks on ECCO v4r4 ([`docs/mitgcm.md`](docs/mitgcm.md), [`docs/cgrid_modules.md`](docs/cgrid_modules.md)).
 - **Oceananigans reader** (`mesh.type: oceananigans`) — NetCDF output on a
-  `LatitudeLongitudeGrid` with a sea floor, 2D and 3D, W from continuity,
+  lon-lat, tripolar or rotated grid with a sea floor, 2D and 3D, W from continuity,
   layers at rest or moving with the sea surface, open boundaries, averages and
   snapshots. Compared with the model's own particles
   ([`docs/oceananigans.md`](docs/oceananigans.md)).

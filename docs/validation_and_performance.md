@@ -199,6 +199,9 @@ method, so they check the code; the last column shows what another method gives.
   `numerics.sample_interp: nearest` those of the layer, by default the line between the centres of the layers.
 - With `mode.uv_vertical: linear` the program with the same rule and KELP differ by less than 1 mm after a day too (Oceananigans, layers at rest and moving).
 - The vertical velocity from the fluxes equals that of Oceananigans to 4e-11 m/s (rms) for snapshots and to 9e-8 m/s for daily means with moving layers.
+- On a tripolar grid with each of its three folds, layers at rest and moving, and on a rotated grid (own runs of version 0.120, 10 days, 1 to 3 degrees) the vertical velocity equals that of the
+  model to 1e-19 m/s, also in the rows at the fold and at the seam. 4500 particles, two thirds of them released within 30 km of the fold, crossed it both ways, and backward in time all came
+  back to their start, the farthest within 0.4 km after a way of 11 km (median). In a published snapshot of 1 degree ([20950679](https://zenodo.org/records/20950679)) the flow through every side at the fold equals the file.
 - After 30 days the centre of the cloud of particles is at most 2.8 km from that of the model's own particles (`mode.uv_vertical: layer`).
   What `linear` changes in this test, up to 30 days, stands in [vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1, *Cell sides*.
 - 800 grains that sink 20 m a day settle in the same step as in the numpy program and lie on the floor of the moment, which the tide moves by up to 5.6 m.

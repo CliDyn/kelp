@@ -23,6 +23,8 @@ the tracker was developed privately from 2026-06.
 - **FVCOM files without `omega` in 3-D**: `mode.w_source: continuity` computes the vertical velocity from `u` and `v` (`docs/fvcom.md` §3).
 - **Sea ice of ICON-O, MOM6, ROMS and Copernicus Marine products** (`docs/sea_ice/more_models.md`): `modules.sea_ice` in both modes, the ice drift of `modules.oil` and icebergs in dense ice.
   Speeds at the centres of the cells are taken to the sides from the cells that hold ice.
+- **Oceananigans on tripolar, rotated and other curvilinear grids** (`docs/oceananigans.md` §1): particles cross the fold in the north, for each of the three kinds of fold
+  of the model. Before, only `LatitudeLongitudeGrid` was read.
 - **MOM6 output of the whole Earth, and files of a CMIP6 archive** (`docs/mom6.md` §1.1, §1.2): the grid is closed around the Earth and over the fold in the north, so particles cross the Arctic; `mesh.meshpath` may be the file of
   `deptho` of a CMIP6 archive. Before, a grid around the Earth was refused.
 

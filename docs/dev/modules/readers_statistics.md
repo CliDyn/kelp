@@ -173,7 +173,7 @@
   [../mitgcm.md](../../mitgcm.md).
 - **`readers/oceananigans/`** — Oceananigans (a package: `_declare.py` with `DECLARATION`, options
   `moving_layers` and `time_origin`; `_grid.py` with `Grid`, `ReaderData`, `load_grid`, `build_mesh`,
-  `outer_flow`; `reader.py` with `OceananigansReader`): `LatitudeLongitudeGrid` with a floor, W from
+  `outer_flow`; `reader.py` with `OceananigansReader`): lon-lat and curvilinear grids (tripolar with its fold) with a floor, W from
   continuity, layers at rest or moving with eta. Notes: [readers/cgrid.md](../readers/cgrid.md); user page
   [../oceananigans.md](../../oceananigans.md).
 - **`readers/mom6/`** — MOM6 (a package: `_declare.py` with `DECLARATION`, option `rho0`; `_cmip6.py` with `open_file`, `own_names`, `static_of`; `_grid.py` with `Grid`,

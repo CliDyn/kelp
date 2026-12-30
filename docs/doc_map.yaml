@@ -904,14 +904,20 @@ dev_readers_cgrid:
   - src/kelp/readers/_sides.py:refuse_other_times
   - src/kelp/readers/_sides.py:SideStreams
   - src/kelp/readers/_sides.py:refuse_speeds_on_land
-  - src/kelp/readers/oceananigans/reader.py:OceananigansReader
-  - src/kelp/readers/oceananigans/_grid.py:load_grid
-  - src/kelp/readers/oceananigans/_grid.py:build_mesh
-  - src/kelp/readers/oceananigans/_declare.py
   - src/kelp/readers/lonlat_centre/reader.py:LonLatCentreReader
   - src/kelp/readers/lonlat_centre/_grid.py:load
   - src/kelp/readers/lonlat_centre/_declare.py
   doc: docs/dev/readers/cgrid.md
+  verified_at: c385dcb8
+dev_readers_oceananigans:
+  code:
+  - src/kelp/readers/oceananigans/reader.py:OceananigansReader
+  - src/kelp/readers/oceananigans/_grid.py:open_file
+  - src/kelp/readers/oceananigans/_grid.py:load_grid
+  - src/kelp/readers/oceananigans/_grid.py:build_mesh
+  - src/kelp/readers/oceananigans/_grid.py:_joints
+  - src/kelp/readers/oceananigans/_declare.py
+  doc: docs/dev/readers/oceananigans.md
   verified_at: c385dcb8
 dev_readers_fesom:
   code:
@@ -1574,6 +1580,7 @@ oceananigans:
   - src/kelp/readers/oceananigans/_grid.py:load_grid
   - src/kelp/readers/oceananigans/_grid.py:build_mesh
   - src/kelp/readers/oceananigans/_declare.py
+  - src/kelp/readers/oceananigans/_grid.py:_joints
   doc: docs/oceananigans.md
   verified_at: c385dcb8
 oil:

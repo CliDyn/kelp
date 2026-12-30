@@ -167,7 +167,7 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/structured.py` | rectangular index grid to a mesh of quadrilaterals | [readers/cgrid](readers/cgrid.md) |
 | `readers/nemo/` | NEMO | [readers/cgrid](readers/cgrid.md) |
 | `readers/mitgcm/` | MITgcm | [readers/cgrid](readers/cgrid.md) |
-| `readers/oceananigans/` | Oceananigans | [readers/cgrid](readers/cgrid.md) |
+| `readers/oceananigans/` | Oceananigans | [readers/oceananigans](readers/oceananigans.md) |
 | `readers/mom6/` | MOM6 | [readers/mom6](readers/mom6.md) |
 | `readers/icon/` | ICON-O | [readers/icon](readers/icon.md) |
 | `readers/roms/` | ROMS and CROCO | [readers/roms](readers/roms.md) |

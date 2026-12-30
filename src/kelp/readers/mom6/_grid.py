@@ -20,7 +20,7 @@ from typing import Optional, Tuple
 import numpy as np
 
 from ...core.mesh import Mesh
-from .._raster import RasterGrid, build_raster_mesh
+from .._raster import RasterGrid, build_raster_mesh, is_folded
 from .._records import held, open_raw_file
 from ._cmip6 import static_of
 
@@ -128,11 +128,7 @@ def _joints(lon, lon_q, lat, lat_q, shift: int) -> Tuple[bool, Optional[int]]:
     fold = nx - 2 if shift else 0
     if nx % 2:
         return True, None
-    row = _xyz(lon_q[-1, :nx], lat_q[-1, :nx])
-    apart = np.linalg.norm(row - row[:, (fold - np.arange(nx)) % nx], axis=0)
-    along = np.linalg.norm(np.diff(row, axis=1), axis=0)
-    seen = np.isfinite(apart).any() and np.isfinite(along).any()
-    return True, fold if seen and np.nanmedian(apart) < 0.1 * np.nanmedian(along) else None
+    return True, fold if is_folded(lon_q[-1, :nx], lat_q[-1, :nx], (fold - np.arange(nx)) % nx) else None
 
 
 def level_axis(raws, name: str) -> np.ndarray:

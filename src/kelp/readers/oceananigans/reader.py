@@ -1,5 +1,5 @@
 """Oceananigans reader (``mesh.type: oceananigans``): NetCDF output of version 0.96 or later on a
-``LatitudeLongitudeGrid`` with a sea floor, 2-D and 3-D, layers at rest or moving (z-star).
+grid on the sphere (lon-lat, tripolar, turned) with a sea floor, 2-D and 3-D, layers at rest or moving (z-star).
 
 Velocities stay on the west and south sides of the cells (``uv_layout="side"``); the vertical
 velocity comes from their fluxes, as the model computes its own.  Moving layers are stretched by
@@ -22,11 +22,11 @@ from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import _render_datetime64, refuse_dates_as_numbers, register, set_meshpath
 from .._az import AzField, check_az, off_levels, record_az, wanted, with_az
-from .._records import (cell_scalars, decode, files, iso_date, join, open_raw_file, open_scalars,
+from .._records import (cell_scalars, decode, files, iso_date, join, open_scalars,
                         side_speeds, uneven_records, with_dims)
 from .._sides import (layers_that_move, refuse_other_times, side_stretch, stretch_of_height,
                       velocity_names, vertical_velocity)
-from ._grid import (CENTRE, ETA, HEAD, MEANS, ON_U, ON_V, build_mesh, load_grid, means, outer_flow,
+from ._grid import (CENTRE, ETA, HEAD, MEANS, ON_U, ON_V, build_mesh, load_grid, means, open_file, outer_flow,
                     refuse_flow_through_walls, span, velocity_name)
 
 TIME_DIMS = ("time",)
@@ -88,7 +88,7 @@ def _without_start(paths: list, raws: list) -> tuple:
 def _open(spec, key: str, origin: Optional[str]) -> tuple:
     """The files of ``data.<key>``: paths, datasets, the start records left out, the open files."""
     paths = files(spec, key, HEAD)
-    opened = [open_raw_file(p) for p in paths]
+    opened = [open_file(p) for p in paths]
     return (*_without_start(paths, [_dated(r, origin) for r in opened]), opened)
 
 
@@ -337,7 +337,7 @@ class OceananigansReader:
         origin = iso_date(config.mesh.options.get("time_origin"), "mesh.time_origin", HEAD)
 
         def opener(path, skip):
-            opened = open_raw_file(path)
+            opened = open_file(path)
             ds = decode(_dated(opened, origin).isel(time=slice(skip, None)), var, HEAD, TIME_DIMS)
             ds.set_close(opened.close)
             return ds
@@ -384,7 +384,7 @@ class OceananigansReader:
                                  "the top level, which a 2-D run uses")
         for k in uneven_records(ds.sizes["time"]):
             one = slice(k, k + 1)
-            flow = outer_flow(ds["u"][one], ds["v"][one], "west" not in rd.walls)
+            flow = outer_flow(ds["u"][one], ds["v"][one], "west" not in rd.walls, "north" not in rd.walls)
             refuse_flow_through_walls({e: int(np.count_nonzero(flow[e][at])) for e, (_, at) in
                                        rd.walls.items()}, ds["time"].values[k])
         OceananigansReader.read_velocities(ds, 0, mesh, mode_cfg)

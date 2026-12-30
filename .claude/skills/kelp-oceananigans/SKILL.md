@@ -1,6 +1,6 @@
 ---
 name: kelp-oceananigans
-description: Use when KELP is to track particles on Oceananigans output (Julia ocean model, NetCDFWriter, LatitudeLongitudeGrid) — what the model must write, eta and moving layers (z-star), dates for a clock in seconds, averages against snapshots, open boundaries, comparison with the model's own LagrangianParticles — or when a run with `mesh.type: oceananigans` is refused or warns.
+description: Use when KELP is to track particles on Oceananigans output (Julia ocean model, NetCDFWriter; LatitudeLongitudeGrid, TripolarGrid, rotated grids) — what the model must write, eta and moving layers (z-star), dates for a clock in seconds, averages against snapshots, open boundaries, comparison with the model's own LagrangianParticles — or when a run with `mesh.type: oceananigans` is refused or warns.
 ---
 
 # Oceananigans output
@@ -13,8 +13,9 @@ The page is **`docs/oceananigans.md`**: what the model writes (§2), keys (§3),
 
 Look at the header (`ncdump -h FILE`):
 
-1. **Format and grid**: NetCDF of version 0.96 or later with the axes of a `LatitudeLongitudeGrid` (names with a Greek lambda and phi).
-   JLD2, boxes in metres, curvilinear grids and files of single ranks (`_rank0.nc`) are not read.
+1. **Format and grid**: NetCDF of version 0.96 or later. A `LatitudeLongitudeGrid` has axes with a Greek lambda and phi; a `TripolarGrid`, a rotated or another
+   curvilinear grid has the dimensions `i_caa`, `j_aca` and places of two dimensions. All are read, nothing is to be set for the fold; for a tripolar grid
+   set `mesh.rotation: fesom2` (an ocean without Greenland: three angles, §3). JLD2, boxes in metres and files of single ranks (`_rank0.nc`) are not read.
 2. **`bottom_height` and the side lengths** (names with a Greek Delta): written by default. A model without an immersed boundary has no `bottom_height`
    and is refused.
 3. **`u` and `v` on the sides, all layers**, no halos, no `indices`.
@@ -22,7 +23,7 @@ Look at the header (`ncdump -h FILE`):
 5. **`schedule`** (global attribute): `AveragedTimeInterval` means averages, everything else snapshots.
 6. **`start_date`** (global attribute). Without it, ask the user for the date of second 0 (`mesh.time_origin`), or run without dates.
 
-If the output is still to be written, give the user these lines:
+If the output is still to be written, give the user these lines (on a curvilinear grid `eta` needs the form in §2):
 
 ```julia
 outputs = merge(model.velocities, model.tracers, (; eta = model.free_surface.displacement))
