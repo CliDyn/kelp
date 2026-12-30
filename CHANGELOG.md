@@ -49,6 +49,7 @@ the tracker was developed privately from 2026-06.
 - **Temperatures with the unit `°C`** are accepted (`docs/buoyancy.md` §5). Oceananigans writes this spelling, so settling laws, oil, fouling, melting
   icebergs, mortality by temperature and derived densities were refused on its files.
 - **ROMS files whose `lon_psi`, `lat_psi` hold no values** (0 everywhere) are read: the corners of the cells follow from the rho points.
+- **Several runs in one Python process, with a forcing file replaced between them** (`docs/running.md`). With xarray 2026.12 the later run could read the old wind, waves or sea ice without a message, because the earlier run still held the file open. A `kelp run` from the command line was never affected.
 - **An output in place of the input is refused.** With `data.output_path` or a statistics store at the place of a file the run reads, KELP overwrote that file. Now `kelp run` and `kelp info` stop before anything is opened.
 
 ## [1.7.0] - 2026-12-28

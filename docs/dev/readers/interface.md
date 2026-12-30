@@ -18,6 +18,7 @@ Reader interface (all `@staticmethod`, register with `@register("name")`):
 ```python
 load_mesh(mesh_cfg[, mode_cfg=None][, data_cfg=None]) → Mesh  # mesh_cfg.meshpath; readers.load_run_mesh passes config.mode and config.data only when the signature names them (mode_cfg: healpix, fesom14, oceananigans, fvcom; both: lonlat_centre, roms, mom6, icon);
                                                  # run_tracking, kelp info, FlowSampler and utils/check_grid_hash_cell.py call load_run_mesh, never load_mesh
+                                                 # it runs gc.collect() first: streams of an earlier run in the process hang in closures that refer to each other
 open_dataset(path, v_path=None, w_path=None, mode_cfg=None, **extra) -> xr.Dataset
                                                  # run_tracking ALWAYS passes mode_cfg=; extra: diffusion= (fesom2, fesom14, nemo, mitgcm, oceananigans, mom6, icon, roms, lonlat_centre, fvcom: active Az), eta_path= (healpix, data.ncinput_eta set),
                                                  # scalar_paths= / scalar_names= (healpix, nemo cgrid, mitgcm, oceananigans, mom6, icon, lonlat_centre, roms when data.ncinput_scalars set; readers._scalar_names + var_az where the reader reads it),

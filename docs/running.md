@@ -24,6 +24,11 @@ these without tracking. An error that shows only at a later record of the data e
 line too: the output written so far stays, and a run with `--resume` goes on from its last checkpoint
 ([running/resume.md](running/resume.md)).
 
+Several runs in one Python process (a notebook that calls `run_tracking` again) may change an input file
+between them: KELP lets go of the files of the run before. A file that you opened yourself with xarray must be
+closed (`ds.close()`) before you put another in its place: xarray 2026.12 and later give the old data to everyone,
+KELP too, as long as one opening of that path is alive.
+
 Everything below is a key in that config. The complete option list with defaults
 is in the README's *Config file reference* and, with full prose, in
 [`configuration.md`](configuration.md). The run pipeline itself is in
