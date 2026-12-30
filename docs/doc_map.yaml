@@ -332,7 +332,7 @@ configuration_module_tides:
   - src/kelp/modules/tides.py:Tides
   - src/kelp/engine/harmonics.py:load_run_harmonics
   doc: docs/configuration/module_tides.md
-  verified_at: 06583b58
+  verified_at: c3e1c51d
 configuration_modules:
   code:
   - src/kelp/engine/registry.py:resolve_config
@@ -618,7 +618,7 @@ dev_engine_module_tides:
   - src/kelp/numerics/tides.py:harmonic_vector_stage
   - src/kelp/readers/tides/__init__.py:read_atlas
   doc: docs/dev/engine/module_tides.md
-  verified_at: 06583b58
+  verified_at: c3e1c51d
 dev_engine_preflight:
   code:
   - src/kelp/engine/preflight.py:preflight_modules
@@ -2070,7 +2070,7 @@ tides:
   - src/kelp/numerics/tides.py:time_factors
   - src/kelp/readers/tides/__init__.py:read_atlas
   doc: docs/tides.md
-  verified_at: 06583b58
+  verified_at: c3e1c51d
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step
