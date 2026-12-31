@@ -62,7 +62,10 @@ $$
 The `cos(lat)` factor accounts for meridians converging toward the poles: a
 metre of eastward motion spans more longitude the farther you are from the
 equator. In 3-D runs the vertical position also advances, `z += W·dt`, using the
-vertical velocity `W` described in `vertical.md`. After the move, the new
+vertical velocity `W` described in `vertical.md`. After the move, z-level runs
+apply the bed wall rule (`vertical/bounds.md` §4; note that middle stages of
+RK2 and RK4 read velocity where they fall, including behind a wall, so
+shortening `dt` reduces speed loss near bed steps), and the new
 position is checked against the mesh; a particle that has left the usable domain
 or failed velocity interpolation is **reverted** to its pre-step position and
 its status is set to OUTSIDE, and — when the run opted into the tracking —
@@ -376,8 +379,8 @@ directly; later stages (RK2 midpoint, the four RK4 stages) evaluate at the
 vectorised interpolator via a shallow stage state (`state.replace` with the
 stage `lon`/`lat` and an `alive_mask` selecting the particles that reached the
 stage). So a 3-D RK2/RK4 step is parallel across particles and scales with
-`NUMBA_NUM_THREADS` — it just runs as separate interpolation/displacement/W/
-clamp passes rather than one fused kernel. The stage
+`NUMBA_NUM_THREADS` — it just runs as separate interpolation/displacement/W/bed
+passes rather than one fused kernel. The stage
 state also carries the stage DEPTH (`_interp_uv_at(..., zs=)`): a depth-linear
 `u`/`v` (`mode.uv_vertical: linear`, `vertical/uv_in_depth.md` §2.1) is read at each
 stage's own depth — Euler at the entry depth, RK2 at `z` and `z_mid`, RK4 at

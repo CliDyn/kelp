@@ -309,8 +309,8 @@ for lon, n in zip(ds["cell_lon"].values, settled.values):
 
 ```text
 box around 0.25 E:  2 settled
-box around 0.75 E: 18 settled
-box around 1.25 E:  1 settled
+box around 0.75 E: 20 settled
+box around 1.25 E:  4 settled
 box around 1.75 E:  0 settled
 ```
 
@@ -345,8 +345,8 @@ for k, step in enumerate(particles["release_step"].values):
 
 ```text
 release  particles  exported  settled on the shelf  in the water on the shelf
-step  0         15         5                    10                          0
-step 48         15         4                    10                          1
+step  0         15         4                    11                          0
+step 48         15         4                    11                          0
 ```
 
 Each row adds up to its particles as long as every end is `settled`; count `outside`

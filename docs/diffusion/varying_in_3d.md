@@ -18,7 +18,7 @@ and otherwise the particle stays where the flow has left it. No spatial derivati
 
 A kick is also not done when:
 
-- its end lies on land, outside the mesh, below the sea bed, in the ice of an ice shelf, or where `K = 0`;
+- its end lies on land, outside the mesh, below the sea bed (on z-levels, the bed of the cell, [vertical/bounds.md](../vertical/bounds.md) §4), in the ice of an ice shelf, or where `K = 0`;
 - it starts or ends where the nearest node is dry: not deeper than `numerics.Dmin` with the tide (sigma layers only);
 - its straight line meets a coast or an open edge of the mesh, unless the water leads round it ([beaching.md](../beaching.md) §7).
 

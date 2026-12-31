@@ -200,19 +200,19 @@ def test_a_rejected_kick_keeps_the_end_of_the_flow(tmp_path, monkeypatch):
 
 
 def test_the_end_point_is_put_on_the_bed_first(tmp_path, monkeypatch):
-    """The flow carries a particle past a closed side, at 55 m into a cell with the floor at
-    22 m, and a seed lies at 30 m there: a step with a kick puts both on the bed, one without
-    diffusion leaves them.  Mutant: no projection -> red."""
+    """A seed lies at 30 m in a cell with the floor at 22 m: a step with a kick puts it on the bed,
+    one without diffusion leaves it.  The flow takes another at 55 m towards that cell: the closed
+    side stops it where it was, in both.  Mutant: no projection -> red."""
     lev, bottom = np.full((2 * N, 2 * N), 4), np.full((2 * N, 2 * N), 40.0)
     lev[N + 1:], bottom[N + 1:] = 2, 12.0
     mesh, vel, *_ = _mesh(tmp_path, monkeypatch, contract.Flow.uniform(0.3, 0.0), levels=lev,
                           bottom=bottom, profile=[1, 1, 1, 0])
     start = make_state([0.9 * H, 5.5 * H], [0.5 * H, 0.5 * H], [58.0, 30.0])
     flow = euler_step(start, vel, mesh, 20_000.0, 1.0)
-    assert (flow.lon[0] > H) and (flow.status == ALIVE).all()
+    assert flow.lon[0] == start.lon[0] and (flow.status == ALIVE).all()
     np.testing.assert_allclose(flow.z, [55.0, 30.0], atol=0.5)
     end = euler_step(start, vel, mesh, 20_000.0, 1.0, diffusion=_args(kh=1e-9))
-    np.testing.assert_allclose(end.z, 21.999, rtol=1e-14)
+    np.testing.assert_allclose(end.z, [flow.z[0], 21.999], rtol=1e-14)
     np.testing.assert_allclose(end.lon, flow.lon, atol=1e-6)
 
 

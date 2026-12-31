@@ -33,6 +33,8 @@
   `OUT_OF_BOUNDS` in their first step). It is called in `tracking.py` directly after
   `_step_mobile` only when `ICEBERG` is declared. Notes: [engine.md](../engine.md),
   [tracking.md](../tracking.md).
+- **`engine/bed.py`** — the bed of the cell as the lower limit of the particles of a 3-D run on z-levels, a step of it as a wall
+  (`BedRule`, `bed_rule_of`). Notes: [engine/bed.md](../engine/bed.md).
 - **`engine/ceiling.py`** — the base of an ice shelf as the upper limit of the particles
   (`place_released`, `keep_below`, `refuse_kicks`, `under_ice`, `points_under_ice`), called in
   `tracking.py` on a 3-D mesh with cavities only. Trap: the limit is that of the

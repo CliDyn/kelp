@@ -29,9 +29,9 @@ scheme ``dxi/dt = Uflux/Vol``, ``dzeta/dt = Wflux/Vol``, and a side
 crossing keeps ``s`` (the same flux per unit ``zeta`` on both sides), so a
 crossing into a thinner partial bottom cell at the same level lands inside it,
 above its floor.  A side that is closed at the particle's level (a neighbour
-with fewer levels) carries no flux, but a large step can overshoot it: below that
-column's floor the particle stays, in the flow alone, ALIVE with zero velocity; on
-land the run ends it (``tracking._end_on_land``).  ``state.z`` stays metres everywhere else:
+with fewer levels) carries no flux, but a large step can overshoot it, and a velocity term
+knows of none.  Such a side is a wall: :func:`_along_the_closed_side`.  On
+land the run ends the particle (``tracking._end_on_land``).  ``state.z`` stays metres everywhere else:
 ``z`` -> ``s`` with the start cell, ``s`` -> ``z`` with the end cell (an unchanged
 ``s`` in an unchanged cell keeps ``z``).  The metres are measured on the layers of
 the cell (:class:`kelp.core.side_grid.SideLayers`), a diagnostic of ``s``: the dynamics use
@@ -47,12 +47,25 @@ layers of this side (:func:`_side_speed`).  ``w`` is the same in both.  With the
 into a layer no longer balances ``w`` at every depth: the tracks follow the shear, the layer
 form keeps the volumes.
 
+**The wall** is counted in layers, not in metres: closed is a cell without the layer the
+particle is in, the same side that stops the flow.  Where a step ends in one, the part of the
+way along the first closed side on the straight line is kept; where that is not possible the
+particle goes back to the start of the step.  A lowest cell of another thickness is no
+wall.  On layers that follow the bottom all cells have the same layers: there is none.
+A particle that began the step in the water and ends at or below a floor without a wall, its
+own or one behind land, is put on the bed there, :data:`BED_GAP` above the floor.  Only one
+that begins below the floor of its cell rests there.
+On the line between two cells, within the tolerance of the search, a particle is in the one
+with more levels (:func:`_deeper_at_the_side`), at every stage: which one the search finds
+depends on their numbers, and the flow brings a particle to a closed side as near as that.
+The column, the layer and the scalars at a particle are those of the same cell (:func:`_cells_at`).
+
 Each stage reads ``(U, V, ds/dt)`` from ONE containment search.  No stage
 clamping, no pull-back: a stage or end point in a dry cell reads zero
 velocity; a stage beyond the dry ring fails (``INTERPOLATION_FAILED``) and an end
 outside the mesh is ``OUT_OF_BOUNDS``, as in every other path.  ``s`` is
 clamped at the surface only (``s >= 0``; the continuity W leaves a surface
-residual), never at the bottom: a level at or below a column's floor is land,
+residual), never at the bottom of a stage: a level at or below a column's floor is land,
 zero velocity.
 
 **Moving layers** (``VelocityField.stretch``, the factor ``J`` of every cell; None: at rest,
@@ -66,10 +79,9 @@ with the thicknesses at rest, returns transports; the three rates of a stage are
 **Velocity terms** (wind and wave drift; ``stage_hook``) are added to ``U`` and
 ``V`` of every stage, at the stage's position and at the depth in metres its
 ``s`` has in the cell it lies in; ``s`` is kept at a side crossing, as for the
-flow.  At a trial point on land or under a floor only the terms count.  They
-know of no closed side, so in a step with terms an end in a wet cell below its
-bed is put on that bed (:func:`into_column`), before any kick; an end in a dry
-cell is left to the caller.
+flow.  At a trial point on land or under a floor only the terms count.  In a step with
+terms every end below the bed of a wet cell is put on that bed (:func:`into_column`), before
+any kick, also that of a seed below the floor; an end in a dry cell is left to the caller.
 """
 from __future__ import annotations
 
@@ -94,6 +106,7 @@ from ..core.mesh import (_find_containing_element_local, find_containing_element
                          find_containing_elements_walk, find_nearest_nodes)
 from ..core.particles import FailureReason, ParticleState, ParticleStatus
 from ..core.side_grid import E, N, S, W, ZLevelSides
+from .bed import _deepest
 
 
 # ---------------------------------------------------------------------------
@@ -584,6 +597,90 @@ def locate_cells(mesh, lon, lat, hint=None):
     return *find_containing_elements(mesh, lon, lat, nearest), nearest
 
 
+def _deeper_at_the_side(mesh, lon, lat, s, e, ok):
+    """The cells ``e`` (``ok``: found) of the points at the levels ``s``.  Where ``s`` lies at or
+    below the floor of a wet cell and the point on its edge, within the tolerance of the search:
+    the cell with the most levels of those that meet there.  ``e`` itself when none changes."""
+    levels = _layers_of(mesh, e, ok)[2]
+    i = np.flatnonzero((levels > 0) & (s >= levels))
+    if not i.size:
+        return e
+    cell = e[i]
+    _deepest(lon[i], lat[i], cell, mesh.sides.cell_levels, mesh.node_to_elems,
+             mesh.node_to_elems_count, mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat)
+    if (cell == e[i]).all():
+        return e
+    e = e.copy()
+    e[i] = cell
+    return e
+
+
+def _cells_at(mesh, lon, lat, z, nearest, stretch=None):
+    """``(cell, found, s)`` of particles at the depths ``z`` (m): the cell that contains each, searched
+    from the nearest node, at a closed side the one in which the step has the particle
+    (:func:`_deeper_at_the_side`), and the level there.  ``z`` None: the cell of the search and no
+    level.  ``stretch`` as for :func:`cell_thickness`, at the instant of ``z``."""
+    e, ok = find_containing_elements(mesh, lon, lat, nearest)
+    if z is None:
+        return e, ok, None
+    s = level_coord(mesh, e, ok, z=z, stretch=stretch)
+    deeper = _deeper_at_the_side(mesh, lon, lat, s, e, ok)
+    if deeper is not e:
+        e, s = deeper, level_coord(mesh, deeper, ok, z=z, stretch=stretch)
+    return e, ok, s
+
+
+def _along_the_closed_side(mesh, state, e0, lon, lat, s, e1, mask):
+    """The rule for a step that ends in a wet cell without the layer of the particle.
+
+    That layer is the one of the end, or the lowest of the start cell where the step went through
+    its floor.  Kept is the part of the way along the first closed side
+    (:func:`kelp.engine.coast.along_the_ice`); where that leads over land, over the edge of the
+    mesh or into another cell without the layer, the particle goes back to the start of the step.  Its
+    level stays that of the end, not below the floor of the start cell.  A step whose line comes to
+    land first is left to the rules of the coast.
+
+    Parameters
+    ----------
+    mesh, state
+        ``state`` at the start of the step; with ``elem`` the cells are searched by the edge walk.
+    e0, e1 : ndarray (P,) int32
+        The cells of the two ends.
+    lon, lat, s : ndarray (P,)
+        The end of the step: degrees and fractional level.
+    mask : ndarray (P,) bool
+        Particles whose step was made; both cells were found.
+
+    Returns
+    -------
+    lon, lat, s, e1 : ndarray (P,)
+        The new end; the arrays themselves when no particle meets a wall.
+    """
+    own = _layers_of(mesh, e0, mask)[2]
+    k = np.minimum(np.floor(s), own - 1)
+    e1 = _deeper_at_the_side(mesh, lon, lat, k, e1, mask)
+    there = _layers_of(mesh, e1, mask)[2]
+    i = np.flatnonzero((e1 != e0) & (there > 0) & (k >= there))
+    if not i.size:
+        return lon, lat, s, e1
+    from ..engine.coast import LAND_FIRST, SLID, along_the_ice, water_neighbors
+    depth = -(k[i] + 1.0)
+    lon0, lat0 = state.lon[i], state.lat[i]
+    lon1, lat1, found = along_the_ice(
+        lon0, lat0, lon[i], lat[i], e0[i], depth, mesh.sides.level_tops, mesh.elem_nodes,
+        mesh.nodes_lon, mesh.nodes_lat, water_neighbors(mesh), depth)
+    i, lon0, lat0, lon1, lat1, found = (
+        a[found != LAND_FIRST] for a in (i, lon0, lat0, lon1, lat1, found))
+    cell, inside, _ = locate_cells(mesh, lon1, lat1, None if state.elem is None else e0[i])
+    cell = _deeper_at_the_side(mesh, lon1, lat1, k[i], cell, inside)
+    along = (found == SLID) & (_layers_of(mesh, cell, inside)[2] > k[i])
+    lon, lat, s, e1 = lon.copy(), lat.copy(), s.copy(), e1.copy()
+    lon[i], lat[i] = np.where(along, lon1, lon0), np.where(along, lat1, lat0)
+    s[i] = np.minimum(s[i], own[i])
+    e1[i] = np.where(along, cell, e0[i])
+    return lon, lat, s, e1
+
+
 def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
                  scheme: str, kwargs: dict) -> ParticleState:
     """One Euler / RK2 / RK4 step in 3-D with velocities on the cell sides.
@@ -619,7 +716,9 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     Returns
     -------
     ParticleState
-        New state.  A stage or end point that leaves the mesh keeps the start
+        New state.  A step into a cell without the layer of the particle ends along the
+        closed side or at its start (:func:`_along_the_closed_side`).
+        A stage or end point that leaves the mesh keeps the start
         position and gets ``status = OUTSIDE`` with the matching
         ``FailureReason``.  ``u``, ``v`` are the first stage's velocities (m/s),
         the terms included, and ``w`` is dz/dt (m/s) in the start cell (moving layers:
@@ -656,9 +755,12 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     walk = state.elem is not None
     # start cell: s0 and stage 1; from a fresh nearest node, a carried one may be stale (-1)
     e0, ok0, nn = locate_cells(mesh, state.lon, state.lat, state.elem)
-    e, found = e0, ok0
     moving, end_stretch = vel.stretch is not None, _stretch_at_end(vel, kwargs.get("stretch_end"))
     s0 = level_coord(mesh, e0, ok0, z=state.z, stretch=vel.stretch)
+    e = _deeper_at_the_side(mesh, state.lon, state.lat, s0, e0, ok0)
+    if e is not e0:
+        e0, s0 = e, level_coord(mesh, e, ok0, z=state.z, stretch=vel.stretch)
+    found = ok0
 
     def metres(e, found, s, stretch):
         # an unchanged s in the start cell keeps z (a particle at rest, or on land or below a
@@ -676,10 +778,8 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
             lon = wrap_lon(state.lon + a[n] * ks[-1][0])
             lat = clamp_lat(state.lat + a[n] * ks[-1][1])
             s = s0 + a[n] * ks[-1][2]
-            if walk or hook is not None or moving:   # the terms and J need the stage's cell
-                e, found, nn = locate_cells(mesh, lon, lat, e if walk else None)
-            else:                                # the interpolation searches it
-                e, found, nn = None, True, find_nearest_nodes(mesh, lon, lat)
+            e, found, nn = locate_cells(mesh, lon, lat, e if walk else None)
+            e = _deeper_at_the_side(mesh, lon, lat, s, e, found)
         else:
             lon, lat, s = state.lon, state.lat, s0
         U, V, W, ok_n = interp_side_velocity_3d(lon, lat, s, ok & found, mesh, sv, nn, time_dir,
@@ -706,21 +806,30 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
         lon, lat, s = (np.where(held, o, n_) for o, n_ in
                        ((state.lon, lon), (state.lat, lat), (s0, s)))
     e1, in_dom, _ = locate_cells(mesh, lon, lat, e if walk else None)   # end cell: the domain check and s -> z
+    if held.any():
+        e1 = np.where(held, e0, e1)          # it has not moved, and its level is one of this cell
     interp_failed = alive & ~ok
     domain_failed = ok & ~in_dom
     failed = interp_failed | domain_failed
     I._note_tried(state, domain_failed, lon, lat)
     lon, lat, s = (np.where(failed, o, n_) for o, n_ in
                    ((state.lon, lon), (state.lat, lat), (s0, s)))
+    made = in_dom & alive & ~(failed | held)
+    lon, lat, s, e1 = _along_the_closed_side(mesh, state, e0, lon, lat, s, e1, made)
     nn = find_nearest_nodes(mesh, lon, lat)
     status = state.status.copy()
     status[failed] = ParticleStatus.OUTSIDE
     z = np.where(~alive | failed, state.z, metres(e1, in_dom, s, end_stretch))
-    if hook is not None:
-        # a push over a bottom step ends on the bed of the shallower cell, as on node meshes
+    # who began in the water does not come to rest at a floor, where the velocity is zero; in the
+    # flow alone a seed below its floor stays where it is, a step with terms lifts it onto the bed.
+    # A level above the floor can be the depth of the floor: 1e-9 m is more than any rounding
+    low = made
+    if hook is None:
+        low = made & (s0 < _layers_of(mesh, e0, made)[2])
+        low &= (s >= _layers_of(mesh, e1, made)[2]) | (z > cell_floor(mesh, e1, made, end_stretch) - 1e-9)
+    if low.any():
         z_top = float(mesh.sides.vertical.nominal[0])
-        z = into_column(z, side_column(mesh, e1, in_dom & alive & ~(failed | held), z_top,
-                                       end_stretch), z_top)
+        z = into_column(z, side_column(mesh, e1, low, z_top, end_stretch), z_top)
     # vel_w in m/s: the first stage's ds/dt times the start cell's thickness
     _, e3 = cell_thickness(mesh, e0, ok0, np.floor(s0).astype(int), vel.stretch)
     w_ms = first[2] * e3
@@ -779,14 +888,17 @@ def side_column(mesh, e, ok, z_top: float, stretch=None) -> SideColumn:
                       None if stretch is None else _stretch_of(stretch, e, ok))
 
 
-def side_column_at(mesh, lon, lat, nearest, mask, z_top: float, stretch=None) -> SideColumn:
+def side_column_at(mesh, lon, lat, nearest, mask, z_top: float, stretch=None, z=None) -> SideColumn:
     """The :class:`SideColumn` of the positions ``lon, lat`` (deg): the cells are searched
     from the nearest nodes ``nearest`` where ``mask`` is True; elsewhere ``wet`` is False.
-    ``stretch`` as for :func:`side_column`."""
+    ``stretch`` as for :func:`side_column`.  ``z``: the depths of the particles (m) at the instant
+    of ``stretch``; with them a particle at a closed side has the column of the cell with its layer
+    (:func:`_cells_at`)."""
     e, ok = np.zeros(len(lon), dtype=np.int32), np.zeros(len(lon), dtype=bool)
     idx = np.flatnonzero(mask)
     if idx.size:
-        e[idx], ok[idx] = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
+        e[idx], ok[idx], _ = _cells_at(mesh, lon[idx], lat[idx], None if z is None else z[idx],
+                                       nearest[idx], stretch)
     return side_column(mesh, e, ok, z_top, stretch)
 
 
@@ -906,7 +1018,7 @@ def _horizontal_side_kick(start, state, mesh, dt, diffusion, column, z_top, stre
 # ---------------------------------------------------------------------------
 
 
-def module_bed(mesh, lon, lat, nearest, mask, z_top, stretch=None) -> np.ndarray:
+def module_bed(mesh, lon, lat, nearest, mask, z_top, stretch=None, z=None) -> np.ndarray:
     """The bed (m) at which the modules hold a particle: :data:`BED_GAP` above the floor of
     the cell that contains it, not above ``z_top``.
 
@@ -924,23 +1036,26 @@ def module_bed(mesh, lon, lat, nearest, mask, z_top, stretch=None) -> np.ndarray
         The depth of the sea surface (m).
     stretch : ndarray (E,) or None
         Moving layers: ``VelocityField.stretch`` at the instant; None = layers at rest.
+    z : ndarray (P,) or None
+        The depths of the particles (m), as for :func:`side_column_at`.
 
     Returns
     -------
     ndarray (P,)
         Depths, float64; ``z_top`` outside ``mask``, in a dry cell and outside every cell.
     """
-    return side_column_at(mesh, lon, lat, nearest, mask, z_top, stretch).bed
+    return side_column_at(mesh, lon, lat, nearest, mask, z_top, stretch, z).bed
 
 
-def module_bed_layer(mesh, lon, lat, nearest, mask, stretch=None) -> np.ndarray:
+def module_bed_layer(mesh, lon, lat, nearest, mask, stretch=None, z=None) -> np.ndarray:
     """The thickness (m) of the lowest wet layer of the cell that contains a particle
     (:func:`cell_thickness`); the arguments are those of :func:`module_bed`.  Float64, 0 outside
     ``mask``, in a dry cell and outside every cell."""
     out = np.zeros(len(lon))
     idx = np.flatnonzero(mask)
     if idx.size:
-        e, ok = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
+        e, ok, _ = _cells_at(mesh, lon[idx], lat[idx], None if z is None else z[idx], nearest[idx],
+                             stretch)
         levels = np.where(ok, mesh.sides.cell_levels[np.where(ok, e, 0)], 0)
         thick = cell_thickness(mesh, e, ok, np.maximum(levels - 1, 0), stretch)[1]
         out[idx] = np.where(levels > 0, thick, 0.0)
@@ -967,8 +1082,8 @@ def module_layer(mesh, lon, lat, z, nearest, mask, stretch=None) -> Tuple[np.nda
     layer_dz = np.full(len(lon), mesh.sides.vertical.thickness(0, 0, 0))
     idx = np.flatnonzero(mask)
     if idx.size:
-        e, ok = find_containing_elements(mesh, lon[idx], lat[idx], nearest[idx])
-        k = np.floor(level_coord(mesh, e, ok, z=z[idx], stretch=stretch)).astype(int)
+        e, ok, s = _cells_at(mesh, lon[idx], lat[idx], z[idx], nearest[idx], stretch)
+        k = np.floor(s).astype(int)
         lowest = mesh.sides.cell_levels[np.where(ok, e, 0)] - 1
         layer[idx], layer_dz[idx] = cell_thickness(mesh, e, ok, np.minimum(k, lowest), stretch)
     return layer, layer_dz
@@ -981,6 +1096,10 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
                       nearest=None, hold_bed=False, stretch=None, method="linear"):
     """Value of a cell scalar at particle positions: that of the containing cell, never
     interpolated from cell to cell.
+
+    At a closed side, within the tolerance of the search, that is the cell with the layer of the
+    particle, as in the step (:func:`_cells_at`).  Decided where one of the fields is layer-wise,
+    then for all of them.
 
     A field on the layers (``K`` rows) is linear in depth between the centres of the layers of
     this cell, constant above the first and below the last centre; the lowest layer counts with
@@ -1037,16 +1156,15 @@ def sample_side_cells(values, mesh, lons, lats, zs=None, *, alive=None,
         return outs if many else outs[0]
     nn = (find_nearest_nodes(mesh, lons[idx], lats[idx]) if nearest is None
           else np.asarray(nearest)[idx])
-    e, ok = find_containing_elements(mesh, lons[idx], lats[idx], nn)
+    layered = any(v.ndim == 2 for v in fields)
+    e, ok, s = _cells_at(mesh, lons[idx], lats[idx],
+                         np.asarray(zs, dtype=np.float64)[idx] if layered else None, nn, stretch)
     e = np.where(ok, e, 0)
     levels = mesh.sides.cell_levels[e]
     land = ~ok | (levels == 0)
-    if any(v.ndim == 2 for v in fields):
-        # the level coordinate of the containing cell, as the step measures it:
-        # at or below the column's floor (s >= cell_levels) is land, NaN, or
-        # (hold_bed) the lowest wet layer
-        s = level_coord(mesh, e, ok, z=np.asarray(zs, dtype=np.float64)[idx],
-                        stretch=stretch)
+    if layered:
+        # at or below the column's floor (s >= cell_levels) is land, NaN, or (hold_bed) the
+        # lowest wet layer
         layer = np.floor(s).astype(int)
         if hold_bed:
             layer, below = np.minimum(layer, levels - 1), land

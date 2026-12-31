@@ -571,7 +571,7 @@ def test_dry_vertex_left_out_fesom14(tmp_path):
     east = DAY * hand / (np.cos(np.deg2rad(lat0)) * METERS_PER_DEG_LAT)
     assert abs(tr["lon"][0, 0] - (lon0 + east)) <= 1e-9 * abs(east)
     assert tr["lat"][0, 0] == lat0
-    assert tr["z"][0, 0] == z0                       # no bed clamp
+    assert tr["z"][0, 0] == np.nextafter(10.0, 0.0)  # the seed was below the bed of its triangle
 
 
 # ---------------------------------------------------------------------------

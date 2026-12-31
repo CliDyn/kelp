@@ -144,8 +144,9 @@ correctly, \cref{sec:mesh-fesom14}.) For sigma meshes the orientation $\sigma=1$
 assumed by \cref{eq:sigma} but is \emph{not} validated when the mesh is read: a file written with the
 opposite ordering would silently invert the column.}
 
-On z-level meshes $\eta$ does not enter the vertical path at all: the layer search, the
-vertical-velocity profile and the depth clamp depend only on the fixed levels and the per-node floor.
+On z-level meshes $\eta$ does not enter the vertical path at all: the layer search and the
+vertical-velocity profile depend only on the fixed levels and the per-node floor, and the bed rule
+depends on the fixed levels and the bed of the cell (\cref{sec:vert-clamp}).
 On sigma meshes $\eta$ sets the column thickness everywhere, and the column that matters is the one
 \emph{at the particle}: every routine below uses $H_p$, the column thickness interpolated to the
 particle position by the same horizontal method as the vertical velocity (\cref{sec:vert-whoriz}).
@@ -312,8 +313,8 @@ rule.}
 \end{figure}
 
 \paragraph{Walls at depth.} A column is \emph{wet} at the particle depth when $z\le d_c$, with $d_c$ the
-node's \code{mesh.depth} --- the bed the end-of-step clamp of \cref{sec:vert-clamp} uses --- or the
-element's \code{elem\_bed}. A NaN particle depth is read as $+\infty$, the layer path's reading of a NaN
+node's \code{mesh.depth} or the element's \code{elem\_bed} (a z-level run keeps the particle itself above the
+bed of its cell, \cref{sec:vert-clamp}). A NaN particle depth is read as $+\infty$, the layer path's reading of a NaN
 depth, and is therefore dry wherever the bed is finite. A member whose bed lies above the particle is
 \emph{dry}, and it is treated as a wall, like the coast: it is left out of the interpolation. We emphasize
 that this is neither a zero velocity, which would brake every particle travelling along the wall, nor the
@@ -345,8 +346,8 @@ the edge least-squares scheme (a singular fit over the own element and its wet n
 area-weighted mean of the wet members, $\sum_e A_e f_e(z)/\sum_e A_e$, with the element areas of
 \cref{sec:hvel-quad}; the barycentric scheme, in either layout, takes the equal-weight mean of the
 remaining vertex values when their weights sum below $10^{-12}$ (the particle on a left-out vertex).
-Second, when no member is wet --- possible, because the end-of-step clamp uses the nearest node's bed
-only --- the node-layout scheme reads the vertex with the largest bed (the first on ties) and the element
+Second, when no member is wet --- possible, for example, at an inner Runge--Kutta stage that overshoots a step
+of the bed, or with a seed released below the bed --- the node-layout scheme reads the vertex with the largest bed (the first on ties) and the element
 schemes read the containing element, each at its last usable point; the least-squares scheme, whose ring
 does not need the containing element, searches for it in this case only --- a particle outside the mesh
 fails, and a containing element that the search finds outside the ring and wet at $z$ is read at $z$. Third, when the containing element of the edge least-squares scheme is itself dry, the scheme
@@ -767,29 +768,66 @@ layers together with the motion of the layers gives \code{w} of the files to 1 t
 
 \section{Depth clamping at the surface and the floor}\label{sec:vert-clamp}
 
-After the vertical position is advanced, the depth is clamped into the admissible range, and the
-limits differ by family. On a z-level mesh with velocities at nodes or elements the depth is clamped into $[\,z_0,\ d_{\text{nn}}\,]$ --- the
-surface interface and the per-node sea floor of the nearest node --- and neither $\eta$ nor any
-minimum-thickness parameter enters. On a sigma mesh the depth is clamped into
+After the flow advances a particle, its depth is held inside the water column: at the surface by clamping,
+and at the sea floor by a rule that depends on the vertical coordinate and mesh family. No configuration key
+switches the bed rule on; it applies to every three-dimensional run, while two-dimensional runs are unchanged.
+
+\paragraph{Z-level node and element meshes (FESOM2, FESOM~1.4, HEALPix).} The depth is clamped above at the
+surface interface $z_0$, and the sea floor is a wall at the bed of the \emph{cell} that holds the particle:
+the element on FESOM2 (\code{zbar\_e\_bottom} or \code{nlevels}, or the shallowest corner node without them)
+and on FESOM~1.4 (the shallowest corner node), and the pixel on HEALPix (\code{mesh.metadata["node\_is\_cell"]}).
+The rule compares the two ends of the flow step (\fn{BedRule.keep}):
+\begin{itemize}
+  \item A particle above the bed of its cell is unchanged.
+  \item \emph{A step of the bed is a wall.} A particle that enters another cell whose bed lies above its
+    depth (capped first by the bed of its starting cell) keeps its depth and the component of its
+    displacement parallel to the wall face, counted from the start of the step. If that path meets a second
+    closed face, the component of the full displacement along the second face is tried; if that is blocked
+    too (a corner), off the mesh, or over land, the particle stays at the start of the step. On HEALPix the
+    wall is the bisector plane halfway between the centres of the two pixels.
+  \item \emph{Onto the bed.} Otherwise --- a particle that sank within its cell or over flat ground, or a seed
+    below the bed --- it is placed on the bed of its cell. On element meshes, ``on the bed'' is the last
+    floating-point number above it (\fn{np.nextafter}), because at the exact depth of a level
+    \fn{find\_layer} reads the layer below, which beside a step of the bed is rock in that element; no
+    tolerance or length parameter is needed.
+  \item On an edge or node shared by cells, the deepest bed counts. No status changes: particles stay
+    \code{ALIVE}.
+\end{itemize}
+In a step the bed rule runs right after the flow, followed by the ice-shelf rule (on cavity meshes),
+horizontal and vertical random kicks, coast rules, and physics modules. When any particle met a wall or was
+placed on the bed, the end of the run prints one summary line naming how many particles and steps went along
+a wall, were held back at the start, or came onto the bed.
+
+\paragraph{Side-velocity (C-grid) meshes.} On a side-velocity mesh (NEMO \conf{cgrid}, MITgcm, Oceananigans,
+MOM6, ICON-O, ROMS, \code{lonlat\_centre}), the depth is clamped at the surface, and a wall at the bed is
+counted in layers rather than metres (\fn{\_along\_the\_closed\_side}): a side is closed where the cell
+behind it lacks the particle's layer. The model carries no flow through a closed side, but windage, Stokes
+drift, a module, or a long step can push a particle across one; it then keeps its layer and the component of
+its way along the closed side, or stays at the start of the step in a corner. Two cells with the same number
+of layers have no wall between them (matching the model): with partial bottom cells a particle keeps its
+fractional place inside the layer, so its depth in metres can jump by the difference in layer thickness. A
+particle that sinks to or below the floor of its own cell during a step is placed on the bed (\SI{1}{\milli\metre}
+above the floor, \fn{BED\_GAP}), also without a physics module. A \emph{seed} released below the floor of its
+cell stays below it with zero velocity unless a module or a kick lifts it onto the bed. On a shared edge of a
+turned grid, the deeper cell counts (\fn{\_deeper\_at\_the\_side}).
+
+\paragraph{Sigma meshes (FESOM-C, FVCOM).} On a sigma mesh the depth is clamped into
 $[\,0,\ \max(H_p-z_{0b},\,0)\,]$, with $H_p$ the end-of-step column at the particle and $z_{0b}$ (default
-\SI{0.1}{\metre}) holding the particle a fixed distance above the bed. The clamp is applied at every
-step, so in a passive run a particle that reaches the floor is not removed but tracks along it, in contrast to
-a particle that leaves the horizontal domain, which is flagged and removed (\cref{ch:lifecycle}).
+\SI{0.1}{\metre}) holding the particle a fixed distance above the bed. In a passive run a particle that
+reaches the floor is not removed but tracks along it, in contrast to a particle that leaves the horizontal
+domain, which is flagged and removed (\cref{ch:lifecycle}).
 
-On a side-velocity mesh the depth is held at the surface only. A particle that the flow brings below the floor of its cell stays
-\code{ALIVE} there with zero velocity; where a module adds a velocity or a random kick acts, it is put on the bed of the cell,
-\SI{1}{\milli\metre} above the floor.
-
-On a FESOM2 mesh with ice-shelf cavities the clamp does not know the ice; a rule of its own follows it
+On a FESOM2 mesh with ice-shelf cavities the bed rule does not know the ice; a rule of its own follows it
 (\cref{sec:vert-ice-shelf}).
 
 \paragraph{Vertical motion from physics modules.} When a three-dimensional run configures physics modules that
 write a vertical velocity or a vertical boundary outcome (\code{velocity.vertical}, \code{boundary.surface} or
 \code{boundary.bottom}, such as the built-in \code{buoyancy} and \code{dvm} modules), an additional
 \emph{vertical column step} runs immediately after the deterministic step and before the periodic fold
-(\cref{sec:mod-column}). Operating on every \code{ALIVE} particle within the same column bounds as the clamp
-above --- $[z_0, d_{\text{nn}}]$ on z-level meshes and $[0, \max(H_p - z_{0b}, 0)]$ from the end-of-step
-surface on sigma meshes, and on side-velocity meshes from the surface to \SI{1}{\milli\metre} above the floor of the containing cell --- the column step advances the depth through $N_{\mathrm{sub}}$ sub-steps of length
+(\cref{sec:mod-column}). Operating on every \code{ALIVE} particle within the same column bounds as above ---
+from $z_0$ to the bed of the containing cell on z-level node and element meshes, $[0, \max(H_p - z_{0b}, 0)]$
+from the end-of-step surface on sigma meshes, and on side-velocity meshes from the surface to \SI{1}{\milli\metre}
+above the floor of the containing cell --- the column step advances the depth through $N_{\mathrm{sub}}$ sub-steps of length
 $\dt_{\mathrm{sub}} = \dt_{\text{step}} / N_{\mathrm{sub}}$, combining the vertical $A_z$ diffusion kick (taken
 over from the integrator step function when active; \cref{sec:diff-vertical}) with the sum of all configured
 \code{vertical\_velocity} module terms (positive down) on top of the ocean vertical advection already applied
@@ -797,16 +835,25 @@ by the integrator. Strict crossings of $z_{\text{top}}$ or $z_{\text{bot}}$ insi
 configured surface or bed outcome --- either clamping the particle \code{ALIVE} or proposing \code{SURFACED},
 \code{SETTLED} or \code{RETIRED} to the status resolver (\cref{sec:mod-statuses}) --- and on a sigma mesh and with moving layers a \code{SETTLED} particle tracks the moving end-of-step bed depth at every step.
 
-\codenote{The keys \conf{Dmin} ($D_{\min}$) and \conf{z0b\_min} ($z_{0b}$) are consumed only on sigma
-meshes; the z-level clamp uses neither (nor $\eta$). $z_{0b}$ is a geometric clamp offset, not a
+\codenote{Limits of the bed wall: a corner can hold a particle while the current points into it; because only
+the two ends of a step are compared, a step longer than a cell can cross a narrow ridge; middle stages of RK2
+and RK4 can sample zero velocity behind a wall (reduced by a shorter \conf{numerics.dt}); a backward run is
+not the exact reverse where a particle met a wall; FESOM2 meshes without \code{zbar\_e\_bottom} or
+\code{nlevels} fall back to the shallowest node, which can lie deeper than the element (use
+\code{fesom.mesh.diag.nc}); and FESOM~1.4 shaved cells below the shallowest node \citep{wang2014fesom14} are
+closed. The keys \conf{Dmin} ($D_{\min}$) and \conf{z0b\_min} ($z_{0b}$) are consumed only on sigma
+meshes; the z-level bed rule uses neither (nor $\eta$). $z_{0b}$ is a geometric clamp offset, not a
 roughness length in any physics. The sigma surface clamp holds the particle at a literal $\depx=0$
 rather than at $(1-\sigma_0)H$, so it coincides with the top interface only when $\sigma_0=1$ exactly.}
 
-\codeanchor{Depth clamping is \fn{clamp\_depth} (z-level, limits $[z_0,d_{\text{nn}}]$) and
-\fn{clamp\_depth\_sigma} (sigma, limits $[0,\max(H_p-z_{0b},0)]$) in the respective vertical modules,
-invoked by \fn{\_clamp\_z} (\srcfile{numerics/integrators.py}); the defaults
-$D_{\min}=\SI{0.5}{\metre}$, $z_{0b}=\SI{0.1}{\metre}$ are set in \srcfile{core/config.py}. The vertical column
-step is \fn{ColumnStep} (\srcfile{engine/column.py}).}
+\codeanchor{The cell bed is \fn{CellBed}, \fn{bed\_of} and \fn{beds\_at} (\srcfile{numerics/bed.py}); the
+z-level bed rule is \fn{BedRule} (\srcfile{engine/bed.py}) with \fn{along\_the\_ice} and
+\fn{along\_the\_pixels} (\srcfile{engine/coast.py}); the side-velocity wall is \fn{\_along\_the\_closed\_side}
+and \fn{\_deeper\_at\_the\_side} (\srcfile{numerics/side\_velocity.py}); direct step calls without \code{bed=}
+keep \fn{clamp\_depth} (\srcfile{numerics/vertical.py}, per-node floor) and sigma runs use
+\fn{clamp\_depth\_sigma} (\srcfile{numerics/vertical\_sigma.py}, defaults $D_{\min}=\SI{0.5}{\metre}$,
+$z_{0b}=\SI{0.1}{\metre}$ in \srcfile{core/config.py}). The vertical column step is \fn{ColumnStep}
+(\srcfile{engine/column.py}).}
 
 \section{Under an ice shelf}\label{sec:vert-ice-shelf}
 

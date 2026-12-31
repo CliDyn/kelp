@@ -16,9 +16,13 @@ import yaml
 
 from kelp import seedcheck
 from kelp.core.config import AppConfig, load_config, unknown_keys
+from kelp.core.geometry import METERS_PER_DEG_LAT as MPD
+from kelp.core.mesh import find_containing_elements, find_nearest_nodes
 from kelp.core.particles import ParticleStatus as S, StatusReason as R, describe_statuses
+from kelp.statistics import FlowSampler
 from tests._info_refusal import refusal
 from tests import _shelf_case as shelf
+from tests._bed_case import stair
 from tests._shelf_case import kelp, line
 
 SINK = {"buoyancy": {"w_sink": {"source": "constant", "value": 0.005},
@@ -106,7 +110,7 @@ def test_seeds_are_counted_against_the_mesh(sloping, tmp_path):
     assert info.err.splitlines() == [f"warning: {out}", f"warning: {bed}"]
     with xr.open_dataset(tmp_path / "tracks.nc") as ds:       # what the line says is what happens
         assert ds["status"].values[3, 0] == S.OUTSIDE
-        assert ds["z"].values[2, 0] == 60.0
+        assert ds["z"].values[2, 0] == np.nextafter(60.0, 0.0)
 
 
 def test_clean_seeds_give_no_warning(sloping, tmp_path):
@@ -140,6 +144,51 @@ def test_the_run_searches_the_nearest_nodes_of_the_seeds_once(flat, tmp_path, mo
     cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=2)
     kelp("run", cfg)
     assert calls == []
+
+
+def test_a_seed_below_the_bed_of_its_element_is_counted():
+    """The point lies in a 20 m element; its nearest node, on the edge to the next, is 40 m deep."""
+    mesh = stair([40.0, 20.0], layout="node").mesh
+    lon, lat, z = np.array([0.11]), np.array([0.03]), np.array([30.0])
+    check = seedcheck.check_seeds(mesh, lon, lat, z, three_d=True)
+    assert mesh.depth[check.nearest[0]] == 40.0
+    assert (check.below, check.first_below) == (1, 0), "not below the bed of its element"
+    assert check.excess_m == pytest.approx(10.0, abs=1e-9)
+
+
+def test_a_seed_on_an_edge_at_the_deeper_bed_is_not():
+    """The element found at the edge is the shallow one; the deeper bed of the two counts."""
+    mesh = stair([20.0, 40.0], layout="node").mesh
+    lon, lat = np.array([0.1]), np.array([0.05])
+    elem, _ = find_containing_elements(mesh, lon, lat, find_nearest_nodes(mesh, lon, lat))
+    assert mesh.metadata["elem_bed"][elem[0]] == 20.0
+    check = seedcheck.check_seeds(mesh, lon, lat, np.array([40.0]), three_d=True)
+    assert check.below == 0, "the bed of the element found, not the deeper one at the edge"
+    check = seedcheck.check_seeds(mesh, lon, lat, np.array([41.0]), three_d=True)
+    assert check.below == 1 and check.excess_m == pytest.approx(1.0, abs=1e-9)
+
+
+def test_a_seed_written_at_bed_depth_is_not_moved(tmp_path):
+    """``FlowSampler.bed_depth`` in a 20 m element beside a 40 m node: the run takes the seed at
+    that depth, and it moves with the current of the water."""
+    case = shelf.build(tmp_path, depth=lambda lon, lat: np.where(lon < 1.0, 40.0, 20.0),
+                       at_centres=True)
+    lon, lat = 1.02, 60.23
+    cfg = shelf.config(case, tmp_path, [[lon, lat, 0.0]], dt=1800.0,
+                       time={"start_date": "2010-01-02T00:00:00", "start_time_idx": None, "n_steps": 1})
+    with FlowSampler(cfg) as sampler:
+        bed = float(sampler.bed_depth(lon, lat)[0])
+    np.savetxt(tmp_path / "seeds.dat", [[lon, lat, bed]], fmt="%.17g")
+    ran = kelp("run", cfg)
+    assert ran.code == 0, ran.err
+    assert "0 below the bed" in line(ran.out, "Seeds:")
+    with xr.open_dataset(tmp_path / "tracks.nc") as ds:
+        z, x = ds["z"].values[0], ds["lon"].values[0]
+        start = ds["release_lon"].values[0]
+    np.testing.assert_array_equal(z, z.dtype.type(bed))          # after the one step
+    moved = 0.1 * 1800.0 / (MPD * np.cos(np.radians(lat)))
+    assert x[0] - start == pytest.approx(moved, rel=1e-3), "not the current of the water"
+    assert bed == np.nextafter(20.0, 0.0), "not the bed of the element"
 
 
 def test_sigma_bed_is_the_still_water_depth(sloping):

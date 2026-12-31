@@ -21,9 +21,10 @@ the surrounding nodes or element centres to the particle position, and
 \emph{reconstructed in time}, from the bracketing stored snapshots to the substep
 time required by the integrator. The integrator \emph{advances} the position, and
 finally the \emph{boundary conditions} are applied: a particle that has left the
-domain is flagged and its step undone, while a particle that has reached the
-surface or the sea floor is clamped. The result is recorded at a prescribed
-cadence.
+domain is flagged and its step undone, while a particle that reaches the
+surface is clamped and one that meets the sea floor is kept above the bed of its
+cell, with steps of the bed acting as walls on z-level and side-velocity meshes.
+The result is recorded at a prescribed cadence.
 
 This decomposition --- locate, interpolate in space, reconstruct in time,
 integrate, apply boundary conditions, record --- is realized directly in the
@@ -185,7 +186,9 @@ time loop is \fn{run\_single\_realization} (\srcfile{tracking.py}).}
     6.\ re-locate; test containment\\
     7.\ commit, or revert, flag \code{OUTSIDE}\\
     \phantom{7.\ }and record the failure reason\\
-    8.\ \emph{(3-D)} clamp $\depx$ to surface/floor\\
+    8.\ \emph{(3-D)} surface clamp \& bed rule\\
+    \phantom{8.\ }\emph{(wall/bed on z-levels \& C-grids,}\\
+    \phantom{8.\ }\emph{clamp on sigma)}\\
     9.\ diffusive kicks, re-checked\\
     \phantom{9.\ }\emph{(vertical $A_z$ moves to \code{ColumnStep}}\\
     \phantom{9.\ }\emph{when the column step is active)}};
@@ -261,10 +264,13 @@ velocity as missing wherever the particle did not move with that component throu
 The boundary conditions are applied inside the step, immediately after the position is advanced. The
 containing-element test serves as the domain check: a particle whose new position is not contained by any
 element --- whether it has crossed an open boundary or left a coastline --- has its step undone and its status
-set to \code{OUTSIDE}. Vertical limits in a passive run, by contrast, are enforced by clamping rather than
-removal: a particle that would cross the surface or the local sea floor is held at that limit
-(\cref{ch:vertical,ch:lifecycle}); with physics modules, strict crossings inside the vertical column step can
-instead emit absorbing outcomes (\code{SURFACED}, \code{SETTLED}, or \code{RETIRED}; \cref{sec:mod-column}).
+set to \code{OUTSIDE}. Vertical limits in a passive run, by contrast, keep the particle \code{ALIVE} rather than removing it:
+after the flow, the depth is clamped at the surface and kept above the bed of the cell --- with steps of the
+bed acting as walls on z-level and side-velocity meshes, and a column clamp on sigma meshes --- followed by
+the ice-shelf ceiling rule on cavity meshes, the horizontal and vertical random kicks, coast checks, and
+physics modules (\cref{ch:vertical,ch:lifecycle}); with physics modules, strict crossings inside the vertical
+column step can instead emit absorbing outcomes (\code{SURFACED}, \code{SETTLED}, or \code{RETIRED};
+\cref{sec:mod-column}).
 With the option \code{-v} the loop prints, per step, the time spent reading (\code{io=}), stepping
 (\code{step=}), beaching (\code{beach=}), the in-run statistics (\code{stat=}) and recording (\code{rec=})
 (\cref{sec:perf-measure}). A run with statistics writes a generation of its statistics store after its last

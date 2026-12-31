@@ -179,7 +179,7 @@ layers at rest: the kick is made there, at the depth $\depx/J$ with the time $\d
 in metres the particles then spread as $A_z$ says, and an even column stays even. Before any output file is created (in \code{kelp run},
 \code{kelp info}, and \fn{FlowSampler}), \fn{readers.check\_az\_source} validates the reader, dimension, step
 keys, variable presence, vertical staggering, and starting-record wet values. The column bounds are the
-surface (under an ice shelf the base of the ice) to the nearest node's floor on a z-level node or element mesh, the surface to the containing wet
+surface (under an ice shelf the base of the ice) to the bed of the containing cell on a z-level node or element mesh, the surface to the containing wet
 cell's bed ($\text{floor} - \SI{1e-3}{\metre}$, with moving layers the floor at the end of the step) on a three-dimensional side-velocity mesh (with wet alive
 particles projected into $[z_{\text{top}}, \text{bed}]$ by \fn{into\_column} before kicks act, so a seed below
 a wet cell's floor moves to the bed on its first step, while surfaced particles receive the horizontal kick at
@@ -266,8 +266,9 @@ The kicked position is checked like any other: on node and element meshes (and i
 side-velocity meshes), a kick that leaves the mesh returns the particle to its position at the \emph{start}
 of the step with status \code{OUTSIDE}. In three dimensions only the \conf{uniform}/split and \conf{hastings1970}/split combinations are
 available for the horizontal kick, and the kick is made at constant depth. On node and element meshes a kick
-that would end below the bed there is refused, and the particle stays where the deterministic step has left it:
-kicks are then refused from both sides of a slope alike, and evenly filled water stays even. On three-dimensional
+that would end below the bed there --- the bed of the containing cell on z-levels, or the end-of-step column
+less $z_{0b}$ on sigma meshes --- is refused as a whole, and the particle stays where the deterministic step
+has left it: kicks are then refused from both sides of a slope alike, and evenly filled water stays even. On three-dimensional
 side-velocity meshes (\conf{uv\_interp: side}), horizontal diffusion requires equal \conf{kh\_zonal} and
 \conf{kh\_meridional} (or \conf{var\_kh} with \conf{hastings1970}) and shrunk partial cells (\code{cell\_metres = "shrunk"}; porous partial cells and
 unequal $K_h$ are refused), and a horizontal kick ending in a dry cell or below the end cell's bed is

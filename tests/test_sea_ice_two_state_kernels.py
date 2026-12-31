@@ -85,6 +85,8 @@ class Steps:
         self.resolved = _resolved(settings, vertical=vertical, time_dir=time_dir, dt=dt,
                                   depth=self.bed, levels=levels)
         mesh = SimpleNamespace(sides=None, depth=self.bed, z_levels=np.asarray(levels, dtype=np.float64),
+                               sigma=np.asarray(levels, dtype=np.float64),
+                               metadata={"node_is_cell": True},     # every node is a cell: no elements
                                vertical_coord="zlevel", rotation=None)
         numerics = SimpleNamespace(dt=dt, integrator="rk4", w_interp="nearest", Dmin=1.0,
                                    z0b_min=1e-3, diffusion=SimpleNamespace(seed=1))

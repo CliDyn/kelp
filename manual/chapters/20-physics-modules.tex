@@ -993,8 +993,12 @@ only the warning summary and are stripped before attributes or drivers are built
 \subsection{Discrete sub-step equations and column bounds}\label{sec:mod-column-eqs}
 
 At the start of \fn{ColumnStep.step}, the host prepares end-of-step column bounds $[z_{\text{top}},
-z_{\text{bot}}]$ for every \code{ALIVE} particle: on node z-level and HEALPix meshes, $z_{\text{top}} =
-z_{\text{levels}}[0]$ (under an ice shelf the base of the ice) and $z_{\text{bot},i} = \max(\text{depth}[\text{nn}_i], z_{\text{top}})$; on
+z_{\text{bot}}]$ for every \code{ALIVE} particle: on node and element z-level meshes and HEALPix,
+$z_{\text{top}} = z_{\text{levels}}[0]$ (under an ice shelf the base of the ice) and $z_{\text{bot},i}$ is
+the bed of the containing cell (\fn{\_zlevel\_bed} via \fn{numerics/bed.py:beds\_at}, falling back to
+$\text{depth}[\text{nn}_i]$ outside the mesh, raised to $z_{\text{top}}$; \code{UpdateStep}'s \code{on\_bed}
+and \code{PostStep}'s $z_{\text{bot}}$ use the same cell bed, whereas \code{depth\_nn} keeps the nearest
+node for iceberg grounding and sea-ice gates); on
 side-velocity meshes, \fn{module\_bed} sets $z_{\text{bot},i} = \max(\text{cell\_floor}_i - \text{\fn{BED\_GAP}},
 z_{\text{top}})$ with $\text{\fn{BED\_GAP}} = \SI{1e-3}{\metre}$ (\cref{sec:mod-sides}); on sigma meshes (FESOM-C, FVCOM), $z_{\text{top}} = 0$ and
 \begin{equation}\label{eq:mod-sigma-bed}
@@ -1933,13 +1937,16 @@ In the vertical column step and in \code{post\_step}, the bed is the floor of th
 own partial thickness, lifted by $\text{\fn{BED\_GAP}} = \SI{1e-3}{\metre}$ (\fn{module\_bed} in
 \srcfile{numerics/side\_velocity.py}, capped below at $z_{\text{top}}$). At the exact floor
 ($s = \text{cell\_levels}$) the side-velocity kernel returns zero velocity, so holding a particle
-\SI{1}{\milli\metre} above the floor lets a particle clamped \code{ALIVE} move with the bottom current. The floor is a staircase:
-at a step up the side of the lowest layer is closed, so such a particle stops in front of it at any sinking
-speed, and below a step down it starts in the slow water beside the closed side. The path along the bed is good
-on a flat floor; the run gives no transport of bed particles up a slope or across a shelf break (the log says
-so). In three-dimensional runs with \conf{windage} or \conf{stokes}, \fn{into\_column} places any wet alive
-particle below its end cell's bed onto that bed before kicks and the column step, so waves and wind can lift a
-particle at the bed over a bottom step, which the current alone cannot do. Bed contact, \code{to\_settled}, and \code{to\_retired} all use this same depth. In \code{update\_state},
+\SI{1}{\milli\metre} above the floor lets a particle clamped \code{ALIVE} move with the bottom current. The floor is a staircase counted in layers:
+a side is closed where the neighbour lacks the particle's layer (\fn{\_along\_the\_closed\_side}), so a particle
+pushed against a closed side by windage, Stokes drift, a module, or a long step slides along that side (or
+stays at the start of the step in a corner) rather than climbing onto the step. Two cells with the same
+number of layers have no wall between them (partial bottom cells keep their fractional layer $s$, so depth in
+metres can jump). A particle that sinks below the floor of its own cell during a step is placed on the bed
+(\SI{1}{\milli\metre} above the floor) via \fn{into\_column}, also without a module, while a seed released
+below the floor stays there with zero velocity unless a module or kick lifts it onto the bed. On a shared
+edge of a turned grid, the deeper cell counts (\fn{\_deeper\_at\_the\_side}, \fn{\_cells\_at}). Bed contact,
+\code{to\_settled}, and \code{to\_retired} all use this same depth. In \code{update\_state},
 \fn{module\_layer} reads the layer index and layer thickness from the containing cell (\fn{cell\_thickness}).
 Preflight computes the mesh-wide $\Delta z_{\min}$ used for \conf{dvm} sub-steps and layer-crossing guards
 as the smallest thickness over all wet cells (\fn{\_dz\_min\_sides} in \srcfile{engine/preflight.py}), so

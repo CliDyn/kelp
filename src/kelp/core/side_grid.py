@@ -332,6 +332,13 @@ class SideGrid:
         return np.where(self.closed_sides, 0, n).astype(np.int32)
 
     @cached_property
+    def level_tops(self) -> np.ndarray:
+        """Minus the wet levels of every cell, ``(E,)`` int32: the steps of the sea floor as the
+        ``top`` of :func:`kelp.engine.coast.along_the_ice`, with the depth ``-(k + 1)`` in layer
+        ``k``."""
+        return -self.cell_levels
+
+    @cached_property
     def az_columns(self) -> Tuple[np.ndarray, np.ndarray]:
         """The interfaces and the floors on which the vertical diffusivity ``A_z`` lives.
 

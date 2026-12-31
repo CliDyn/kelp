@@ -87,7 +87,8 @@ by `_apply_beaching_hook` (§5). `on_failure` leaves icebergs alone too, so
 stays where the step began and may drift away later (`iceberg/inputs.md` §7).
 
 Throughout, the key quantity is the **raw column height** at the particle's
-nearest mesh node:
+nearest mesh node (kept at the nearest node on purpose, unlike the 3-D bed wall
+of [vertical/bounds.md](vertical/bounds.md) §4):
 
 ```
 H_raw = mesh.depth[node]                  (when sea-surface height is not used)
@@ -545,8 +546,8 @@ never `BEACHED`, even if the step ended over land.
   column; a kick over an open edge reverts to the step start as `OUTSIDE`
   (`OUT_OF_BOUNDS`) ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) section 4b).
 - **3-D horizontal diffusion kicks on node and element meshes:** a kick over a strip of
-  land that would end above a bed shallower than the particle is refused as a kick below
-  the bed; the particle stays `ALIVE` at its place ([diffusion.md](diffusion.md) section 3).
+  land that would end below the bed of the end cell is refused as a kick below
+  the bed; the particle stays `ALIVE` at its place ([diffusion.md](diffusion.md) section 3, [vertical/bounds.md](vertical/bounds.md) §4).
 - **All other particles:** the particle reverts to its step-start position and
   depth (and step-start element) and ends as at the coast -- `BEACHED` (reason
   `NONE`) when beaching is enabled (directly on C-grid meshes, or via the

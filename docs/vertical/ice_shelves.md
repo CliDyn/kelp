@@ -148,8 +148,8 @@ of the same step. Without vertical mixing a random walk is purely horizontal: a 
 its depth and never comes under ice whose base lies deeper than the particle. Use `az_enabled` together with `kh_zonal` and `kh_meridional` when
 the question is how much water is exchanged below the front.
 
-**Vertical mixing** (`numerics.diffusion.az_enabled`, a constant or a field) acts between the base and the bed, as it
-does between the surface and the bed in the open sea. The mixing is made after the rule of the table, in the column
+**Vertical mixing** (`numerics.diffusion.az_enabled`, a constant or a field) acts between the base and the bed of the cell ([bounds.md](bounds.md) §4), as it
+does between the surface and the bed in the open sea. The mixing is made after the bed rule ([bounds.md](bounds.md) §4) and the rule of the table, in the column
 where the particle then is. An evenly filled column below the ice stays even.
 
 ### 6.5 Physics modules, wind, waves and light below the ice
@@ -253,7 +253,7 @@ A particle in the open sea above no ice, but inside the box, counts as inside: k
   ice gives its first layer of water, a node in open water its own current at the depth of the stage. In an element
   at the front the two are mixed.
 - **A backward run** (`mode.time_dir: -1`) follows the same rules, but it is not the exact reverse of a forward run
-  where the ice held or moved a particle. The same is true at the bed.
+  where the ice held or moved a particle. The same is true at the bed ([bounds.md](bounds.md) §4).
 - **`mode.max_levels`** must keep water below the deepest base of interest. Where it keeps no layer of water, the ice is closed at every
   depth (6.4).
 - **The ice does not melt and gives no melt water**, and its base does not move.

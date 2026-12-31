@@ -251,8 +251,7 @@ All messages begin with `cell-centre reader:` unless the table shows another beg
 ### At the end of the run
 
 `outside: ... left the water at the coast` counts particles that a step carried across a corner of the coast; they end where that step began.
-`alive: ... are below the floor of their cell` counts those carried across a step in the floor. The speed is 0 there and they stay, alive. In tests with 5000 particles the two together were 10 in 3 days in the German Bight with a step of 600 s, 2 with
-150 s, and 0 to 2 in 20 days in the other regions. Take a shorter `numerics.dt`, or use `numerics.beaching` ([beaching.md](beaching.md)).
+`alive: ... are below the floor of their cell` counts seeds placed below the floor of their cell (steps against a shallower cell without the particle's layer meet a closed-side wall instead, and sinking below the floor puts a particle on the bed, [vertical/bounds.md](vertical/bounds.md) §4). Take a shorter `numerics.dt`, or use `numerics.beaching` ([beaching.md](beaching.md)), when particles leave at the coast.
 
 ## 7. Limits and tests
 

@@ -18,13 +18,16 @@
   `s`, and its depth in metres is measured again in the new cell, so a crossing
   into a thinner partial bottom cell at the same level lands inside that cell,
   above its floor. A face that is closed at the particle's level (a neighbour
-  with fewer levels) carries no flow, but a large step can overshoot it, as a
-  step can overshoot a coast in 2-D, and end below that column's floor; the
-  particle then stays there, ALIVE, with zero velocity (in a synthetic rough
-  field at about 1 m/s: 2 of 600 particles with RK4 and dt 3600 s, none with
-  dt 900 s). The end of the run counts such particles ([nemo.md](../nemo.md) §1). Metres are
+  with fewer levels) carries no flow and acts as a wall
+  ([vertical/bounds.md](../vertical/bounds.md) §4): a step that overshoots it
+  keeps its layer and goes along the closed side (or back to the start in a
+  corner), and a particle that starts in water and sinks below its cell's floor
+  is placed on the bed (`floor - 1 mm`), also without a module. Only seeds
+  placed below the floor stay there, ALIVE, with zero velocity (counted at the
+  end of the run, [nemo.md](../nemo.md) §1). Metres are
   a diagnostic of `s` and jump at a face between cells of different bottom
-  thickness. Seeds are converted metres to `s` with the start cell.
+  thickness (two cells with the same number of layers have no wall between
+  them). Seeds are converted metres to `s` with the start cell.
 - **Partial cells (zps).** The bottom cell has the thickness `e3t_0` there;
   faces use `e3u_0`/`e3v_0` (checked against the zps min rule, else refused).
   The deepest level may be thicker than its reference layer (in ORCA05 up to twice,
@@ -45,9 +48,12 @@
   through the layers where they move.
 - **u and v inside a layer.** They are constant in a layer by default; `mode.uv_vertical: linear` draws straight lines
   between the centres of the layers ([vertical/uv_in_depth.md](../vertical/uv_in_depth.md) §2.1, with the choice between the two).
-- **Surface.** `s` is clamped at 0; never at the bottom. With layers at rest the
-  continuity W leaves the motion of the free surface as a small flow through the
-  surface; with moving layers it is exactly 0 there.
+- **Surface and floor.** `s` is clamped at 0. At the bottom, a particle that
+  starts a step in water and sinks below its cell's floor is placed 1 mm above
+  the floor (`BED_GAP`, [vertical/bounds.md](../vertical/bounds.md) §4); seeds
+  placed below the floor stay there unless a module or kick moves them. With
+  layers at rest the continuity W leaves the motion of the free surface as a
+  small flow through the surface; with moving layers it is exactly 0 there.
 
 ## 4b. Mixing in 3-D
 
@@ -71,7 +77,8 @@ The vertical diffusivity is a constant (`az_const`) or a field of the model (`va
 - **Wet domain and seeds below the floor.** In any 3-D run with an active kick
   (`Kh > 0` or vertical mixing enabled), each wet cell's vertical domain is
   `[z_top, bed]`, where `bed = floor - 1e-3 m` (`BED_GAP`, clamped not above the
-  surface; with moving layers the floor is that at the end of the step). Before the kicks act at the end of a step, every wet alive particle
+  surface; with moving layers the floor is that at the end of the step;
+  [vertical/bounds.md](../vertical/bounds.md) §4). Before the kicks act at the end of a step, every wet alive particle
   is projected into `[z_top, bed]` (`into_column`). A particle seeded below the
   floor of a wet cell therefore moves to the bed at the end of its first step
   and drifts with the bottom layer thereafter, whereas a particle seeded in a

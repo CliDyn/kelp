@@ -65,6 +65,9 @@ They are skipped unless an environment variable names the data:
 - A test must be able to fail: run it on the old source, or on a source with the defect put back, and read that it fails for
   the expected reason.
 - A test that sets the number of threads asks for `min(n, numba.config.NUMBA_NUM_THREADS)`; the machines of the CI have few.
+- Some module tests give the steps a stand-in mesh (`SimpleNamespace(sides=None, ...)`). A new question to the mesh in the
+  constructor of a step needs its field there too: `grep -rn "SimpleNamespace(sides=" tests`.
+- Printed text that is compared as a whole has its times (`done  (0.1s)`) and its paths removed first.
 - Output format 2 is pinned by `tests/test_output_format.py`: layout, CF attributes, time units for each calendar, the record
   clock in both modes (backward, cycling and cut runs included), release variables, the NaN rule of the velocities, the
   restart block, reading format 1, and what a merge refuses.

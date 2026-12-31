@@ -107,12 +107,11 @@ def tops_at(mesh: Mesh, ceiling: Ceiling, lon: np.ndarray, lat: np.ndarray, near
     lon, lat : ndarray, shape (P,)
         Positions in the frame of the mesh.
     nearest : ndarray of int, shape (P,)
-        Nearest nodes; read where ``mask`` is True and ``elem`` is not given.
+        Nearest nodes; read where an element is searched.
     mask : ndarray of bool, shape (P,)
         The points asked for.
     elem : ndarray of int, shape (P,), optional
-        The containing elements where they are known (-1: none); not searched then, and not
-        written to.
+        The containing elements where they are known (-1: searched); not written to.
 
     Returns
     -------
@@ -124,8 +123,11 @@ def tops_at(mesh: Mesh, ceiling: Ceiling, lon: np.ndarray, lat: np.ndarray, near
     found = np.full(mask.shape[0], -1, dtype=np.int32)
     i = np.flatnonzero(mask)
     if i.size:
-        found[i] = (find_containing_elements(mesh, lon[i], lat[i], nearest[i])[0]
-                    if elem is None else elem[i])
+        if elem is not None:
+            found[i] = elem[i]
+        s = i[found[i] < 0]
+        if s.size:
+            found[s] = find_containing_elements(mesh, lon[s], lat[s], nearest[s])[0]
         i = i[found[i] >= 0]
         k = i[ceiling.top[found[i]] > 0.0]
         if k.size:

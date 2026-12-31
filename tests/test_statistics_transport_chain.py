@@ -199,6 +199,8 @@ def _make_case(tmp: Path, *, n_steps: int = N_STEPS, n_time: Optional[int] = Non
                   np.asarray(mesh.elem_nodes, dtype=np.int32) + 1),
         zbar=-np.asarray(mesh.sigma, dtype=np.float64),
         zbar_n_bottom=-np.asarray(mesh.depth, dtype=np.float64),
+        # 90 m deep up to the strip: particles below 1 m pass over it
+        zbar_e_bottom=np.asarray(mesh.depth, dtype=np.float64)[mesh.elem_nodes].max(axis=1),
     )
     times = np.arange(n_time, dtype=np.float64) * synth.FILE_DT
     t_hr = np.arange(n_time, dtype=np.float64)

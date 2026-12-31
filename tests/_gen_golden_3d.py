@@ -12,6 +12,9 @@ only the particles that had ended with ``INTERPOLATION_FAILED`` differ (26 and
 ``split_uniform_diffusion_rk2`` (forward) was written again when a horizontal
 kick that ends below the bed became one that is not made: one particle of 48
 differs, from the kick that put it at 60.6 m onto a 60 m bed on.
+The cases with a sloping bed (``beaching_resuspension_*``, ``scalar_sampling_*``,
+``healpix_3d_rk2_bwd``) were written again when a step of the bed became a wall:
+one to three particles differ, all of which met the bed of their element.
 Bits hold only in the generating environment: each directory carries its
 ``ENV.json`` fingerprint (``tests/_bitwise.py``), and elsewhere the test
 compares floats to a tight tolerance (integers and strings stay exact).

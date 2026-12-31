@@ -34,7 +34,8 @@ from ..core.particles import (IMMOBILE_STATUSES, MOBILE_STATUSES, ParticleState,
                               StatusReason, in_set)
 from ..numerics.ceiling import Ceiling, tops_at
 from ..numerics.integrators import _restore_locked_kick
-from .coast import along_the_ice, water_neighbors
+from .bed import BedRule
+from .coast import SLID, along_the_ice, water_neighbors
 
 #: what :func:`keep_below` did with a particle: a wall of ice was in its way, put on the base
 WALL, BASE = 1, 2
@@ -95,23 +96,26 @@ def _in_the_ice(state: ParticleState, i: np.ndarray, tops: np.ndarray
     return floats, (status == ParticleStatus.ALIVE) & (tops[i] > state.z[i])
 
 
-def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceiling
+def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceiling, bed: BedRule
                ) -> Tuple[ParticleState, np.ndarray, np.ndarray]:
     """The rule of the module text for one step.
 
     A particle at the wall gets the place that its way along the wall leads to, or that of the
     start of the step, with its nearest node and element; an ``ALIVE`` one keeps its new depth as
-    far as the water column there goes.
+    far as the water column there goes.  A way that leads to a place where the bed lies above the
+    particle is not made.
 
     Parameters
     ----------
     before, state : ParticleState
         The state before the step function and after it (and after the rules of the coast), without
         a kick of the random walk.
-        ``state.elem``, when carried, is the element of the position in ``state``.
     mesh : Mesh
     ceiling : Ceiling
         Of ``mesh``.
+    bed : BedRule
+        That of the step function, which has kept the particles above the bed.  Its ``end_elem``
+        holds the elements of ``state`` (-1: searched) and gets those of the new places.
 
     Returns
     -------
@@ -124,7 +128,7 @@ def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceili
         :data:`WALL`, :data:`BASE` or 0.
     """
     tops, elem = tops_at(mesh, ceiling, state.lon, state.lat, state.nearest_node,
-                         in_set(state.status, _IN_WATER), elem=state.elem)
+                         in_set(state.status, _IN_WATER), elem=bed.end_elem)
     what = np.zeros(state.n_particles, dtype=np.int8)
     i = np.flatnonzero(tops > 0.0)
     floats, in_ice = _in_the_ice(state, i, tops)
@@ -137,44 +141,47 @@ def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceili
     lon0, lat0 = before.lon[k], before.lat[k]
     node0 = find_nearest_nodes(mesh, lon0, lat0)
     top0, elem0 = tops_at(mesh, ceiling, lon0, lat0, node0, np.ones(k.size, dtype=bool))
+    bed0 = bed.beds_of(lon0, lat0, node0, elem0)
     floating = state.status[k] == ParticleStatus.SURFACED
-    # how deep the particle came to the wall: within its own element the base has held it
-    depth = np.where(floating, 0.0, np.maximum(state.z[k], top0))
+    # how deep the particle came to the wall: within its own element the base and the bed have held it
+    depth = np.where(floating, 0.0, np.maximum(np.minimum(state.z[k], bed0), top0))
     high = tops[k] - depth              # the height of the ice in its way
     wall = floating | ((elem0 != elem[k]) & (high > 0.0)
                        & ((top0 == 0.0) | (high > ceiling.layer[elem[k]])))
-    k, lon0, lat0, node0, top0, elem0, depth = (
-        a[wall] for a in (k, lon0, lat0, node0, top0, elem0, depth))
+    k, lon0, lat0, node0, top0, bed0, elem0, depth = (
+        a[wall] for a in (k, lon0, lat0, node0, top0, bed0, elem0, depth))
     what[k] = WALL
     if k.size:
-        lon1, lat1, along = along_the_ice(
+        lon1, lat1, found = along_the_ice(
             lon0, lat0, state.lon[k], state.lat[k], elem0, depth, ceiling.top, mesh.elem_nodes,
-            mesh.nodes_lon, mesh.nodes_lat, water_neighbors(mesh))
+            mesh.nodes_lon, mesh.nodes_lat, water_neighbors(mesh), np.full(k.size, np.inf))
+        along = found == SLID
         node1 = find_nearest_nodes(mesh, lon1, lat1)
         top1, elem1 = tops_at(mesh, ceiling, lon1, lat1, node1, along)
-        along &= (elem1 >= 0) & (top1 <= depth)
-        lon0, lat0, node0, top0, elem0 = (
+        bed1 = bed.beds_of(lon1, lat1, node1, elem1)
+        along &= (elem1 >= 0) & (top1 <= depth) & (bed1 >= depth)
+        lon0, lat0, node0, top0, bed0, elem0 = (
             np.where(along, new, old) for new, old in (
-                (lon1, lon0), (lat1, lat0), (node1, node0), (top1, top0), (elem1, elem0)))
+                (lon1, lon0), (lat1, lat0), (node1, node0), (top1, top0), (bed1, bed0),
+                (elem1, elem0)))
     tops[k] = top0
 
     out = {name: getattr(state, name).copy() for name in ("lon", "lat", "z", "nearest_node")}
     out["lon"][k], out["lat"][k] = lon0, lat0
     out["nearest_node"][k] = node0
+    bed.end_elem[k] = elem0
     if state.elem is not None:
         out["elem"] = state.elem.copy()
         out["elem"][k] = elem0
     base = what == BASE
     out["z"][base] = tops[base]
     alive = state.status[k] == ParticleStatus.ALIVE
-    bed = np.asarray(mesh.depth, dtype=np.float64)[node0]
-    # the top last: the bed of the nearest node may lie above it
-    out["z"][k[alive]] = np.maximum(np.minimum(state.z[k], bed), top0)[alive]
+    out["z"][k[alive]] = np.maximum(np.minimum(state.z[k], bed0), top0)[alive]
     return state.replace(**out), tops, what
 
 
 def refuse_kicks(state: ParticleState, kicked: ParticleState, mesh, ceiling: Ceiling,
-                 tops: np.ndarray) -> Tuple[ParticleState, np.ndarray, np.ndarray]:
+                 tops: np.ndarray, bed: BedRule) -> Tuple[ParticleState, np.ndarray, np.ndarray]:
     """Take back the horizontal kicks of a random walk that end in the ice, each as a whole.
 
     A kick knows no water.  Refused in full, it is refused from either side of a face alike, so
@@ -190,6 +197,9 @@ def refuse_kicks(state: ParticleState, kicked: ParticleState, mesh, ceiling: Cei
         Of ``mesh``.
     tops : float64 (P,)
         The tops of :func:`keep_below`.
+    bed : BedRule
+        That of the step; its ``end_elem`` holds the elements of ``kicked`` and gets -1 where a kick
+        is taken back.
 
     Returns
     -------
@@ -203,10 +213,10 @@ def refuse_kicks(state: ParticleState, kicked: ParticleState, mesh, ceiling: Cei
     if kicked is state:
         return state, tops, refused
     new, _elem = tops_at(mesh, ceiling, kicked.lon, kicked.lat, kicked.nearest_node,
-                         in_set(kicked.status, _IN_WATER), elem=kicked.elem)
+                         in_set(kicked.status, _IN_WATER), elem=bed.end_elem)
     i = np.flatnonzero(new > 0.0)
     refused[i] = np.logical_or(*_in_the_ice(kicked, i, new))
-    return (_restore_locked_kick(state, kicked, np.where(refused, 0.0, 1.0)),
+    return (_restore_locked_kick(state, kicked, np.where(refused, 0.0, 1.0), bed=bed),
             np.where(refused, tops, new), refused)
 
 

@@ -343,7 +343,7 @@ def test_the_layer_of_the_start():
     Mutant: the thickness, the layer or the bed at rest."""
     mesh = _box(*_uneven())[0]
     step = object.__new__(column.UpdateStep)
-    step._mesh = mesh
+    step._mesh, step._bed = mesh, None
     J = np.full(mesh.n_elements, 0.5)
     # T(2, 3): 10, 10, 4 m at rest, so 5, 5, 2 m now
     z = np.array([4.0, 6.0, 11.0, 12.0 - BED_GAP, 12.0 - 2 * BED_GAP])

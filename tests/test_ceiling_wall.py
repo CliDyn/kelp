@@ -6,6 +6,7 @@ The mesh is that of ``tests/_cavity_case.py``: cells of 0.1 degree, each cut by 
 its south-west to its north-east corner.  Each test names in its docstring the change of the source
 (mutant) that turns it red.
 """
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,7 +20,7 @@ from kelp.numerics.ceiling import Ceiling, ceiling_of
 from tests import _cavity_case as cavity
 from tests import _shelf_case as case
 from tests._cavity_case import FRONT, STEP1
-from tests.test_ceiling_step import LAT, RISE, _below, _ice_line, _mesh, _run, _step
+from tests.test_ceiling_step import LAT, RISE, _bed, _below, _ice_line, _mesh, _run, _step
 
 M = 111120.0
 
@@ -41,7 +42,7 @@ def _ice(mesh, top_of, layer=50.0):
 def _keep(mesh, ceiling, start, end, **kw):
     from kelp.engine.ceiling import keep_below
     before, after = _step(mesh, start, end, **kw)
-    return keep_below(before, after, mesh, ceiling)
+    return keep_below(before, after, mesh, ceiling, _bed(mesh, after))
 
 
 def _refuse(mesh, ceiling, start, end, tops=0.0, **kw):
@@ -49,7 +50,8 @@ def _refuse(mesh, ceiling, start, end, tops=0.0, **kw):
     from kelp.engine.ceiling import refuse_kicks
     before, after = _step(mesh, start, end, **kw)
     before = before.replace(nearest_node=find_nearest_nodes(mesh, before.lon, before.lat))
-    return *refuse_kicks(before, after, mesh, ceiling, np.full(before.n_particles, tops)), before
+    return *refuse_kicks(before, after, mesh, ceiling, np.full(before.n_particles, tops),
+                         _bed(mesh, after)), before
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +196,7 @@ def test_kicks_of_floating_and_of_failed_particles(mesh):
         state, _tops, refused, _b = _refuse(mesh, ice, *way, status=status, reason=R.SURFACE_HIT)
         assert (refused[0], state.lon[0], state.status[0]) == (held, 0.999 if held else 1.002, status)
     tops = np.zeros(1)
-    same = refuse_kicks(state, state, mesh, ice, tops)
+    same = refuse_kicks(state, state, mesh, ice, tops, _bed(mesh, state))
     assert same[0] is state and same[1] is tops and not same[2].any()
 
 
@@ -203,7 +205,7 @@ def test_the_way_along_leads_over_no_land(mesh):
     from 60.19 N to 60.21 N crosses them and is not made, although there is water at its end.
 
     Mutant: the way along the wall not followed from element to element."""
-    from kelp.engine.coast import along_the_ice, water_neighbors
+    from kelp.engine.coast import SLID, along_the_ice, water_neighbors
     place = [np.array([v]) for v in (0.999, 60.19, 1.002, 60.21)]
     near = find_nearest_nodes(mesh, *place[:2])
     elem = find_containing_elements(mesh, *place[:2], near)[0]
@@ -213,8 +215,9 @@ def test_the_way_along_leads_over_no_land(mesh):
         if closed:
             behind[(behind >= 0) & (south[behind] != south[:, None])] = -1
         lon, lat, found = along_the_ice(*place, elem, np.array([5.0]), ceiling_of(mesh).top,
-                                        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, behind)
-        assert (found[0], lon[0]) == (not closed, 0.999)
+                                        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, behind,
+                                        np.array([np.inf]))
+        assert (found[0] == SLID, lon[0]) == (not closed, 0.999)
         assert lat[0] == pytest.approx(60.19 if closed else 60.21, abs=1e-12)
 
 
@@ -223,7 +226,7 @@ def test_over_the_date_line():
     a slanting face carries it over the date line.
 
     Mutant: the difference of the longitudes taken as it is."""
-    from kelp.engine.coast import along_the_ice
+    from kelp.engine.coast import SLID, along_the_ice
     lon = np.array([179.99, -179.99, -179.99, 179.99])     # two triangles over 180 E
     lat = np.array([0.0, 0.0, 0.02, 0.02])
     tri = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32)
@@ -231,10 +234,94 @@ def test_over_the_date_line():
     # from the north-western triangle against the diagonal, the south-eastern one is ice
     got = along_the_ice(np.array([179.9995]), np.array([0.01]), np.array([-179.9985]),
                         np.array([0.01]), np.array([1]), np.array([5.0]), np.array([100.0, 0.0]),
-                        tri, lon, lat, neighbors)
-    assert got[2][0]
+                        tri, lon, lat, neighbors, np.array([np.inf]))
+    assert got[2][0] == SLID
     assert got[0][0] == pytest.approx(-179.9995, abs=1e-9)
     assert got[1][0] == pytest.approx(0.011, abs=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# the ice and the bed
+# ---------------------------------------------------------------------------
+
+def _with_bed(mesh, bed_of):
+    """The mesh with the bed ``bed_of(lon, lat)`` (m) of the centre of each element."""
+    nodes = mesh.elem_nodes
+    bed = np.asarray(bed_of(mesh.nodes_lon[nodes].mean(axis=1), mesh.nodes_lat[nodes].mean(axis=1)), dtype=float)
+    return replace(mesh, metadata={**mesh.metadata, "elem_bed": bed})
+
+
+@pytest.mark.parametrize("walk", [False, True], ids=["local", "walk"])
+def test_between_ice_and_bed(mesh, walk):
+    """North of 60.2 N the bed lies at 20 m.  At 40 m the way along the front leads into the ground there:
+    back to the start of the step.  At 10 m it is made.  The rule of the bed gets the elements of both
+    places.
+
+    Mutants: the bed at the new place not looked at; the elements of the ends left in the rule."""
+    from kelp.engine.ceiling import WALL, keep_below
+    shallow = _with_bed(mesh, lambda x, y: np.where(y > 60.2, 20.0, 400.0))
+    start = [[0.999, 60.19, 40.0], [0.999, 60.19, 10.0]]
+    before, after = _step(shallow, start, [[1.002, 60.255, 40.0], [1.002, 60.255, 10.0]], walk=walk)
+    bed = _bed(shallow, after)
+    state, _tops, what = keep_below(before, after, shallow, ceiling_of(shallow), bed)
+    np.testing.assert_array_equal(what, WALL)
+    np.testing.assert_array_equal(state.z, [40.0, 10.0])
+    np.testing.assert_allclose(np.c_[state.lon, state.lat], [[0.999, 60.19], [0.999, 60.255]], atol=1e-12)
+    here = find_containing_elements(shallow, state.lon, state.lat, state.nearest_node)[0]
+    np.testing.assert_array_equal(bed.end_elem, here)
+
+
+@pytest.mark.parametrize("walk", [False, True], ids=["local", "walk"])
+def test_a_kick_that_the_ice_takes_back_leaves_the_column(mesh, walk):
+    """From 40 m over a bed of 400 m a horizontal kick leads into the ice, where the bed lies at 100 m, and
+    is refused.  The vertical kicks after it, 60 m, are those of the column of the start: some of 200
+    particles come below 100 m.
+
+    Mutant: the element of the refused end left in the rule (all fold at 100 m)."""
+    from kelp.engine.ceiling import refuse_kicks
+    from kelp.numerics.diffusion import DiffusionStepArgs
+    from kelp.numerics.integrators import _apply_split_az_kick
+    sea = _with_bed(mesh, lambda x, y: np.where(x > 1.0, 100.0, 400.0))
+    n = 200
+    before, after = _step(sea, np.tile([0.999, 60.19, 40.0], (n, 1)), np.tile([1.002, 60.255, 40.0], (n, 1)),
+                          walk=walk)
+    before = before.replace(nearest_node=find_nearest_nodes(sea, before.lon, before.lat))
+    bed = _bed(sea, after)
+    bed.end_elem[:] = find_containing_elements(sea, after.lon, after.lat, after.nearest_node)[0]
+    state, tops, refused = refuse_kicks(before, after, sea, ceiling_of(sea), np.zeros(n), bed)
+    assert refused.all()
+    args = DiffusionStepArgs(scheme="uniform", composition="split", kh_x=0.0, kh_y=0.0, seed=3, real_id=0, step_i=0,
+                             az_enabled=True, az_const=1.0)
+    vel = SimpleNamespace(u=np.zeros((1, 1)), w=np.zeros((1, 1)), az=None)
+    z = [_apply_split_az_kick(before, state, sea, 1800.0, args, vel, tops=tops, bed=b).z
+         for b in (bed, _bed(sea, before))]
+    np.testing.assert_array_equal(*z)
+    assert z[0].max() > 110.0
+
+
+@pytest.mark.parametrize("scheme", ["uniform", "hastings1970"])
+def test_no_kick_beside_the_ice_leads_into_the_ground(tmp_path, scheme):
+    """The same front, and a bed of 60 m under the open sea west of 0.8 E, with random kicks in all three
+    directions: no record lies in the ice or below the bed of its element.
+
+    Old source: every node is 400 m deep, so nothing stops there.  Mutants: the horizontal or the
+    vertical kick beside the ice without the rule of the bed."""
+    c = cavity.build(tmp_path, FRONT)
+    x = cavity._grid()[0][cavity._grid()[2]].mean(axis=1)
+    level = np.where(x < 0.8, np.searchsorted(cavity.LEVELS, 60.0), cavity.N_LAYERS)
+    ds = xr.load_dataset(c.shelf.mesh)
+    ds["nlevels"] = (ds["nlevels"].dims, (level + 1).astype("int32"))
+    ds["zbar_e_bottom"] = (ds["zbar_e_bottom"].dims, -cavity.LEVELS[level])
+    ds.to_netcdf(c.shelf.mesh)
+    n = 200
+    seeds = np.c_[np.linspace(0.7, 0.999, n), np.linspace(60.1, 60.3, n), np.linspace(20.0, 59.0, n)]
+    walk = {"enabled": True, "scheme": scheme, "seed": 3, "kh_zonal": 500.0, "kh_meridional": 500.0,
+            "az_enabled": True, "az_const": 2e-2}
+    t, text = _run(c, tmp_path / "r", seeds, 30, numerics={"diffusion": walk})
+    _below(t, c)
+    low = t.z > np.where(t.lon < 0.8 + 1e-9, 60.0, 400.0)
+    assert not low[np.isfinite(t.z)].any(), t.z[low].max()
+    assert t.z[t.lon > 0.8].max() > 100.0 and "stopped at its face" in _ice_line(text)
 
 
 # ---------------------------------------------------------------------------

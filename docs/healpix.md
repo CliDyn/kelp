@@ -301,13 +301,10 @@ into the tracker's positive-down depth rate (`docs/vertical/w.md` §3;
 its own `level_interfaces_m` table (an extract written with a table
 does); a store's own table wins, and a `mesh.levels` that differs from it
 is refused at load. `mode.max_levels`
-trims both the mesh interfaces and the per-step read. Below-bottom (and
-family-mask-mismatch) NaNs in u/v/w are **zeroed** (no flow in the
-ground — the ng5 u- and w-family bottoms disagree per cell, separate
-remaps); the standard no-flow-at-ground boundary treatment: a near-topography
-particle's horizontal stencil can include a shallower neighbour's zero
-at its layer (only W interpolation is bottom-aware by design; the
-dilution is bounded-tested). An interior NaN *above* finite data is NOT
+trims both the mesh interfaces and the per-step read. Below-bottom (and mask-mismatch) NaNs in u/v/w are **zeroed**; each pixel is
+a cell (`mesh.metadata["node_is_cell"]`), and bed steps between pixels act as
+walls ([vertical/bounds.md](vertical/bounds.md) §4). A layer-mode stencil can
+still include a shallower neighbour's zero (W is bottom-aware). An interior NaN *above* finite data is NOT
 bathymetry — the finite-prefix shape is validated once per variable and
 violations fail loud. `mode.max_levels` keeps `mesh.depth` from the FULL
 bathymetry while truncating the interfaces (particles below the last

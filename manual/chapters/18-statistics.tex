@@ -2964,7 +2964,9 @@ read, so a reader's refusal of it comes up here as in the run. \conf{shared\_fie
 and \conf{prefetch\_background}, which change where and when a run reads its records but never their values, are
 not used: the sampler reads, in the calling thread, the records of the instant (two, or four for a PCHIP stencil).
 \fn{bed\_depth}\code{(lon, lat, *, release\_sec=0.0)} returns, in three dimensions, the depth that bounds a particle
-of the run: on a z-level mesh the bottom depth of the nearest node, never below the deepest level; on a sigma mesh
+of the run: on a z-level mesh the bed of the cell that holds the point (the element, or the deepest of those meeting on
+an edge or node; on HEALPix the pixel; outside the mesh the depth of the nearest node), never below the deepest level;
+on a sigma mesh
 the deepest interface the run keeps, $z_k=(1-\sigma_k)\,H$ of \cref{eq:sigma} for the last kept $k$, with the column
 height $H$ at the release instant: that is $H$ itself unless \conf{mode.max\_levels} cuts the levels above the bed;
 on a side-velocity mesh (such as the NEMO C-grid) the floor of the

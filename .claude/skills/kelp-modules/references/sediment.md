@@ -77,4 +77,4 @@ modules:
    `mode.sample_vars: [eta]` (or `zeta` on `roms`) does not.
 6. In the handback name the source of every value, the spread over `roughness`, `rate` and `height`, and the limits: no more mixing by
    waves, no clumping, no sand rolling along the bed, no limited stock, no change of the bed, too little lift on
-   tidal flats next to dry cells (`docs/sediment.md` §8).
+   tidal flats next to dry cells (`docs/sediment.md` §8). On z-level meshes settling and lift-off use the bed of the grain's cell, and a moving grain waits at a step of the bed (a corner) or goes along it (`docs/vertical/bounds.md` §4).

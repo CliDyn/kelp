@@ -135,7 +135,7 @@ A grain can settle many times, so `alive_to_settled` counts arrivals, not grains
 - Waves change only the stress on the bed. The water is not mixed more by them. Their drift is the module `stokes`.
 - The direction of the waves is not read. For waves across the current the stress is too large, by a factor of at most 1.41.
 - Grains do not clump or break up: with `w_sink` the speed stays the same for the whole run.
-- Sand that rolls or hops along the bed is not described. A resting grain does not move.
+- Sand that rolls or hops along the bed is not described. A resting grain does not move. On z-level meshes settling and lift-off use the bed of the grain's cell, and a step of the bed is a wall along which a moving grain goes or waits ([vertical/bounds.md](vertical/bounds.md) §4).
 - The stock of the bed has no limit, and grains neither bury each other nor protect each other.
 - The sea bed does not change, neither its height nor its roughness. The depth of the water above it changes with the tide only on output with moving layers (NEMO, [nemo/moving_layers.md](nemo/moving_layers.md), MITgcm, [mitgcm/moving_layers.md](mitgcm/moving_layers.md), Oceananigans, [oceananigans.md](oceananigans.md), MOM6, [mom6.md](mom6.md), and ROMS, [roms.md](roms.md)) and on sigma layers (FESOM-C, FVCOM); elsewhere the waves act on the depth at rest, which matters where the tide is a large part of the depth.
 - Next to cells that fall dry the stress is too small, because their zero speed enters the average (§3).
