@@ -171,11 +171,12 @@ between surface and bed stays half-way while the tide carries it. The depth come
 the triangle.
 
 - Only the way of the tide counts. The current of the model has its own vertical velocity.
-- The bed of a step in KELP is that of the nearest node, with and without tides. On a steep slope this node can be much
-  shallower than the triangle at the particle, which is then lifted to that bed and keeps the smaller share of the
-  depth. The tide carries particles to such places more often: on the European slope 5 of 150 particles, released
-  half-way down, were lifted by more than 20 m in three days, without tides none. Look at `z` along the track before you
-  use depths at a steep slope.
+- The depth used here is smooth, the bed of a run is a staircase: every cell has its own flat bed, and a step of it is a
+  wall ([vertical/bounds.md](vertical/bounds.md) §4). A particle just above the bed is stopped where the tide presses it
+  onto the bed of its cell or against a step. When the tide turns it leaves from there, so it can rise a little with
+  time. In a test with M2 alone in still water, on steep triangles of a real mesh, 13 of 1000 particles rose by more than
+  2 % of the depth in 14 days when they were released at nine tenths of the depth of the bed of their cell. None of the
+  2000 released at half and at a tenth of it did.
 - **Below an ice shelf** the tide moves the particles too, while wind and waves do not. There a particle keeps its share
   of the water between the base of the ice and the bed. Both are linear in the triangle between the nodes; the base at a
   node is that of the shallowest triangle around it. The front of the ice and its steps stay walls, as without tides

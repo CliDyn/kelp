@@ -58,13 +58,13 @@ def test_share_of_the_depth(tmp_path, integrator, dt, rule):
     particle keeps z / H, near the surface and near the bed;
     the backward run from the end of the path comes back to the place and the depth of the start.
 
-    The bed of a step is that of the nearest node, here up to 2.5 m above the slope: nearer to the
-    bed than that a particle is held at it, as in a run without tides.
+    The bed of a cell is that of its deepest corner here, so no step of the bed is in the way, and the
+    lowest particle keeps its share within a metre of the bed.
 
     Mutants: no vertical term -> red (z / H of the middle one changes by 0.1); the way of a midpoint step
     for Euler, or that of an Euler step for the others -> red."""
     case, module = slope(tmp_path), tides(tmp_path / "atlas")
-    share = np.array([0.02, 0.5, 0.95])
+    share = np.array([0.02, 0.5, 0.99])
     seeds = [(10.0, 40.0, float(s * depth(10.0))) for s in share]
     steps = int(24 * 3600 / dt)
     t = go(tmp_path / "f", case, module, seeds, integrator=integrator, dt=dt, steps=steps, uv_vertical=rule)
