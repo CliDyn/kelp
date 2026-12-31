@@ -46,8 +46,10 @@ rather than none. The stage with time fraction $c_k$ (\cref{sec:int-schemes}) sa
 with $\Delta t_T$ the time from the step's start to the target snapshot; \cref{eq:temp-stage} is
 \cref{eq:temp-linear} evaluated at $t\pm c_k\dt$. The engine never forms $\velvec(t)$ as a whole field
 unless a consumer asks for it: the velocity handed to a step between two snapshots is a lazy view that
-blends a field on its first use, and both the fused kernels and the three-dimensional steps on C-grid meshes blend only the values their particles read
-(\cref{eq:fused-nested}).
+blends a field on its first use, and the fused kernels, the three-dimensional steps on C-grid meshes, and
+the unfused three-dimensional steps (\srcfile{numerics/read\_columns.py}) blend only the values their
+particles read (\cref{eq:fused-nested}), falling back to a whole-field blend only when so many particles
+sit on a small mesh that blending the whole field is cheaper.
 
 A step longer than the time to its target snapshot, $\dt>\Delta t_T$, would place its later stages
 beyond the bracketing pair. Such a step runs on a steady velocity --- the field at its start --- and the
@@ -186,7 +188,9 @@ consequence.
 
 \codeanchor{The reconstructions are in \srcfile{numerics/temporal\_reconstruct.py} (the slopes
 \fn{\_fc\_slope}, the Hermite evaluation and the parallel whole-field blend \fn{\_pchip\_blend4}); the
-lazy linear view \fn{LazyLerpField} and its blend are in \srcfile{core/io.py}; the stage fields of the
+lazy linear view \fn{LazyLerpField} and its blend are in \srcfile{core/io.py}; on-demand three-dimensional
+column blending is in \srcfile{numerics/read\_columns.py} (\fn{reading\_columns}, \fn{w\_columns},
+\fn{columns\_pay}); the stage fields of the
 unfused paths are built by \fn{\_make\_stage\_vels} (\srcfile{numerics/integrators.py}) and \fn{make\_stage\_vels\_recon}; the bracket and
 stencil resolution (\fn{\_resolve\_time\_bracket}, \fn{\_resolve\_recon\_stencil}), the step payload
 (\fn{\_build\_vel\_payload}) and the read-ahead cache (\fn{\_VelCache}) are in \srcfile{tracking.py}.}

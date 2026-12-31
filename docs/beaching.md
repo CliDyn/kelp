@@ -87,7 +87,8 @@ by `_apply_beaching_hook` (§5). `on_failure` leaves icebergs alone too, so
 stays where the step began and may drift away later (`iceberg/inputs.md` §7).
 
 Throughout, the key quantity is the **raw column height** at the particle's
-nearest mesh node:
+nearest mesh node (kept at the nearest node on purpose, unlike the 3-D bed wall
+of [vertical/bounds.md](vertical/bounds.md) §4):
 
 ```
 H_raw = mesh.depth[node]                  (when sea-surface height is not used)
@@ -111,8 +112,8 @@ sits over the bottom right now. Two details matter:
   (`vertical/ice_shelves.md` §6.6).
 
 The four criteria (on meshes with velocities on the cell sides, such as NEMO
-`cgrid` and MITgcm, fixed levels replace drying depths and closed sides mark
-the coast; see §6):
+`cgrid`, MITgcm and ROMS, closed sides mark the coast and drying cells are given
+by a dry mask rather than `depth_min`; see §6):
 
 **`depth`** — strand the particle when the water over it is too shallow:
 `H_raw < depth_min`. This is the basic "ran aground" test. An optional dry-mask
@@ -381,7 +382,10 @@ Two practical notes:
 
 On an Arakawa C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or `lonlat_centre`,
 `Mesh.sides`), beaching and resuspension run in both 2-D and 3-D. The mesh has
-z-levels, or with `roms` layers that follow the bottom, with no drying cells, and the reader records which cell sides are
+z-levels, or with `roms` layers that follow the bottom; water depth is not
+measured against `depth_min` (cells that fall dry, as in ROMS and CROCO with
+`WET_DRY`, are marked by `dry_mask_var`), and the reader records which cell
+sides are
 closed (`SideGrid.closed_sides`: no flow at any level, land behind the side; a
 single-cell side that is not closed is an open edge of a regional mesh or crop).
 
@@ -401,14 +405,14 @@ default `criteria: [depth]` is refused). The four criteria mean:
 | `on_failure` | **Required.** A step that ends on or crosses land -- entering a dry cell, leaving the mesh over a closed side at the border of the model's arrays, or crossing a strip of land into water behind it (section 7) -- strands as `BEACHED`. |
 | `coastal_element` | A wet cell that has a closed side strands at once at any depth of the particle, even without a push toward land. |
 | `stochastic` | Strands with probability `1 - exp(-|dt| / t_beach)` per step inside wet cells that have a closed side (the only way to strand from 3-D horizontal mixing alone, because the shallow-water half of the zone does not apply). |
-| `depth` | **Refused.** No cell falls dry in these runs; `mesh.depth` is a corner maximum (and `0` in a 2-D file without bathymetry). |
+| `depth` | Only with `dry_mask_var`, a variable of the cells that is above 0.5 where they are dry (ROMS and CROCO: `dry_rho`, [roms/layers.md](roms/layers.md) §4): a particle strands while its cell is dry. The water is not measured against `depth_min`, because `mesh.depth` is a corner maximum (and `0` in a 2-D file without bathymetry). |
 
 `side_checks.refuse_run` refuses invalid beaching settings before any output
 (and in `kelp info` and `FlowSampler`) with the messages:
 
 ```text
-velocities on the cell sides (a C-grid) do not support: beaching.criteria <list> (give on_failure, which strands a step that ends on land, alone or with coastal_element or stochastic; the criterion depth is for cells that fall dry, which these runs do not have)
-velocities on the cell sides (a C-grid) do not support: beaching.use_eta, dry_mask_var and zone_depth (no cell falls dry in these runs)
+velocities on the cell sides (a C-grid) do not support: beaching.criteria <list> (give on_failure, which strands a step that ends on land, alone or with coastal_element or stochastic; the criterion depth is for cells that fall dry and needs beaching.dry_mask_var, a variable of the cells above 0.5 where they are dry)
+velocities on the cell sides (a C-grid) do not support: beaching.use_eta and zone_depth (the water is not measured against a depth in these runs; cells that fall dry are told by beaching.dry_mask_var)
 ```
 
 `depth_min` and `rewet_hysteresis` have default values and have no effect on a
@@ -428,8 +432,8 @@ water: it ends `OUTSIDE` (`OUT_OF_BOUNDS`) at the start of its first step
 ("started in a land cell") and is never stranded. In the end-of-run summary,
 steps that stranded at the coast are reported under `beached`, not `outside`.
 
-**Resuspension.** Because no cell falls dry, every wet cell counts as
-under water (`H_raw` stays infinite in `evaluate_beaching`), so `never` strands
+**Resuspension.** Every wet cell counts as under water (`H_raw` stays infinite in
+`evaluate_beaching`), unless `dry_mask_var` calls it dry at that time, so `never` strands
 for good, `auto` releases after `min_wet_steps` steps (with `min_wet_steps: 1`
 in the same step, turning the coast into a wall where the particle waits),
 `stochastic` releases with probability `1 - exp(-|dt| / t_resuspend)` per step,
@@ -542,8 +546,8 @@ never `BEACHED`, even if the step ended over land.
   column; a kick over an open edge reverts to the step start as `OUTSIDE`
   (`OUT_OF_BOUNDS`) ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) section 4b).
 - **3-D horizontal diffusion kicks on node and element meshes:** a kick over a strip of
-  land that would end above a bed shallower than the particle is refused as a kick below
-  the bed; the particle stays `ALIVE` at its place ([diffusion.md](diffusion.md) section 3).
+  land that would end below the bed of the end cell is refused as a kick below
+  the bed; the particle stays `ALIVE` at its place ([diffusion.md](diffusion.md) section 3, [vertical/bounds.md](vertical/bounds.md) §4).
 - **All other particles:** the particle reverts to its step-start position and
   depth (and step-start element) and ends as at the coast -- `BEACHED` (reason
   `NONE`) when beaching is enabled (directly on C-grid meshes, or via the

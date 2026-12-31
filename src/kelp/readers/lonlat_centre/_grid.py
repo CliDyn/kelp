@@ -3,7 +3,8 @@
 The cells are those of the grid itself: their corners lie half way between the points of the
 files, so every wet point is a cell and the coast is a wall.  Land is what has no number in the
 first record of the currents.  In 3-D the floor comes from the static file, because the currents
-may go on below it: the layers under the floor are cut and the lowest one is partial.
+may go on below it: the layers under the floor are cut and the lowest one is partial.  The speeds of
+the sea ice have no number in open water: in a run on them land is what has no floor in the static file.
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ from .._sides import refuse_other_times
 HEAD = "cell-centre reader"
 #: a cell needs this much water (m), its lowest layer too
 THIN = 0.1
+#: part of the standard_name of an ice velocity
+SEA_ICE = "sea_ice"
 #: points of two files are the same within this part of the spacing
 SAME_POINT = 0.01
 
@@ -44,6 +47,7 @@ class ReaderData:
     lat: np.ndarray
     z: Optional[np.ndarray]     #: (K,) levels (m); None in 2-D
     layout: str
+    of_ice: bool = False        #: made for the speeds of the sea ice: land comes from the static file
     told: set = field(default_factory=set)      #: what this run has been warned about
 
 
@@ -177,6 +181,12 @@ def _edges(a: np.ndarray) -> np.ndarray:
     return np.r_[1.5 * a[0] - 0.5 * a[1], mid, 1.5 * a[-1] - 0.5 * a[-2]]
 
 
+def interfaces(z: np.ndarray) -> np.ndarray:
+    """The interfaces (m, down) of the layers around the levels ``z``: the surface, half way between
+    two levels, and half a step below the last one."""
+    return np.r_[0.0, _edges(z)[1:]]
+
+
 def _match(have: np.ndarray, want: np.ndarray, axis: str) -> np.ndarray:
     """The index in ``have`` of every point of ``want``."""
     turn = 360.0 if axis == "longitude" else np.inf
@@ -253,8 +263,14 @@ def load(mesh_cfg, data_cfg, mode_cfg) -> Mesh:
                          "floor")
     static = static and set_meshpath(mesh_cfg, holds="the depth of the sea floor")
     cur = open_currents(data_cfg.ncinput, data_cfg.ncinput_v, mode_cfg)
+    of_ice = SEA_ICE in str(cur.u.attrs.get("standard_name", ""))
     try:
-        by_file = _wet_levels(cur, cur.z.size if three_d else 1)
+        if of_ice and not static:
+            raise ValueError(f"{HEAD}: {cur.u.name} is the velocity of the sea ice, which has no number in open "
+                             "water: set mesh.meshpath to the static file of the product (deptho), which says "
+                             "where land is")
+        by_file = (np.ones((cur.lat.size, cur.lon.size), int) if of_ice
+                   else _wet_levels(cur, cur.z.size if three_d else 1))
     finally:
         for raw in {id(r): r for r in cur.raws + cur.v_raws}.values():
             raw.close()
@@ -284,7 +300,7 @@ def load(mesh_cfg, data_cfg, mode_cfg) -> Mesh:
     zw = None
     n = count
     if three_d:
-        zw = np.r_[0.0, _edges(cur.z)[1:]]
+        zw = interfaces(cur.z)
         n = np.minimum(count, np.searchsorted(zw[:-1], floor - THIN, side="right"))
         cut = (n == cur.z.size) & (floor > zw[-1])
         floor = np.where(cut, zw[-1], floor)
@@ -354,6 +370,6 @@ def load(mesh_cfg, data_cfg, mode_cfg) -> Mesh:
         layout += f"; {n_pole} row{'s' * (n_pole > 1)} left out, whose cells reach a pole"
     mesh.reader_data = ReaderData(
         cells=pad(in_file).reshape(-1)[ids.cells], n_u=ids.n_u, side_levels=ids.side_levels,
-        lon=cur.lon, lat=cur.lat, z=cur.z if three_d else None,
+        lon=cur.lon, lat=cur.lat, z=cur.z if three_d else None, of_ice=of_ice,
         layout=layout + "; speeds averaged from the centres to the sides")
     return mesh

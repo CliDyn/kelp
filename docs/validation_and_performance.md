@@ -199,6 +199,9 @@ method, so they check the code; the last column shows what another method gives.
   `numerics.sample_interp: nearest` those of the layer, by default the line between the centres of the layers.
 - With `mode.uv_vertical: linear` the program with the same rule and KELP differ by less than 1 mm after a day too (Oceananigans, layers at rest and moving).
 - The vertical velocity from the fluxes equals that of Oceananigans to 4e-11 m/s (rms) for snapshots and to 9e-8 m/s for daily means with moving layers.
+- On a tripolar grid with each of its three folds, layers at rest and moving, and on a rotated grid (own runs of version 0.120, 10 days, 1 to 3 degrees) the vertical velocity equals that of the
+  model to 1e-19 m/s, also in the rows at the fold and at the seam. 4500 particles, two thirds of them released within 30 km of the fold, crossed it both ways, and backward in time all came
+  back to their start, the farthest within 0.4 km after a way of 11 km (median). In a published snapshot of 1 degree ([20950679](https://zenodo.org/records/20950679)) the flow through every side at the fold equals the file.
 - After 30 days the centre of the cloud of particles is at most 2.8 km from that of the model's own particles (`mode.uv_vertical: layer`).
   What `linear` changes in this test, up to 30 days, stands in [vertical/uv_in_depth.md](vertical/uv_in_depth.md) §2.1, *Cell sides*.
 - 800 grains that sink 20 m a day settle in the same step as in the numpy program and lie on the floor of the moment, which the tide moves by up to 5.6 m.
@@ -212,7 +215,22 @@ Atlantic with 1/12 degree (Ross et al., 2023; [data](https://doi.org/10.5281/zen
 - A run back from the end points ends 0.35 m from the start (median), 203 m (90 %).
 - A step of 1 hour with RK2 and one of 10 minutes with RK4 differ by 90 m after 60 days (median), 0.8 km (90 %).
 
+The grid of the whole Earth was tried on monthly means of GFDL-CM4 (CMIP6, 1/4 degree). North of 78 N, over the Pole and over the fold of the grid, tracks end 1.1 km from those of an integration with three-dimensional
+vectors after 60 days and 132 km (median). The vertical velocity from the transports agrees with that of the model (correlation 0.93 to 0.99 between 40 and 2750 m).
+
 It was not compared with another tracker. The other checks and what was tried on synthetic files only: [mom6.md](mom6.md) §8.
+
+### Reader for FVCOM
+
+`mesh.type: fvcom` was tested on synthetic files with a known answer (`tests/test_fvcom_reader.py`, `tests/test_fvcom_continuity.py`) and on hourly output of three models: the NOAA forecasts for
+Lake Erie and San Francisco Bay and the hindcast of the Gulf of Maine (GOM3).
+
+- Particles spread evenly over the water of Lake Erie stay so for 47 hours; a run back from the end points ends 0.5 mm from the start (median).
+- In shallow water at the shore of the Gulf of Maine particles gather, because the speeds in these files do not balance the water there.
+- The vertical velocity computed from `u` and `v` has a correlation of 0.998 to 0.99999 with `omega` of the files.
+- All physics modules ran on the wind, ice, temperature and salinity of the files, biofouling and regulated sinking with made-up algae and nutrients.
+
+It was not compared with another tracker. All numbers: [fvcom.md](fvcom.md) §8.
 
 ### Reader for ICON-O
 
@@ -220,6 +238,23 @@ It was not compared with another tracker. The other checks and what was tried on
 235403 triangles, 64 levels). The vertical velocity that KELP computes from `uo`, `vo` agrees with the `wo` of the model: the rms difference over all wet cells is 1e-8 to 3e-8 m/s,
 where `wo` itself has 4e-6 to 2e-5 m/s, on the interfaces 1 to 55. Tracks of 5000 particles on the monthly means of four months stay evenly spread over the volume for 90 days, come
 back to their start when run backward (median less than 1 mm), and have the speeds of the files. With a step of one hour 21 of 5000 particles released beside the coast were led onto land in 30 days, with 5 minutes 3. More: [icon.md](icon.md) §8.
+
+### Physics modules on the files of ICON-O, MOM6, Copernicus Marine and Oceananigans
+
+300 particles in each model: monthly means of ICON-ESM-LR (CMIP6) and of the MOM6 regional model of the Northwest Atlantic (NWA12), daily means of a global Copernicus
+Marine product, and 3-D output of a small Oceananigans run. Each module was compared with a formula or with the difference of two runs from the same
+seeds, one with and one without it.
+
+| Module | Compared with | Largest difference in the four models |
+|---|---|---|
+| Sinking at a given speed | depth = speed x time, 3 days | median 0.04 m of 520 to 1730 m; single particles up to 74 m where the lowest layer changes its thickness ([cgrid_modules.md](cgrid_modules.md) §2) |
+| Stokes settling with T and S of the files (not MOM6) | the law with the nearest cell, linear in depth | 0.2 % |
+| `dvm`, fixed band | speed and depth of the band | 0.06 m |
+| `bgc_traits`, constant mortality | exponential decay | rounding |
+| `windage`, `stokes` | the forcing file | 0.0001 m/s |
+| `iceberg`, draft 207 m, mean over the draft | mean of 425 passive particles over the draft, and the wind law of Wagner et al. (2017a) | 0.0002 m/s |
+
+`biofouling` and `regulated_sinking` were not run on these files: they hold no algae and no nitrate.
 
 ### MITgcm on several tiles: ECCO v4r4
 
@@ -255,6 +290,56 @@ sea floor. 8 % of the positions are "after" in the first case and 6 % in the sec
   the flow reversed at the turned joints, the median of the particles that crossed one is 207 km instead of 0.53 km.
 - **Time step.** The error halves with the step; the table for steps of 30 min to 4 h stands in [mitgcm/ecco_v4r4.md](mitgcm/ecco_v4r4.md) §12.
 - Vertical velocity, temperature, salinity, sinking and the random walk on these files: [mitgcm/validation.md](mitgcm/validation.md) §9.
+
+### The model's vertical diffusivity on real grids
+
+No published output was found that holds both the currents and a vertical diffusivity of MITgcm, MOM6, Oceananigans or a product at cell centres, or that holds them on HEALPix. `numerics.diffusion.var_az` was
+therefore run on the grids and files of these models with the diffusivity of another one: the January mean of `difvho` of ICON-ESM-LR (CMIP6, `historical`, 1995-2014), from the nearest water column,
+written on the interfaces of each grid. The water stands still, so the depths have a known answer.
+
+- **Columns:** 4000 particles start at 40 m in each of six water columns, with diffusivities at 60 m between 3e-6 and 0.16 m²/s. After two days (steps of 30 min) their depths are compared with the diffusion equation of the
+  column, solved by finite volumes without KELP. The table gives the largest of the six Kolmogorov-Smirnov distances; the limit at the 1 % level is 0.026.
+- **Even spread:** about 20000 particles spread evenly from the surface to the sea floor must stay even. The table gives chi-square per degree of freedom over 20 equal parts of the depth (1 is expected; 1.9 is the 1 % limit).
+
+| Grid | Largest distance | Even spread | Sea floor in the test of the even spread |
+|---|---|---|---|
+| MITgcm: ECCO v4r4, 13 tiles, partial cells, `moving_layers: rstar` | 0.016 | 1.02 | 20 to 146 m |
+| MOM6: a cut-out of the Northwest Atlantic (NWA12) | 0.017 | 0.44 | 15 to 150 m |
+| Oceananigans: a regional case of our own, partial cells | 0.016 | 0.34 | 15 to 149 m |
+| Copernicus Marine: a cut-out of the global daily product | 0.018 | 0.62 | 212 to 4738 m |
+| HEALPix: nside 64, dual mesh | 0.015 | 1.06 | the whole ocean |
+
+No particle of the columns was lost, and none passed the sea floor. This checks the grids, the partial cells and the kick; the names and units that each model writes were checked on synthetic files only.
+
+### FESOM 1.4: physics modules, streams and vertical mixing
+
+`mesh.type: fesom14` was tested on synthetic files with known answers (`tests/test_fesom14_streams.py`, `tests/test_fesom14_var_az.py`, `tests/test_fesom14_pure_ice.py`, `tests/test_fesom14_column_runs.py`, `tests/test_column_mean_levels.py`) and on published CMIP6 output of AWI-CM-1-1-LR (experiment `hist-1950`, member `r1i1p1f2`, 2005: monthly currents, temperature and salinity, daily sea ice), together with hourly ERA5 wind and waves from a reanalysis, compared against a direct calculation from the files that does not use KELP:
+
+- **Pure sea ice (`mode: pure`):** 300 particles moved with the ice for 60 days differed from the ice speed in the files by 0.0004 m/s (median), at a mean speed of 0.12 m/s.
+- **Two-state sea ice (`mode: two_state`):** particles that froze into the ice differed by 0.0015 m/s while frozen in.
+- **Surface debris with wind and waves (30 days):** the end point of a day differed by 4 m (median) out of 24 km.
+- **Icebergs (800 m long, open water):** with a step of 1 hour, 31 m out of 16 km a day; with a step of 6 hours and hourly wind, 350 m a day because a 6-hour step is too long for hourly wind.
+- **Surface oil evaporation (10 days):** within 1 % of Fingas (2004) computed from the temperature in the files.
+- **Sediment resuspension (`buoyancy.resuspend`):** the grains lifted off the bed were exactly those over whose bed the current passed the threshold.
+- **Vertical mixing (`numerics.diffusion.var_az`):** with a synthetic diffusivity field on this mesh and water at rest, the depths of 4000 particles in each of 6 columns followed the diffusion equation, and evenly spread particles stayed even. No published FESOM 1.4 output with `Kv` is known to us.
+
+### The sea bed as a wall on real model output
+
+14-day 3-D runs comparing the cell-bed wall rule ([vertical/bounds.md](vertical/bounds.md) §4) against clamping to the nearest node's depth:
+
+| Output | Particles | Lifted > 100 m within an hour (nearest-node clamp / cell-bed wall) | Records below the bed of the cell (nearest-node clamp / cell-bed wall) |
+|---|---|---|---|
+| global FESOM2 run | 2000 near the bed | 16 / 0 | 7.1 % / 0 |
+| the same, with random kicks (`Kh` 10 m² s⁻¹, `A_z` 10⁻³ m² s⁻¹) | the same 2000 | 21 / 0 | 7.7 % / 0 |
+| the same, sinking at 0.2 mm/s, `bed_outcome: to_settled` | the same 2000 | 13 / 0 | 11.8 % / 0 |
+| the same, sinking at 0.2 mm/s, `bed_outcome: clamp_alive` | the same 2000 | 32 / 0 | 23.9 % / 0 |
+| global FESOM2 run | 40,000 everywhere | 9 / 0 | 0.36 % / 0 |
+| AWI-CM-1-1-LR (FESOM 1.4, CMIP6 `hist-1950`) | 5000 within 50 m of the bed | 4 / 0 | 2.8 % / 0 |
+| the FESOM2 run on HEALPix pixels | 5000 within 50 m of the bed | 34 / 0 | 3.6 % / 0 |
+
+With the clamp to the nearest node 402 of the 1186 settled particles lay below the bed of their cell, the deepest by 1420 m; with the wall all 1271 lie on it. A particle on the line between two cells is counted with the deeper one, as the run does.
+
+In the run with 40,000 particles, 99 % ended at the same place under both rules. At the end of 14 days, 1 of 5000 particles on HEALPix and 5 of 5000 on FESOM 1.4 rested in a corner of the bed for more than a day (none of 42,000 on FESOM2). On NEMO, MITgcm, Oceananigans, ICON-O, and Copernicus Marine products every track was unchanged; on MOM6 one of 3000 changed (a particle that had lain below the floor for good).
 
 
 ## 4. Determinism and regression

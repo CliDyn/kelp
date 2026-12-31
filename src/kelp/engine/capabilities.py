@@ -62,7 +62,8 @@ class RunFacts:
     var_uv_set : bool
         ``mode.var_u`` and ``mode.var_v`` are both named (neither None nor empty).
     clock_declared : bool
-        ``data.time_averaging`` or ``data.time_stamp`` is set.
+        ``data.time_averaging`` or ``data.time_stamp`` is set, or the reader takes the clock from
+        the files (``ReaderDeclaration.clock_from_files``).
     wet_mask_vars_set : bool
         ``mesh.wet_mask_vars`` is set.
 
@@ -130,7 +131,7 @@ def run_facts(config) -> RunFacts:
     gives ``composition = None`` here; the run refuses it itself, before any
     output.
     """
-    from ..readers._declare import velocity_layout, vertical_form
+    from ..readers._declare import declaration, velocity_layout, vertical_form
     if not config.mode.Fdrift3D:
         vertical = "2d"
     else:
@@ -164,7 +165,8 @@ def run_facts(config) -> RunFacts:
                     var_uv_set=bool(getattr(mode, "var_u", None))
                     and bool(getattr(mode, "var_v", None)),
                     clock_declared=(getattr(data_cfg, "time_averaging", None) is not None
-                                    or getattr(data_cfg, "time_stamp", None) is not None),
+                                    or getattr(data_cfg, "time_stamp", None) is not None
+                                    or declaration(mesh.type).clock_from_files),
                     wet_mask_vars_set=bool(getattr(mesh, "wet_mask_vars", None)),
                     uv_vertical=str(getattr(mode, "uv_vertical", "layer")),
                     aux_streams=_stream_facts(getattr(data_cfg, "aux_streams", None)),
@@ -184,7 +186,9 @@ def _stream_facts(streams) -> Tuple[Tuple[str, str, Tuple[str, ...]], ...]:
 @dataclass(frozen=True)
 class CapabilityRow:
     """One row of the capability matrix; ``"*"`` matches any value.  ``module`` names one module or
-    several, with commas between them."""
+    several, with commas between them.  ``mesh`` ``"nodes"`` stands for every mesh whose reader declares
+    ``velocity_terms`` (scalars on the nodes, u and v on the nodes or the elements), ``"node_streams"`` for
+    every mesh whose reader declares that: it can open the sea ice of its model as a stream."""
     row_id: str
     backend: str
     mesh: str
@@ -197,7 +201,12 @@ class CapabilityRow:
 
     def matches(self, facts: RunFacts, module_name: str) -> bool:
         """Whether every column of the row matches the run and the module."""
-        pairs = ((self.backend, facts.backend), (self.mesh, facts.mesh),
+        mesh = self.mesh
+        if mesh in ("nodes", "node_streams"):
+            from ..readers._declare import node_stream_types, velocity_term_types
+            declared = velocity_term_types() if mesh == "nodes" else node_stream_types()
+            mesh = facts.mesh if facts.mesh in declared else mesh
+        pairs = ((self.backend, facts.backend), (mesh, facts.mesh),
                  (self.vertical, facts.vertical), (self.integrator, facts.integrator),
                  (self.diffusion, facts.diffusion))
         return (all(want == "*" or want == got for want, got in pairs)
@@ -218,10 +227,6 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, "
                   "bgc_traits, windage, stokes, oil, sea_ice/two_state", True,
                   _SIDE_3D + ", whose layers follow the bottom"),
-    CapabilityRow("side_terrain_other", "numba", "side", "terrain", "*", "*", "*", False,
-                  "on layers that follow the bottom a 3-D run takes buoyancy, dvm, "
-                  "biofouling, regulated_sinking, bgc_traits, windage, stokes, oil and sea_ice with mode: two_state; "
-                  "an iceberg needs means over the water column, which are not there on such layers"),
     CapabilityRow("side_3d_buoyancy", "numba", "side", "z_level", "*", "*",
                   "buoyancy", True, _SIDE_3D),
     CapabilityRow("side_3d_buoyancy_v3", "numba", "side", "z_level", "*", "*",
@@ -248,6 +253,10 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "icebergs with the current, the bed and the ice of the containing cell"),
     CapabilityRow("iceberg_side_diffusion", "numba", "side", "*", "*", "*", "iceberg", False,
                   _ICEBERG_DIFFUSION),
+    CapabilityRow("side_terrain_other", "numba", "side", "terrain", "*", "*", "*", False,
+                  "on layers that follow the bottom a 3-D run takes buoyancy, dvm, biofouling, "
+                  "regulated_sinking, bgc_traits, windage, stokes, oil, iceberg and sea_ice with mode: "
+                  "two_state"),
     CapabilityRow("side_3d", "numba", "side", "z_level", "*", "*", "*", False,
                   "with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, "
                   "regulated_sinking, bgc_traits, windage, stokes, oil, iceberg and sea_ice with mode: "
@@ -279,16 +288,14 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "oil on the HEALPix dual mesh"),
     CapabilityRow("oil_side_2d", "numba", "side", "2d", "*", "*", "oil", True,
                   "oil with the water and the ice of the containing cell"),
+    CapabilityRow("oil_nodes", "numba", "nodes", "*", "*", "*", "oil", True,
+                  "oil with the water of the nodes around it, also on sigma layers"),
     CapabilityRow("oil_other", "*", "*", "*", "*", "*", "oil", False,
-                  "oil runs on fesom2, on healpix or on meshes with velocities on the cell sides "
-                  "in this version"),
-    CapabilityRow("iceberg_fesom2", "numba", "fesom2", "*", "*", "off", "iceberg", True,
-                  "icebergs on the FESOM2 mesh"),
-    CapabilityRow("iceberg_healpix", "numba", "healpix", "*", "*", "off", "iceberg", True,
-                  "icebergs on the HEALPix dual mesh"),
+                  "oil does not run on this mesh in this version"),
+    CapabilityRow("iceberg_nodes", "numba", "nodes", "*", "*", "off", "iceberg", True,
+                  "icebergs with the current around them over their draft, also on sigma layers"),
     CapabilityRow("iceberg_other", "*", "*", "*", "*", "off", "iceberg", False,
-                  "icebergs run on fesom2, on healpix or on meshes with velocities on the cell "
-                  "sides (z-levels in 3-D) in this version"),
+                  "icebergs do not run on this mesh in this version"),
     CapabilityRow("iceberg_diffusion", "*", "*", "*", "*", "*", "iceberg", False,
                   _ICEBERG_DIFFUSION),
     CapabilityRow("biofouling_2d", "*", "*", "2d", "*", "*", "biofouling", False,
@@ -297,26 +304,35 @@ ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("regulated_sinking_2d", "*", "*", "2d", "*", "*", "regulated_sinking", False,
                   "the module moves particles in the vertical and needs a 3-D run; valid: "
                   "mode.Fdrift3D true"),
+    CapabilityRow("sigma_nodes", "numba", "nodes", "sigma", "*", "*",
+                  "biofouling, regulated_sinking, bgc_traits, windage, stokes", True,
+                  "the surface, the bed and the layer of the sigma column of the particle"),
+    CapabilityRow("sigma_sea_ice", "numba", "node_streams", "sigma", "*", "*", "sea_ice/two_state", True,
+                  "two-state ice above sigma layers: a particle in the ice lies at the surface"),
     CapabilityRow("sigma_other", "numba", "*", "sigma", "*", "*", "*", False,
-                  "no other module supports sigma coordinates in this version"),
+                  "on sigma layers a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking, "
+                  "bgc_traits, windage, stokes, oil, iceberg and two-state sea_ice in this version"),
     CapabilityRow("sea_ice_two_state_fesom2", "numba", "fesom2", "*", "*", "*",
                   "sea_ice/two_state", True, "two-state ice on the FESOM2 node mesh"),
     CapabilityRow("sea_ice_two_state_healpix", "numba", "healpix", "*", "*", "*",
                   "sea_ice/two_state", True, "two-state ice on the HEALPix dual mesh"),
     CapabilityRow("sea_ice_two_state_side", "numba", "side", "2d", "*", "*",
                   "sea_ice/two_state", True, "two-state ice of the containing cell"),
+    CapabilityRow("sea_ice_two_state_nodes", "numba", "node_streams", "*", "*", "*",
+                  "sea_ice/two_state", True, "two-state ice of the nodes around the particle"),
     CapabilityRow("sea_ice_two_state_other", "*", "*", "*", "*", "*", "sea_ice/two_state", False,
-                  "two-state ice runs on fesom2, on healpix or on meshes with velocities on the "
-                  "cell sides in this version"),
+                  "two-state ice does not run on this mesh in this version"),
     CapabilityRow("sea_ice_fesom2", "numba", "fesom2", "2d", "*", "off", "sea_ice/pure", True,
                   "pure-ice mode on the FESOM2 node mesh"),
     CapabilityRow("sea_ice_healpix", "numba", "healpix", "2d", "*", "off", "sea_ice/pure", True,
                   "pure-ice mode on the HEALPix dual mesh"),
     CapabilityRow("sea_ice_side", "numba", "side", "2d", "*", "off", "sea_ice/pure", True,
                   "pure-ice mode with the ice of the containing cell"),
+    CapabilityRow("sea_ice_nodes", "numba", "node_streams", "2d", "*", "off", "sea_ice/pure", True,
+                  "pure-ice mode with the ice of the nodes around the particle"),
     CapabilityRow("sea_ice_other", "*", "*", "*", "*", "*", "sea_ice/pure", False,
-                  "pure-ice mode runs 2-D on fesom2, on healpix or on meshes with velocities on "
-                  "the cell sides, with horizontal diffusion off, in this version"),
+                  "pure-ice mode runs in 2-D with horizontal diffusion off, where the reader "
+                  "gives the ice at the nodes or on the cell sides"),
     CapabilityRow("default", "*", "*", "*", "*", "*", "*", True,
                   "the fixed-step Euler, RK2 and RK4 paths"),
 )

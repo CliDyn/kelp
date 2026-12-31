@@ -239,7 +239,7 @@ def test_sampled_statuses_and_tables(tmp_path):
     got = sample_columns([_field("column_mean", "u", north="v"),
                           _field("column_at", "k", north="l"),
                           _field("column_mean", "t", source_var="temp")], vel, mesh, state, **kw)
-    assert list(tables) == [("node", 6, True)]
+    assert list(tables) == [("node", 6, True, "layer")]
     live = np.array([1.0, 0.0, 1.0, 1.0, 1.0, 0.0])
     for samples, role, value in ((top, "a", 0.3), (got, "u", MEAN_70), (got, "k", 0.1),
                                  (got, "t", 225.0 / 70.0)):

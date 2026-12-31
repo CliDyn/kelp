@@ -23,7 +23,7 @@ from ._sides import gather, refuse_other_times, refuse_speeds_on_land
 from ._tiles import tile_dim, tiles_first
 
 __all__ = ["cell_scalars", "decode", "files", "held", "holders", "is_time", "iso_date", "join", "once",
-           "open_raw_file", "open_scalars", "side_speeds", "with_dims"]
+           "open_raw_file", "open_scalars", "open_stream_file", "side_speeds", "with_dims"]
 
 #: a message lists no more variables of the files than this
 MOST_NAMES = 15
@@ -55,6 +55,14 @@ def open_raw_file(path, drop: Sequence[str] = ()) -> xr.Dataset:
     """One file as it is, without the variables ``drop``: only the variables of the run are decoded
     (:func:`decode`)."""
     return xr.open_dataset(path, engine=_detect_engine(path), decode_cf=False, drop_variables=list(drop))
+
+
+def open_stream_file(path, time_dims: Sequence[str]) -> xr.Dataset:
+    """One file of sea ice for :class:`kelp.readers._sides.SideStreams`: its numbers decoded, its times
+    not, its time dimension named ``time``."""
+    raw = xr.open_dataset(path, engine=_detect_engine(path), decode_times=False, decode_coords=False)
+    dim = next((d for d in raw.dims if is_time(d, time_dims)), "time")
+    return raw if dim == "time" else raw.rename({dim: "time"})
 
 
 def iso_date(text, what: str, head: str) -> Optional[str]:
@@ -232,7 +240,8 @@ def _flat(rec: xr.DataArray, a: np.ndarray) -> np.ndarray:
 
 def side_speeds(ds: xr.Dataset, timestep: int, u_ids: np.ndarray, v_ids: np.ndarray,
                 crop: Optional[Tuple[int, int]], closed: np.ndarray, *, head: str, three_d: bool,
-                dtype, names: Tuple[str, str], keep_gaps: bool = False, look=None) -> np.ndarray:
+                dtype, names: Tuple[str, str], keep_gaps: bool = False, look=None,
+                dries: bool = False) -> np.ndarray:
     """One record of the speeds ``u`` and ``v`` on the sides of the mesh.
 
     Parameters
@@ -257,6 +266,8 @@ def side_speeds(ds: xr.Dataset, timestep: int, u_ids: np.ndarray, v_ids: np.ndar
         speeds that are not on the U and V points are refused.
     look : callable, optional
         Is given the speeds as the files hold them, before the closed sides are set to 0.
+    dries : bool
+        Cells of the run can fall dry: an open side without a number lies at one, its speed is 0.
 
     Returns
     -------
@@ -276,6 +287,8 @@ def side_speeds(ds: xr.Dataset, timestep: int, u_ids: np.ndarray, v_ids: np.ndar
         if crop is not None:
             a = a[..., :crop[0], :crop[1]]
         out[part] = gather(_flat(rec, a), ids)
+        if dries:
+            np.nan_to_num(out[part], copy=False, nan=0.0)
         gaps = int(np.count_nonzero(np.isnan(out[part]) & ~closed[part]))
         if gaps and not keep_gaps:
             raise ValueError(f"{head}: {name.upper()} has no number at {gaps} open sides in "

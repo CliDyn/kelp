@@ -247,7 +247,7 @@ def test_pure_ice_facts_accepted_values(sandbox):
     (_facts(mesh="side"), "sea_ice_side", True),
     (_facts(mesh="side", diffusion="uniform"), "sea_ice_other", False),
     (_facts(mesh="nemo"), "sea_ice_other", False),
-    (_facts(mesh="fesom14"), "sea_ice_other", False),
+    (_facts(mesh="fesom14"), "sea_ice_nodes", True),
     (_facts(mesh="fesom2", vertical="z_level"), "sea_ice_other", False),
     (_facts(mesh="healpix", vertical="z_level"), "sea_ice_other", False),
     (_facts(mesh="fesom2", diffusion="uniform"), "sea_ice_other", False),
@@ -264,9 +264,8 @@ def test_sea_ice_capability_rows(facts, row, allowed):
     got = verdict(facts, "sea_ice/pure")
     assert (got.row_id, got.allowed) == (row, allowed)
     if row == "sea_ice_other":
-        assert got.reason == ("pure-ice mode runs 2-D on fesom2, on healpix or on meshes with "
-                              "velocities on the cell sides, with horizontal diffusion off, in "
-                              "this version")
+        assert got.reason == ("pure-ice mode runs in 2-D with horizontal diffusion off, where the "
+                              "reader gives the ice at the nodes or on the cell sides")
 
 
 def test_sea_ice_rows_match_only_sea_ice():

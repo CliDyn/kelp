@@ -9,7 +9,7 @@
 Generated from the import statements; "lazy" = imported inside a function, so a run that does not need it never loads it.
 Imports for type checking only are left out. Of `statistics/` only the files are listed that import something from outside
 the package. Third-party: numpy everywhere, numba in the kernels (with a fallback), xarray in the readers, netCDF4 and zarr
-in the writer. Which imports are allowed is pinned by `tests/test_import_boundaries.py`.
+in the writer. Which imports are allowed is pinned by `tests/test_import_boundaries.py`: `api/` imports only itself, `core.{properties,particles}`, `numerics.rng` (and NumPy); `api/ops.py` stdlib only; `api/seawater.py` `api.ops` only; `core/` none of `api`, `engine`, `writers`, `tracking`, `statistics`, `readers`, `modules` (named lazy exceptions in `core/config.py`); `engine/` and `numerics/` none of `statistics`, `writers`, `modules` (and `engine/` not `tracking`, except `engine/streams.py:planned_steps`); `modules/` only `api/`, itself, and NumPy; `backends/` only `api/`, itself, `numerics.diffusion` (plus named `rk_driver.py` edges) and NumPy/Numba/llvmlite, and is imported only by `backends/`, `engine/preflight.py`, `engine/column.py`, and `numerics/integrators.py:_run_generic`.
 
 ```
 core/config.py ← lazy: core.release, engine.registry, readers, readers._declare, readers.fesom14._timeaxis,
@@ -40,21 +40,24 @@ backends/numba/rk_driver.py ← numerics.{ice_drift,integrators,interpolate,vert
     [imported only by numerics.integrators._run_generic]
 numerics/az_substeps.py ← nothing of KELP
 numerics/beaching.py ← core.particles, numerics.diffusion
+numerics/bed.py ← core.mesh
 numerics/bilinear.py ← nothing of KELP
 numerics/ceiling.py ← core.mesh
-numerics/column_mean.py ← core.mesh, numerics.{ice_drift,integrators,interpolate,sampling,side_velocity}
+numerics/column_mean.py ← core.mesh, numerics.{ice_drift,integrators,interpolate,sampling,side_velocity};
+    lazy: numerics.{sigma_nodes,vertical_uv}
 numerics/diffusion.py ← core.{geometry,mesh}, numerics.interpolate
 numerics/healpix_sampling.py ← numerics.stream_sampling
 numerics/ice_drift.py ← core.{geometry,mesh,particles}, numerics.integrators; lazy: numerics.side_ice
 numerics/integrators.py ← core.{geometry,io,mesh,particles},
-    numerics.{az_substeps,diffusion,interpolate,vertical,vertical_uv}; lazy: backends.numba.rk_driver,
+    numerics.{az_substeps,diffusion,interpolate,read_columns,vertical,vertical_uv}; lazy: backends.numba.rk_driver,
     numerics.{ice_drift,side_velocity,sigma_nodes,temporal_reconstruct,varying_kh,vertical_sigma}
 numerics/interpolate.py ← core.{geometry,io,mesh,particles}, numerics.{side_velocity,temporal_reconstruct,vertical_uv}
 numerics/map_sampling.py ← core.geometry, numerics.bilinear
+numerics/read_columns.py ← core.{io,mesh}, numerics.vertical_sigma
 numerics/rng.py ← nothing of KELP
 numerics/sampling.py ← core.mesh, numerics.{diffusion,side_velocity,vertical,vertical_sigma}; lazy: numerics.sigma_nodes
 numerics/side_ice.py ← core.{io,mesh,particles}, numerics.{ice_drift,integrators,side_velocity}
-numerics/side_velocity.py ← core.{geometry,io,mesh,particles,side_grid}; lazy: engine.coast,
+numerics/side_velocity.py ← core.{geometry,io,mesh,particles,side_grid}, numerics.bed; lazy: engine.coast,
     numerics.{diffusion,integrators,varying_kh}
 numerics/sigma_nodes.py ← numerics.vertical_sigma
 numerics/stream_sampling.py ← core.rotation; lazy: core.{io,mesh,particles}, numerics.{sampling,side_velocity}
@@ -63,10 +66,11 @@ numerics/varying_kh.py ← core.{io,mesh}, numerics.diffusion; lazy: engine.coas
 numerics/vertical.py ← core.mesh, numerics.temporal_reconstruct
 numerics/vertical_sigma.py ← core.mesh
 numerics/vertical_uv.py ← core.mesh
+engine/bed.py ← core.{mesh,particles}, engine.coast, numerics.bed
 engine/capabilities.py ← core.config; lazy: readers._declare
-engine/ceiling.py ← core.{mesh,particles}, engine.coast, numerics.{ceiling,integrators}
+engine/ceiling.py ← core.{mesh,particles}, engine.{bed,coast}, numerics.{ceiling,integrators}
 engine/coast.py ← core.{geometry,mesh,particles,side_grid}
-engine/column.py ← api, core.particles, engine.{preflight,status}, numerics.az_substeps; lazy:
+engine/column.py ← api, core.particles, engine.{preflight,status}, numerics.{az_substeps,bed}; lazy:
     backends.numba.{driver_gen,hook_drivers}, core.{mesh,rotation}, engine.solar_time,
     numerics.{ice_drift,integrators,side_velocity,sigma_nodes,vertical_sigma}
 engine/maps.py ← core.geometry, readers.maps; lazy: core.rotation, numerics.map_sampling
@@ -76,9 +80,9 @@ engine/preflight.py ← api, side_checks, core.{config,particles}, engine.regist
     readers.{fesom2,healpix}
 engine/primary_cadence.py ← lazy: engine.{preflight,primary_ice,streams}, readers, readers.{fesom2,healpix}
 engine/primary_ice.py ← lazy: core.{geometry,mesh}, engine.{preflight,streams}, numerics.{ice_drift,side_ice},
-    readers, readers.{fesom2,healpix}
+    readers, readers.{_declare,fesom2,healpix}
 engine/registry.py ← api, api.ids, core.{particles,properties}, engine.{capabilities,primary_ice,resources,status};
-    lazy: core.config, engine.units
+    lazy: core.config, engine.units, readers._declare
 engine/resources.py ← nothing of KELP
 engine/solar_time.py ← nothing of KELP
 engine/status.py ← core.particles
@@ -100,6 +104,7 @@ modules/stokes.py ← api, api.ops
 modules/windage.py ← api, api.ops
 readers/__init__.py ← core.config; lazy: core.release, engine.{primary_cadence,primary_ice},
     readers.{_declare,_eddy,_kh}, readers.fesom14._timeaxis, statistics.config
+readers/_az.py ← core.config, readers.{_records,_sides}
 readers/_declare.py ← lazy: readers
 readers/_eddy.py ← core.config, readers, readers._w_source; lazy: core.io, engine.{registry,streams} [imported only by
     a run with data.eddy_velocity]
@@ -110,6 +115,7 @@ readers/_healpix_declare.py ← readers._declare
 readers/_kh.py ← core.config; lazy: core.rotation, numerics.{diffusion,sampling}, readers
 readers/_lonlat.py ← readers
 readers/_raster.py ← core.{mesh,side_grid}, readers._sides
+readers/_node_streams.py ← readers.streams
 readers/_records.py ← readers, readers.{_sides,_tiles}
 readers/_sides.py ← core.{mesh,side_grid}, readers._w_source; lazy: readers.streams
 readers/_sigma.py ← nothing of KELP
@@ -118,51 +124,56 @@ readers/_velocities.py ← readers, readers.{_declare,_w_source}
 readers/_w_source.py ← nothing of KELP
 readers/cf_latlon.py ← readers, readers.{_lonlat,streams}
 readers/fesom14/_ascii_mesh.py ← nothing of KELP
+readers/fesom14/_diffusivity.py ← readers.fesom14.{_layout,_timeaxis}; lazy: readers.streams
 readers/fesom14/_layout.py ← nothing of KELP
 readers/fesom14/_polygons.py ← core.geometry
+readers/fesom14/_streams.py ← readers.{fesom2,streams}, readers.fesom14.{_layout,reader}
 readers/fesom14/_timeaxis.py ← lazy: readers
-readers/fesom14/reader.py ← core.{io,mesh,rotation}, readers, readers.{_w_source,fesom2},
-    readers.fesom14.{_ascii_mesh,_layout,_polygons,_timeaxis}
+readers/fesom14/reader.py ← core.{config,io,mesh,rotation}, readers, readers.{_w_source,fesom2},
+    readers.fesom14.{_ascii_mesh,_diffusivity,_layout,_polygons,_timeaxis}; lazy: readers.fesom14._streams
 readers/fesom2.py ← core.{config,io,mesh}, numerics.ceiling, readers, readers._w_source; lazy: core.rotation,
     numerics.sampling, readers.{_eddy,streams}
 readers/fesomc.py ← core.{config,io,mesh}, readers, readers.{_sigma,_w_source}
+readers/fvcom/_continuity.py ← core.geometry
 readers/fvcom/_declare.py ← readers._declare
-readers/fvcom/_mesh.py ← core.mesh, numerics.sigma_nodes
-readers/fvcom/reader.py ← core.{config,io,mesh}, readers, readers.{_records,_sides,_sigma,_w_source},
-    readers.fvcom._mesh
-readers/healpix.py ← core.{geometry,mesh}, readers, readers._w_source; lazy: core.{io,rotation}, numerics.vertical_uv,
+readers/fvcom/_ice.py ← nothing of KELP
+readers/fvcom/_mesh.py ← core.mesh, numerics.sigma_nodes, readers._w_source, readers.fvcom._continuity
+readers/fvcom/reader.py ← core.{config,io,mesh}, readers, readers.{_node_streams,_records,_sides,_sigma,_w_source},
+    readers.fvcom.{_continuity,_ice,_mesh}
+readers/healpix.py ← core.{config,geometry,mesh}, readers, readers._w_source; lazy: core.{io,rotation}, numerics.vertical_uv,
     readers.streams
 readers/lonlat_centre/_declare.py ← readers._declare
 readers/lonlat_centre/_grid.py ← core.{geometry,mesh}, readers, readers.{_lonlat,_raster,_records,_sides}; lazy:
     core.rotation, readers.fesom2
-readers/lonlat_centre/reader.py ← core.{io,mesh}, readers, readers.{_records,_sides,_w_source},
+readers/lonlat_centre/reader.py ← core.{io,mesh}, readers, readers.{_az,_records,_sides,_w_source},
     readers.lonlat_centre._grid
 readers/maps.py ← core.{config,geometry}, engine.units, readers._lonlat
 readers/icon/_declare.py ← readers._declare
-readers/icon/_grid.py ← core.mesh, readers.{_raster,_records,_tiles}
-readers/icon/reader.py ← core.{io,mesh}, readers, readers.{_records,_sides}, readers.icon._grid; lazy:
-    core.rotation, readers.fesom2
+readers/icon/_grid.py ← core.mesh, readers.{_raster,_records,_sides,_tiles}
+readers/icon/reader.py ← core.{io,mesh}, readers, readers.{_az,_records,_sides}, readers.icon._grid; lazy:
+    core.rotation, readers.{fesom2,streams}
 readers/mitgcm/_declare.py ← readers._declare
 readers/mitgcm/_grid.py ← core.mesh, readers, readers.{_raster,_records,_sides,_tiles}
-readers/mitgcm/reader.py ← core.{io,mesh}, readers, readers.{_records,_sides,_tiles}, readers.mitgcm._grid; lazy:
+readers/mitgcm/reader.py ← core.{io,mesh}, readers, readers.{_az,_records,_sides,_tiles}, readers.mitgcm._grid; lazy:
     core.rotation, readers.fesom2
+readers/mom6/_cmip6.py ← readers._records
 readers/mom6/_declare.py ← readers._declare
-readers/mom6/_grid.py ← core.mesh, readers.{_raster,_records}
-readers/mom6/reader.py ← core.{io,mesh}, readers, readers.{_records,_sides}, readers.mom6._grid; lazy:
+readers/mom6/_grid.py ← core.mesh, readers.{_raster,_records}, readers.mom6._cmip6
+readers/mom6/reader.py ← core.{io,mesh}, readers, readers.{_az,_records,_sides}, readers.mom6.{_cmip6,_grid}; lazy:
     core.rotation, readers.fesom2
 readers/nemo/_declare.py ← readers._declare
 readers/nemo/_layout.py ← nothing of KELP
 readers/nemo/_mesh.py ← core.{mesh,side_grid}, readers._sides, readers.nemo.{_layout,_vertical}
 readers/nemo/_vertical.py ← nothing of KELP
-readers/nemo/reader.py ← core.{config,io,mesh,side_grid}, readers, readers.{_records,_sides,_w_source,structured},
+readers/nemo/reader.py ← core.{config,io,mesh,side_grid}, readers, readers.{_az,_records,_sides,_w_source,structured},
     readers.nemo.{_declare,_layout,_mesh,_vertical}; lazy: core.rotation, readers.fesom2
 readers/oceananigans/_declare.py ← readers._declare
 readers/oceananigans/_grid.py ← core.mesh, readers.{_raster,_records}
-readers/oceananigans/reader.py ← core.{io,mesh}, readers, readers.{_records,_sides}, readers.oceananigans._grid; lazy:
+readers/oceananigans/reader.py ← core.{io,mesh}, readers, readers.{_az,_records,_sides}, readers.oceananigans._grid; lazy:
     core.rotation, readers.fesom2
 readers/roms/_declare.py ← readers._declare
 readers/roms/_grid.py ← core.mesh, readers.{_raster,_records,_sides}
-readers/roms/reader.py ← core.{config,io,mesh}, readers, readers.{_records,_sides}, readers.roms._grid; lazy:
+readers/roms/reader.py ← core.{io,mesh}, readers, readers.{_az,_records,_sides}, readers.roms._grid; lazy:
     core.rotation, readers.fesom2
 readers/streams.py ← readers.fesom14._timeaxis
 readers/structured.py ← core.mesh
@@ -184,7 +195,7 @@ statistics/regions.py ← core.particles
 statistics/sampler.py ← core.{io,mesh}, numerics.{integrators,sampling,side_velocity}
 statistics/seeding.py ← core.geometry; lazy: core.release
 statistics/sums.py ← core.particles
-statistics/velocity.py ← core.{config,mesh,particles,release}, numerics.{ceiling,integrators,side_velocity}, readers,
+statistics/velocity.py ← core.{config,mesh,particles,release}, numerics.{bed,ceiling,integrators,side_velocity}, readers,
     readers._kh, side_checks, tracking; lazy: core.rotation, engine.registry, readers._eddy
 visualization/* ← core.{geometry,mesh,particles}; lazy: core.rotation
 cli/main.py ← __version__; lazy: core.{config,mesh,release},
@@ -192,15 +203,15 @@ cli/main.py ← __version__; lazy: core.{config,mesh,release},
     resume, seedcheck, side_checks, tracking, readers.{_eddy,_kh,_velocities,_w_source,healpix}, statistics.{config,store}
 resume.py ← lazy: __version__, side_checks, core.config, engine.registry, numerics.az_substeps, readers._declare,
     statistics.{config,store}
-seedcheck.py ← core.{mesh,particles}, numerics.ceiling; lazy: core.rotation, numerics.side_velocity, readers
+seedcheck.py ← core.{mesh,particles}, numerics.{bed,ceiling}; lazy: core.rotation, numerics.side_velocity, readers
 side_checks.py ← core.{config,geometry,mesh,side_grid}, numerics.{ceiling,vertical_uv}; lazy: readers,
     readers.{_declare,_eddy,_w_source}
 tracking.py ← core.{config,geometry,io,mesh,particles,properties,release}, engine.status,
-    numerics.{diffusion,integrators,vertical_uv}, readers, readers._kh, resume, seedcheck, side_checks; lazy: __version__,
+    numerics.{diffusion,integrators,read_columns,vertical_uv}, readers, readers._kh, resume, seedcheck, side_checks; lazy: __version__,
     writers, core.{rotation,shared_fields},
-    engine.{ceiling,coast,column,maps,preflight,primary_cadence,primary_ice,registry,streams,velocity_terms},
+    engine.{bed,ceiling,coast,column,maps,preflight,primary_cadence,primary_ice,registry,streams,velocity_terms},
     numerics.{az_substeps,beaching,ice_drift,sampling,stream_sampling,temporal_reconstruct},
-    readers.{_declare,_eddy,_velocities,_w_source,healpix}, statistics.{base,collection,config,pairs,store,weights}
+    readers.{_declare,_eddy,_velocities,_w_source}, statistics.{base,collection,config,pairs,store,weights}
 w_reconstruct.py ← core.geometry [FESOM 1.4 meshes are refused by their metadata, without an import]
 w_reconstruct_healpix.py ← core.geometry; lazy: readers.healpix
 writers.py ← core.{particles,properties}; lazy: statistics.store

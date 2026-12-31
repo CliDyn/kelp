@@ -68,7 +68,8 @@ class ModeConfig:
     # Where the vertical velocity of the water comes from (3-D only): None =
     # the reader's own way (the files, or the continuity of the flow), "file"
     # = the files, "zero" = none: no w is looked for, and particles move
-    # relative to the layers only by their own speed and by mixing.
+    # relative to the layers only by their own speed and by mixing;
+    # "continuity" = computed from u and v, where the reader can do it.
     w_source: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -113,20 +114,20 @@ class ModeConfig:
         if self.w_source is not None:
             self.w_source = str(self.w_source).strip().lower()
             if self.w_source not in _VALID_W_SOURCE:
-                raise ValueError("mode.w_source must be 'file' or 'zero' (or null), got "
-                                 f"{self.w_source!r}")
+                raise ValueError("mode.w_source must be 'file', 'zero' or 'continuity' (or null), "
+                                 f"got {self.w_source!r}")
             if not self.Fdrift3D:
                 raise ValueError(f"mode.w_source: {self.w_source} needs 3-D tracking "
                                  "(mode.Fdrift3D: true); a 2-D run uses no vertical velocity")
             unread = [f"mode.{key}" for key, given in (
                 ("var_w", self.var_w), ("w_positive", self.w_positive != "auto")) if given]
-            if self.w_source == "zero" and unread:
-                raise ValueError("mode.w_source: zero reads no vertical velocity; remove "
+            if self.w_source != "file" and unread:
+                raise ValueError(f"mode.w_source: {self.w_source} reads no vertical velocity; remove "
                                  + " and ".join(unread))
 
 
 _VALID_W_POSITIVE = ("auto", "up", "down")
-_VALID_W_SOURCE = ("file", "zero")
+_VALID_W_SOURCE = ("file", "zero", "continuity")
 #: mode.uv_vertical: the vertical rule for layer-centred u/v
 _VALID_UV_VERTICAL_OPTION = ("layer", "linear")
 #: == numerics.integrators.INTEGRATORS (pinned by test)
@@ -197,6 +198,9 @@ class DiffusionConfig:
     # The horizontal diffusivity (m^2/s) of scheme "hastings1970": the name of a dataset variable
     # with one value per node (or cell), per column or per layer.  None: kh_zonal = kh_meridional.
     var_kh: Optional[str] = None
+    # A number by which every value of the fields of the horizontal diffusivity (var_kh, or
+    # var_kh_zonal and var_kh_meridional) is multiplied.  None: the fields as they are.
+    var_kh_factor: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.scheme not in _VALID_DIFFUSION_SCHEMES:
@@ -241,6 +245,7 @@ class DiffusionConfig:
                 "goes with scheme 'uniform' or 'hastings1970' only"
             )
         self._check_var_kh()
+        self._check_var_kh_factor()
         # A real number (bool refused, NumPy numbers accepted), stored as a
         # Python float so the run record writes a number; the range is
         # check_az_dt_sub_max.
@@ -289,12 +294,34 @@ class DiffusionConfig:
                              f"{self.kh_zonal:g} and {self.kh_meridional:g}")
 
 
+    def _check_var_kh_factor(self) -> None:
+        """A finite number above 0, with a field to multiply; stored as a Python float."""
+        val, key = self.var_kh_factor, "numerics.diffusion.var_kh_factor"
+        if val is None:
+            return
+        if (isinstance(val, bool) or not isinstance(val, numbers.Real)
+                or not (math.isfinite(val) and val > 0.0)):
+            raise ValueError(f"{key}: {val!r}; valid: a finite number above 0, or null")
+        if self.enabled and not (self.scheme in ("em", "m1") or kh_field(self)):
+            raise ValueError(f"{key} multiplies a field of the horizontal diffusivity, and this run has none: "
+                             "remove it, or give the field (var_kh with scheme: hastings1970; in 2-D var_kh_zonal "
+                             "and var_kh_meridional with scheme: em or m1)")
+        self.var_kh_factor = float(val)
+
+
 def kh_field(diffusion) -> Optional[str]:
     """The variable of the horizontal diffusivity (``diffusion.var_kh``) that the run reads, else
     None."""
     if getattr(diffusion, "enabled", False) and getattr(diffusion, "scheme", "") == "hastings1970":
         return getattr(diffusion, "var_kh", None) or None
     return None
+
+
+def kh_factor(diffusion) -> float:
+    """The number by which the fields of the horizontal diffusivity are multiplied
+    (``diffusion.var_kh_factor``), 1 where it is not set."""
+    factor = getattr(diffusion, "var_kh_factor", None)
+    return 1.0 if factor is None else float(factor)
 
 
 def kh_kick_runs(diffusion) -> bool:
@@ -372,11 +399,10 @@ def var_kh_refusal(mesh_type: str,
             "horizontal diffusivity; valid: the constant kh_zonal = kh_meridional")
 
 
-def hastings_refusal(config, vertical_coord: str) -> Optional[str]:
+def hastings_refusal(config) -> Optional[str]:
     """Why a run cannot use ``numerics.diffusion.scheme: hastings1970``, or None.
 
-    ``config`` is an ``AppConfig``, ``vertical_coord`` that of the loaded mesh.  One text for the
-    run and for ``kelp info``.
+    ``config`` is an ``AppConfig``.  One text for the run and for ``kelp info``.
     """
     num, diff = config.numerics, config.numerics.diffusion
     if not (diff.enabled and diff.scheme == "hastings1970"):
@@ -384,9 +410,6 @@ def hastings_refusal(config, vertical_coord: str) -> Optional[str]:
     head = "numerics.diffusion.scheme 'hastings1970' "
     if not config.mode.Fdrift3D:
         return f"{head}runs in 3-D only (mode.Fdrift3D: true); in 2-D use em"
-    if vertical_coord == "sigma":
-        return (f"{head}does not run on sigma layers (mesh.type {config.mesh.type}) in this version; "
-                "valid: scheme: uniform")
     if num.periodic_lon is not None or num.periodic_lat is not None:
         return (f"{head}does not run with numerics.periodic_lon / periodic_lat in this version; "
                 "valid: scheme: uniform")
@@ -981,8 +1004,8 @@ def ts_convention_refusal(value: object) -> str:
 # ---------------------------------------------------------------------------
 
 #: The readers of plain fields and of nodes that a stream may name
-#: (``data.aux_streams.<name>.reader``); the others, which read the sea ice on the cells and
-#: sides of the run's own mesh, are those of the registry with ``open_stream``.
+#: (``data.aux_streams.<name>.reader``); the others, on the nodes or the cells of
+#: the run's own mesh, are those of the registry with ``open_stream``.
 STREAM_READERS: Tuple[str, ...] = ("cf_latlon", "fesom2", "healpix")
 #: The keys of one stream, in the order the refusals list them.
 AUX_STREAM_KEYS: Tuple[str, ...] = (
@@ -2230,6 +2253,7 @@ __all__ = [
     "resolve_n_steps",
     "unknown_keys",
     "hastings_refusal",
+    "kh_factor",
     "kh_field",
     "kh_kick_runs",
     "var_az_refusal",

@@ -62,7 +62,10 @@ $$
 The `cos(lat)` factor accounts for meridians converging toward the poles: a
 metre of eastward motion spans more longitude the farther you are from the
 equator. In 3-D runs the vertical position also advances, `z += W·dt`, using the
-vertical velocity `W` described in `vertical.md`. After the move, the new
+vertical velocity `W` described in `vertical.md`. After the move, z-level runs
+apply the bed wall rule (`vertical/bounds.md` §4; note that middle stages of
+RK2 and RK4 read velocity where they fall, including behind a wall, so
+shortening `dt` reduces speed loss near bed steps), and the new
 position is checked against the mesh; a particle that has left the usable domain
 or failed velocity interpolation is **reverted** to its pre-step position and
 its status is set to OUTSIDE, and — when the run opted into the tracking —
@@ -351,10 +354,15 @@ barycentric, steady barycentric, walk runs, `edge_leastsq`, the 3-D paths
 other than the two fused 3-D kernels above, and all sigma-coordinate 3-D paths
 fall through to the
 **unfused** dispatcher instead, which evaluates the stages through the
-interpolator registry (and, for the multi-stage schemes, materializes one
+interpolator registry. In 2-D multi-stage schemes this materializes one
 velocity field per stage via `_make_stage_vels`
-(`src/kelp/numerics/integrators.py:_make_stage_vels`), one `lerp` blend per
-stage time). The dispatch that picks fused-steady, fused-tinterp, or unfused is
+(`src/kelp/numerics/integrators.py:_make_stage_vels`). In 3-D linear
+temporal-interpolation mode `_make_stage_vels(..., lazy=True)` returns lazy
+blends, and `src/kelp/numerics/read_columns.py` (`reading_columns`,
+`w_columns`) blends in time only the columns (and, for layer `u`/`v`, the
+single layer) that particles read, falling back to a whole-field blend only
+when there are enough particles that per-column blending would cost more; the
+results are bit-identical. The dispatch that picks fused-steady, fused-tinterp, or unfused is
 described in §6. On sigma meshes the stages advance the particle's sigma
 fraction `s = z/H_p` (`ds/dt = W/H_p`) and place it at `z = s·H_p` with the
 stage's own surface elevation, so the time interpolation of `eta` (linear,
@@ -371,8 +379,8 @@ directly; later stages (RK2 midpoint, the four RK4 stages) evaluate at the
 vectorised interpolator via a shallow stage state (`state.replace` with the
 stage `lon`/`lat` and an `alive_mask` selecting the particles that reached the
 stage). So a 3-D RK2/RK4 step is parallel across particles and scales with
-`NUMBA_NUM_THREADS` — it just runs as separate interpolation/displacement/W/
-clamp passes rather than one fused kernel. The stage
+`NUMBA_NUM_THREADS` — it just runs as separate interpolation/displacement/W/bed
+passes rather than one fused kernel. The stage
 state also carries the stage DEPTH (`_interp_uv_at(..., zs=)`): a depth-linear
 `u`/`v` (`mode.uv_vertical: linear`, `vertical/uv_in_depth.md` §2.1) is read at each
 stage's own depth — Euler at the entry depth, RK2 at `z` and `z_mid`, RK4 at
@@ -441,7 +449,10 @@ the integrator, whether the run is 3-D, the vertical coordinate, and
   `w_interp` is `nearest`/`leastsq` and `uv_interp == "leastsq"` (a
   depth-linear element field runs its twin `_fused_euler_step_3d_dl`, which
   reads u/v at the particle's depth with the walls at depth of
-  `vertical/uv_in_depth.md` §2.1; bit for bit the unfused step); the fused 2-D
+  `vertical/uv_in_depth.md` §2.1; bit for bit the unfused step) — except on a
+  lazy two-snapshot blend with few enough particles that per-column blending
+  is cheaper (`read_columns.columns_pay`), where it takes the unfused path so
+  only the read columns are blended; the fused 2-D
   kernel otherwise (the pair-aware tinterp kernel when the payload is a
   `LazyLerpField`, the steady kernel for a plain field); and the unfused path
   for barycentric/edge_leastsq/node-layout velocity or sigma 3-D. Its single
@@ -467,7 +478,7 @@ the integrator, whether the run is 3-D, the vertical coordinate, and
   `performance.md` section 1). Everything else -- the
   other 3-D runs (RK4 3-D, leastsq or idw `W`, sigma coordinates),
   element-layout barycentric, steady 2-D barycentric, edge_leastsq,
-  certificate-denied meshes with the guard off -- takes the unfused multi-stage path through `_make_stage_vels` /
+  certificate-denied meshes with the guard off -- takes the unfused multi-stage path through `_make_stage_vels` (lazy per-column blends in 3-D via `read_columns.py`) /
   `make_stage_vels_recon` and the interpolator registry.
 
 Speeds on the cell sides of a C-grid go to `side_step_3d` at once, which passes

@@ -74,8 +74,9 @@ def _seconds_text(x: float) -> str:
 # ---------------------------------------------------------------------------
 
 
-def clock_text(data_cfg) -> str:
-    """The run's declared clock in words.
+def clock_text(data_cfg, from_files: bool = False) -> str:
+    """The run's declared clock in words; ``from_files``: of a reader that places the records
+    from what the files say (``ReaderDeclaration.clock_from_files``).
 
     Parameters
     ----------
@@ -88,7 +89,8 @@ def clock_text(data_cfg) -> str:
         ``"time_averaging: mean (end-stamped means at window midpoints)"``,
         ``"time_averaging: instant"``, or ``"time_stamp: <s>, time_window:
         <w>[, time_offset: <o>] (each record at its window centre)"`` (no
-        suffix for ``time_stamp: instant``: snapshots sit at their stamps).
+        suffix for ``time_stamp: instant``: snapshots sit at their stamps), or
+        ``"the clock of the files (each record at its window centre)"``.
 
     Raises
     ------
@@ -109,6 +111,8 @@ def clock_text(data_cfg) -> str:
         return "time_averaging: mean (end-stamped means at window midpoints)"
     if averaging == "instant":
         return "time_averaging: instant"
+    if from_files:
+        return "the clock of the files (each record at its window centre)"
     raise ValueError(CLOCK_REFUSAL)
 
 
@@ -1337,13 +1341,13 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
     if thick_var is not None and thick_var not in ds.variables:
         raise ValueError(f"the {_thick_what(thick_is_volume)} {thick_var!r} (the conc_at "
                          "field requirement) is not in the dataset")
-    # the velocity layout: FESIM writes its velocities on the nodes, a C-grid model on the
-    # cell sides
+    # the ice moves with speeds at the nodes, on a C-grid with those on the cell sides
     on_sides = mesh.sides is not None
     probe = getattr(reader, "probe_uv_layout", None)
     if probe is not None and probe(ds, config.mode, mesh) != ("side" if on_sides else "node"):
-        raise ValueError("element u, v are refused: FESIM velocities are node fields")
-    clock = clock_text(config.data)
+        raise ValueError("element u, v are refused: the speeds of the ice are read at the nodes; valid: mode.var_u and mode.var_v name the ice speeds of the model")
+    from ..readers._declare import declaration
+    clock = clock_text(config.data, declaration(reader_name).clock_from_files)
     if file_times is None:
         raise ValueError("the time axis of the ice velocity could not be decoded; pure ice "
                          "reads the record times (a time coordinate with a calendar epoch)")
@@ -1388,16 +1392,9 @@ def _decide(config, mesh, reader, ds, conc_var: str, floor: float, module: str, 
     # the thickness or volume (conc_at) is probed in the same read: present and on the nodes,
     # with velocities on the cell sides on the cells
     read_kw = {"sample_vars": [conc_var] + ([thick_var] if thick_var is not None else [])}
-    if reader_name == "healpix":
-        from kelp.readers.healpix import IceReadArgs
-        read_kw["ice"] = IceReadArgs(conc_var=conc_var, floor=float(floor), scale=float(scale),
-                                     thick_var=thick_var)
-    elif on_sides:
-        read_kw["keep_gaps"] = True
-    elif hasattr(reader, "ice_read_kwargs"):
-        read_kw.update(reader.ice_read_kwargs(
-            conc_var=conc_var, floor=float(floor), scale=float(scale), thick_var=thick_var,
-            thick_is_volume=thick_is_volume))
+    from kelp.readers import ice_read_kwargs
+    read_kw.update(ice_read_kwargs(reader, mesh, conc_var=conc_var, floor=floor, scale=scale,
+                                   thick_var=thick_var, thick_is_volume=thick_is_volume))
     try:
         rec = reader.read_velocities(ds, k0, mesh, config.mode, **read_kw)
     except ValueError as exc:

@@ -134,7 +134,8 @@ class ColumnSource:
     fields : tuple of (module_id, role, north, depth_property)
         The fields; ``D`` is the property ``depth_property`` of ``VelocityTerms.properties``.
     stretch : tuple of three arrays or None
-        Moving layers: ``J`` of the records ``a``, ``b``, ``t`` (:func:`column_stretch`).
+        Moving layers: ``J`` of the records ``a``, ``b``, ``t``; sigma layers: their surface
+        heights (:func:`column_stretch`).
     """
     mesh: Any
     layout: str
@@ -528,21 +529,23 @@ def column_payload(vel, vel_next, dt_to_next):
     return ((a.u, a.v, b.u, b.v, t.u, t.v), alpha0, None if vel_next is None else dt_to_next)
 
 
-def column_stretch(vel, vel_next):
-    """The ``J`` of moving layers (``VelocityField.stretch``) of the records ``a``, ``b`` and
-    ``t`` of :func:`column_payload`; None for layers at rest."""
-    stretch = tuple(getattr(r, "stretch", None) for r in _column_records(vel, vel_next)[:3])
+def column_stretch(vel, vel_next, mesh):
+    """What the thickness of the layers follows in the records ``a``, ``b`` and ``t`` of
+    :func:`column_payload`: the ``J`` of moving layers (``VelocityField.stretch``), on sigma layers the
+    elevation; None for layers at rest."""
+    of = "eta" if mesh.vertical_coord == "sigma" else "stretch"
+    stretch = tuple(getattr(r, of, None) for r in _column_records(vel, vel_next)[:3])
     return None if any(j is None for j in stretch) else stretch
 
 
-def column_table_of(tables: Dict[Tuple[str, int, bool], Any], mesh, layout: str, n_layers: int,
-                    *, depths: bool = True):
-    """The :func:`~kelp.numerics.column_mean.column_table` of a layout, a number of layers and
-    ``depths``, built at its first use and kept in ``tables`` (one mapping per mesh)."""
+def column_table_of(tables: Dict[Tuple[str, int, bool, str], Any], mesh, layout: str, n_layers: int,
+                    *, depths: bool = True, placement: str = "layer"):
+    """The :func:`~kelp.numerics.column_mean.column_table` of a layout, a number of layers (levels),
+    ``depths`` and ``placement`` (``VelocityField.uv_vertical``), built at its first use and kept in ``tables`` (one mapping per mesh)."""
     from kelp.numerics.column_mean import column_table
-    key = (layout, int(n_layers), depths)
+    key = (layout, int(n_layers), depths, placement)
     if key not in tables:
-        tables[key] = column_table(mesh, layout, int(n_layers), depths=depths)
+        tables[key] = column_table(mesh, layout, int(n_layers), depths=depths, placement=placement)
     return tables[key]
 
 
@@ -592,7 +595,7 @@ def sample_columns(fields, vel, mesh, state, *, tables,
     lon, lat = _float(state.lon), _float(state.lat)
     sel = np.ascontiguousarray(passive_mask(state.status))
     arrays, alpha0, _ = column_payload(vel, None, None)
-    stretch = column_stretch(vel, None)
+    stretch = column_stretch(vel, None, mesh)
     layout = vel.uv_layout
     passes: Dict[Optional[Tuple[Optional[str], bool]], Tuple[np.ndarray, ...]] = {}
     out: Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = {}
@@ -609,7 +612,7 @@ def sample_columns(fields, vel, mesh, state, *, tables,
                      else _float(state.extras[f.depth_from]))
             passes[key] = u, v, _, _, ok = column_uv(
                 mesh, column_table_of(tables, mesh, layout, arrays[0].shape[0],
-                                      depths=f.depth_from is not None),
+                                      depths=f.depth_from is not None, placement=vel.uv_vertical),
                 layout, arrays, alpha0, 0.0, lon, lat, depth, sel, at_depth=key[1],
                 stretch=stretch)
             passes[None] = u, v, ok
@@ -621,13 +624,18 @@ def sample_columns(fields, vel, mesh, state, *, tables,
     snap_a, snap_b = getattr(vel, "vel_a", vel), getattr(vel, "vel_b", vel)
     for f in (f for f in fields if f.source_var is not None):
         x_a, x_b = snap_a.scalars[f.source_var], snap_b.scalars[f.source_var]
-        n_layers = mesh.z_levels.size - 1
+        # the scalars of a run with its currents on the levels lie on the levels too
+        on_levels = vel.uv_vertical == "level"
+        n_layers = mesh.sigma.size - (0 if on_levels else 1)
         if x_a.ndim != 2 or x_a.shape[0] != n_layers:
             raise ValueError(f"modules.{f.module}: the mean of '{f.source_var}' over a depth needs "
-                             f"a field on the {n_layers} layers of the mesh (its shape is "
+                             f"a field on the {n_layers} {'levels' if on_levels else 'layers'} of the "
+                             f"mesh (its shape is "
                              f"{x_a.shape})")
         out[("primary", int(f.module_id), f.role)] = column_scalar_mean(
-            mesh, column_table_of(tables, mesh, "node", n_layers), x_a, x_b, alpha0, lon, lat,
+            mesh, column_table_of(tables, mesh, "node", n_layers,
+                                  placement="level" if on_levels else "layer"),
+            x_a, x_b, alpha0, lon, lat,
             _float(state.extras[f.depth_from]), sel, method=sample_interp, params=f.params,
             offset=(0.0 if f.offset_const is None
                     else float(constants[f.module][f.offset_const])),

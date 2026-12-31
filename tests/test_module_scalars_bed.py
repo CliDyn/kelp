@@ -156,7 +156,7 @@ def test_grain_reaches_the_bed(below, tmp_path):
     assert 5 < step < 25
     assert _settling_record(t) == step - 1
     np.testing.assert_allclose(t["w_sink"][0, :step], w, rtol=0.02)
-    assert t["z"][0, -1] == 60.0
+    assert t["z"][0, -1] == np.nextafter(60.0, 0.0)
     assert fr.counters(t, COUNTERS) == (0, 0)
 
 
@@ -199,7 +199,7 @@ def test_partial_bottom_cell(tmp_path):
         files = _write(tmp_path / name / "case", "nan", bed=bed, last=4, declare=declare)
         t = fr.run(_config(tmp_path / name / "run", files, cm.seed_rows([41.3])))
         assert _settling_record(t) == int(np.ceil((bed - 41.3) / (_speed() * HOUR))) - 1, name
-        assert t["z"][0, -1] == bed and fr.counters(t, COUNTERS) == (0, 0), name
+        assert t["z"][0, -1] == np.nextafter(bed, 0.0) and fr.counters(t, COUNTERS) == (0, 0), name
 
 
 def test_max_levels(tmp_path):

@@ -28,7 +28,7 @@ Water without own motion needs no module, also with T and S sampled along the tr
 vertical mixing (`numerics.diffusion.az_enabled`).
 
 A data set **without a vertical velocity of the water** still carries a 3-D module run with `mode.w_source: zero`: the particle then
-moves up and down only by the speed of its module and by mixing. Compare that speed with the w of the region first, and say it in the
+moves up and down only by the speed of its module and by mixing. For FVCOM files take `mode.w_source: continuity` in its place: w from u and v (`docs/fvcom.md` §3). Compare that speed with the w of the region first, and say it in the
 result (`docs/vertical/w.md` §3.1).
 
 ## Where each module runs
@@ -37,14 +37,14 @@ result (`docs/vertical/w.md` §3.1).
 |---|---|---|---|
 | `buoyancy` | 3-D | z-levels, C-grid, sigma layers (FESOM-C, FVCOM) | with `clamp_alive` at both boundaries |
 | `dvm` | 3-D | z-levels, C-grid, sigma layers (FESOM-C, FVCOM) | no |
-| `biofouling`, `regulated_sinking` | 3-D | z-levels, C-grid | no |
-| `bgc_traits` | 2-D, 3-D | z-levels, C-grid (2-D also FESOM-C, FVCOM) | weights frozen |
-| `windage`, `stokes` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid (`stokes` `wind_fraction`: 2-D only) | yes |
-| `oil` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | with `vertical: false` |
-| `sea_ice` | `pure` 2-D; `two_state` 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | `pure` yes; `two_state` with `backward: symmetric` |
-| `iceberg` | 2-D, 3-D | `fesom2`, `healpix` dual, C-grid | no |
+| `biofouling`, `regulated_sinking` | 3-D | z-levels, C-grid, sigma layers (FESOM-C, FVCOM) | no |
+| `bgc_traits` | 2-D, 3-D | z-levels, C-grid, sigma layers (FESOM-C, FVCOM) | weights frozen |
+| `windage`, `stokes` | 2-D, 3-D | `fesom2`, `fesom14`, `healpix` dual, `fesomc`, `fvcom`, C-grid (`stokes` `wind_fraction`: 2-D only) | yes |
+| `oil` | 2-D, 3-D | `fesom2`, `fesom14`, `healpix` dual, `fesomc`, `fvcom`, C-grid | with `vertical: false` |
+| `sea_ice` | `pure` 2-D; `two_state` 2-D, 3-D | `fesom2`, `fesom14`, `healpix` dual, `fvcom`, C-grid | `pure` yes; `two_state` with `backward: symmetric` |
+| `iceberg` | 2-D, 3-D | `fesom2`, `fesom14`, `healpix` dual, `fesomc`, `fvcom`, C-grid | no |
 
-None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it. For what is common to C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre`), see `docs/cgrid_modules.md`. On `oceananigans`, `mom6`, `icon`, `roms` and `lonlat_centre` there is no stream of sea ice: no `sea_ice`, no ice options of `oil`, no `iceberg` with an `ice_stream`. On `roms` no 3-D `iceberg` at all; the bed of a module is the moving bed `h + zeta` (`docs/roms/modules.md`).
+None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it. For what is common to C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre`), see `docs/cgrid_modules.md`. FVCOM files bring wind and ice themselves (`reader: fvcom`, `docs/fvcom.md` §6). Sea ice of ICON-O, MOM6, ROMS and Copernicus Marine files: names and rules in `docs/sea_ice/more_models.md`. On `fesomc` and `oceananigans` there is no stream of sea ice: no `sea_ice`, no ice options of `oil`, no `iceberg` with an `ice_stream`. On `roms` the bed of a module is the moving bed `h + zeta` (`docs/roms/modules.md`).
 
 ## Which modules run together
 

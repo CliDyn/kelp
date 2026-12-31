@@ -599,13 +599,7 @@ def test_the_names_before_0_96_are_refused(tmp_path, capsys):
 def test_a_box_in_metres_is_refused(tmp_path, capsys):
     box = {LON_F: "x_faa", LON_C: "x_caa", f"{PHI}_afa": "y_afa", LAT_C: "y_aca"}
     _refused(tmp_path, capsys, "the grid is a box in metres (x_caa, y_aca): it has no place on the Earth; only "
-             "LatitudeLongitudeGrid is supported", change=lambda d: d.rename(box))
-
-
-def test_a_curvilinear_grid_is_refused(tmp_path, capsys):
-    curved = {LON_F: "i_faa", LON_C: "i_caa", f"{PHI}_afa": "j_afa", LAT_C: "j_aca"}
-    _refused(tmp_path, capsys, "only LatitudeLongitudeGrid is supported; this file has a curvilinear grid "
-             "(i_caa, j_aca)", change=lambda d: d.rename(curved))
+             "grids on the sphere are supported", change=lambda d: d.rename(box))
 
 
 def test_the_file_of_one_rank_is_refused(tmp_path, capsys):

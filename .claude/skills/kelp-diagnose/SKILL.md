@@ -25,6 +25,7 @@ report as physics.
 | A `prange` kernel on top of the profile, ~1 core busy | 7 → 11 | Memory order / dtype at the reader boundary. |
 | Another tracker, or another KELP version, is N× faster PER CORE | 1 → 13 → 7 → 12 | No per-core number without the pinning evidence in each log header; list the work per stage of both paths before blaming "the algorithm". A leg whose header shows `cpus=` > 1 or `time -v` > 110 % CPU is multi-threaded: it supports neither parity nor a gap, in either direction. |
 | A phase (`io=`, `rec=`) got slower between two runs of the same setup | 14 | Not a regression until split per event; the mean alone decides nothing. |
+| End line `bed: ... (... steps, K of them held back)` shows many held steps | — | "Held back" means steps returned to the start at a bed wall (`docs/vertical/bounds.md` §4); shorten `numerics.dt` against the mesh cells, or check whether particles sit in bed corners. |
 
 If you find yourself at node 3 on a HEALPix or CORE2 mesh, you have left the
 path — go back to the table ("to confirm", "revisited" and "harmless, metadata

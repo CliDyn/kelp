@@ -2,7 +2,8 @@
 
 u and v lie at the centres of the triangles, everything else at the nodes.  The vertical velocity
 is ``omega``, the flow through the sigma levels: positive up and in m/s, although its attribute
-says s-1 (the model's own tracker, ``mod_lag.F``, divides it by the depth).  ``ww`` of the files is
+says s-1 (the model's own tracker, ``mod_lag.F``, divides it by the depth); with
+``mode.w_source: continuity`` it is computed from u and v (:mod:`._continuity`).  ``ww`` of the files is
 the vertical velocity in space, which also holds the motion along the sloping layers.
 """
 from __future__ import annotations
@@ -14,14 +15,17 @@ from typing import Optional
 import numpy as np
 import xarray as xr
 
-from ...core.config import az_kick_runs
+from ...core.config import az_kick_runs, kh_field
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
-from .. import _TIME_UNIT_SECONDS, register, resolve_w_sign, set_meshpath
+from .. import _TIME_UNIT_SECONDS, _read_kh_fields, register, resolve_w_sign, set_meshpath
+from .._node_streams import NodeStreams, element_areas, elements_to_nodes
 from .._records import decode, files, held, join, once, open_raw_file
 from .._sides import refuse_other_times
 from .._sigma import layer_mean
-from .._w_source import ZERO_HINT, no_water_w
+from .._w_source import ZERO_HINT, no_water_w, w_from_flow
+from ._continuity import w_from_continuity
+from ._ice import elements_with_ice
 from ._mesh import HEAD, load
 
 TIME_DIMS = ("time",)
@@ -29,8 +33,13 @@ TIME_DIMS = ("time",)
 CLOCKS = ("time", "Itime", "Itime2", "Times", "iint")
 #: arrays over a dimension of their own name, which older versions of xarray refuse; the mesh reads them
 LEVELS = ("siglay", "siglev")
+#: the speed of the ice in the files, and what says where there is ice
+ICE_SPEED, COVER = ("uuice", "vvice"), "aice"
 #: 1 where a node is dry, made from ``wet_nodes`` of the files
 DRY = "dry_nodes"
+#: what the model writes of its horizontal mixing: without the coefficient of the namelist
+VISCOFH = "viscofh"
+KH_PAIR = ("var_kh_zonal", "var_kh_meridional")
 #: (u, v) of the model, the first pair in the files is taken; the depth mean only by its name
 PAIRS_2D = (("u", "v"), ("u_surface", "v_surface"))
 
@@ -124,6 +133,30 @@ def _field(raws: list, name: str, what: str, place: str, levels: tuple, hint: st
     return da
 
 
+def _kh_pair(diffusion) -> list:
+    """The variables of the schemes ``em`` and ``m1``, which run in 2-D only."""
+    if diffusion is None or not diffusion.enabled or diffusion.scheme not in ("em", "m1"):
+        return []
+    return [getattr(diffusion, key) for key in KH_PAIR]
+
+
+def _check_diffusion(diffusion) -> None:
+    """Refuse a field of the horizontal diffusivity that the run would not read, or read wrongly."""
+    head, both = "numerics.diffusion.", " and ".join(KH_PAIR)
+    pair = _kh_pair(diffusion)
+    if pair and not all(pair):
+        raise ValueError(f"{HEAD}: {head}scheme: {diffusion.scheme} needs the names of its fields: set {both} (one "
+                         "name for both where the mixing is the same in all directions)")
+    unread = [] if pair else [key for key in KH_PAIR if getattr(diffusion, key)]
+    if unread:
+        raise ValueError(f"{HEAD}: {head}{unread[0]} is read by scheme: em and m1 only; remove it, or set the scheme")
+    if VISCOFH in (*pair, kh_field(diffusion)) and diffusion.var_kh_factor is None:
+        raise ValueError(
+            f"{HEAD}: {VISCOFH} is not yet a diffusivity: the model writes it without the coefficient of its "
+            f"namelist. Set {head}var_kh_factor to HORIZONTAL_MIXING_COEFFICIENT of the run of the model (1.0 only "
+            "where it is 1)")
+
+
 def _refuse_layers_of_none(data: dict, names: dict, mode_cfg) -> None:
     """Refuse ``mode.sigma_layer`` and ``mode.sigma_mean`` of a 2-D run with speeds that have no layers."""
     flat = next((names[c] for c in "uv" if data[c].ndim == 2), None)
@@ -148,8 +181,27 @@ def _one_layer(da: xr.DataArray, mode_cfg) -> xr.DataArray:
 
 
 @register("fvcom")
-class FvcomReader:
+class FvcomReader(NodeStreams):
     """Reader for the output of one run of FVCOM."""
+
+    STREAM_PLACES = {"node": "node", "nele": "element", "siglay": "layer", "siglev": "interface"}
+    STREAM_ICE = ("vice", "vsno")
+    _elements_with_ice = staticmethod(elements_with_ice)
+
+    @staticmethod
+    def _open_stream_files(paths) -> dict:
+        raws = [_on_time(open_raw_file(p, drop=LEVELS), p) for p in paths]
+        paths, raws, _ = once(paths, raws, HEAD, TIME_DIMS)
+        return {p: xr.decode_cf(r, decode_times=False, decode_coords=False).chunk({"time": 1})
+                for p, r in zip(paths, raws)}
+
+    @staticmethod
+    def _along_projection(ds) -> bool:
+        return str(ds.attrs.get("CoordinateSystem", "")) == "Cartesian"
+
+    @staticmethod
+    def _stream_turn(mesh):
+        return mesh.reader_data.turn
 
     @staticmethod
     def load_mesh(mesh_cfg, mode_cfg=None) -> Mesh:
@@ -165,11 +217,10 @@ class FvcomReader:
         has thinner water than the run resolves."""
         mode, numerics, grid = config.mode, config.numerics, mesh.reader_data
         bad = [key for key, wrong in (
-            ("mode.Vpuls", getattr(mode, "Vpuls", False)),
-            ("numerics.diffusion.var_kh_zonal", numerics.diffusion.var_kh_zonal),
-            ("numerics.diffusion.var_kh_meridional", numerics.diffusion.var_kh_meridional)) if wrong]
+            ("mode.Vpuls", getattr(mode, "Vpuls", False)),) if wrong]
         if bad:
             raise ValueError(f"mesh.type fvcom does not support {', '.join(bad)}; remove the keys")
+        _check_diffusion(numerics.diffusion)
         if mode.Fdrift3D and mode.var_w == "ww":
             raise ValueError("mode.var_w: ww is the vertical velocity in space, which holds the motion along the "
                              "sloping layers; the run needs omega, the flow through the sigma levels: remove "
@@ -206,7 +257,8 @@ class FvcomReader:
         mesh : Mesh, optional
             The mesh of the run; needed where the speeds are to be turned to east and north.
         diffusion : DiffusionConfig, optional
-            ``var_az`` of a 3-D run with the vertical kick is opened too.
+            ``var_az`` of a 3-D run with the vertical kick is opened too, and the fields of ``em`` and
+            ``m1`` in 2-D.
         dry_mask_var : str, optional
             ``beaching.dry_mask_var``.
 
@@ -230,10 +282,10 @@ class FvcomReader:
                              "along its axes; to turn them to east and north the mesh file must hold x and y of "
                              "the nodes. Give as mesh.meshpath an output file of the run with them")
         names = {"u": u_name, "v": v_name}
-        if three_d and not no_water_w(mode_cfg):
+        if three_d and not no_water_w(mode_cfg) and not w_from_flow(mode_cfg):
             names["w"] = getattr(mode_cfg, "var_w", None) or "omega"
             data["w"] = _field(raws, names["w"], "the vertical velocity of a 3-D run", "node", ("siglev",),
-                               f"; valid: a file with omega, {ZERO_HINT}")
+                               f"; valid: a file with omega, mode.w_source: continuity (computed from u and v), {ZERO_HINT}")
         height = getattr(mode_cfg, "var_eta", None) or "zeta"
         if three_d or _in_files(raws, height):
             names["eta"] = height
@@ -244,6 +296,9 @@ class FvcomReader:
             if var_az == "km" or "momentum" in str(data[var_az].attrs.get("long_name", "")).lower():
                 warnings.warn(f"numerics.diffusion.var_az: {var_az} is a viscosity, the mixing of momentum. "
                               "Particles are mixed like salt and heat: take kh", RuntimeWarning, stacklevel=2)
+        for key, name in zip(KH_PAIR, _kh_pair(diffusion)):
+            if name and name not in data:
+                data[name] = _field(raws, name, f"numerics.diffusion.{key}", "node", ("", "siglay"))
         for name in dict.fromkeys([*(getattr(mode_cfg, "sample_vars", None) or ()),
                                    *([dry_mask_var] if dry_mask_var else [])]):
             if name in data:
@@ -254,6 +309,10 @@ class FvcomReader:
             da = _field(raws, "wet_nodes" if made else name, f"the sampled variable {name}", "node",
                         ("", "siglay", "siglev"))
             data[name] = 1 - da if made else da
+        if u_name == ICE_SPEED[0]:
+            what = "the speed of the ice needs the ice cover, which tells it from open water"
+            for name in (COVER, *(n for n in FvcomReader.STREAM_ICE if _in_files(raws, n))):
+                data.setdefault(name, _field(raws, name, what, "node", ("",)))
         times = data["u"]["time"].values
         for name, da in data.items():
             refuse_other_times(HEAD, names.get(name, name), da["time"].values, u_name, times)
@@ -295,7 +354,8 @@ class FvcomReader:
 
     @staticmethod
     def probe_uv_layout(ds, mode_cfg=None, mesh=None) -> str:
-        return "element"
+        """``"node"`` for the speed of the ice, which :meth:`read_velocities` brings to the nodes."""
+        return "node" if ds["u"].attrs["name_in_files"] == ICE_SPEED[0] else "element"
 
     @staticmethod
     def prepare(mesh, ds, *, mode_cfg=None) -> None:
@@ -322,21 +382,37 @@ class FvcomReader:
         def read(name, keep=None):
             return np.asarray(rec[name].values[:keep], dtype=np.float64)
 
-        u, v = (read(c, n - 1) if three_d else read(c) for c in "uv")
+        flow = three_d and w_from_flow(mode_cfg)        # then every layer has its part in w
+        u, v = (read(c, n - 1) if three_d and not flow else read(c) for c in "uv")
         if u.ndim == 2 and not three_d:
             u, v = layer_mean(u, mesh.sigma), layer_mean(v, mesh.sigma)
         if ds.attrs["along_projection"]:
             a = mesh.reader_data.turn
             u, v = a[0] * u + a[1] * v, a[2] * u + a[3] * v
+        layout = FvcomReader.probe_uv_layout(ds)
+        if layout == "node":
+            extra = {name: read(name) for name in FvcomReader.STREAM_ICE if name in ds}
+            weights = element_areas(mesh) * elements_with_ice(read(COVER), extra, u, v, mesh)
+            u, v = (elements_to_nodes(a, weights, np.asarray(mesh.elem_nodes), mesh.n_nodes) for a in (u, v))
         w = az = None
-        if three_d:
+        if flow:
+            w = w_from_continuity(u, v, np.asarray(mesh.depth) + read("eta"), mesh.reader_data.boxes)[:n]
+            u, v = u[:n - 1], v[:n - 1]
+        elif three_d:
             w = np.zeros((n, mesh.n_nodes)) if "w" not in ds else (
                 resolve_w_sign(ds["w"], mode_cfg, "up") * read("w", n))
+        if three_d:
             if az_kick_runs(diffusion) and diffusion.var_az:
                 az = read(diffusion.var_az, n)
+        kh = [None] * 3
+        if pair := _kh_pair(diffusion):
+            fields = {name: ("node", layer_mean(a, mesh.sigma) if a.ndim == 2 else a)
+                      for name in pair for a in (read(name),)}
+            kh = _read_kh_fields(xr.Dataset(fields), 0, mesh, diffusion)
         return VelocityField(
+            kh_zonal=kh[0], kh_meridional=kh[1], kh_layout=kh[2],
             u=u.astype(dtype, copy=False), v=v.astype(dtype, copy=False),
-            w=None if w is None else w.astype(dtype, copy=False), az=az, uv_layout="element",
+            w=None if w is None else w.astype(dtype, copy=False), az=az, uv_layout=layout,
             eta=read("eta") if "eta" in ds else np.zeros(mesh.n_nodes),
             scalars=(FvcomReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))

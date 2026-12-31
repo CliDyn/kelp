@@ -71,7 +71,11 @@ The module asks only for the fields that the chosen options use.
   Keep the step short, also on 5-day or monthly output: with a step of 5 days and hourly
   wind the icebergs went much too far. With a short step the interval of the ocean and ice
   records changed the way and the melt of the whole group little, but the place of the
-  single iceberg by 31 and 111 km in the median. This is one experiment and no general bound.
+  single iceberg by 31 and 111 km in the median. Even a 6-hour step is too long for hourly
+  wind: in an open-water check of 800 m icebergs on monthly ocean and hourly ERA5 wind, a
+  1-hour step differed by 31 m of 16 km a day from a direct calculation, while a 6-hour step
+  differed by 350 m a day ([validation_and_performance.md](../validation_and_performance.md) §3).
+  These are single experiments and no general bound.
 - **The step and the ocean records.** With `rk2` and `rk4` every record of the ocean must
   lie on a step ([time_integration.md](../time_integration.md)). Means of calendar months,
   placed at the middle of each month, therefore allow a step of at most 12 h, and a step
@@ -79,7 +83,7 @@ The module asks only for the fields that the chosen options use.
 - **Without sea ice.** With `lock: false` the `ice_stream` may be left out. The erosion
   is then that of open water, and `kelp info` says so. An `ice_stream` that is given
   must have `conc`, `u` and `v`, also with `lock: false`, where only `conc` is used.
-- **`mode.max_levels`** saves memory in 3-D runs on FESOM2 and HEALPix. The levels that
+- **`mode.max_levels`** saves memory in 3-D runs on FESOM2, FESOM 1.4 and HEALPix. The levels that
   are kept must reach the deepest keel, and with `basal_level: keel` the middle of the
   layer below it, because the temperature at the keel is taken between the middles of two
   layers. The refusal names the smallest `max_levels` that is enough. In 3-D on C-grid
@@ -205,6 +209,13 @@ deep keel the water is often much colder or warmer than that.
 
 ---
 
+### 6.1 Sigma layers (FVCOM, FESOM-C)
+
+A 3-D run on sigma layers takes the mean over the draft from the layers at the place of the iceberg: the depth of the bed and the elevation of the sea surface are
+blended from the nodes around it. `numerics.sample_interp` must be `barycentric` or `nearest`, and `mode.max_levels` is refused. Grounding compares the keel with the water depth at the
+nearest node, as on every mesh with values at the nodes. An iceberg on the ground takes its melt from the water around its draft, not from the bed. FVCOM files hold wind and sea ice
+themselves ([fvcom.md](../fvcom.md) §6); FESOM-C output holds no sea ice, so it needs `lock: false`.
+
 ## 7. Coasts, regional meshes, ice shelves, and C-grid runs
 
 **Coast.** A coast stops only the motion against it. When the step of an iceberg would end
@@ -244,13 +255,13 @@ supported`, and the Oceananigans reader with `<n> columns have land above water 
 supported`. Where a C-grid model represents ice shelves as land, their front is a closed
 coast like any other.
 
-**Regional meshes and open edges.** On FESOM2 and HEALPix, the mesh does not say which of its
-edges are coast and which are open water. A run on a regional FESOM2 or HEALPix mesh is
+**Regional meshes and open edges.** On FESOM2, FESOM 1.4, HEALPix, FVCOM and FESOM-C, the mesh does not say which of its
+edges are coast and which are open water. A run on a regional mesh of these types is
 therefore refused unless `boundaries_as_coast: true` is set. Every edge then acts as a coast,
 also the open ones: icebergs do not leave the region, they collect at its edges and melt
-there. `berg_n_held` and `berg_n_slid` count the steps at open edges too, so on a regional
-FESOM2 or HEALPix mesh they do not tell how often an iceberg met a real coast. Keep the
-region large enough, and leave the melt near its open edges out of a map. A FESOM2 or HEALPix
+there. `berg_n_held` and `berg_n_slid` count the steps at open edges too, so on such a regional
+mesh they do not tell how often an iceberg met a real coast. Keep the
+region large enough, and leave the melt near its open edges out of a map. Such a
 mesh counts as regional when it was cut by one of KELP's extraction tools or by
 `mesh.crop_bbox`, or when it covers less than 55 % of the globe (the world ocean covers about
 71 %).
@@ -268,21 +279,20 @@ boundaries_as_coast: true, and this mesh knows its open edges: bergs leave there
 **Beaching.** `numerics.beaching` has no effect on icebergs. `kelp info` says so when it is
 switched on.
 
-### 7.1 C-grid configurations (NEMO and MITgcm)
+### 7.1 C-grid configurations
 
-On NEMO (`mesh.nemo_grid: cgrid`) and MITgcm (`mesh.type: mitgcm`), `numerics.uv_interp` is
+On a C-grid (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `icon`, `mom6`, `lonlat_centre`, `oceananigans`, `roms`), `numerics.uv_interp` is
 set to `side` automatically, `numerics.sample_interp` is not needed for averages over the draft (they add up
 the layers of the containing cell; the option only chooses how the temperature at the keel is
 read: linear in depth, or `nearest` = the value of the layer), and no vertical-velocity file is needed (`w` comes from continuity of side
 fluxes). The 10-m wind comes from a `reader: cf_latlon` stream; sea ice comes from a
-`data.aux_streams` entry using the reader of the run's own mesh (`reader: nemo` or
-`reader: mitgcm`), with normal ice speeds at the U and V points (sea ice from `cf_latlon` and
-cell-centre ice speeds are refused; [sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1). Sea-surface
+`data.aux_streams` entry using the reader of the run's own mesh (sea ice from `cf_latlon` is refused): on NEMO and
+MITgcm with normal ice speeds at the U and V points ([sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1), on ICON-O, MOM6, ROMS and
+`lonlat_centre` as [sea_ice/more_models.md](../sea_ice/more_models.md) §15 says. Sea-surface
 elevation is 0 m (in a 3-D run whose layers move with the surface, that of the containing cell), and the bed is the floor of the containing cell on any mesh with levels
 ([§2.7](physics.md)).
 
-`oceananigans`, `mom6`, `icon`, `lonlat_centre` and `roms` (2-D only) take icebergs with the same settings, but these
-readers read no sea ice: leave `ice_stream` out and set `lock: false`.
+Oceananigans writes no sea ice: leave `ice_stream` out there and set `lock: false`. So do runs whose region has none.
 
 **NEMO (`mesh.nemo_grid: cgrid`)**, 3-D with sea ice from `siu`, `siv`, `siconc`, `sithick`
 (for ice volume per area such as `sivol` or `sivolu`, map role `volume` and leave

@@ -162,8 +162,8 @@ _REFUSALS = {
     "layer_in_2d": (
         dict(fields=(_CHL,), props=(_P,),
              kernels=(_update(inputs=("field.chl", "field_ok.chl", "layer")),)), (OCEAN,),
-        "modules.f: kernel kern: reads layer; layer and layer_dz need a 3-D run, on_bed a "
-        "3-D run on z-levels or on layers that follow the bottom"),
+        "modules.f: kernel kern: reads layer; layer, layer_dz and on_bed need a "
+        "3-D run"),
     "statuses_on_post_step": (
         dict(writes=("status.proposal",), kernels=(_post(statuses=("BEACHED",)),)), (),
         "modules.f: kernel kern: statuses are driven for update_state and field-kind "
@@ -309,23 +309,24 @@ def test_update_probe_resolves_with_its_records(sandbox):
 
 
 def test_layer_inputs_in_3d(sandbox, monkeypatch):
-    """``layer`` and ``layer_dz`` are inputs of a 3-D run, refused in 2-D; ``on_bed`` is refused on
-    sigma too, where the capability row of the run is told first.  Mutants: the condition dropped
-    -> red (2-D accepted); the input refused before the capability matrix -> red; ``on_bed``
-    accepted on sigma -> red."""
+    """``layer`` and ``layer_dz`` are inputs of a 3-D run, refused in 2-D, ``on_bed`` too.  Mutants:
+    the condition dropped -> red (2-D accepted); the input refused before the capability matrix
+    -> red."""
     registry.register_module(UpdateProbe)
     raw = {"update_probe": {"phase_dtype": "float64", "layers": True, "post": False}}
     got = _resolve(raw, _facts(streams=(OCEAN,), vertical="z_level"))
     assert "layer_dz" in got.modules[0].kernels[0].inputs
     with pytest.raises(ValueError, match="row 'sigma_other'"):
         _resolve(raw, _facts(streams=(OCEAN,), vertical="sigma", mesh="fesomc"))
-    with pytest.raises(ValueError, match="layer and layer_dz need a 3-D run"):
+    with pytest.raises(ValueError, match="layer, layer_dz and on_bed need a 3-D run"):
         _resolve(raw, _facts(streams=(OCEAN,), vertical="2d"))
-    monkeypatch.setattr(capabilities, "check_capabilities", lambda *a, **k: {})
+    monkeypatch.setattr(capabilities, "check_capabilities",
+                        lambda facts, names, **k: dict.fromkeys(names, capabilities.ROWS[-1]))
     registry.register_module(_module("f", 50, fields=(_CHL,), props=(_P,), kernels=(
         _update(inputs=("field.chl", "field_ok.chl", "on_bed")),)))
-    with pytest.raises(ValueError, match="reads on_bed; .* on_bed a 3-D run on z-levels or on layers"):
-        _resolve({"f": {}}, _facts(streams=(OCEAN,), vertical="sigma", mesh="fesomc"))
+    with pytest.raises(ValueError, match="reads on_bed; .* need a 3-D run"):
+        _resolve({"f": {}}, _facts(streams=(OCEAN,), vertical="2d"))
+    _resolve({"f": {}}, _facts(streams=(OCEAN,), vertical="sigma", mesh="fesomc"))
 
 
 def test_passive_field_read_by_velocity_add_and_post_step(sandbox):
@@ -437,8 +438,7 @@ def test_evaluator_forms_expand_then_refuse(sandbox):
     assert str(exc.value) == (
         "modules.ice_mod: the ice velocity (roles 'u', 'v', 'a_ice') of data.aux_streams.ice "
         "must be on the run's own mesh, and the stream has the reader cf_latlon; valid: an aux "
-        "stream with the reader of the run's mesh (fesom2, healpix, or one with velocities on the "
-        "cell sides)")
+        "stream with the reader of the run's mesh")
     foo = dataclasses.replace(_ICE_MASKED, evaluator="foo")
     registry.register_module(make_module("other", 51, fields=(foo,)))
     with pytest.raises(ValueError) as exc:

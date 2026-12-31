@@ -278,17 +278,16 @@ def test_t_point_path_refuses_scalar_files(tmp_path, capsys):
         "separate files for scalars")
 
 
-def test_mitgcm_opens_with_var_az_refused(tmp_path):
-    """The reader's sentence on ``var_az``, not a search for the name in the files."""
+def test_mitgcm_refuses_a_var_az_that_no_file_holds(tmp_path):
+    """The reader's sentence on ``var_az`` when it opens the files, not that on a sampled variable."""
     case = Case(tmp_path / "run", "xmitgcm")
     case.write("both.nc", case.scalars)
     path = case.config("az", scalars="both.nc", numerics={"diffusion": FIELD})
     config, reader = load_config(str(path)), get_reader("mitgcm")
     mesh = reader.load_mesh(config.mesh)
-    with _open_run_dataset(reader, mesh, config) as ds:
-        assert sorted(scalar_sources(ds)) == sorted(case.scalars)
-        with pytest.raises(ValueError, match="^diffusion.var_az: mesh.type 'mitgcm' runs support"):
-            check_az_source(config, reader, mesh, ds)
+    with pytest.raises(ValueError, match="^MITgcm reader: diffusion.var_az: avt is not in the files of "
+                                         "data.ncinput and data.ncinput_scalars, which hold "):
+        _open_run_dataset(reader, mesh, config)
 
 
 # ---------------------------------------------------------------------------

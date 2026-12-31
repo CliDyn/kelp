@@ -9,7 +9,6 @@ it holds the motion along the sloping layers.
 from __future__ import annotations
 
 import json
-import warnings
 from dataclasses import replace
 from functools import partial
 from typing import Optional
@@ -17,15 +16,15 @@ from typing import Optional
 import numpy as np
 import xarray as xr
 
-from ...core.config import az_kick_runs
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, set_meshpath
+from .._az import AzField, check_az, record_az, wanted
 from .._records import (cell_scalars, decode, files, held, iso_date, join, once, open_raw_file,
                         open_scalars, side_speeds, uneven_records, with_dims)
-from .._sides import (az_at_interfaces, gather, layers_that_move, refuse_other_times, side_stretch,
-                      stretch_of_height, velocity_names, vertical_velocity)
-from ._grid import HEAD, build_mesh, load_grid
+from .._sides import (SideStreams, layers_that_move, refuse_other_times, side_stretch, stretch_of_height,
+                      velocity_names, vertical_velocity)
+from ._grid import HEAD, WETDRY, ReaderData, build_mesh, load_grid
 
 #: the time of a file: the names of its dimension and of its variable
 CLOCKS = ("ocean_time", "time", "scrum_time")
@@ -67,6 +66,14 @@ def _open(spec, key: str, origin: Optional[str]) -> tuple:
     return (*once(paths, [_on_time(r, origin, p) for r, p in zip(opened, paths)], HEAD, TIME_DIMS), opened)
 
 
+#: the least water (m) in a cell of a run whose cells can fall dry; the model keeps more (its ``Dcrit``), but
+#: means over a time in which a cell was dry all along say nothing about it
+FILM = 0.01
+
+#: 1 where a cell is dry, made from :data:`~._grid.WETDRY` of the files
+DRY = "dry_rho"
+
+
 def _find(raws: list, which: str, given: Optional[str], hint: str = "") -> str:
     """The name of u or v in the files: the configured one, else ``which`` itself."""
     name, axis, dim = given or which, *{"u": (-1, "xi_u"), "v": (-2, "eta_v")}[which]
@@ -80,22 +87,9 @@ def _find(raws: list, which: str, given: Optional[str], hint: str = "") -> str:
     raise ValueError(f"{HEAD}: {name} is not in the files, which hold {on_sides}; set mode.var_{which}{hint}")
 
 
-def _check_mixing(raws: list, own_raws: list, var_az: str) -> None:
-    """The variable of ``diffusion.var_az``: refused where no file holds it, a warning where it is the
-    mixing of momentum."""
-    raws = [*raws, *own_raws]
-    fit = " or ".join(n for n in ("AKs", "AKt") if any(n in r.variables for r in raws))
-    da = next((r[var_az] for r in raws if var_az in r.variables), None)
-    if da is None:
-        on_faces = held(raws, lambda v: v.ndim == 4 and str(v.dims[1]).startswith("s_w"))
-        raise ValueError(f"{HEAD}: diffusion.var_az: {var_az} is not in the files of data.ncinput"
-                         f"{' and data.ncinput_scalars' if own_raws else ''}, which hold {on_faces}; "
-                         + (f"take {fit}" if fit else "take the constant az_const instead"))
-    if var_az == "AKv" or "viscosity" in f"{var_az} {da.attrs.get('long_name', '')}".lower():
-        warnings.warn(f"numerics.diffusion.var_az: {var_az} is a viscosity, the mixing of momentum. "
-                      "Particles are mixed like salt and heat, by "
-                      + (f"{fit}, which these files hold: take {fit}" if fit else
-                         "AKs or AKt, which these files do not hold"), RuntimeWarning, stacklevel=2)
+def _off_the_interfaces(raw, var) -> Optional[str]:
+    """Why a variable is no diffusivity at the interfaces, by the name of its axis; None where it is."""
+    return None if var.ndim == 4 and str(var.dims[1]).startswith("s_w") else "does not lie on s_w"
 
 
 def _top_first(da: xr.DataArray, three_d: bool) -> xr.DataArray:
@@ -144,9 +138,17 @@ def _surface_height(raws: list, given: Optional[str], u: xr.DataArray, cells: tu
 
 def _stretch(ds: xr.Dataset, timestep: int, mesh: Mesh) -> tuple:
     """``J = 1 + zeta / h`` in one record: of every cell, 1 on land, and of the rho points behind
-    the rim (:class:`~._grid.Rim`)."""
+    the rim (:class:`~._grid.Rim`).  Where cells can fall dry, the water ``h + zeta`` over the depth at
+    rest; where that is no number above 0, :data:`FILM`."""
     rd, record = mesh.reader_data, ds["time"].values[timestep]
     eta = ds["eta"].isel(time=timestep).values.reshape(-1)
+    if rd.model_h is not None:
+        n, on_land = mesh.sides.n_wet, np.isinf(rd.rim.h)
+        water = rd.model_h + eta
+        water = np.where(water > 0, water, FILM)
+        J = np.ones(mesh.n_elements)
+        J[:n] = water[rd.cells[:n]] / mesh.sides.vertical.interfaces[-1, :n]
+        return J, np.where(on_land, 1.0, water[rd.rim.outside] / rd.rim.h)
     J = stretch_of_height(eta[rd.cells[:mesh.sides.n_wet]], mesh.sides, HEAD, record, mesh)
     on_land = np.isinf(rd.rim.h)
     outer = np.where(on_land, 1.0, 1.0 + eta[rd.rim.outside].astype(np.float64) / rd.rim.h)
@@ -167,7 +169,7 @@ def _side_stretch(J: np.ndarray, outer: np.ndarray, mesh: Mesh) -> np.ndarray:
 
 
 @register("roms")
-class RomsReader:
+class RomsReader(SideStreams):
     """Reader for the output of one run of ROMS or CROCO."""
 
     @staticmethod
@@ -206,6 +208,10 @@ class RomsReader:
             raise ValueError(f"mesh.type roms does not support {', '.join(bad)}: a 2-D run uses the top "
                              "layer, and W comes from the fluxes of u and v (w of the files holds the "
                              "motion along the sloping layers); remove the keys")
+        beach = config.numerics.beaching
+        if beach.enabled and beach.dry_mask_var == WETDRY:
+            raise ValueError(f"beaching.dry_mask_var must be above 0.5 where a cell is DRY, and {WETDRY} is 1 where "
+                             f"it has water: set beaching.dry_mask_var: {DRY}, which this reader makes from it")
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None,
@@ -256,20 +262,28 @@ class RomsReader:
         s_paths, s_raws, _, s_opened = (_open(scalar_paths, "ncinput_scalars", origin) if scalar_paths
                                         else ([], [], (), []))
         sampled = list(getattr(mode_cfg, "sample_vars", None) or ())
-        var_az = diffusion.var_az if three_d and az_kick_runs(diffusion) else None
+        var_az = wanted(mode_cfg, diffusion)
         if var_az:
-            _check_mixing(raws, s_raws, var_az)
+            AzField(HEAD, var_az, raws, s_raws, ("AKs", "AKt"), _off_the_interfaces, momentum=("AKv",))
         n_layers = u.shape[1] if u.ndim == 4 else None
 
         def take(da, found):
-            if da.name == var_az and var_az not in sampled:
-                return _diffusivity(da, cells, n_layers or 0, three_d)
+            if da.name == var_az:
+                az = _diffusivity(da, cells, n_layers or 0, three_d)
+                if var_az not in sampled:
+                    return az
             return _scalar(da, cells, n_layers, three_d)
 
         names = sampled if scalar_names is None else list(scalar_names)
+        made = DRY in names and not any(DRY in r.variables for r in raws + s_raws)
         scalars, sources = open_scalars(
-            names + ([var_az] if var_az else []), (paths, raws), (s_paths, s_raws), u, cells, take,
+            [WETDRY if made and n == DRY else n for n in names] + ([var_az] if var_az else []), (paths, raws), (s_paths, s_raws), u, cells, take,
             head=HEAD, time_dims=TIME_DIMS, three_d=three_d)
+        if made:
+            scalars[DRY] = 1 - scalars[WETDRY]
+            if WETDRY not in names:
+                del scalars[WETDRY]
+                sources = {DRY if n == WETDRY else n: of for n, of in sources.items()}
 
         z = ("z",) if u.ndim == 4 and three_d else ()
         data = {"u": with_dims(_top_first(u, three_d), ("time", *z, "y", "xu")),
@@ -308,6 +322,8 @@ class RomsReader:
         """The files of ``data.ncinput`` that hold ``var``, else those of ``data.ncinput_scalars``,
         in the order of their times, with openers that give the times of the run."""
         origin = iso_date(config.mesh.options.get("time_origin"), "mesh.time_origin", HEAD)
+        if var == DRY:
+            var = WETDRY
         if var == "u":
             var = getattr(getattr(config, "mode", None), "var_u", None) or var
 
@@ -337,18 +353,30 @@ class RomsReader:
     @staticmethod
     def prepare(mesh, ds, *, mode_cfg=None, keep_gaps=False) -> None:
         """Refuse records of another grid, read the first record."""
-        if keep_gaps:
-            raise ValueError(f"{HEAD}: the speeds of the sea ice cannot be the velocity of the run: "
-                             "this reader takes the currents of the model")
         RomsReader._refuse_other_shape(ds, mesh, bool(getattr(mode_cfg, "Fdrift3D", False)))
-        RomsReader.read_velocities(ds, 0, mesh, mode_cfg)
+        RomsReader.read_velocities(ds, 0, mesh, mode_cfg, keep_gaps=keep_gaps)
+
+    @staticmethod
+    def _open_stream_file(path) -> xr.Dataset:
+        return xr.decode_cf(_on_time(open_raw_file(path), None, path), decode_times=False, decode_coords=False)
+
+    @staticmethod
+    def _stream_shapes(mesh, role) -> list:
+        rd = mesh.reader_data
+        if not isinstance(rd, ReaderData):
+            return []
+        ny, nx = rd.shape
+        return [(ny - (role == "v"), nx - (role == "u"))]
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
-                        velocity_float32=False) -> VelocityField:
+                        velocity_float32=False, keep_gaps=False) -> VelocityField:
         """One record.  The speeds of a 3-D run are times the thickness of the side now over that at
         rest, so that they carry the transport of the model through the sides at rest.  Refused where
-        water crosses a side of land that is not known as a river."""
+        water crosses a side of land that is not known as a river.
+
+        ``keep_gaps``: the speeds are those of the sea ice; a side without a number stays so, but no ice
+        leaves through a river."""
         rd, three_d = mesh.reader_data, bool(getattr(mode_cfg, "Fdrift3D", False))
 
         def no_other_river(speeds):
@@ -363,32 +391,22 @@ class RomsReader:
         closed = np.broadcast_to(rd.closed, (rd.n_layers, rd.closed.size)) if three_d else rd.closed
         u = side_speeds(ds, timestep, rd.u_ids, rd.v_ids, None, closed, head=HEAD, three_d=three_d,
                         dtype=np.float32 if velocity_float32 else np.float64,
-                        names=velocity_names(mode_cfg), look=no_other_river)
+                        names=velocity_names(mode_cfg), look=None if keep_gaps else no_other_river,
+                        keep_gaps=keep_gaps, dries=rd.model_h is not None and not keep_gaps)
+        if keep_gaps:
+            u[rd.rivers] = np.nan_to_num(u[rd.rivers])
         stretch = None
         if three_d:
             stretch, outer = _stretch(ds, timestep, mesh)
             u *= _side_stretch(stretch, outer, mesh)
-        var_az = diffusion.var_az if three_d and az_kick_runs(diffusion) else None
         return VelocityField(
             u=u, v=np.empty(0, u.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
-            az=RomsReader._az_field(ds, timestep, mesh, var_az) if var_az else None,
+            az=record_az(ds, timestep, mesh, mode_cfg, diffusion),
             w=vertical_velocity(u, mesh.sides, mode_cfg) if three_d else None, stretch=stretch,
             scalars=(RomsReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 
-    @staticmethod
-    def check_var_az(mesh, ds, var_az: str, records) -> None:
-        """Refuse a diffusivity without a number in the water at one of ``records``, the first ones of the
-        run."""
-        for record in records:
-            RomsReader._az_field(ds, record, mesh, var_az)
-
-    @staticmethod
-    def _az_field(ds, timestep, mesh, var_az: str) -> np.ndarray:
-        """``VelocityField.az`` of one record (:func:`~kelp.readers._sides.az_at_interfaces`)."""
-        rec = ds[var_az].isel(time=timestep).values
-        return az_at_interfaces(gather(rec.reshape(len(rec), -1), mesh.reader_data.cells[:mesh.sides.n_wet]),
-                                mesh.sides, var_az, f"the record of {ds['time'].values[timestep]}")
+    check_var_az = staticmethod(check_az)
 
     @staticmethod
     def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict:

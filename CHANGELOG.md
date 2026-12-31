@@ -5,6 +5,55 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [1.8.0] - 2026-12-31
+
+### Added
+
+- **FESOM 1.4: all physics modules, auxiliary streams, vertical diffusivity (`var_az`), and depth-linear velocities with velocity terms** (`docs/configuration/input_files.md` §5.1, `docs/diffusion.md` §7, `docs/aux_streams.md` §3, `docs/validation_and_performance.md` §3): `mesh.type: fesom14` now runs every built-in physics module (`windage`, `stokes`, `oil`, `sea_ice` in both `pure` and `two_state` modes, `iceberg` with piecewise-linear draft means on the levels, and `buoyancy` with `resuspend` on each column's last wet level), reads auxiliary streams on the FESOM 1.4 mesh (`reader: fesom14`), and reads `numerics.diffusion.var_az` (`Kv` from `<runid>.<year>.oce.diag.nc` mapped from segments onto levels and blended in time onto `u`'s records, or a level-wise field). Depth-linear horizontal velocities (`mode.uv_vertical: linear` on other meshes, and native level-linear velocities on FESOM 1.4) now run together with every velocity-adding and velocity-locking physics module (routing `euler_3d_dl` and `rk2_3d_bary_tinterp_dl` through the unfused generic path). Checked on published CMIP6 output of AWI-CM-1-1-LR (`hist-1950`, `r1i1p1f2`, 2005) with ERA5 wind and reanalysis waves, and on synthetic files for `var_az` (no published FESOM 1.4 output with `Kv` is known).
+- **Vertical diffusivity of the model (`numerics.diffusion.var_az`) on MITgcm, MOM6, ICON-O, Oceananigans, `lonlat_centre`, and HEALPix** (`docs/diffusion.md` §7, and each model's guide): 3-D vertical mixing now reads a time-varying interface diffusivity from `data.ncinput` or `data.ncinput_scalars` on every 3-D reader. Values on layer centres are refused, viscosities warn, missing values in wet water at starting records are refused (above 5 % on HEALPix), and on side-velocity meshes `A_z` falls linearly to zero at each cell's sea floor. Checked on published CMIP6 ICON-ESM-LR `historical` currents with the 1995-2014 monthly climatology of `difvho`, on synthetic files, and, with that diffusivity and water at rest, on real grids of MITgcm, MOM6, Oceananigans and a Copernicus Marine product and on HEALPix pixels (`docs/validation_and_performance.md` §3).
+- **ROMS and CROCO: cells that fall dry, in 3-D too** (`docs/roms/layers.md` §4): output of runs with `WET_DRY` is read. A particle in a cell that falls dry waits for the water (wind and random steps still move it). With `numerics.beaching`,
+  `criteria: [on_failure, depth]` and `dry_mask_var: dry_rho` it is `beached` meanwhile. On every C-grid the criterion `depth` runs now with a mask of the cells (`docs/beaching.md` §6).
+- **Icebergs in 3-D on layers that follow the bottom (ROMS and CROCO)** (`docs/roms/modules.md` §7): the means over the draft are taken from the layers of the cell the berg is in.
+- **FVCOM: a check of new files** (`docs/fvcom.md` §9): whether the speeds of the files balance the water. Where they do not, particles gather at the shore without a physical reason.
+- **All physics modules on sigma layers** (FVCOM and FESOM-C; `docs/fvcom.md` §6, `docs/capabilities.md`): `windage`, `stokes`, `oil`, `iceberg` in 2-D and 3-D, `biofouling`, `regulated_sinking` and
+  `bgc_traits` in 3-D, beside `buoyancy` and `dvm`.
+- **Wind and sea ice of FVCOM files** as streams (`reader: fvcom` in `data.aux_streams`; `docs/aux_streams.md`), and `modules.sea_ice` in both modes on FVCOM.
+- **Horizontal mixing that varies in space on sigma layers**: `scheme: hastings1970` with `var_kh` in 3-D (FVCOM, FESOM-C), `em` and `m1` on FVCOM in 2-D. New key `numerics.diffusion.var_kh_factor`, a number the
+  field is multiplied by; `viscofh` of FVCOM needs it (`docs/fvcom.md` §6).
+- **FVCOM files without `omega` in 3-D**: `mode.w_source: continuity` computes the vertical velocity from `u` and `v` (`docs/fvcom.md` §3).
+- **Sea ice of ICON-O, MOM6, ROMS and Copernicus Marine products** (`docs/sea_ice/more_models.md`): `modules.sea_ice` in both modes, the ice drift of `modules.oil` and icebergs in dense ice.
+  Speeds at the centres of the cells are taken to the sides from the cells that hold ice.
+- **Oceananigans on tripolar, rotated and other curvilinear grids** (`docs/oceananigans.md` §1): particles cross the fold in the north, for each of the three kinds of fold
+  of the model. Before, only `LatitudeLongitudeGrid` was read.
+- **MOM6 output of the whole Earth, and files of a CMIP6 archive** (`docs/mom6.md` §1.1, §1.2): the grid is closed around the Earth and over the fold in the north, so particles cross the Arctic; `mesh.meshpath` may be the file of
+  `deptho` of a CMIP6 archive. Before, a grid around the Earth was refused.
+
+### Changed
+
+- **The sea bed is a wall in 3-D runs on z-levels** (FESOM2, FESOM 1.4, HEALPix, and C-grid cell sides: NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, `lonlat_centre`, ROMS layers; `docs/vertical/bounds.md` §4).
+  Before, node and element meshes clamped depth to the nearest node, so particles carried against a step of the bed could jump up by hundreds of metres in one step or go on below the bed of their cell. Now the bed is that of the cell (element, pixel, or cell with its closed sides): a particle that meets a shallower cell keeps its depth and goes along the wall, or stays where the step began. One that sinks onto the bed of its cell is put on it, also on C-grids.
+  Horizontal diffusion, vertical `A_z` mixing, physics modules (`z_bot`, `on_bed`), `kelp info`, and `FlowSampler.bed_depth` use the cell bed; 2-D and sigma-layer runs (FESOM-C, FVCOM) do not change.
+  In 14-day tests on real FESOM2, AWI-CM-1-1-LR (FESOM 1.4), and HEALPix output, particles lifted > 100 m within an hour fell from 16, 9, 4, and 34 to 0, records below the bed of the cell fell from 0.36-7.1 % to none, 99 % of 40,000 global FESOM2 particles ended at the same place, and C-grid tracks stayed unchanged (1 of 3000 on MOM6 left the floor).
+- **The end of a run names alive particles without a position or a depth** (`docs/running.md`). Such a line means an error in KELP and must never appear.
+- **Faster 3-D steps with few particles on a large mesh** (`docs/performance.md` §1): RK4, speeds on elements (FESOM2, also with RK2 and Euler) and sigma layers (FVCOM, FESOM-C) now blend
+  the two records only where a particle reads them, as RK2 on nodes and the C-grids did before. On 197,000 nodes a step with 100 particles takes 0.5 to 2 ms instead of 19 to 68 ms.
+  The results have the same bits.
+- **Ice that comes or goes between two records on a C-grid** (NEMO `cgrid`, MITgcm): where a cell has ice in only one of the two records, the speed of that record holds between them. Before, it was blended with what the other record
+  holds there, often 0 or nothing: the ice was too slow at its edge, or a particle came free too early.
+- **MOM6: the open width of straits.** Where the static file holds `dyCuo` and `dxCvo`, runs on `uo` and `vo` take these widths of the cell sides
+  instead of `dyCu` and `dxCv`. The water of a strait narrower than its cell then passes through the open part, as in the model. Results change beside such straits, on regional grids too. Runs with `umo` and `vmo` do not change.
+- **`kelp info` prints the mixing of a run**, with the fields and the factor, and says when a 3-D run has no vertical mixing.
+- **`modules.iceberg.rho_water` may be that of fresh water** (from 990 kg m⁻³).
+- **FVCOM: a run with the speed of the ice as its velocity** (`mode.var_u: uuice`) reads it at the nodes, from the triangles that hold ice; it needs `aice` in the files and `numerics.uv_interp: barycentric`.
+
+### Fixed
+
+- **Temperatures with the unit `°C`** are accepted (`docs/buoyancy.md` §5). Oceananigans writes this spelling, so settling laws, oil, fouling, melting
+  icebergs, mortality by temperature and derived densities were refused on its files.
+- **ROMS files whose `lon_psi`, `lat_psi` hold no values** (0 everywhere) are read: the corners of the cells follow from the rho points.
+- **Several runs in one Python process, with a forcing file replaced between them** (`docs/running.md`). With xarray 2026.12 the later run could read the old wind, waves or sea ice without a message, because the earlier run still held the file open. A `kelp run` from the command line was never affected.
+- **An output in place of the input is refused.** With `data.output_path` or a statistics store at the place of a file the run reads, KELP overwrote that file. Now `kelp run` and `kelp info` stop before anything is opened.
+
 ## [1.7.0] - 2026-12-28
 
 Finish a chain of jobs with the version that began it.

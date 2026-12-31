@@ -28,7 +28,7 @@ GROWTHS = {"none": {"growth": "none"}, "npp": {}, "npp_denom": {"npp_denom_vars"
 NOT_FINITE = "; valid: a finite number"
 STREAM_NAME = "the name of a stream of data.aux_streams"
 TEMP_VALID = ("K, kelvin, Kelvin, degC, deg_C, degree_C, degrees_C, degree_Celsius, degrees_Celsius, celsius, "
-              "Celsius, C, grad C")
+              "Celsius, C, grad C, °C")
 
 
 @pytest.fixture(autouse=True)
@@ -590,9 +590,9 @@ KERNEL = {"biofouling": "bf_dietrich1982_npp", "regulated_sinking": "rs_relax"}
 @pytest.mark.parametrize("module", ["biofouling", "regulated_sinking"])
 def test_mesh_and_integrator_scope(module, tmp_path):
     """A 2-D run and the HEALPix pixel geometry (2-D only) are refused by the module's 2-D
-    capability row, a sigma mesh by the sigma row (not by the layer the kernel reads), RK45 by
-    its row, PCHIP by the sample from the run's own output; 3-D runs on the HEALPix dual geometry
-    and on the NEMO C-grid resolve.
+    capability row, RK45 by
+    its row, PCHIP by the sample from the run's own output; 3-D runs on the HEALPix dual geometry,
+    on the NEMO C-grid and on sigma layers resolve.
 
     Mutant: the layer input refused before the capability matrix -> red."""
     def refusal(**kw):
@@ -601,8 +601,6 @@ def test_mesh_and_integrator_scope(module, tmp_path):
     flat = (f"row '{module}_2d': the module moves particles in the vertical and needs a 3-D "
             "run; valid: mode.Fdrift3D true")
     assert refusal(head="modules: ", three_d=False).endswith(flat)
-    assert refusal(head="modules: ", mesh={"type": "fesomc"}).endswith(
-        "row 'sigma_other': no other module supports sigma coordinates in this version")
     pixel = {"type": "healpix", "healpix_geometry": "pixel"}
     assert refusal(head="modules: ", three_d=False, mesh=pixel).endswith(flat)
     pchip = refusal(numerics={"temporal_reconstruction": "pchip"})
@@ -613,7 +611,8 @@ def test_mesh_and_integrator_scope(module, tmp_path):
     assert text.startswith(f"module '{module}' is not supported with ")
     assert ": row 'rk45': " in text
     for mesh, row in (({"type": "healpix"}, "default"), ({"type": "fesom14"}, "default"),
-                      ({"type": "fesom2"}, "default"),
+                      ({"type": "fesom2"}, "default"), ({"type": "fesomc"}, "sigma_nodes"),
+                      ({"type": "fvcom"}, "sigma_nodes"),
                       ({"type": "nemo", "nemo_grid": "cgrid"}, f"side_3d_{module}")):
         cfg = load(tmp_path, module, SECTIONS[module], mesh=mesh)
         (m,) = registry.resolve_config(cfg).modules

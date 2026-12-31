@@ -295,7 +295,7 @@ between nodes by more than $10^{-6}$ of the column, a three-dimensional run keep
 (\code{Mesh.sigma\_nodes}) and blends them inside the containing triangle. Where the model ran on a plane, its \code{u} and
 \code{v} lie along the axes of the projection. The reader turns them at each element centre with the formula of the model,
 from the \code{x}, \code{y}, longitude and latitude of its three nodes, unless the files hold the turned pair
-\code{u\_EAST}, \code{v\_NORTH}.
+\code{u\_EAST}, \code{v\_NORTH}. Wind and ice speeds are turned in the same way.
 
 \paragraph{HEALPix, dual mesh.} A HEALPix product stores its fields at the centres of equal-area pixels.
 The default \emph{dual} mesh takes the wet pixel centres as nodes and builds one element around each pixel
@@ -373,20 +373,24 @@ Any subset of the tiles can be used; its rim is an open edge. The layouts that \
 (\srcfile{docs/mitgcm/tiles.md}).
 
 \paragraph{Oceananigans output.} With \conf{mesh.type: oceananigans} the NetCDF output of version 0.96 or later on a
-\code{LatitudeLongitudeGrid} with a sea floor becomes a side-velocity mesh in two and three dimensions. The file holds all
+longitude--latitude, tripolar or rotated grid with a sea floor becomes a side-velocity mesh in two and three dimensions. The file holds all
 faces of the grid, so no row or column is lost. It has the deepest layer first; the reader turns the layers over. The lowest cell is
 partial where \code{bottom\_height} cuts it, and a side is as thick as the thinner one of its two cells. The vertical velocity is
 computed from the fluxes through the sides. The model writes a wall and an open boundary alike: an outer side counts as open when water
-crosses it in one of up to six records of \conf{mesh.meshpath}, spread over the file, else as a wall; a later record with flow through a wall stops the run. Curvilinear grids, boxes in metres,
+crosses it in one of up to six records of \conf{mesh.meshpath}, spread over the file, else as a wall; a later record with flow through a wall stops the run. The last row of a tripolar grid is folded.
+The reader finds the kind of fold from the places of the points: through the last row of cell corners, or through the centres of the last row of cells, which the file then
+holds twice and the mesh once. Particles cross the fold like any other side; there must be land at the poles of the grid. Boxes in metres,
 JLD2 files and ice shelves are refused. The page \srcfile{docs/oceananigans.md} says what the model must write.
 
-\paragraph{MOM6 output.} With \conf{mesh.type: mom6} the output of MOM6 \citep{adcroft2019om4} for a region, written on levels in metres, becomes a
+\paragraph{MOM6 output.} With \conf{mesh.type: mom6} the output of MOM6 \citep{adcroft2019om4} on levels in metres, for a region or the whole Earth, becomes a
 side-velocity mesh in two and three dimensions. The grid comes from the static file of the run, the levels from the files of the velocity. A side is open where the
 mask of the model says so, thus open boundaries and the edge of a cut let particles out. Three-dimensional runs take the mass transports \code{umo}, \code{vmo},
 which hold the eddy transports of the model too, divided by the reference density \conf{mesh.rho0}. The model gives a level at a step of the bed the mean
 thickness of its two cells, while a side of the mesh ends at the higher bed. The share of each level above that bed stays; the rest passes just above the bed, in a
 layer as thick as the water it came from, so the transport of the column is that of the model. The vertical velocity follows from continuity. A two-dimensional run takes the fields at the surface, or the first level
-where it begins there. Global grids, and in three dimensions output on the layers of the model or on density, are refused (\srcfile{docs/mom6.md}).
+where it begins there. A global grid is closed by itself: the reader tells from the places of the points that the last column borders the first one and that the last row of corners
+is folded, and gives both cells at the fold the same side with opposite signs, so particles cross the Arctic. Files of a CMIP6 archive on the grid of the model are read as well; the file of
+\code{deptho} with the corners of its cells takes the place of the static file. In three dimensions output on the layers of the model or on density is refused (\srcfile{docs/mom6.md}).
 
 \paragraph{ICON-O output.} With \conf{mesh.type: icon} the output of ICON-O \citep{korn2022icono} on its own triangles, global or for a region, becomes a side-velocity
 mesh in two and three dimensions. Every triangle is cut from its barycentre to the middles of its edges into three quadrilaterals. The files hold vectors at the centres of the
@@ -401,8 +405,8 @@ read (\srcfile{docs/icon.md}).
 mesh in two and three dimensions. The cells are those around the interior rho points; the outer rows and columns are the boundary of the model.
 The lengths of the sides come from \code{pm} and \code{pn}. A side at the edge of the grid with water behind it is open. A river that enters through a side
 between land and water is found by the speed on that side in up to six records; a later flow through another such side stops the run. Layers, depth and the vertical velocity are described in
-\cref{sec:vert-moving}. The files must hold longitudes and latitudes. Runs with cells that fall dry, ice shelves or a moving bed are refused in three
-dimensions. The reader was tried on real output of ROMS (Rutgers) and of one idealised CROCO run without slope and coast; files of the UCLA version were tried as synthetic files only.
+\cref{sec:vert-moving}. The files must hold longitudes and latitudes. Runs with ice shelves or a moving bed are refused in three
+dimensions. Cells that fall dry (\code{WET\_DRY}) are read: a particle waits in the film of water the model keeps there. The reader was tried on real output of ROMS (Rutgers) and of one idealised CROCO run without slope and coast; files of the UCLA version were tried as synthetic files only.
 History files of CROCO may hold no coordinates: \conf{mesh.meshpath} is then the grid file. The
 guide \srcfile{docs/roms.md} leads from the files to a run.
 
@@ -410,7 +414,7 @@ guide \srcfile{docs/roms.md} leads from the files to a run.
 longitude--latitude grid, averaged from the grid of the model, as the products of Copernicus Marine do. With \conf{mesh.type:
 lonlat\_centre} each point becomes the centre of a cell whose corners lie half way to the next points. The velocity through a side is
 the mean of the two cells beside it, 0 where one of them is land and 0 below the floor of the shallower one, so the coast is a wall as on a
-C-grid. Land is what has no number in the first record of the currents. A three-dimensional run needs the depth of the sea floor from
+C-grid. Land is what has no number in the first record of the currents (or what has no floor in the static file for a pure sea-ice run, where open water has no speed). A three-dimensional run (and a pure sea-ice run) needs the depth of the sea floor from
 the static file of the product (\conf{mesh.meshpath}, \code{deptho}); it cuts the lowest layer. The averaged velocities no longer conserve
 volume with the vertical velocity of the model, so $w$ is read from the files and never computed. It is linear between its
 levels and 0 at the surface and at the floor. Polar and other curvilinear grids are refused. The page \srcfile{docs/lonlat\_centre.md}
@@ -626,19 +630,19 @@ integrators other than \code{euler}, \code{rk2} and \code{rk4} (hence \code{rk45
 schemes other than \code{uniform} in two dimensions or \code{uniform} and \code{hastings1970} in three dimensions (hence \code{em} and \code{m1}), unequal \conf{kh\_zonal} and
 \conf{kh\_meridional} in three dimensions, and three-dimensional diffusion with porous partial cells
 (\code{cell\_metres = "porous"});
-beaching without \conf{on\_failure} in \conf{beaching.criteria}, or with \conf{depth}, \conf{use\_eta},
-\conf{dry\_mask\_var} or \conf{zone\_depth} (beaching with \conf{on\_failure}, optionally combined with
-\conf{coastal\_element} or \conf{stochastic}, is supported in two and three dimensions;
+beaching without \conf{on\_failure} in \conf{beaching.criteria}, with \conf{depth} but no \conf{dry\_mask\_var}, or with
+\conf{use\_eta} or \conf{zone\_depth} (beaching with \conf{on\_failure}, optionally combined with
+\conf{coastal\_element}, \conf{stochastic}, or \conf{depth} with \conf{dry\_mask\_var}, is supported in two and three dimensions;
 \cref{sec:life-beach}); \conf{mode.max\_levels} smaller than the
 mesh's full interface count in three dimensions; and three-dimensional runs on a mesh without
 \code{sides.vertical} or with a vertical grid other than \fn{ZLevelSides} or \fn{TerrainSides}. Uniform isotropic horizontal
-diffusion, spatially varying horizontal diffusion (\conf{scheme: hastings1970}, \conf{var\_kh}), velocities linear in depth (\conf{mode.uv\_vertical: linear}, \cref{sec:vert-uvdepth}) and vertical $A_z$ mixing (\conf{az\_const} on every side-velocity reader, W-point \conf{var\_az}
-on NEMO \conf{cgrid}, and \code{AKs} or \code{AKt} on ROMS) are supported in three dimensions (\cref{ch:diffusion}); horizontal kicks onto or across
+diffusion, spatially varying horizontal diffusion (\conf{scheme: hastings1970}, \conf{var\_kh}), velocities linear in depth (\conf{mode.uv\_vertical: linear}, \cref{sec:vert-uvdepth}) and vertical $A_z$ mixing (\conf{az\_const} and interface \conf{var\_az}
+on every side-velocity reader) are supported in three dimensions (\cref{ch:diffusion}); horizontal kicks onto or across
 land (or below the end cell's bed) are rejected (\fn{stopped\_on\_the\_way} in \srcfile{engine/coast.py}). Each reader may add its own
 refusals through \fn{check\_run} and its \fn{ReaderDeclaration} (\code{var\_az} and \code{scalar\_files}; for
 example, the NEMO reader refuses three-dimensional T-point runs, mesh files without partial-cell thicknesses,
 and \conf{var\_az} or \conf{data.ncinput\_scalars} on \conf{tpoint}; the MITgcm reader refuses
-\conf{diffusion.var\_az}, \conf{mode.var\_w}, \conf{mode.var\_eta} (read with \conf{mesh.moving\_layers: rstar}), \conf{mode.sigma\_layer},
+\conf{mode.var\_w}, \conf{mode.var\_eta} (read with \conf{mesh.moving\_layers: rstar}), \conf{mode.sigma\_layer},
 \conf{mode.sigma\_mean}, \conf{mode.w\_positive}, \conf{data.ncinput\_w} and \conf{mesh.crop\_bbox}).
 \fn{check\_layout} further verifies that the reader declaration, \code{Mesh.sides} and the probed record
 layout agree, and in three dimensions that \code{mesh.sigma} equals \code{sides.vertical.nominal}, the depths of the interfaces at rest;
@@ -647,8 +651,8 @@ hook on starting records) before any output. Physics modules follow the capabili
 (\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity
 mesh runs \code{buoyancy} (constant speeds, settling laws and \conf{resuspend}), \code{dvm}, \code{biofouling},
 \code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, \code{stokes} (\code{source: waves}),
-\code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader, NEMO or MITgcm;
-row \code{side\_3d} refuses all other modules; on layers that follow the bottom, row \code{side\_terrain}, \code{iceberg} does not run), and in two dimensions \code{windage}, \code{stokes}
+\code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader, which every one but Oceananigans has;
+row \code{side\_3d} refuses all other modules; on layers that follow the bottom the row is \code{side\_terrain}), and in two dimensions \code{windage}, \code{stokes}
 (also with \code{uniform} horizontal diffusion), \code{bgc\_traits}, \code{oil}, \code{iceberg}, and \code{sea\_ice}
 (\code{mode: pure} and \code{mode: two\_state}); icebergs run alone, forward and without diffusion. Plain (non-ice)
 auxiliary fields on C-grid stream readers are refused. The

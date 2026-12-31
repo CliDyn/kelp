@@ -1006,6 +1006,8 @@ def _additions_case(tmp: Path, *, large: bool, beaching: bool = False,
 
     case = synth.case_3d(n_time=len(eta), eta=eta, depth=depth_fn,
                          calendar="proleptic_gregorian", scalars=True, node_velocity=True)
+    # 90 m deep up to the strip: particles below 1 m pass over it
+    case.mesh.metadata["elem_bed"] = np.asarray(case.mesh.depth)[case.mesh.elem_nodes].max(axis=1)
     ds = case.ds.copy(deep=True)
     w_rec = 2.5e-3 * np.cos(2.0 * np.pi * np.arange(len(eta)) / 10.0)
     ds["w"][:] = w_rec[:, None, None]

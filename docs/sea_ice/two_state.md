@@ -18,18 +18,18 @@ states:
 
 The ocean velocity is the run's primary field, and the sea-ice velocity (`u`,
 `v`) and concentration (`conc`) come from an auxiliary forcing stream on the
-run's own mesh (`data.aux_streams` with `reader: fesom2`, `healpix`, `nemo`,
-or `mitgcm`, matching the run's mesh; [aux_streams.md](../aux_streams.md),
-[§14](cgrid.md)). Ready template: `examples/config_sea_ice_two_state.yaml`.
+run's own mesh (`data.aux_streams` with `reader: fesom2`, `fesom14`, `healpix`, `fvcom`, `nemo`,
+`mitgcm`, `icon`, `mom6`, `roms`, or `lonlat_centre`, matching the run's mesh; [aux_streams.md](../aux_streams.md),
+[§14](cgrid.md), [§15](more_models.md)). Ready template: `examples/config_sea_ice_two_state.yaml`.
 
 ### 10.1 Supported scope and configuration
 
-Two-state mode runs in **2-D or 3-D z-level** (`mode.uv_vertical: layer`) on
-`mesh.type: fesom2` (node-layout ice stream), `mesh.type: healpix`
+Two-state mode runs in **2-D or 3-D** (`mode.uv_vertical: layer` or `linear`; on `fesom14` velocities sit on the levels, so the key stays unset) on
+`mesh.type: fesom2` (node-layout ice stream), `mesh.type: fesom14` (`reader: fesom14` ice stream), `mesh.type: fvcom` (stream from its own files, sigma layers in 3-D), `mesh.type: healpix`
 (`mesh.healpix_geometry: dual`, ice stream on the same `nside`, ordering, and
 pixel set as the ocean mesh), and meshes with velocities on the cell sides
-(`mesh.type: nemo` with `nemo_grid: cgrid`, and `mesh.type: mitgcm`; ice stream
-with the run's own reader on the same grid, [§14](cgrid.md)), with:
+(`mesh.type: nemo` with `nemo_grid: cgrid`, `mitgcm`, `icon`, `mom6`, `roms`, `lonlat_centre`; ice stream
+with the run's own reader on the same grid, [§14](cgrid.md), [§15](more_models.md)), with:
 
 - `numerics.integrator`: `euler`, `rk2`, or `rk4` (`rk45` is refused);
 - `numerics.temporal_reconstruction: linear` (`pchip` is refused);
@@ -50,8 +50,8 @@ with the run's own reader on the same grid, [§14](cgrid.md)), with:
   tracking frame at load; side speeds on C-grid meshes need no vector rotation;
   booked switch positions are un-rotated back to geographic).
 
-Sigma coordinates (`fesomc`, `fvcom`), NEMO `tpoint`, `fesom14`, HEALPix `pixel`
-geometry, `mode.uv_vertical: linear`, and `cf_latlon` ice streams are refused
+`fesomc` (its files hold no ice), NEMO `tpoint`, HEALPix `pixel`
+geometry, and `cf_latlon` ice streams are refused
 before any output and in `kelp info`.
 
 ```yaml
@@ -91,7 +91,7 @@ the ocean wet mask) and `data.aux_streams.ice` points at the ice store with
 | Key | Default | Valid values | Meaning |
 |---|---|---|---|
 | `mode` | `"pure"` | `"two_state"` | Selects deterministic two-state ocean/ice switching. |
-| `stream` | *(required)* | non-empty string | Name of a `data.aux_streams` entry with the reader of the run's mesh (`fesom2`, `healpix`, `nemo`, or `mitgcm`) and roles `u`, `v`, `conc`. |
+| `stream` | *(required)* | non-empty string | Name of a `data.aux_streams` entry with the reader of the run's mesh (`fesom2`, `fesom14`, `fvcom`, `healpix`, `nemo`, `mitgcm`, `icon`, `mom6`, `roms` or `lonlat_centre`) and roles `u`, `v`, `conc`. |
 | `conc_floor` | `0.01` | `0 < conc_floor <= A_out` | Inclusive stencil mask threshold (fraction) for the ice velocity (FESIM threshold `a_ice >= 0.01`). |
 | `A_in` | `0.40` | `A_out <= A_in < 1` | Entry threshold (fraction). Setting `A_in == A_out` emits a parse-time warning because particles near the threshold may switch at every step; setting `A_in > A_out` creates a hysteresis band. The 0.40 default follows Krumpen et al. (2020); published values also include 0.20 (Krumpen et al. 2019) and 0.25 (Belter et al. 2021). |
 | `A_out` | `0.15` | `conc_floor <= A_out <= A_in` | Release threshold (fraction; Notz 2014; Peeken et al. 2018; Tschudi et al. 2020). |
@@ -99,7 +99,7 @@ the ocean wet mask) and `data.aux_streams.ice` points at the ice store with
 | `N_out` | `1` | integer `>= 1` | Consecutive ice-free step ends (`A_p < A_out` or invalid) before proposing release. |
 | `N_res_water` | `1` | integer `>= 1` | Minimum number of steps in water before a particle may enter ice. |
 | `N_res_ice` | `1` | integer `>= 1` | Minimum number of steps in ice before a particle may release into water. |
-| `z_entrain` | `null` (`mesh.z_levels[1]` in 3-D) | finite `>= 0` (m, positive down) or `null` | Deepest particle depth eligible to freeze in (inclusive: `z <= z_entrain`; `0` admits only particles at the surface). Defaults to the first layer interface (`mesh.z_levels[1]`, the bottom of the top model layer; compare Mountford & Morales Maqueda 2021). On layers that follow the bottom it must be given: the top layer has another thickness in every cell, and the run is refused without it. Refused in 2-D runs when set. |
+| `z_entrain` | `null` (`mesh.z_levels[1]` in 3-D) | finite `>= 0` (m, positive down) or `null` | Deepest particle depth eligible to freeze in (inclusive: `z <= z_entrain`; `0` admits only particles at the surface). Defaults to the first layer interface (`mesh.z_levels[1]`, the bottom of the top model layer; compare Mountford & Morales Maqueda 2021). On sigma layers and on layers that follow the bottom it must be given: the top layer has another thickness in every column, and the run is refused without it. Refused in 2-D runs when set. |
 | `H_entrain` | `null` | finite `> 0` (m) or `null` | Optional bed-depth gate: entry occurs only where the water depth satisfies `H_p <= H_entrain` (nearest-node depth on node meshes, or the containing cell's floor on C-grid meshes with levels, [§14](cgrid.md); e.g. `30` m for shelf sediment suspension freezing, Krumpen et al. 2019, 2020 and Harms et al. 2000; 20-50 m in Pfirman et al. 1997 and Wang et al. 2014). Refused at preflight if the mesh has no bathymetry (every `mesh.depth <= 0`). |
 | `z_release` | `0.0` | `0 <= z_release <= z_entrain` (m, positive down) | Target depth upon release from ice in 3-D, clamped to the local bed `min(z_release, z_bot)`. Refused in 2-D runs when explicitly set (even to `0`). |
 | `initial_state` | `"water"` | `"water"`, `"ice"` | State at particle activation. `"ice"` starts every particle frozen in (`SURFACED` / `FROZEN_IN`) at the sea surface (`z = 0`), with its first step already locked to the ice; `release_z` still records the seed depth. |
@@ -287,7 +287,7 @@ forward run's final positions to retrace the forward path.
 | Stage | Condition | Refusal |
 |---|---|---|
 | Config load (`parse_config`) | Missing `stream`, pure-mode key in two-state (or vice versa), `A_in < A_out`, `conc_floor > A_out`, count `< 1` or non-integer, `z_release > z_entrain` (both set), `thickness_source` without `diagnostics: true`, invalid `initial_state` or `backward` | `ValueError` prefixed `modules.sea_ice: ` naming the key and valid range. |
-| Config load (`for_run`, `resolve_modules`) | `z_entrain` or `z_release` set in 2-D; 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean: true`; `stream` missing from `data.aux_streams` or not the reader of the run's mesh (`fesom2`, `healpix`, `nemo`, or `mitgcm`); missing stream role (`u`, `v`, `conc`, or `thickness_source` role); unsupported mesh, integrator (`rk45`), `pchip`, `mode.uv_vertical: linear`, HEALPix `pixel`, or `diffusion.composition: combined` | Refused before any output and in `kelp info`. |
+| Config load (`for_run`, `resolve_modules`) | `z_entrain` or `z_release` set in 2-D; 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean: true`; `stream` missing from `data.aux_streams` or not the reader of the run's mesh, or a reader without sea ice (`oceananigans`, `fesomc`); missing stream role (`u`, `v`, `conc`, or `thickness_source` role); unsupported mesh, integrator (`rk45`), `pchip`, HEALPix `pixel`, or `diffusion.composition: combined` | Refused before any output and in `kelp info`. |
 | Config load (`statistics`) | Any horizontal-velocity consumer (`u`, `v`, `u_eddy`, `v_eddy`, `references`, `FlowSampler`/`sample_velocity`) or item types not extended for module statuses (`field_events`, `field_excursions`, `regions`, `age_moments`, `along_path`, `pair_separation`) | Refused naming the offending key with the velocity-lock or status message. |
 | Stream open / preflight (`resolve_streams`, `preflight`) | Stream grid mismatch or rotated FESOM2 vector frame; missing coverage at any stage time or step end `t_end`; first stream file holds no ice (or ambiguous `(1.01, 15]`) and the stream declares no units for `conc` ([§7](data_checks.md)), or units change across files; 3-D mesh with `z_levels[0] != 0`; resolved `z_release > z_entrain`; `H_entrain` or `landfast_gate: depth` on a mesh without bathymetry; backward run with `backward: refuse` | Refused before any output and in `kelp info` (exit 1). |
 | Record read (HEALPix or C-grid stream) | On HEALPix: more than 5 % non-finite `u` or `v` over wet pixels with `A * scale >= conc_floor`. On C-grid: any finite non-zero speed on a closed side ([§14](cgrid.md)) | Refused at that record's read naming `data.aux_streams.<name>` and the record (or the closed-side count and variable names). |

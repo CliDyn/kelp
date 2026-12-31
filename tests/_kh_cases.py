@@ -14,7 +14,7 @@ import numpy as np
 import xarray as xr
 import yaml
 
-NODES = ("fesom2", "healpix", "fesom14")
+NODES = ("fesom2", "healpix", "fesom14", "fvcom", "fesomc")
 CELLS = ("nemo", "mitgcm", "roms", "oceananigans", "lonlat_centre", "mom6", "icon")
 READERS = NODES + CELLS
 #: the diffusivity (m2/s) of the first layers
@@ -86,6 +86,20 @@ def _fesom14(folder, layers, times):
     del raw["data"]["time_averaging"]
     raw["numerics"].update(uv_interp="barycentric", w_interp="barycentric", dt=3600.0)
     return raw, (11.6, 41.5), (5.0, 17.0, 37.0)
+
+
+def _sigma(kind):
+    def make(folder, layers, times):
+        from tests._fvcom_files import Case, write as fvcom, write_fesomc
+        c = Case(u=lambda x, y, s, t: 0.0 * x, n_times=len(times))
+        rows = profile(4)[:, None] * np.ones(c.lon.size) if layers else 1.0 + np.arange(c.lon.size)
+        c.extra["Kh"] = (("time", *(("siglay" if kind == "fvcom" else "sigmam1",) if layers else ()), "node"),
+                         times.reshape((-1,) + (1,) * rows.ndim) * rows)
+        path = (fvcom if kind == "fvcom" else write_fesomc)(folder / "a.nc", c)
+        raw = _raw(folder, {"type": kind, "meshpath": str(path)}, {"ncinput": str(path)})
+        raw["numerics"]["w_interp"] = "barycentric"
+        return raw, (0.041, 0.031), (1.0, 4.0, 9.0)
+    return make
 
 
 def _nemo(folder, layers, times):
@@ -188,7 +202,7 @@ def _centres(kind):
 
 _MAKE = {"fesom2": _fesom2, "healpix": _healpix, "fesom14": _fesom14, "nemo": _nemo, "mitgcm": _mitgcm,
          "roms": _roms, "oceananigans": _centres("oceananigans"), "lonlat_centre": _centres("lonlat_centre"),
-         "mom6": _mom6, "icon": _icon}
+         "mom6": _mom6, "icon": _icon, "fvcom": _sigma("fvcom"), "fesomc": _sigma("fesomc")}
 
 
 def write(folder: Path, reader: str, *, layers: bool = True, times=(1.0, 1.0), seeds=None, tag="run",

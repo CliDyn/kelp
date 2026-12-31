@@ -103,7 +103,7 @@ def test_the_transforms_by_hand():
 
 def test_measures_and_places(tmp_path):
     """Lengths and areas from ``pm`` and ``pn``, corners from psi or from the rho points.
-    Mutants: ``pm`` and ``pn`` exchanged; the outer rho points taken as cells."""
+    Mutants: ``pm`` and ``pn`` exchanged; the outer rho points taken as cells; psi without values used."""
     c = _case()
     make(tmp_path / "a.nc", c, *_fields(c))
     make(tmp_path / "b.nc", c, *_fields(c), change=lambda d: d.drop_vars(["lon_psi", "lat_psi"]))
@@ -114,9 +114,13 @@ def test_measures_and_places(tmp_path):
     for side, want in wide.items():
         np.testing.assert_allclose(s.side_width[s.cell_sides[:s.n_wet, side]], want, rtol=1e-12)
     np.testing.assert_allclose(s.cell_area[:s.n_wet], (1.0 / (c.pm * c.pn))[j, i], rtol=1e-12)
-    other = load_run_mesh(Reader, _config(tmp_path / "b.nc"))
-    for name in ("nodes_lon", "nodes_lat"):
-        np.testing.assert_allclose(getattr(other, name), getattr(mesh, name), atol=1e-12)
+    # some archives hold psi without values, 0 everywhere
+    make(tmp_path / "zero.nc", c, *_fields(c), change=lambda d: d.assign(
+        lon_psi=0.0 * d["lon_psi"], lat_psi=0.0 * d["lat_psi"]))
+    for file in ("b.nc", "zero.nc"):
+        other = load_run_mesh(Reader, _config(tmp_path / file))
+        for name in ("nodes_lon", "nodes_lat"):
+            np.testing.assert_allclose(getattr(other, name), getattr(mesh, name), atol=1e-12)
 
 
 def test_corners_across_the_date_line(tmp_path):
@@ -544,14 +548,8 @@ def test_history_files_without_coordinates_ask_for_the_grid_file(tmp_path, capsy
              change=lambda d: d.drop_vars(["lon_rho", "lat_rho"]))
 
 
-def test_cells_that_fall_dry_are_refused(tmp_path, capsys):
-    """Told by the mask in the file; by the options of the model in the next test."""
-    _refused(tmp_path, capsys, "cells that can fall dry (WET_DRY)",
-             change=lambda d: d.assign(wetdry_mask_rho=d.zeta))
-
-
 @pytest.mark.parametrize("attrs, text", [
-    ({"CPP_options": "MYRUN, WET_DRY, UV_ADV"}, "cells that can fall dry (WET_DRY)"),
+    ({"CPP_options": "MYRUN, SED_MORPH, UV_ADV"}, "the bed moves in this run"),
     ({"CPP-options": "REGIONAL MPI NBQ NBQ_MASS"}, "NBQ_MASS: the thickness of the layers holds the density")])
 def test_options_of_the_model_are_refused(tmp_path, capsys, attrs, text):
     """Mutant: the options not split at commas or blanks."""
@@ -559,9 +557,9 @@ def test_options_of_the_model_are_refused(tmp_path, capsys, attrs, text):
 
 
 def test_an_option_that_was_off_is_not_refused(tmp_path):
-    """``!WET_DRY`` in the list of the model means undefined."""
+    """``!SED_MORPH`` in the list of the model means undefined."""
     c = _case()
-    make(tmp_path / "a.nc", c, *_fields(c), change=lambda d: d.assign_attrs(CPP_options="A, !WET_DRY"))
+    make(tmp_path / "a.nc", c, *_fields(c), change=lambda d: d.assign_attrs(CPP_options="A, !SED_MORPH"))
     _open(tmp_path / "a.nc")
 
 
@@ -725,6 +723,13 @@ def test_a_diffusivity_from_the_files(tmp_path, beside):
 def test_a_diffusivity_that_is_none(tmp_path, capsys, name, text):
     _refused(tmp_path, capsys, "diffusion.var_az", text, scalars={"temp": np.ones((2, 4, *H.shape))},
              numerics={"diffusion": {**AZ["diffusion"], "var_az": name}})
+
+
+def test_a_sampled_variable_is_no_diffusivity(tmp_path, capsys):
+    """Red where a variable that is sampled too is taken from the middles of the layers."""
+    _refused(tmp_path, capsys, "diffusion.var_az", "does not lie on the interfaces",
+             scalars={"temp": np.ones((2, 4, *H.shape))}, mode={"sample_vars": ["temp"]},
+             numerics={"diffusion": {**AZ["diffusion"], "var_az": "temp"}})
 
 
 def test_a_periodic_model_is_told(tmp_path):

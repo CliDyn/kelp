@@ -163,16 +163,6 @@ def test_2d_is_refused(case, capsys):
                     "2-D use em")
 
 
-def test_sigma_layers_are_refused(tmp_path, capsys):
-    from tests import _gen_golden_stores as g
-    data = g._fesomc_file(tmp_path / "fesomc.nc")
-    path = g._yaml3d(tmp_path / "run", mesh={"type": "fesomc", "meshpath": str(data)}, data=data,
-                     seeds=[(5.0, 5.0, 1.0)], mode={}, time_={"start_time_idx": 0, "n_steps": 2},
-                     numerics={"dt": 600.0, "uv_interp": "leastsq", "integrator": "rk2",
-                               "temporal_interp": True, "diffusion": FIELD})
-    assert "does not run on sigma layers (mesh.type fesomc) in this version" in _refused(path, capsys)
-
-
 def test_a_sampler_of_the_flow_refuses_as_the_run_does(case):
     path = case(_set("Kh", np.nan, (0, 2, 7)), more={"time_": {"start_time_idx": 0, "n_steps": 3,
                                                                "start_date": "2001-01-31"}}, **FIELD)
@@ -267,9 +257,12 @@ def test_nothing_in_the_way_of_an_old_configuration():
 
 def test_the_summary_and_the_metadata(case, capsys):
     path = case(**FIELD)
+    assert kelp(["info", str(path)]) == 0
+    info = capsys.readouterr().out
     run_tracking(load_config(str(path)))
     said = capsys.readouterr().out
-    assert "scheme=hastings1970, composition=split, seed=0, Kh=var 'Kh'" in said
+    for words in (info, said):
+        assert "scheme=hastings1970, composition=split, seed=0, Kh=var 'Kh'" in words
     assert "Horizontal kicks:" in said
     with nc.Dataset(path.parent / "out.nc") as f:
         assert (f.diffusion_scheme, f.diffusion_var_kh) == ("hastings1970", "Kh")

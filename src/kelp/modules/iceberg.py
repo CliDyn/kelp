@@ -912,7 +912,7 @@ _KEYS: Mapping[str, Tuple[Callable[[str, Any], Any], Any]] = MappingProxyType({
     "bed_map": (_bed_map, None),
     "boundaries_as_coast": (_flag, False),
     "rho_berg": (_number("a number in (800, 920) kg m-3", lambda x: 800.0 < x < 920.0), 850.0),
-    "rho_water": (_number("a number in (1000, 1040) kg m-3", lambda x: 1000.0 < x < 1040.0),
+    "rho_water": (_number("a number in [990, 1040) kg m-3", lambda x: 990.0 <= x < 1040.0),
                   1025.0),
     "c_air": (_number("a finite number > 0", _above_zero), 1.3),
     "c_water": (_number("a finite number > 0", _above_zero), 0.9),
@@ -1450,7 +1450,11 @@ class Iceberg:
     def _check_mesh(self, context, keel: float) -> None:
         """The top interface, the bed, and the layers down to the deepest keel."""
         levels = context.z_levels
-        if not self._flat and float(levels[0]) != 0.0:
+        cut = context.sigma is not None and context.sigma[-1] > 0.0
+        if not self._flat and cut:
+            raise ValueError(f"mode.max_levels keeps the upper {100 * (1 - context.sigma[-1]):.3g} % of the "
+                             "water, and a berg needs the column down to the bed; valid: no max_levels")
+        if not self._flat and levels is not None and float(levels[0]) != 0.0:
             raise ValueError("icebergs need the sea surface at the top interface (z_levels[0] = "
                              f"0); the mesh's z_levels[0] is {float(levels[0]):g} m; valid: a mesh "
                              "whose first interface is 0")
@@ -1459,10 +1463,10 @@ class Iceberg:
                              "(zbar_n_bottom of the FESOM2 mesh file; a depth variable or 3-D "
                              "output on HEALPix; a bathymetry or a mesh file with levels on a "
                              "C-grid); valid: a mesh with depths, or grounding: false")
-        full, kept = context.z_levels_full, len(levels)
-        asked = {r.var for r in self.required_fields() if r.depth_from}
-        if full is None or len(full) <= kept or not asked:
+        full, asked = context.z_levels_full, {r.var for r in self.required_fields() if r.depth_from}
+        if levels is None or full is None or len(full) <= len(levels) or not asked:
             return
+        kept = len(levels)
         # the interfaces down to the first one at the keel or below it
         enough = int(np.searchsorted(full, keel)) + 1
         if "t_keel" in asked:
@@ -1672,9 +1676,10 @@ class Iceberg:
                          "interface of the deepest level with data (the store has no depth "
                          "variable)")
         if context.open_edges_known:
+            # no z_levels and no sigma: layers of each cell its own
+            of_cell = context.sigma is None and (context.z_levels is None or len(context.z_levels) > 0)
             bed = ("" if cfg["bed_map"] or not np.any(context.depth > 0.0)
-                   else "the bed is that of the "
-                   + ("cell" if len(context.z_levels) else "nearest node") + ", ")
+                   else f"the bed is that of the {'cell' if of_cell else 'nearest node'}, ")
             surface = "its elevation" if context.layers_move else "0 m"
             notes.append(f"{bed}the sea surface at {surface}; bergs slide along closed sides and "
                          "leave through open edges")

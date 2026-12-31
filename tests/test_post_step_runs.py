@@ -204,8 +204,8 @@ def test_bounds_at_the_end_of_step_column(sandbox, tmp_path):
     2.5 m.
 
     Mutant: ``z_bot`` from the last interface (``mesh.z_levels[-1]``) in
-    place of the bed of the particle's node -> red (2.5 over the shallow
-    node)."""
+    place of the bed of the particle's element -> red (2.5 beside the
+    shallow node)."""
     mesh, data = _case(tmp_path / "data", depth=_west_shallow)
     seeds = [(4.52, 4.98, 1.0), (5.48, 4.98, 1.0)]
     cfg = _config(tmp_path / "run", mesh, data, seeds, n_steps=2, modules=_reenter())
@@ -213,7 +213,7 @@ def test_bounds_at_the_end_of_step_column(sandbox, tmp_path):
     t = _records(tmp_path / "run" / "out.nc")
     assert list(t["status"][:, 0]) == [SURFACED, SURFACED], t["status"]
     assert list(t["status"][:, 1]) == [ALIVE, ALIVE], t["status"]
-    assert list(t["z"][:, 1]) == [2.0, DEPTH], t["z"]
+    assert list(t["z"][:, 1]) == [np.nextafter(2.0, 0.0), DEPTH], t["z"]
 
 
 #: the periodic window of test 4 (the mesh spans 4..6 degrees)
@@ -236,7 +236,7 @@ def test_periodic_fold_uses_the_fresh_anchor(sandbox, tmp_path):
     t = _records(tmp_path / "run" / "out.nc")
     assert t["status"][0, 0] == SURFACED and 5.49 < t["lon"][0, 0] < _WINDOW[1], t["lon"]
     assert t["status"][0, 1] == ALIVE and _WINDOW[0] <= t["lon"][0, 1] < 4.51, t["lon"]
-    assert t["z"][0, 1] == 2.0, t["z"]
+    assert t["z"][0, 1] == np.nextafter(2.0, 0.0), t["z"]
 
 
 def test_sigma_bounds(sandbox, tmp_path):
@@ -721,10 +721,14 @@ def test_surfaced_or_settled_without_a_depth_refused(kernel, status, sandbox, tm
     assert not (tmp_path / "run" / "out.nc").exists()
 
 
+#: a particle on the bed of 40 m lies at the last number above it
+ON_40 = float(np.nextafter(40.0, 0.0))
+
+
 @pytest.mark.parametrize("kernel, want", [
     ("surface_deep", "proposed surfaced at the depth 1.0 m, not at the sea surface z_top = "
                      "0.0 m; valid: a surfaced proposal returns the input z_top as its depth"),
-    ("settle_high", "proposed settled at the depth 39.0 m, not at the bed z_bot = 40.0 m of the "
+    ("settle_high", f"proposed settled at the depth {ON_40 - 1.0} m, not at the bed z_bot = {ON_40} m of the "
                     "particle; valid: a settled proposal returns the input z_bot as its depth"),
 ], ids=["surfaced", "settled"])
 def test_surfaced_or_settled_off_its_bound_refused(kernel, want, sandbox, tmp_path):
@@ -782,4 +786,4 @@ def test_surfaced_at_z_top_drifts_with_the_surface_current(sandbox, tmp_path):
     _run(cfg)
     t = _records(tmp_path / "settle" / "out.nc")
     assert (t["status"] == int(S.SETTLED)).all(), t["status"]
-    assert (t["z"] == 40.0).all(), t["z"]
+    assert (t["z"] == np.nextafter(40.0, 0.0)).all(), t["z"]

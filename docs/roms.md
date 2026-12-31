@@ -14,7 +14,7 @@ result, stands in [roms/hood_canal.md](roms/hood_canal.md) §3.
 |---|---|
 | Can KELP read my files? Which variables, which versions of the model, dates, grid file, which keys? | [roms/files.md](roms/files.md): §2 |
 | A run from published files, step by step | [roms/hood_canal.md](roms/hood_canal.md): §3 |
-| What does depth mean when the layers follow the bottom and the tide? Why is `w` of the files not used? | [roms/layers.md](roms/layers.md): §4 |
+| What does depth mean when the layers follow the bottom and the tide? Tidal flats that fall dry? Why is `w` of the files not used? | [roms/layers.md](roms/layers.md): §4 |
 | Which time step? Hourly records or daily means? What does a run cost? | [roms/time_step.md](roms/time_step.md): §5 |
 | How do I switch on vertical or spatially varying horizontal mixing? | [roms/mixing.md](roms/mixing.md): §6 |
 | Which physics modules run? A sinking grain | [roms/modules.md](roms/modules.md): §7 |
@@ -30,6 +30,7 @@ result, stands in [roms/hood_canal.md](roms/hood_canal.md) §3.
   is set by itself). Nothing is averaged to the cell centres and no vector has to be turned, on curvilinear grids too.
 - **Layers.** All layers of the model are used. They follow the bottom, and they become thicker and thinner with the sea surface
   height `zeta`. A particle that only drifts stays in its layer.
+- **Cells that fall dry** (`WET_DRY`) are read: a particle waits in them for the water ([roms/layers.md](roms/layers.md) §4).
 - **Vertical velocity.** It is computed from the flow through the sides of the cells. `w` of the files is not read ([roms/layers.md](roms/layers.md) §4).
 - **Runs.** 2-D with the top layer (`mode.Fdrift2D: true`), and 3-D; Euler, RK2 and RK4; forward and backward.
 - **Along the tracks** any variable at the rho points can be sampled, for example `temp` and `salt`: the value of the cell the particle is in,
@@ -39,8 +40,8 @@ result, stands in [roms/hood_canal.md](roms/hood_canal.md) §3.
 
 - Tested on real output of ROMS (Rutgers) and on one idealised CROCO run with a flat bottom and no coast. The UCLA version of ROMS and ROMS-AGRIF were tried on
   synthetic files alone ([roms/files.md](roms/files.md) §2).
-- 3-D runs are refused for cells that fall dry, ice shelves, a bed that moves and output of the non-hydrostatic CROCO (`NBQ_MASS`), and for icebergs ([roms/refusals.md](roms/refusals.md) §9).
+- 3-D runs are refused for ice shelves, a bed that moves and output of the non-hydrostatic CROCO (`NBQ_MASS`) ([roms/refusals.md](roms/refusals.md) §9).
 - The files must hold longitudes and latitudes. An idealised box in metres is refused.
-- Sea ice of the model is not read.
-- KELP counts 111 120 m per degree. Where the grid was made for a sphere of 6371.3 km, all tracks are about 0.14 % too fast
+- Sea ice is read from output with `uice`, `vice`, `aice`, `hice` (ice model of Budgell 2005; [sea_ice/more_models.md](sea_ice/more_models.md) §15); that of a coupled CICE is not.
+- KELP counts 111 120 m per degree, and `pm`, `pn` must fit that: where they are 0.5 % off, the tracks are 0.9 % off. Where the grid was made for a sphere of 6371.3 km, all tracks are about 0.14 % too fast
   ([roms/validation.md](roms/validation.md) §10).

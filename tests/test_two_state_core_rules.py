@@ -205,14 +205,14 @@ def test_reentrainment_owns_surface_hit():
 # 4. the capability rows
 # ---------------------------------------------------------------------------
 
-_OTHER = ("two-state ice runs on fesom2, on healpix or on meshes with velocities on the cell sides "
-          "in this version")
+_OTHER = "two-state ice does not run on this mesh in this version"
 
 
 def test_rows():
     """``sea_ice/two_state`` is allowed on fesom2 and healpix for 2-D and z-level runs with
     Euler, RK2 and RK4 and every diffusion scheme, and so with velocities on the cell sides
-    (another row in 3-D); fesomc, the NEMO T-points and fesom14 are refused by
+    (another row in 3-D), and on fesom14 by the row of the node streams; fesomc and the NEMO
+    T-points are refused by
     ``sea_ice_two_state_other`` (rk45 and a sigma run by their earlier rows);
     ``sea_ice/pure`` gets the pure-ice rows exactly as before, and the module
     name ``sea_ice`` itself no sea-ice row.  The rows sit before the pure-ice rows, after
@@ -232,8 +232,10 @@ def test_rows():
                         assert (pure.row_id, pure.allowed) == ("sea_ice_other", False)
                     assert verdict(_facts(vertical, mesh, integ, diff), "sea_ice").row_id \
                         == "default"
-    for mesh, vertical in (("fesomc", "2d"), ("nemo", "2d"), ("fesom14", "2d"),
-                           ("fesom14", "z_level"), ("nemo", "z_level")):
+    for vertical in ("2d", "z_level"):
+        row = verdict(_facts(vertical, "fesom14"), "sea_ice/two_state")
+        assert (row.row_id, row.allowed) == ("sea_ice_two_state_nodes", True)
+    for mesh, vertical in (("fesomc", "2d"), ("nemo", "2d"), ("nemo", "z_level")):
         row = verdict(_facts(vertical, mesh), "sea_ice/two_state")
         assert (row.row_id, row.allowed, row.reason) == ("sea_ice_two_state_other", False,
                                                         _OTHER), (mesh, vertical)
@@ -248,10 +250,10 @@ def test_rows():
         < ids.index("sea_ice_two_state_healpix") < ids.index("sea_ice_two_state_other") \
         < ids.index("sea_ice_fesom2")
     with pytest.raises(ValueError) as exc:
-        check_capabilities(_facts(mesh="fesom14"), ["sea_ice"],
+        check_capabilities(_facts(mesh="fesomc"), ["sea_ice"],
                            capability_names={"sea_ice": "sea_ice/two_state"})
     assert str(exc.value) == (f"modules: module 'sea_ice' is not supported with "
-                              f"{_facts(mesh='fesom14').describe()}: row "
+                              f"{_facts(mesh='fesomc').describe()}: row "
                               f"'sea_ice_two_state_other': {_OTHER}")
 
 
@@ -531,9 +533,6 @@ _SCOPE = {
     "pchip": (dict(pchip=True),
               "modules.locker: the PCHIP reconstruction is not supported with velocity terms "
               "in this version; valid: numerics.temporal_reconstruction: linear"),
-    "uv_linear": (dict(vertical="z_level", uv_vertical="linear"),
-                  "modules.locker: depth-linear u/v is not supported with velocity terms in "
-                  "this version; valid: mode.uv_vertical: layer"),
     "pixel": (dict(mesh="healpix", healpix_geometry="pixel"),
               "modules.locker: velocity terms on a HEALPix mesh need the dual geometry "
               "(mesh.healpix_geometry pixel); valid: mesh.healpix_geometry: dual"),
@@ -542,7 +541,7 @@ _SCOPE = {
 
 @pytest.mark.parametrize("case", sorted(_SCOPE))
 def test_velocity_lock_scope(sandbox, case):
-    """A lock writer on an rk45, PCHIP, depth-linear u/v or HEALPix pixel-geometry run is
+    """A lock writer on an rk45, PCHIP or HEALPix pixel-geometry run is
     refused with the velocity-term messages, naming the writer.
 
     Mutant: the scope applied to ``velocity_add`` writers only -> red (the lock resolves to

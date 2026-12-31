@@ -40,6 +40,7 @@ The grid may be global or a region, with a refined part or without.
 | the depths of the levels, on the axis of `u` | the layers of a 3-D run; all levels of the model are needed |
 | `clon`, `clat` with `clon_vertices`, `clat_vertices` (grid file), `clon_bnds`, `clat_bnds` (output), or `longitude`, `latitude` with `vertices_longitude`, `vertices_latitude` (CMIP6) | the triangles, in the file of `mesh.meshpath` |
 | `to`, `so`, other fields at the centres of the triangles | only when they are sampled or a module reads them |
+| `A_tracer_v_to`, `A_tracer_v_so` (CMIP6: `difvho`, `difvso`) on the level interfaces | only when `diffusion.var_az` is used |
 
 - Each variable may have files of its own. The cells must be the same and in the same order in all files; the reader compares the centres in the files of `u`.
 - **Land.** The model keeps a ring of land cells beside the coast in its files. A cell counts as land where the first record of `u` or `v` has no number. In files without missing values, which hold 0 there, the water of a cell reaches down to the deepest level that moves in one of up to six records, taken from the whole time of the files; so a run may start from rest. `mesh layout:` says when land was found this way. Water that rests in all these records counts as land: name all files of the run in `data.ncinput`, and compare the number of wet triangles with the model.
@@ -54,7 +55,7 @@ The grid may be global or a region, with a refined part or without.
 | `mesh.rotation` | `fesom2` for a global grid, and for particles north of about 60 degrees ([coordinate_frame.md](coordinate_frame.md)) |
 | `data.ncinput` | file, glob or list: all files with `u` and `v`, in any order. Needed for the mesh as well, because it says where water is |
 | `data.ncinput_v` | only when `v` shall come from other files |
-| `data.ncinput_scalars` | sampled fields in other files, at the same times and levels |
+| `data.ncinput_scalars` | sampled fields, `var_kh`, or `var_az` in other files, at the same times |
 | `data.time_averaging` | `mean` for the means of the model, `instant` for its snapshots (§5) |
 | `data.time_stamp`, `data.time_window` | in place of it for files of CMIP6: `centre` and `calendar_month` or `calendar_day` |
 | `mode.var_u`, `mode.var_v` | other names than `u`/`v` and `uo`/`vo` |
@@ -90,10 +91,11 @@ vertical coordinates of the model (z and z-star). The movement of the sea surfac
 - **Modules** run as on the C-grid meshes with z-levels ([cgrid_modules.md](cgrid_modules.md)); what they read of this model are fields at the centres of the triangles.
 - **Water for settling laws:** `temp_var: to`, `salt_var: so` (CMIP6: `thetao`, `so`), with `data.ts_convention: eos80` for potential temperature and practical salinity.
 - **Horizontal mixing (3-D):** constant `uniform` (`kh_zonal == kh_meridional`), or `hastings1970` with a triangle-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)).
-- **Vertical mixing:** the constant `numerics.diffusion.az_const` only.
+- **Vertical mixing:** constant `numerics.diffusion.az_const`, or the model's vertical diffusivity field `diffusion.var_az` (`A_tracer_v_to`, `A_tracer_v_so` of the model; `difvho`, `difvso` of CMIP6) at the centres of the triangles on the interfaces of the levels, from `data.ncinput` or `data.ncinput_scalars`, on the times of `u`. The model writes the unit `kg/kg` for `A_tracer_v_to` and `A_tracer_v_so`, though the values are in m²/s; background and convective mixing are included. Values on layer centres are refused; viscosities warn; missing values at wet interfaces above the sea floor in starting records are refused; `A_z` falls linearly to 0 at each cell's floor ([diffusion.md](diffusion.md) §7).
 - **Sampled fields** (`mode.sample_vars`): the value of the triangle, on the levels of the velocity or without levels.
 - **Eddy transports** of a coarse run (the parameterization of Gent and McWilliams) are not in `u`, `v` and thus not in the tracks.
-- **Sea ice** of the model is not read. Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
+- **Sea ice** (`siu`, `siv`, `siconc`, `sithick` as published for CMIP6): `modules.sea_ice` in both modes, `ice_ramp` of `modules.oil`, `ice_stream` of `modules.iceberg`, with `reader: icon`
+  ([sea_ice/more_models.md](sea_ice/more_models.md) §15). Wind, waves and light come from streams ([aux_streams.md](aux_streams.md)).
 - **Time step:** a third of a triangle is a small cell. Keep `numerics.dt` so short that a particle does not cross more than one of them in a step at the strongest current. Beside the coast a long step can
   carry a particle around a corner onto land. It ends as `outside` where that step began, and the end of the run counts such particles. A shorter step makes this rare (numbers in §8). With
   `numerics.beaching` and `criteria: [on_failure]` it ends as `beached` ([cgrid_modules.md](cgrid_modules.md) §3).
@@ -116,7 +118,10 @@ All messages begin with `mesh.type icon:` unless the table shows another beginni
 | `the levels ... are not the middles of layers that begin at the surface` | do not cut in depth |
 | `the files of data.ncinput hold no depths of the levels` | keep the vertical axis when variables are selected |
 | `u, v have no number at ... edges between cells of water` | the record belongs to another run |
-| `... does not lie at the centres of the triangles` | only such variables can be sampled |
+| `... does not lie at the centres of the triangles` | only such variables can be sampled or used as `var_az` |
+| `diffusion.var_az: ... lies on the layer centres ...` (or `is not in the files`) | name a diffusivity on the interfaces (`A_tracer_v_to`, `A_tracer_v_so`, `difvho`, `difvso`), or use `az_const` |
+| `diffusion.var_az=...: ... wet cells have no value at an interface above their sea floor` | check the diffusivity file against the wet cells and times of `u` |
+| `numerics.diffusion.var_az: ... is a viscosity, the mixing of momentum` (warning) | take a tracer diffusivity (`A_tracer_v_to`, `A_tracer_v_so`, `difvho`, `difvso`) instead |
 | `the time of ... has the units ...; valid: a time since a date, or 'day as %Y%m%d.%f'` | `cdo -r copy in.nc out.nc` |
 | `Set data.time_stamp: centre and data.time_window` | files of CMIP6 (§5) |
 | a cell at or around a pole | `mesh.rotation: fesom2` |
@@ -125,8 +130,8 @@ All messages begin with `mesh.type icon:` unless the table shows another beginni
 
 ## 8. Tests and limits
 
-**Synthetic files** (`tests/test_icon_reader.py`), written as the model and as CMIP6 write them: the transports through all edges and the vertical velocity equal those worked out apart from the
-reader, one edge at a time; an even flow moves particles as it should; an even mixture of particles stays even; dates written as numbers are read right.
+**Synthetic files** (`tests/test_icon_reader.py`, `tests/test_var_az_side_readers.py`), written as the model and as CMIP6 write them: the transports through all edges and the vertical velocity equal those worked out apart from the
+reader, one edge at a time; an even flow moves particles as it should; an even mixture of particles stays even; dates written as numbers are read right; `A_tracer_v_to` and `difvho` on the interfaces are read and checked.
 
 **Output of the model.** One monthly mean (January 2010) of ICON-ESM-LR, CMIP6 experiment `historical`, member `r1i1p1f1` (Max Planck Institute for Meteorology, CC BY-SA 4.0): 235403 triangles, 230124 of them
 wet, 64 levels.
@@ -149,10 +154,12 @@ wet, 64 levels.
 | released in the cells beside the coast at the surface, 2-D, 30 days | a step led onto land and ended them: 21 of 5000 with a step of 60 minutes, 12 with 30, 5 with 15, 3 with 5; with `numerics.beaching` (`on_failure`) and 60 minutes the 21 end as `beached` |
 | released beside the coast and beside steps of the sea floor, 3-D, 30 days | ended the same way: 11 of 5000 with a step of 60 minutes, 2 with 15; none below the sea floor |
 | `uv_vertical: linear`, 30 days | median distance to the run with `layer` 0.35 km; one of 5000 stopped behind a step of the sea floor, below the floor of its cell |
+| vertical mixing with `difvho` (monthly climatology 1995-2014 of ICON-ESM-LR `historical`, because no monthly values are published), water at rest, 2 days | depths of 4000 particles in each of 6 cells agree with the column diffusion equation (means within 0.4 m) |
+| vertical mixing with the same `difvho` and monthly currents of January to April 2010, 30 days | 5000 particles spread evenly over the volume stay even in depth |
 
 **Not tried on output of the model:** the files as the model itself writes them, snapshots, daily means, cuts, grids with a refined part.
 
-**Not there:** `mass_flux` and other variables on the edges; layers that move with the sea surface; the vertical mixing coefficients of the model; its eddy transports; sea ice.
+**Not there:** `mass_flux` and other variables on the edges; layers that move with the sea surface; its eddy transports.
 
 ## References
 

@@ -33,14 +33,18 @@ def flat_depth(lon, lat):
 
 
 def build(folder, *, depth: Callable = flat_depth, u: float = 0.1, n_records: int = 8,
-          extra: Optional[Dict[str, float]] = None, az: Optional[np.ndarray] = None) -> Shelf:
+          extra: Optional[Dict[str, float]] = None, az: Optional[np.ndarray] = None,
+          at_centres: bool = False) -> Shelf:
     """Write the mesh and ``n_records`` daily means (stamped at the end of the day); ``az``
-    (records, interfaces) is the vertical diffusivity ``Av``."""
+    (records, interfaces) is the vertical diffusivity ``Av``.  The bed of an element is the level
+    nearest to the mean ``depth`` of its nodes, with ``at_centres`` to ``depth`` at its centre."""
     folder = Path(folder)
     (folder / "ocean").mkdir(parents=True, exist_ok=True)
     lon, lat, tri = grid_geometry(21, 5, 0.0, 60.0, 0.1)
     elem = (tri - 1).astype(int)
-    bottom = np.abs(LEVELS[None, :] - depth(lon, lat)[elem].mean(1)[:, None]).argmin(1)
+    under = (depth(lon[elem].mean(1), lat[elem].mean(1)) if at_centres
+             else depth(lon, lat)[elem].mean(1))
+    bottom = np.abs(LEVELS[None, :] - under[:, None]).argmin(1)
     bottom = np.maximum(bottom, 1)
     node = np.zeros(lon.size, dtype=int)
     for k in range(3):

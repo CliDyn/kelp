@@ -6,8 +6,8 @@ from kelp.core.rotation import euler_matrix, unrotate_lonlat
 from kelp.readers import _open_run_dataset, _prepare_dataset, get_reader, load_run_mesh
 from kelp.readers._declare import declaration
 cfg = load_config(sys.argv[1])
-if cfg.mode.w_source == "zero":
-    print("no sign to check: the run takes no vertical velocity of the water (mode.w_source: zero)")
+if cfg.mode.w_source in ("zero", "continuity"):
+    print(f"no sign to check: the run reads no vertical velocity of the water (mode.w_source: {cfg.mode.w_source})")
     sys.exit(0)
 if declaration(cfg.mesh.type).computes_w(cfg.mesh.options):
     print(f"no sign to check: mesh.type {cfg.mesh.type} computes w from the flow through the sides of the cells; leave mode.w_positive unset")

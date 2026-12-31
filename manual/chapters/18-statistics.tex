@@ -730,8 +730,8 @@ $\Theta=\SI{10}{\degreeCelsius}$ and $S_{\mathrm{A}}=\SI{35}{g\,kg^{-1}}$). The 
 come from the variable's \code{units} attribute: \code{K}, \code{kelvin} and \code{Kelvin} give the temperature
 minus 273.15 in \code{float64} (applied to potential temperature and Conservative Temperature alike);
 \code{degC}, \code{deg\_C}, \code{degree\_C}, \code{degrees\_C}, \code{degree\_Celsius},
-\code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C} and
-\code{grad C} (written by FESOM-C) are taken as they are. Any other spelling, or no
+\code{degrees\_Celsius}, \code{celsius}, \code{Celsius}, \code{C},
+\code{grad C} (written by FESOM-C) and \code{\textdegree C} (written by Oceananigans) are taken as they are. Any other spelling, or no
 attribute, is refused before any output exists, and by \code{kelp info}, with a message such as
 \code{statistics.derived.sigma2.theta: variable thetao has units 'F'} followed by the valid spellings and
 \code{(a temperature in kelvin or in degrees Celsius:} \code{potential temperature, or Conservative Temperature}
@@ -2964,7 +2964,9 @@ read, so a reader's refusal of it comes up here as in the run. \conf{shared\_fie
 and \conf{prefetch\_background}, which change where and when a run reads its records but never their values, are
 not used: the sampler reads, in the calling thread, the records of the instant (two, or four for a PCHIP stencil).
 \fn{bed\_depth}\code{(lon, lat, *, release\_sec=0.0)} returns, in three dimensions, the depth that bounds a particle
-of the run: on a z-level mesh the bottom depth of the nearest node, never below the deepest level; on a sigma mesh
+of the run: on a z-level mesh the bed of the cell that holds the point (the element, or the deepest of those meeting on
+an edge or node; on HEALPix the pixel; outside the mesh the depth of the nearest node), never below the deepest level;
+on a sigma mesh
 the deepest interface the run keeps, $z_k=(1-\sigma_k)\,H$ of \cref{eq:sigma} for the last kept $k$, with the column
 height $H$ at the release instant: that is $H$ itself unless \conf{mode.max\_levels} cuts the levels above the bed;
 on a side-velocity mesh (such as the NEMO C-grid) the floor of the

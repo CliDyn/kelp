@@ -451,7 +451,7 @@ def test_pair_with_buoyancy_outcomes(tmp_path, capsys):
     assert "  Column step:       N_sub 1, dt_sub 60 s, 2 vertical velocity terms" in lines
     t = _run(bed)
     assert t["status"][0, 44] == ALIVE and t["status"][0, 45] == SETTLED
-    assert t["time"][45] == 2760.0 and t["z"][0, 45] == 40.0
+    assert t["time"][45] == 2760.0 and t["z"][0, 45] == np.nextafter(40.0, 0.0)
     assert (t["reason"][0, 45:] == BOTTOM_HIT).all() and (t["reason"][0, :45] == 0).all()
     assert (t["status"][1:] == ALIVE).all() and (t["reason"][1:] == 0).all()
     assert 0.0 <= 40.0 - t["z"][1, -1] <= 1e-12

@@ -9,13 +9,12 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
    `kelp-mom6`, `kelp-icon`, `kelp-roms`, `kelp-lonlat`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d`, FVCOM `u`/`v` and FESOM2 `u`/`v` are
   ELEMENT layout: keep `leastsq` (default, fused); decide from the variable's
   dimension (`elem` vs `nod2`), never from the name.
-- 3-D horizontal diffusion: `scheme: uniform` (one number) or `hastings1970` with `var_kh` (z-levels and C-grids; refused on sigma layers `fesomc`/`fvcom`, in 2-D, and with periodic windows; `docs/diffusion/varying_in_3d.md`); `em`/`m1` raise (on
+- 3-D horizontal diffusion: `scheme: uniform` (one number) or `hastings1970` with `var_kh` (every 3-D mesh but NEMO `tpoint`; `viscofh` of FVCOM needs `var_kh_factor`, skill `kelp-fvcom`; refused in 2-D and with periodic windows; `docs/diffusion/varying_in_3d.md`); `em`/`m1` raise (on
   side-velocity meshes such as NEMO `cgrid` and MITgcm, `kh_zonal` and
   `kh_meridional` must be equal in 3-D, `nemo_partial_cells` must be
   `shrunk`, and kicks into dry cells, across land or closed raster borders
-  (`docs/beaching.md` section 7) are rejected). On every mesh a kick that would end below the bed is
-  not made: the particle keeps its place and depth. Vertical `A_z` mixing, next bullet, is separate.
-- `mode.w_source: zero` (3-D only): not together with `mode.var_w`, `mode.w_positive` or
+  (`docs/beaching.md` section 7) are rejected). On every z-level mesh a step of the bed is a wall (no key; `docs/vertical/bounds.md` §4), and a horizontal kick that would end below the bed of the end cell is refused (vertical `A_z` mixing reflects at the cell bed). Vertical `A_z` mixing, next bullet, is separate.
+- `mode.w_source: zero`, `continuity` (w from u and v, for `fvcom` files without `omega`; both 3-D only): not together with `mode.var_w`, `mode.w_positive` or
   `data.ncinput_w`; `file` is refused where the reader computes w (NEMO `cgrid`, MITgcm,
   Oceananigans, MOM6, ICON-O, ROMS).
 - NEMO `cgrid` 3-D on output whose `e3t` changes in time: `mesh.moving_layers`
@@ -42,17 +41,21 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   `kelp-mitgcm`, checklist 4); `rstar` needs `ETAN`, and `UVELMASS`/`VVELMASS` are refused without the key.
 - ROMS 3-D: no `mesh.moving_layers`, the layers always move with `zeta`, which must be in `data.ncinput`. `mesh.vertical_transform` only for
   files without `Vtransform` (skill `kelp-roms`, checklist 4).
-- Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s; or
-  `var_az` on FESOM2 z-levels, on FESOM-C sigma (a variable on nodes and
-  interfaces: the eddy viscosity `snu` or the tracer diffusivity `Kv`, which
-  is `snu` times `PR_num` of the model's code, `docs/diffusion.md` §7; `Av` is on
-  elements and refused), on FVCOM sigma (`kh` on nodes and interfaces; `km` is a
-  viscosity and warns), on ROMS 3-D (`AKs` / `AKt`) and on NEMO
-  `cgrid` 3-D W points, naming the `grid_W` file in `data.ncinput_scalars`
-  for NEMO): 3-D only, requires `enabled: true`, rejected with `em`/`m1`;
-  `az_const: 0` with no `var_az` is silently dormant; MITgcm, Oceananigans, MOM6, ICON-O,
-   `lonlat_centre`, HEALPix and FESOM 1.4 support `az_const` only (`var_az` is refused). With `var_az`,
-  `az_dt_sub_max` defaults to `300.0` s (`null` with `az_const`).
+- Vertical mixing = `diffusion.az_enabled: true` + `az_const` (m^2/s) or
+  `var_az`, a field of the model, on every 3-D reader: on FESOM2 z-levels (`Av`),
+  FESOM 1.4 (`Kv` in `<runid>.<year>.oce.diag.nc` on an ASCII mesh, or a level-wise field; `docs/diffusion.md` §7),
+  FESOM-C sigma (`snu` or `Kv` on nodes and interfaces; `Av` on elements refused;
+  `docs/diffusion.md` §7), FVCOM sigma (`kh`; `km` warns), HEALPix dual mesh
+  (on the `K` interfaces, in `ncinput` or `ncinput_scalars`), and all
+  side-velocity readers at cell centres on layer interfaces (from `ncinput` or
+  `ncinput_scalars`; layer centres refused; viscosities warn): NEMO `cgrid`
+  (`votkeavt`/`avt`/`difvho`), MITgcm (`KPPdiffT`/`KPPdiffS`/`GGL90Kr`), MOM6
+  (`Kd_interface`/`Kd_heat`/`Kd_salt`/`difvho`/`difvso` on remapped `z_i`),
+  ICON-O (`A_tracer_v_to`/`A_tracer_v_so`/`difvho`/`difvso`), Oceananigans
+  (`κc`/`κᶜ`), ROMS (`AKs`/`AKt`), and `lonlat_centre`. 3-D only, requires
+  `enabled: true`, rejected with `em`/`m1`; `az_const: 0` with no `var_az` is
+  silently dormant. With `var_az`, `az_dt_sub_max` defaults to `300.0` s (`null`
+  with `az_const`).
 - `em`/`m1` + `rk2`/`rk4` requires explicit `composition: split_rk`.
 - `em`/`m1` + `euler` (auto-`combined`) requires `uv_interp: leastsq` —
   `barycentric`/`edge_leastsq` fail at startup, before the writer.
@@ -90,7 +93,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
 - `beaching.use_eta: true` requires an ssh/eta/zos variable in the data. On
   side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `icon` / `roms` / `lonlat_centre`),
   `beaching.criteria` must include `on_failure` (alone or with `coastal_element`
-  or `stochastic`), and `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are
+  or `stochastic`), `depth` needs `dry_mask_var` (`roms`: `dry_rho`), and `use_eta` and `zone_depth` are
   refused (`docs/beaching.md` §6).
 
 - `start_date` must hit a file timestamp exactly unless

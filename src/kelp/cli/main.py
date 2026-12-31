@@ -528,16 +528,15 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     def context(idx0, t_first, t_last, start=None):
         def first_record():
             kw = {}
-            if (resolved.primary_mask is not None and config.mesh.type == "healpix"
-                    and start is not None):
-                from ..readers.healpix import IceReadArgs
-                d = decision_of(start, starts.index(start))
-                src = getattr(resolved, "ice_source", None)
-                thick = (src.thick if src is not None and src.kind == "primary" else None)
-                kw["ice"] = IceReadArgs(conc_var=d.conc_var, floor=d.floor, scale=d.scale,
-                                        thick_var=thick)
-            elif resolved.primary_mask is not None and mesh.sides is not None:
-                kw["keep_gaps"] = True
+            if resolved.primary_mask is not None:
+                from ..readers import ice_read_kwargs
+                if start is not None:
+                    d = decision_of(start, starts.index(start))
+                    src = getattr(resolved, "ice_source", None)
+                    thick = src.thick if src is not None and src.kind == "primary" else None
+                    kw = dict(conc_var=d.conc_var, floor=d.floor, scale=d.scale, thick_var=thick,
+                              thick_is_volume=thick is not None and src.thick_is_volume)
+                kw = ice_read_kwargs(reader, mesh, **kw)
             return reader.read_velocities(ds, idx0, mesh, config.mode, diffusion=diffusion,
                                           **kw)
 
@@ -915,8 +914,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # auxiliary streams with no module to read them (load_config refuses them
     # for a YAML file; one function with the run)
     from ..core.config import refuse_unread_streams
+    from ..resume import refuse_output_over_input
     try:
         refuse_unread_streams(config)
+        refuse_output_over_input(config, config.data.output_path or None)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -1086,11 +1087,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
         if config.mesh.type == "healpix":
             # the store of every variable the run reads, when v, w or the
             # scalars come from separate stores; the wet mask from u alone
+            from ..core.config import az_kick_runs
             from ..readers.healpix import describe_stores
-            for line in describe_stores(ds, mesh, config.mode,
-                                        config.data.ncinput,
-                                        _scalar_names(config, extra=extra_vars,
-                                                      passive=passive_vars)):
+            diffusion = config.numerics.diffusion
+            read = _scalar_names(config, extra=extra_vars, passive=passive_vars)
+            if diffusion.var_az and az_kick_runs(diffusion):
+                read = [*read, diffusion.var_az]
+            for line in describe_stores(ds, mesh, config.mode, config.data.ncinput, read):
                 print(line)
         # the variables a reader joined from the files of data.ncinput_scalars
         joined = scalar_sources(ds)
@@ -1118,7 +1121,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         first = None
         if mesh.sides is not None and not goes_on:
             from ..seedcheck import first_record
-            first = first_record(config, reader, mesh, ds)
+            first = first_record(config, reader, mesh, ds,
+                                 ice=resolved is not None and resolved.primary_mask is not None)
         # the seeds against the mesh, as the run counts them
         if seeds is not None:
             _print_seeds(config, mesh, seeds, goes_on, getattr(first, "stretch", None))
@@ -1183,6 +1187,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
                 head = "" if str(exc).startswith(own) else "modules: "
                 print(f"error: {head}{exc}", file=sys.stderr)
                 return 1
+        if config.numerics.diffusion.enabled:
+            from ..tracking import diffusion_line
+            print(diffusion_line(config))
         # the vertical A_z kick of a run without a vertical module
         try:
             for line in _az_lines(config, ds, resolved):

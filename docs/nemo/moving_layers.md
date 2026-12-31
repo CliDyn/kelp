@@ -40,8 +40,8 @@ the physics modules. The sea floor lies at `J * H0`.
 - A seed depth is measured from the surface at the instant of release.
 - KELP counts the seeds below the floor with the sea surface of the first record of the run. Where the surface stands low in that
   record, the warning says how many of them would lie in the water with the layers at rest.
-- A particle that is below the floor at a low surface stays at rest and keeps its share of the column. It does not come back
-  into the water by itself. A physics module or a diffusion kick puts it onto the bed.
+- A seed placed below the floor at a low surface stays at rest and keeps its share of the column. It does not come back
+  into the water by itself. A physics module or a diffusion kick puts it onto the bed ([vertical/bounds.md](../vertical/bounds.md) §4).
 
 ### The two options
 

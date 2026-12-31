@@ -26,7 +26,7 @@ al., 2015) with pressure `p [dbar] = z [m]` and dynamic viscosity `mu_w`
   the equation-of-state branch.
 - `temp_var` must carry a `units` attribute in kelvin (`K`, `kelvin`, `Kelvin`,
   subtracting `273.15`) or Celsius (`degC`, `deg_C`, `degree_C`, `degrees_C`,
-  `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, offset `0`).
+  `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, `°C`, offset `0`).
   Missing or unrecognised units are refused before output. A `salt_var` whose
   `units` attribute is in `kg/kg` (`kg/kg`, `kg kg-1`) is also refused before
   output; practical salinity or `g/kg` is expected.

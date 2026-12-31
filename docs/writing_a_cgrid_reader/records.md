@@ -2,7 +2,7 @@
 
 > **Covers:** `open_dataset` and `read_velocities` contracts, computing continuity W with `w_from_side_fluxes`, building interface diffusivity `az` with `az_at_interfaces`, records of layers that move with the sea surface, and storing private reader state in `mesh.reader_data`.
 > **Index of the guide:** [writing_a_cgrid_reader.md](../writing_a_cgrid_reader.md); the sections keep their numbers over all its pages.
-> **Code:** `src/kelp/readers/_sides.py:gather`, `src/kelp/readers/_sides.py:w_from_side_fluxes`, `src/kelp/readers/_sides.py:az_at_interfaces`, `src/kelp/readers/_sides.py:refuse_other_times`, `src/kelp/readers/_sides.py:cell_stretch`, `src/kelp/readers/_sides.py:side_stretch`, `src/kelp/readers/_sides.py:close_surface`.
+> **Code:** `src/kelp/readers/_sides.py:gather`, `src/kelp/readers/_sides.py:w_from_side_fluxes`, `src/kelp/readers/_sides.py:az_at_interfaces`, `src/kelp/readers/_az.py:AzField`, `src/kelp/readers/_az.py:with_az`, `src/kelp/readers/_az.py:record_az`, `src/kelp/readers/_az.py:check_az`, `src/kelp/readers/_sides.py:refuse_other_times`, `src/kelp/readers/_sides.py:cell_stretch`, `src/kelp/readers/_sides.py:side_stretch`, `src/kelp/readers/_sides.py:close_surface`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 7. Velocity and scalar records
@@ -41,6 +41,13 @@ When a 3-D reader supports `diffusion.var_az`, `kelp.readers._sides.az_at_interf
 
 - It verifies that every wet interface above a column's sea floor (`k < cell_levels[e]`) is finite (raising `ValueError` naming `name`, the count of wet cells, and `record` otherwise) and clips negative values above the floor to `0.0`.
 - Values stored in the file at or below the floor are ignored; every row `k >= cell_levels[e]` stores the linear continuation `lowest * (floor - z[k]) / (floor - zw[n - 1])` so linear interpolation in `az_field_kick` (`numerics/diffusion.py`) reaches `0.0` at each cell's exact `floor` (including partial bottom cells and bottom cells thicker than their reference layer). Dry cells hold `0.0`.
+
+**Shared reader helper (`kelp.readers._az`).** A C-grid reader that opens scalars with `readers._records.open_scalars` needs only four calls:
+
+1. Declare `var_az=lambda options: None` in `ReaderDeclaration` and accept `diffusion=None` in `open_dataset`.
+2. In `open_dataset`, when `name = wanted(mode_cfg, diffusion)` is set, construct `az = AzField(HEAD, name, raws, s_raws, usual, off, momentum=...)` (where `off(raw, var)` returns a refusal reason or `None`, typically via `off_levels`) and wrap `(names, take)` with `with_az(az, names, sampled, take, cells, dims)` before calling `open_scalars` (flipping the vertical axis top-first afterward if the model writes bottom-first). `AzField` refuses missing variables, refuses fields on layer centres or wrong horizontal grids, and warns on viscosities.
+3. On the reader class, set `check_var_az = staticmethod(check_az)` to probe-read every starting record before output.
+4. In `read_velocities`, pass `az=record_az(ds, timestep, mesh, mode_cfg, diffusion)` to `VelocityField`.
 
 ### Layers that move with the sea surface
 

@@ -41,13 +41,28 @@
   mixing (`diffusion.scheme: hastings1970` with a cell-centre `var_kh` from
   `data.ncinput` or `data.ncinput_scalars`,
   [diffusion/varying_in_3d.md](../diffusion/varying_in_3d.md)), and vertical
-  mixing with a constant diffusivity (`diffusion.az_enabled: true`,
-  `diffusion.az_const`) run in 3-D under the same wet-column, kick-rejection
-  (including kicks across land, [beaching.md](../beaching.md) section 7), and
-  surfaced-particle rules as NEMO `cgrid`
-  ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md) section 4b).
-  Reading a 3-D vertical diffusivity field (`diffusion.var_az`) is refused for
-  `mesh.type: mitgcm` ([refusals.md](refusals.md) §7, §8).
+  mixing (`diffusion.az_enabled: true`) with constant `diffusion.az_const` or a
+  model diffusivity field `diffusion.var_az` run in 3-D under the same
+  wet-column, kick-rejection (including kicks across land,
+  [beaching.md](../beaching.md) section 7), and surfaced-particle rules as NEMO
+  `cgrid` ([nemo/vertical_and_mixing.md](../nemo/vertical_and_mixing.md)
+  section 4b).
+  - **`diffusion.var_az`** reads a diffusivity field (m²/s) at the cell centres
+    on the upper faces of the layers (or all interfaces), on the times and tiles
+    of U, from `data.ncinput` or `data.ncinput_scalars`. Model diagnostics:
+    `KPPdiffT`, `KPPdiffS`, `GGL90Kr` (also `PPdiffKr`, `KLdiffKr`, `MYDIFFKR`,
+    `KPPdiffKzT`, `KPPdiffKzS`). The background diffusivity is included in them;
+    convective adjustment (`ivdc_kappa`) is not included in `GGL90Kr`. Vertical
+    axis: `Zl` or `k_l` (or `Zp1`, `k_p1`) in `xmitgcm` files, `Zld...` in
+    `mnc` diagnostics. With moving layers (`mesh.moving_layers: rstar`), the
+    field stays on the interfaces at rest and the kick scales each column by `J`
+    ([diffusion.md](../diffusion.md) §7).
+  - Values on layer centres (`Z`, `k`) or cell sides, or missing values at wet
+    interfaces above the sea floor in starting records, are refused before any
+    output ([refusals.md](refusals.md) §8); viscosities (`KPPviscA`,
+    `KPPviscAz`, `GGL90ArU`, `GGL90ArV`, `PPviscAr`, `KLviscAr`, `MYVISCAR`)
+    emit a `RuntimeWarning`; `A_z` falls linearly to 0 at each cell's floor,
+    partial cells included.
 
 ## 5. Output and sampling
 

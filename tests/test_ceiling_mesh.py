@@ -77,7 +77,7 @@ def test_top_and_first_layer(tmp_path, max_levels, layer):
 
 def test_tops_at_points(tmp_path):
     """The top of the containing element; 0 and -1 outside the mask and outside the mesh; a given
-    element is taken as it is.
+    element is taken as it is, -1 is searched.
 
     Mutants: the mask left out; ``elem`` ignored."""
     from kelp.core.mesh import find_nearest_nodes
@@ -95,8 +95,8 @@ def test_tops_at_points(tmp_path):
     assert (elem[:3] >= 0).all() and (elem[3:] == -1).all()
     given = np.array([elem[2], -1, elem[0], elem[2], -1], dtype=np.int32)
     tops, back = tops_at(mesh, ceiling, lon, lat, near, mask, elem=given)
-    np.testing.assert_array_equal(tops, [200.0, 0.0, 0.0, 0.0, 0.0])
-    np.testing.assert_array_equal(back, [elem[2], -1, elem[0], -1, -1])
+    np.testing.assert_array_equal(tops, [200.0, 100.0, 0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(back, [elem[2], elem[1], elem[0], -1, -1])
 
 
 def test_tops_beside_the_front(tmp_path):

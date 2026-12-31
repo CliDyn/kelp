@@ -25,7 +25,8 @@ SPELLINGS = {
                      "uE m-2 s-1", "µE m-2 s-1", "umol photons m-2 s-1"),
     "mg m-3": ("mg m-3", "mg/m3", "mg m**-3", "mg m^-3", "mg Chl m-3", "mg chl m-3",
                "mg Chl/m3"),
-    "m s-1": ("m s-1", "m/s", "m s**-1", "m s^-1", "m.s-1"),
+    "m s-1": ("m s-1", "m/s", "m s**-1", "m s^-1", "m.s-1", "meters s-1", "metres s-1",
+              "meter s-1", "metre s-1"),
     "m": ("m", "meter", "metre", "meters", "metres"),
     "s": ("s", "second", "seconds", "sec"),
 }
@@ -110,6 +111,9 @@ def test_the_same_unit_written_otherwise():
     assert plain_units(" W  m^-2 ") == "W m-2" and plain_units("m/s") != plain_units("m s-1")
     with pytest.raises(ValueError, match="accumulated energy"):
         check_units("W m-2", [("ssr", "J/m**2")], None, WHERE, role="swr")
+    for text in ("Pa", "N m**-2"):
+        with pytest.raises(ValueError, match="uwind_stress is a stress or a pressure"):
+            check_units("m s-1", [("uwind_stress", text)], None, WHERE, role="u10")
 
 
 def test_units_refusals():

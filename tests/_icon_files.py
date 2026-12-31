@@ -65,8 +65,9 @@ class Patch:
         out.__dict__ = {**self.__dict__, **{k: getattr(self, k)[keep] for k in ("tri", "levels", "clon", "clat")}}
         return out
 
-    def through(self, u, v, k):
-        """``(cells, 3)`` the transport (m3/s) out of every cell through the edge from corner c to c + 1."""
+    def through(self, u, v, k, has=None):
+        """``(cells, 3)`` the transport (m3/s) out of every cell through the edge from corner c to c + 1.
+        ``has``: the cells with ice; an edge takes the speed of these alone, NaN where there is none."""
         dz, out = np.diff(self.zw)[k], np.zeros((self.size, 3))
         cells = {}
         for t, corners in enumerate(self.tri):
@@ -78,7 +79,7 @@ class Patch:
             a, b = ((self.lon[n], self.lat[n]) for n in ends)
             m = xyz(*a) + xyz(*b)
             mlon, mlat = math.atan2(m[1], m[0]) / RAD, math.asin(m[2] / np.linalg.norm(m)) / RAD
-            far = [arc((self.clon[t], self.clat[t]), (mlon, mlat)) for t, _ in sides]
+            far = [arc((self.clon[t], self.clat[t]), (mlon, mlat)) * (has is None or bool(has[t])) for t, _ in sides]
             for t, c in sides:
                 # outward: across the way from corner c to c + 1, away from the third corner
                 p, q, o = (xyz(self.lon[n], self.lat[n]) for n in (self.tri[t][c], self.tri[t][(c + 1) % 3],
@@ -87,7 +88,12 @@ class Patch:
                 normal /= np.linalg.norm(normal)
                 if normal @ o > 0:
                     normal = -normal
+                if not any(far):
+                    out[t, c] = np.nan
+                    continue
                 for (s, _), way in zip(sides, far):
+                    if not way:
+                        continue
                     x, y = self.clon[s] * RAD, self.clat[s] * RAD
                     vector = (u[s] * np.array([-math.sin(x), math.cos(x), 0.0])
                               + v[s] * np.array([-math.sin(y) * math.cos(x), -math.sin(y) * math.sin(x), math.cos(y)]))

@@ -3,7 +3,7 @@ what turns speeds along the axes of a projection to east and north."""
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 import netCDF4
@@ -11,6 +11,8 @@ import numpy as np
 
 from ...core.mesh import Mesh, build_node_to_elems, build_search
 from ...numerics.sigma_nodes import nominal_table
+from .._w_source import w_from_flow
+from ._continuity import Boxes, boxes
 
 HEAD = "FVCOM reader"
 #: radius of the earth in the model (``mod_main.F``, REARTH), metres
@@ -41,12 +43,15 @@ class FvcomGrid:
         The model moves the bed (``h_morpho``).
     thinnest : float, optional
         The least water (m) over a wet node in the first record of the file.
+    boxes : Boxes, optional
+        The boxes around the nodes, with ``mode.w_source: continuity``.
     """
     n_layers: int
     one_table: bool
     turn: Optional[np.ndarray]
     moving_bed: bool
     thinnest: Optional[float]
+    boxes: Optional[Boxes] = None
 
 
 def _wrapped(d):
@@ -166,6 +171,8 @@ def load(path, mode_cfg=None, r_earth: Optional[float] = None) -> Mesh:
         turn=None if x is None or y is None else _turn(x[tri], y[tri], clon, clat, latc, r_earth or REARTH),
         moving_bed=moving_bed, thinnest=thinnest)
     _refuse_layers(grid, table, mode_cfg, path)
+    if w_from_flow(mode_cfg):
+        grid = replace(grid, boxes=boxes(lon, lat, latc, tri, table))
     sigma = 1.0 + table[:, 0] if n_layers and grid.one_table else np.zeros(1)
     if sigma.size > 1 and abs(sigma[-1]) <= SAME_TABLE:
         sigma[-1] = 0.0

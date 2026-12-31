@@ -208,10 +208,11 @@ sea-surface height in the dataset, or naming a dry-mask variable that is absent,
 HEALPix mesh with neither a bathymetry variable nor \conf{mesh.levels} the node depths are zero, and the depth criterion would strand every particle.
 
 \paragraph{Side-velocity (C-grid) meshes.} On a mesh with \code{Mesh.sides} (\cref{sec:mesh-sides}), beaching
-and resuspension run in both two and three dimensions. Because no cell falls
-dry, $H_{\text{raw}}$ stays infinite (every wet cell counts as under water for criteria and resuspension):
+and resuspension run in both two and three dimensions. $H_{\text{raw}}$ stays infinite there: a wet cell counts as
+under water for criteria and resuspension, unless \conf{dry\_mask\_var}, a variable of the cells, is above 0.5 in it:
 \conf{on\_failure} is required in \conf{beaching.criteria} (alone or with \conf{coastal\_element} or
-\conf{stochastic}), while \conf{depth}, \conf{use\_eta}, \conf{dry\_mask\_var} and \conf{zone\_depth} are
+\conf{stochastic}), \conf{depth} needs \conf{dry\_mask\_var} (ROMS and CROCO: \code{dry\_rho}, made by the reader from
+\code{wetdry\_mask\_rho}), and \conf{use\_eta} and \conf{zone\_depth} are
 refused before any output (\srcfile{side\_checks.py}), and \conf{depth\_min} and \conf{rewet\_hysteresis} have
 no effect. Wind, waves and two-dimensional horizontal diffusion kicks reach land and strand under
 \conf{on\_failure} (\code{BEACHED}, reason \code{NONE}, at the step-start position and depth, before the column
@@ -307,7 +308,7 @@ the mesh, below the bed, at the surface and under it, with a warning for the fir
 status \code{OUTSIDE} and never moves, a seed below the bed starts at the bed. On a sigma mesh the count is made against
 the still-water depth, without a warning, since the sea surface may stand higher; on a side-velocity mesh
 (such as the NEMO C-grid) it holds the seeds
-on land, which end as \code{OUTSIDE} in the first step, and those below the floor of their cell, which never move unless a module moves them (\cref{sec:mod-sides}). The next line, printed by \code{kelp info} too, gives the
+on land, which end as \code{OUTSIDE} in the first step, and those below the floor of their cell, which stay below it with zero velocity unless a module or a kick lifts them onto the bed (\cref{sec:vert-clamp,sec:mod-sides}). The next line, printed by \code{kelp info} too, gives the
 first instant of the run, the last one its records allow and the number of steps; a run that uses up its records before
 the planned end says so (\code{Ended early}), with a warning when not even the first output record was reached.
 The last line of a run, realization or leg gives the number

@@ -300,13 +300,12 @@ def test_a_stage_on_land_has_no_speed(tmp_path, capsys, model, mode, three_d):
 
 UNIFORM = {"diffusion": {"enabled": True, "scheme": "uniform", "kh_zonal": 1.0,
                          "kh_meridional": 1.0}}
-ON_SIDES = "meshes with velocities on the cell sides"
 
 
 @pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("more, words", [
     (dict(three_d=True), ["sea_ice", "a 3-D run takes", "sea_ice with mode: two_state"]),
-    (dict(numerics=UNIFORM), ["pure-ice mode", ON_SIDES, "horizontal diffusion off"]),
+    (dict(numerics=UNIFORM), ["pure-ice mode", "on the cell sides", "horizontal diffusion off"]),
     (dict(numerics={"temporal_reconstruction": "pchip"}), ["pchip"]),
     (dict(numerics={"integrator": "rk45"}), ["rk45"]),
 ], ids=["3d", "diffusion", "pchip", "rk45"])
@@ -332,7 +331,7 @@ def test_ice_on_latitudes_and_longitudes(tmp_path, capsys):
     path = _config(tmp_path, "nemo", files, _seeds("nemo"), stream={
         "reader": "cf_latlon", "path": "wind.nc",
         "variables": {"u": "u10", "v": "v10", "conc": "u10"}})
-    _refused(path, capsys, "must be on the run's own mesh", ON_SIDES[7:], "reader cf_latlon")
+    _refused(path, capsys, "must be on the run's own mesh", "the reader of the run's mesh", "reader cf_latlon")
 
 
 def test_statistics_of_the_velocity_with_a_lock(tmp_path, capsys):
@@ -360,7 +359,7 @@ def test_the_rows():
     assert not verdict(_facts(diffusion="uniform"), "sea_ice/pure").allowed
     for mode in ("pure", "two_state"):
         row = verdict(_facts(mesh="nemo", uv_interp="barycentric"), f"sea_ice/{mode}")
-        assert not row.allowed and ON_SIDES in row.reason
+        assert not row.allowed and row.row_id.endswith("_other")
 
 
 # ---------------------------------------------------------------------------
@@ -370,7 +369,7 @@ def test_the_rows():
 @pytest.mark.parametrize("raw", [{}, {"reader": 3}], ids=["none", "a number"])
 def test_a_stream_without_a_reader(raw):
     """The refusal lists the readers of C-grid models too.  Red on a fixed list of three."""
-    with pytest.raises(ValueError, match="valid: cf_latlon, fesom2, healpix, mitgcm, nemo"):
+    with pytest.raises(ValueError, match="valid: cf_latlon, fesom14, fesom2, fvcom, healpix, icon, lonlat_centre, mitgcm, mom6, nemo, roms"):
         parse_aux_streams({"ice": {"path": "a.nc", "variables": {"u": "u"}, **raw}}, None)
 
 

@@ -140,6 +140,8 @@ def _write_var(path: Path, var: str, fn, *, n_time: int, bounds: bool,
     attrs = {"_FillValue": 1e20}
     if var == "wo":
         attrs["standard_name"] = "upward_sea_water_velocity"
+    if var == "thetao":
+        attrs["units"] = "degC"
     variables = tvars + [
         ("depth", ("depth",), LEVELS, {"units": "m", "positive": "down"}),
         ("lon", ("ncells",), LON, {"standard_name": "longitude",
@@ -569,7 +571,7 @@ def test_dry_vertex_left_out_fesom14(tmp_path):
     east = DAY * hand / (np.cos(np.deg2rad(lat0)) * METERS_PER_DEG_LAT)
     assert abs(tr["lon"][0, 0] - (lon0 + east)) <= 1e-9 * abs(east)
     assert tr["lat"][0, 0] == lat0
-    assert tr["z"][0, 0] == z0                       # no bed clamp
+    assert tr["z"][0, 0] == np.nextafter(10.0, 0.0)  # the seed was below the bed of its triangle
 
 
 # ---------------------------------------------------------------------------

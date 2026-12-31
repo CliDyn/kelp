@@ -29,9 +29,11 @@ import numpy as np
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
     az_kick_runs, check_az_dt_sub_max, eddy_velocity_paths,
-    kh_field, kh_kick_runs, refuse_unread_streams, resolve_composition, resolve_n_steps, resolve_time_params,
+    kh_factor, kh_field, kh_kick_runs, refuse_unread_streams, resolve_composition, resolve_n_steps,
+    resolve_time_params,
 )
 from . import seedcheck
+from .numerics import read_columns
 from .numerics.diffusion import DiffusionStepArgs
 from .numerics.integrators import get_integrator
 from .core.geometry import DEG2RAD
@@ -355,11 +357,13 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     # containment waste at high mortality (reviewer perf gate).  Non-subset
     # rows stay -1 so the downstream ``inside`` guards treat them as
     # out-of-domain.
+    # With velocities on the cell sides the dry mask has one value per cell.
     containing = None
-    if need_topo or elem_touches is not None:
+    by_cell = need_topo or bool(beach_cfg.dry_mask_var and mesh.sides is not None)
+    if by_cell or elem_touches is not None:
         containing = np.full(P, -1, dtype=np.int32)
         sub = newly_failed_mask
-        if need_topo:
+        if by_cell:
             sub = sub | coastal_mask | beached_mask
         if sub.any():
             idx = np.nonzero(sub)[0]
@@ -1650,6 +1654,8 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
                       "var_az", "az_enabled")}
         if kh_field(diff) is not None:
             ident["diffusion"]["var_kh"] = kh_field(diff)
+        if getattr(diff, "var_kh_factor", None) is not None:
+            ident["diffusion"]["var_kh_factor"] = diff.var_kh_factor
     # beaching's dry mask rides the scalar payload (run_tracking appends
     # it to the read set) — it must namespace the cache too (review
     # review 2026-08: a shared snapshot without it would silently
@@ -2056,7 +2062,8 @@ def _step_mobile(step_fn, state, *args, **kwargs):
     position reverted, its reason set when reasons are tracked).  The
     status array keeps its dtype.  The step function cannot tell these
     particles from the others, so the diffusion arguments name them
-    (``DiffusionStepArgs.surfaced``).  Without a SURFACED particle:
+    (``DiffusionStepArgs.surfaced``), and so does the rule of the bed
+    (``BedRule.without``).  Without a SURFACED particle:
     ``step_fn(state, ...)`` itself, the same call (the same state object
     in, the step function's result object out).  The step functions
     called directly see no SURFACED handling: their kernels skip every
@@ -2067,6 +2074,8 @@ def _step_mobile(step_fn, state, *args, **kwargs):
         return step_fn(state, *args, **kwargs)
     if kwargs.get("diffusion") is not None:
         kwargs["diffusion"] = kwargs["diffusion"]._replace(surfaced=surfaced)
+    if kwargs.get("bed") is not None:
+        kwargs["bed"] = kwargs["bed"].without(surfaced)
     shown = state.status.copy()
     shown[surfaced] = ParticleStatus.ALIVE
     out = step_fn(state.replace(status=shown), *args, **kwargs)
@@ -3164,19 +3173,10 @@ def _run_single_realization(
             thick_is_volume=(_thick is not None and modules.ice_source.thick_is_volume))
         # the coastal flags of the post-step evaluation, built once
         build_boundary_info(mesh)
-        from .readers import _READERS
-        if reader is _READERS.get("healpix"):
-            from .readers.healpix import IceReadArgs
-            ice_read_kwargs = {"ice": IceReadArgs(conc_var=ice_decision.conc_var,
-                                                  floor=ice_decision.floor,
-                                                  scale=ice_decision.scale,
-                                                  thick_var=_primary_thick(modules))}
-        elif mesh.sides is not None:
-            ice_read_kwargs = {"keep_gaps": True}
-        elif hasattr(reader, "ice_read_kwargs"):
-            ice_read_kwargs = reader.ice_read_kwargs(
-                conc_var=ice_decision.conc_var, floor=ice_decision.floor,
-                scale=ice_decision.scale, thick_var=_thick, thick_is_volume=ice_args.thick_is_volume)
+        from .readers import ice_read_kwargs as _ice_kwargs
+        ice_read_kwargs = _ice_kwargs(
+            reader, mesh, conc_var=ice_decision.conc_var, floor=ice_decision.floor,
+            scale=ice_decision.scale, thick_var=_thick, thick_is_volume=ice_args.thick_is_volume)
     # a value missing in a scalar a module reads stays missing (the module counts it)
     _module_scalars = tuple(getattr(modules, "primary_scalars", ()))
     if _module_scalars and hasattr(reader, "module_read_kwargs"):
@@ -3332,7 +3332,7 @@ def _run_single_realization(
                           if f.kind == "passive_step")
     active_columns = tuple(f for f in getattr(modules, "column_fields", ())
                            if f.kind == "active_stage")
-    column_tables: Dict[Tuple[str, int, bool], Any] = {}
+    column_tables: Dict[Tuple[str, int, bool, str], Any] = {}
     # the properties that start anew at every step
     reset_specs = tuple(p for p in properties if p.reset)
     # icebergs are held at a coast and at the front of an ice shelf (engine.coast)
@@ -3396,6 +3396,9 @@ def _run_single_realization(
         open_edges = {"neighbors": coast.water_neighbors(mesh),
                       "closed": coast.shelf_elements(mesh)}
     on_land = [0, 0]
+    # z-levels: a step of the bed is a wall (engine.bed); None in every other run
+    from .engine.bed import bed_rule_of
+    bed_rule = bed_rule_of(mesh, mode, init_state.n_particles)
     # an ice shelf: the particles stay below its base (engine.ceiling), the seeds inside it are
     # put on it.  A run on a mesh without cavities does not come there
     ceiling = particle_ceiling(mode, [m.name for m in getattr(modules, "modules", ())], mesh)
@@ -3449,17 +3452,18 @@ def _run_single_realization(
     kick_after = None
     if (walk_looks and (coast_line is not None or ceiling is not None)
             or walk_2d and coast_line is not None and mesh.sides is not None and mode.Fdrift3D):
-        from .numerics.integrators import split_kicks as kick_after
+        from .numerics.integrators import _sigma_end_eta, split_kicks as kick_after
     kick_beside_ice = None
     if ceiling is not None and walk_2d:
         from .numerics.integrators import _apply_split_diffusion_kick, _lock_kh_scale
         from .numerics.integrators import _restore_locked_kick
 
-        def kick_beside_ice(state, start, vel, dt_step, diffusion, terms):
+        def kick_beside_ice(state, start, vel, dt_step, diffusion, terms, bed):
             # as the step functions make it; a kick off the mesh ends at the start of the step
-            kicked = _apply_split_diffusion_kick(start, state, mesh, dt_step, diffusion, vel)
+            kicked = _apply_split_diffusion_kick(start, state, mesh, dt_step, diffusion, vel, bed=bed)
             kh_scale = _lock_kh_scale(terms)
-            return kicked if kh_scale is None else _restore_locked_kick(state, kicked, kh_scale)
+            return (kicked if kh_scale is None
+                    else _restore_locked_kick(state, kicked, kh_scale, bed=bed))
 
     # Copy initial state
     state = init_state.replace(
@@ -4099,6 +4103,7 @@ def _run_single_realization(
                 az_n_sub=az_n_sub,
                 var_kh=kh_field(diff_cfg),
                 kh_columns=kh_wet,
+                kh_factor=kh_factor(diff_cfg),
             )
 
         # Snapshot of pre-step status for the on_failure remap (the
@@ -4228,6 +4233,8 @@ def _run_single_realization(
             state = state.replace(tried=tuple(
                 x.copy() for x in (state.lon, state.lat, state.lon, state.lat)))
         _sig_kw = {}
+        if bed_rule is not None:
+            _sig_kw["bed"] = bed_rule
         if sigma_eta_start is not None:
             _sig_kw["sigma_eta_start"] = sigma_eta_start
         if sigma_eta_end is not None:
@@ -4285,9 +4292,10 @@ def _run_single_realization(
             _arrays, _alpha0, _dtn = column_payload(vel, vel_next, dt_to_next)
             columns = ColumnSource(
                 mesh=mesh, layout=vel.uv_layout,
-                table=column_table_of(column_tables, mesh, vel.uv_layout, _arrays[0].shape[0]),
+                table=column_table_of(column_tables, mesh, vel.uv_layout, _arrays[0].shape[0],
+                                      placement=vel.uv_vertical),
                 arrays=_arrays, alpha0=_alpha0, dt_to_next=_dtn, fields=terms_setup["columns"],
-                stretch=column_stretch(vel, vel_next))
+                stretch=column_stretch(vel, vel_next, mesh))
         if terms_setup is not None:
             # the velocity terms of this step: the stage clock of the step start and
             # step_len, the step's stream records, the held Stage-2 samples, the
@@ -4331,15 +4339,20 @@ def _run_single_realization(
             # an iceberg that ran into a coast or an ice shelf slides along it, or stays where
             # the step began
             from .engine.column import _release_g
+            _flown = state
             state, held, slid = hold_at_coast(
                 state_before, state, status_after_activation, reason_after_activation, mesh,
                 shelf=shelf, first=_release_g(state) == global_step_i, seconds=step_len,
                 neighbors=neighbors, crossed=crossed)
+            if bed_rule is not None:
+                bed_rule.moved(_flown, state)
             state_before = crossed = None
         if coast_rule or crossed is not None:
-            _stepped = state.status
+            _flown, _stepped = state, state.status
             state, _n = _end_on_land(state_pre, state, mesh, crossed=crossed,
                                      strand=beach_enabled and mesh.sides is not None)
+            if bed_rule is not None:
+                bed_rule.moved(_flown, state)
             # the other meshes do not tell how many of those outside came to land
             if mesh.sides is not None and not beach_enabled:
                 # and those whose step led over the last land before the end of the mesh
@@ -4355,38 +4368,45 @@ def _run_single_realization(
             state = _step_call(
                 kick_after, state, state_pre, mesh, step_len, vel, time_dir=time_dir,
                 diffusion=diff_args if column_hand_over is None else column_hand_over(diff_args),
-                terms=_sig_kw.get("terms"), stretch_end=stretch_end)
+                terms=_sig_kw.get("terms"), stretch_end=stretch_end, bed=bed_rule,
+                **({} if not _sigma3d else {
+                    "Dmin": numerics.Dmin, "z0b_min": numerics.z0b_min,
+                    "sigma_col": (_sigma_end_eta(vel, vel_next, dt_to_next, step_len, recon, sigma_eta_end,
+                                                 eta_start=sigma_eta_start), numerics.w_interp)}))
             if open_edges is not None:      # a uniform kick can lead over an open edge
                 _left = coast.left_the_mesh(_flown, state, mesh, **open_edges)
                 met = np.where(_left != coast.FREE, _left, met)
                 state = state.replace(tried=None)
         if ceiling is not None:
-            state, _tops, _what = ice_base.keep_below(state_pre, state, mesh, ceiling)
+            state, _tops, _what = ice_base.keep_below(state_pre, state, mesh, ceiling, bed_rule)
             _hits = [_what == ice_base.WALL, _what == ice_base.BASE]
             if kick_beside_ice is not None:
                 _flown = state
                 state, _tops, _refused = ice_base.refuse_kicks(
                     _flown, _step_call(kick_beside_ice, _flown, state_pre, vel, step_len,
-                                       diffusion=diff_args, terms=_sig_kw.get("terms")),
-                    mesh, ceiling, _tops)
+                                       diffusion=diff_args, terms=_sig_kw.get("terms"),
+                                       bed=bed_rule),
+                    mesh, ceiling, _tops, bed_rule)
                 _hits[0] |= _refused
                 # a kick over land ends as such a step does
+                _kicked = state
                 state, _n = _end_on_land(state_pre, state, mesh, crossed=coast.crossed_land(
                     _flown, state, mesh, **coast_line))
+                bed_rule.moved(_kicked, state)
             if kick_after is not None:
                 state, _tops, _refused = ice_base.refuse_kicks(
                     state, _step_call(
                         kick_after, state, state_pre, mesh, step_len, vel, time_dir=time_dir,
                         diffusion=diff_args._replace(az_enabled=False),
-                        terms=_sig_kw.get("terms")),
-                    mesh, ceiling, _tops)
+                        terms=_sig_kw.get("terms"), bed=bed_rule),
+                    mesh, ceiling, _tops, bed_rule)
                 _hits[0] |= _refused
             for _k, _hit in enumerate(_hits):
                 in_ice[1 + _k] += int(np.count_nonzero(_hit))
                 ever[_k] |= _hit
             if kick_below_ice is not None:
                 state = kick_below_ice(state_pre, state, mesh, step_len, diff_args, vel,
-                                       time_dir=time_dir, tops=_tops)
+                                       time_dir=time_dir, tops=_tops, bed=bed_rule)
 
         # The vertical column step of the physics modules: after the step
         # function, before the periodic fold; its outcomes are the
@@ -4399,15 +4419,19 @@ def _run_single_realization(
                 sigma_eta_end=sigma_eta_end, diff_args=diff_args, t_n=_step_start(),
                 g=global_step_i, time_dir=direction, real_id=realization_id,
                 particle_offset=particle_offset, stretch_end=stretch_end, tops=_tops,
-                under_ice=covered,
+                under_ice=covered, elem=None if bed_rule is None else bed_rule.end_elem,
                 **({"samples": step_samples} if step_samples is not None else {}))
             module_proposals = (_proposal,)
         state_pre = None
 
         # Periodic fold BEFORE beaching/record: those consumers must see
         # in-window positions.  No-op (same object) when off.
+        _flown = state
         state = _apply_periodic_wrap(state, mesh, periodic_lon,
                                      periodic_lat)
+        if bed_rule is not None:
+            bed_rule.moved(_flown, state)
+        _flown = None
         _t_step_end = _time.perf_counter() if verbose else 0.0
 
         # -- Beaching post-step hook (TODO 2.2) --
@@ -4514,6 +4538,7 @@ def _run_single_realization(
                 t_n=_step_start(), g=global_step_i, time_dir=direction,
                 real_id=realization_id, particle_offset=particle_offset, ice=ice_in,
                 stretch_end=stretch_end, tops=_tops,
+                elem=None if bed_rule is None else bed_rule.end_elem,
                 **({"samples": step_samples} if step_samples is not None else {}),
                 **({"step_inputs": step_inputs} if step_inputs else {}))
             module_proposals = module_proposals + post_proposals
@@ -4899,6 +4924,8 @@ def _run_single_realization(
         print(_line)
     if ceiling is not None and any(in_ice):
         print(_ice_shelf_end_line(*in_ice, *ever.sum(axis=1), part=start_step_i > 0))
+    if bed_rule is not None and bed_rule.steps.any():
+        print(_bed_end_line(*bed_rule.steps, *bed_rule.ever.sum(axis=1), part=start_step_i > 0))
     if not no_records and _done < _rec_every:
         _due = f"the first record is due after step {_rec_every} (numerics.output_freq)"
         if forcing_used_up:
@@ -5061,6 +5088,7 @@ def _start_extras(init_state, properties, start_wet_streak, *, beach_enabled, re
 def run_single_realization(*args, **kwargs) -> TrajectoryRecord:
     # Join the reader before the caller can close a writer or dataset.
     with ExitStack() as resources:
+        resources.callback(read_columns.release)
         return _run_single_realization(*args, _resources=resources, **kwargs)
 
 
@@ -5089,6 +5117,29 @@ def _warn_nothing_moves(before, after, returning: Tuple[int, ...] = ()) -> None:
             "positions, the depths and the start date", RuntimeWarning, stacklevel=2)
 
 
+def diffusion_line(config) -> str:
+    """The line of a run and of ``kelp info`` that says how the particles are mixed."""
+    d = config.numerics.diffusion
+    composition = _resolve_composition(d, config.numerics.integrator)
+    line = (f"  Diffusion:         scheme={d.scheme}, "
+            f"composition={composition}, seed={d.seed}")
+    if d.scheme == "uniform":
+        line += f", Kh=({d.kh_zonal}, {d.kh_meridional}) m^2/s"
+    elif d.scheme == "hastings1970":
+        line += f", Kh=var {d.var_kh!r}" if d.var_kh else f", Kh={d.kh_zonal} m^2/s"
+    else:
+        if d.var_kh_zonal or d.var_kh_meridional:
+            line += f", Kh=var ({d.var_kh_zonal!r}, {d.var_kh_meridional!r})"
+        line += f", dres_m={'auto (mesh-derived)' if d.dres_m is None else f'{d.dres_m:.0f} m'}"
+        if composition == "split_rk":
+            line += f", kh_eval_position={d.kh_eval_position}"
+    if d.var_kh_factor is not None:
+        line += f", field of Kh times {d.var_kh_factor:g}"
+    if d.az_enabled and (d.var_az or d.az_const > 0.0):
+        return line + (f", Az=var {d.var_az!r}" if d.var_az else f", Az=const {d.az_const} m^2/s")
+    return line + (", no vertical mixing" if config.mode.Fdrift3D else "")
+
+
 def _end_lines(state, done: int, planned: int, *, coast: bool,
                on_land: Sequence[int] = (0, 0), forcing_end: Optional[str] = None,
                at_rest: int = 0) -> List[str]:
@@ -5097,7 +5148,8 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
     run where the coast cannot be told from an open boundary (``coast``), what ``outside``
     holds; ``on_land``: the counts of :func:`_end_on_land` over the call, named when there
     are any; ``at_rest``: the ``ALIVE`` particles of :func:`kelp.seedcheck.count_at_rest`,
-    likewise; ``forcing_end``: :func:`kelp.readers.forcing_end_text` when the run stopped
+    likewise; ``ALIVE`` particles with NaN for a position or a depth are counted too;
+    ``forcing_end``: :func:`kelp.readers.forcing_end_text` when the run stopped
     because the records are used up."""
     line = f"  {'Particles at end:':<19}{describe_statuses(state.status, state.failure_reason)}"
     if done < planned:
@@ -5110,12 +5162,17 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
         lines.append("    outside also holds the particles that reached the coast; "
                      "numerics.beaching (enabled: true) tells the two apart by its criteria: "
                      "coastal_element and on_failure strand at every edge of the mesh, depth in "
-                     "shallow water")
+                     "shallow water. More of them can reach the coast than the flow of the model brings there: "
+                     "a speed interpolated between cells is not parallel to the shore in the last half cell")
     said = [f"{n} {what}" for n, what in zip(on_land, (
         "left the water at the coast in this call (pushed onto or across land)",
         "started in a land cell of the mesh")) if n]
     if said:
         lines.append("    outside: " + ", ".join(said))
+    lost = (np.asarray(state.status) == ParticleStatus.ALIVE) & ~np.isfinite(state.lon + state.lat + state.z)
+    if lost.any():
+        lines.append(f"    alive: {np.count_nonzero(lost)} have no position or no depth (NaN), which is an error of "
+                     "the run: do not use them, and report it")
     if at_rest:
         lines.append(f"    alive: {at_rest} are below the floor of their cell, "
                      "where the velocity is zero")
@@ -5141,6 +5198,19 @@ def _ice_shelf_end_line(seeds: int, held: int, based: int, n_held: int, n_based:
     if came:
         said.append(", ".join(came))
     return f"    ice shelf: {'; '.join(said)}" + (" in this call" if part else "")
+
+
+def _bed_end_line(along: int, held: int, down: int, n_wall: int, n_down: int, *, part: bool) -> str:
+    """What :mod:`kelp.engine.bed` did in a call, of which at least one count is not 0: the steps
+    (and the particles) that went along a step of the bed or were held back at one, and those that
+    were put on the bed; ``part``: the call goes on from a restart."""
+    came = []
+    if along + held:
+        came.append(f"{n_wall} particles met a step of the bed ({along + held} steps, "
+                    f"{held} of them held back)")
+    if down:
+        came.append(f"{n_down} {'' if came else 'particles '}came onto the bed ({down} steps)")
+    return f"    bed: {', '.join(came)}" + (" in this call" if part else "")
 
 
 def _write_summaries(writer, state, specs, traj_sel) -> None:
@@ -5904,13 +5974,12 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
 
         def first_record():
             kw = {}
-            if run_modules.primary_mask is not None and config.mesh.type == "healpix":
-                from .readers.healpix import IceReadArgs
-                d = decision_of(start, starts.index(start))
-                kw["ice"] = IceReadArgs(conc_var=d.conc_var, floor=d.floor, scale=d.scale,
-                                        thick_var=_primary_thick(run_modules))
-            elif run_modules.primary_mask is not None and mesh.sides is not None:
-                kw["keep_gaps"] = True
+            if run_modules.primary_mask is not None:
+                from .readers import ice_read_kwargs
+                d, thick = decision_of(start, starts.index(start)), _primary_thick(run_modules)
+                kw = ice_read_kwargs(
+                    reader, mesh, conc_var=d.conc_var, floor=d.floor, scale=d.scale, thick_var=thick,
+                    thick_is_volume=thick is not None and run_modules.ice_source.thick_is_volume)
             return reader.read_velocities(ds, idx0, mesh, config.mode,
                                           diffusion=config.numerics.diffusion, **kw)
 
@@ -6517,6 +6586,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                           f"{ref0.step_i}); nothing to do")
                     return []
 
+    _resume.refuse_output_over_input(config, output_path)
+
     # PCHIP temporal reconstruction is inert without temporal interpolation
     # (it selects HOW snapshots are blended in time); warn rather than error.
     if config.numerics.temporal_reconstruction == "pchip" and not temporal_interp:
@@ -6931,32 +7002,11 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # the run summary so users can sanity-check it without parsing the
     # output NetCDF metadata.
     if config.numerics.diffusion.enabled:
-        d = config.numerics.diffusion
-        composition_resolved = _resolve_composition(
-            d, config.numerics.integrator,
-        )
-        line = (f"  Diffusion:         scheme={d.scheme}, "
-                f"composition={composition_resolved}, seed={d.seed}")
-        if d.scheme == "uniform":
-            line += f", Kh=({d.kh_zonal}, {d.kh_meridional}) m^2/s"
-        elif d.scheme == "hastings1970":
-            line += f", Kh=var {d.var_kh!r}" if d.var_kh else f", Kh={d.kh_zonal} m^2/s"
-        else:
-            dres_str = (f"{d.dres_m:.0f} m" if d.dres_m is not None
-                        else "auto (mesh-derived)")
-            line += f", dres_m={dres_str}"
-            if composition_resolved == "split_rk":
-                line += f", kh_eval_position={d.kh_eval_position}"
-        if (getattr(d, "az_enabled", False)
-                and (bool(getattr(d, "var_az", None))
-                     or getattr(d, "az_const", 0.0) > 0.0)):
-            az_src = (f"var {d.var_az!r}" if getattr(d, "var_az", None)
-                      else f"const {d.az_const} m^2/s")
-            line += f", Az={az_src}"
-            az_n = _az_sub_steps_of(config, run_modules, dt)
-            if az_n > 1 or (az_n and d.var_az):
-                from .numerics.az_substeps import sub_steps_text
-                line += f" in {sub_steps_text(dt, az_n)}"
+        line = diffusion_line(config)
+        az_n = _az_sub_steps_of(config, run_modules, dt)
+        if az_n > 1 or (az_n and config.numerics.diffusion.var_az):
+            from .numerics.az_substeps import sub_steps_text
+            line += f" in {sub_steps_text(dt, az_n)}"
         print(line)
         if kh_max:
             line, text = kick_size_line(mesh, kh_max, dt)
@@ -7268,7 +7318,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 # written by an engine that used FESOM/HEALPix W unconverted
                 meta["w_positive"] = str(config.mode.w_positive)
                 meta["w_contract"] = "reader-converted-2026-09-23"
-            elif (config.mode.Fdrift3D and config.mode.w_source != "zero"
+            elif (config.mode.Fdrift3D and config.mode.w_source not in ("zero", "continuity")
                   and not declaration(config.mesh.type).computes_w(config.mesh.options)):
                 meta["w_positive"] = str(config.mode.w_positive)    # speeds on the sides, w of the files
             if config.mode.w_source is not None:
@@ -7347,6 +7397,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 })
                 if d.var_kh:
                     meta["diffusion_var_kh"] = d.var_kh
+                if d.var_kh_factor is not None:
+                    meta["diffusion_var_kh_factor"] = d.var_kh_factor
                 # Az attrs ONLY when the vertical kick has an actual
                 # source (dormant / zero-source files carry no new
                 # attrs — byte-identity guarantee).

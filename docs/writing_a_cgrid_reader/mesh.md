@@ -75,7 +75,7 @@ For a model with terrain-following layers every wet cell has all `K` layers, eac
 
 Build the mesh without levels (`zw=None` in `kelp.readers._raster.build_raster_mesh`), then call `kelp.readers._sides.follow_the_bottom(mesh, cell_h, side_h)`: it sets `cell_levels`, `sides.vertical`, `mesh.sigma` (a nominal axis), `mesh.vertical_coord = "terrain"` and `mesh.depth`, and checks the result. Declare `vertical=lambda options: "terrain"` ([declaration.md](declaration.md) §10). W, the stretch of moving layers and the closed surface come from the functions of [records.md](records.md) unchanged.
 
-A particle that crosses a side stays in its layer, so its depth in metres steps where the bottom slopes. Physics modules run as [capabilities.md](../capabilities.md) says. Refused, before any output: icebergs, `mode.sigma_layer` (0 too: in the files that may be the layer at the bed), `mode.sigma_mean`, and means over the water column.
+A particle that crosses a side stays in its layer, so its depth in metres steps where the bottom slopes. Physics modules (including icebergs and means over the water column) run as [capabilities.md](../capabilities.md) says. Refused, before any output: `mode.sigma_layer` (0 too: in the files that may be the layer at the bed) and `mode.sigma_mean`.
 
 ---
 
@@ -105,6 +105,7 @@ A seam (periodic wrap), a bipolar fold, or a joint between rotated tiles require
 - **Shared corner nodes.** Both cells across the joint must reference the same two corner node ids in `elem_nodes` (no coincident duplicate nodes).
 - **One side id.** In `point_ids`, both cells must pass the same canonical point id for the shared side. Where a model stores a side twice (in a halo column, on a fold row, or on two tile edges), map every copy to the canonical point before calling `compact_sides`.
 - **Sign where axes turn round.** Whenever the local axis of the neighbouring cell points opposite to the canonical stored velocity on that side (for example, north-to-north across a bipolar fold, or west-to-west between rotated tiles), set `cell_side_sign` to `-1` in the cell whose axis is reversed. Because all sides live in one flat array `u (S,)`, a side that is an east (`+xi`) side of one tile and a south (`+eta`) side of another works naturally with one id and the matching sign (`+1` or `-1` so their outward signs are opposite).
+- **Two kinds of fold in one raster.** `RasterGrid.fold` is for a fold through the last row of corners: two halves of a row of sides are one. With `fold_in_cells` the fold runs through the centres of the last row of cells: each of these cells is stored twice, the mesh takes the first copy, and the place of its north side is the south side of its mirror with the sign `-1`. `kelp.readers._raster.is_folded` tells from the places of a row whether it is folded; do not rely on an attribute.
 - **Side identity is by point id, not by corner nodes.** Beside a dry pivot of a T-fold, two distinct dry faces can share the same two corner nodes and keep two separate side ids. `check_side_grid` allows two single-cell sides on one geometric edge only when `closed_sides` marks both of them as closed; everywhere else two ids on one edge raise `ValueError`.
 
 ---

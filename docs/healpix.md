@@ -143,7 +143,7 @@ time axis and cells the others must match; `data.ncinput_v` holds v and
 `data.ncinput_w` holds w (one store each, a list is refused), and
 `data.ncinput_scalars` (one store or a list) is searched for the variables the
 run reads as scalars: `mode.sample_vars`, the variables a `statistics:` section
-reads (`statistics.variables`), `numerics.diffusion.var_kh` (with `scheme: hastings1970` in 3-D), and, with beaching enabled,
+reads (`statistics.variables`), `numerics.diffusion.var_kh` (with `scheme: hastings1970` in 3-D), `numerics.diffusion.var_az` (in 3-D with `az_enabled: true`), and, with beaching enabled,
 `beaching.dry_mask_var`. Without these keys the dataset is exactly that of the
 main store (plus the eta store), and runs are unchanged. The rules:
 
@@ -185,7 +185,7 @@ main store (plus the eta store), and runs are unchanged. The rules:
   scalar stores are not opened when the run reads no scalar (one warning).
   Which other mesh types read `data.ncinput_scalars`: `configuration/data.md`.
 - *`kelp info`* prints a `Separate stores:` block with one line per variable the
-  run reads (u, v, w in 3-D, the sea-surface height, the sampled scalars and the
+  run reads (u, v, w in 3-D, the sea-surface height, the sampled scalars, `var_kh`, `var_az` and the
   dry mask) and the store it comes from. The time options apply to the joined
   dataset, and their refusals name every configured store.
 - *The mesh store.* `mesh.meshpath` may be u's store when that store holds no v:
@@ -301,13 +301,10 @@ into the tracker's positive-down depth rate (`docs/vertical/w.md` §3;
 its own `level_interfaces_m` table (an extract written with a table
 does); a store's own table wins, and a `mesh.levels` that differs from it
 is refused at load. `mode.max_levels`
-trims both the mesh interfaces and the per-step read. Below-bottom (and
-family-mask-mismatch) NaNs in u/v/w are **zeroed** (no flow in the
-ground — the ng5 u- and w-family bottoms disagree per cell, separate
-remaps); the standard no-flow-at-ground boundary treatment: a near-topography
-particle's horizontal stencil can include a shallower neighbour's zero
-at its layer (only W interpolation is bottom-aware by design; the
-dilution is bounded-tested). An interior NaN *above* finite data is NOT
+trims both the mesh interfaces and the per-step read. Below-bottom (and mask-mismatch) NaNs in u/v/w are **zeroed**; each pixel is
+a cell (`mesh.metadata["node_is_cell"]`), and bed steps between pixels act as
+walls ([vertical/bounds.md](vertical/bounds.md) §4). A layer-mode stencil can
+still include a shallower neighbour's zero (W is bottom-aware). An interior NaN *above* finite data is NOT
 bathymetry — the finite-prefix shape is validated once per variable and
 violations fail loud. `mode.max_levels` keeps `mesh.depth` from the FULL
 bathymetry while truncating the interfaces (particles below the last
@@ -331,7 +328,7 @@ the store's `level_interfaces_m`, else `mesh.levels`, taken before any
 
 | variables | accepted entries on the vertical axis |
 |---|---|
-| w (`mode.var_w`, else the w aliases) | exactly K (the interfaces) |
+| w (`mode.var_w`, else the w aliases) and `diffusion.var_az` (3-D with `az_enabled: true`) | exactly K (the interfaces) |
 | u, v and every scalar read in 3-D (`mode.sample_vars`, `statistics.variables`, `beaching.dry_mask_var`) | K−1 (the layer mids), or K with the K-th level empty at every tracked node column |
 
 Any non-NaN value counts as data, `0.0` and `inf` included; the tracked
@@ -376,6 +373,17 @@ they are refused:
   output and in `kelp info` (`check_scalar_fields`, reading no values), while
   value checks (empty joined records, data in the K-th level) run in the
   start-record probes, also before any output exists;
+- `diffusion.var_az`: `check_var_az` runs before any output and in `kelp info`,
+  refusing a variable with no vertical dim, a length other than K (including
+  K−1 layer mids), a K-level variable that ends in every column with the last
+  layer of u in a padded store (write 0 at the bed; where w has
+  no value at any bed either, the field is taken with a warning), or missing values above
+  the bed at a starting record: in more than 5 % of the columns at the interface below the
+  first layer, or of all points below it (at most 5 % warns, no mixing there); viscosities (by name,
+  `long_name`, or `standard_name`) emit a `RuntimeWarning`. Missing values below
+  the bed or at the surface are zeroed; a field without a `time` dimension
+  (climatology) applies to every record, and `mode.max_levels` trims it to the
+  kept interfaces (with a warning).
 - every later record at its read: a K-entry layer variable whose last
   level fills only in a later record stops the run at that record, after
   the output exists (with masks static by product convention, a store
@@ -666,7 +674,9 @@ steps incl. per-step I/O, 8 threads, a cluster login node): z6 2-D
 `unod` files carry 47 levels, so even a surface run pays the 3-D read).
 Mesh-from-store build: z6 1.2 s, z7 ~10 s cold / 0.5 s warm.
 
-## 5b. Varying horizontal diffusivity, and what is not there
+## 5b. Varying diffusivities, and what is not there
+
+**3-D vertical diffusivity (`diffusion.var_az`)**: in 3-D on the dual mesh with `az_enabled: true`, `diffusion.var_az` reads a diffusivity field (m²/s) on the `K` vertical interfaces from `data.ncinput` or `data.ncinput_scalars` (also in `ring` order, on regional extracts, with `prefetch_size`, `shared_fields_dir`, `mode.max_levels`, or as a static climatology without a `time` dimension; checks in §2, kick in [diffusion.md](diffusion.md) §7). Checked with synthetic stores and with the diffusivity of ICON-ESM-LR on pixels ([validation_and_performance.md](validation_and_performance.md) §3).
 
 **3-D spatial diffusion (`hastings1970`, `var_kh`)**: in 3-D on the dual mesh, `numerics.diffusion.scheme: hastings1970` reads `var_kh` (one value per column or per layer on the pixel axis) from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)). Values are continued downward on reading, so a missing `var_kh` in the lowest water of a pixel is not reported; the value above holds.
 

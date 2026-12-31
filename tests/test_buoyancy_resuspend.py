@@ -350,7 +350,7 @@ def test_height_and_record_of_a_lift_off(tmp_path):
     assert (t["failure_reason"][back] == 0).all()
     assert np.isnan(t["vel_u"][back]).all() and np.isnan(t["vel_w"][back]).all()
     rest = t["status"] == SETTLED
-    assert (t["failure_reason"][rest] == BOTTOM_HIT).all() and (t["z"][rest] == 50.0).all()
+    assert (t["failure_reason"][rest] == BOTTOM_HIT).all() and (t["z"][rest] == np.nextafter(50.0, 0.0)).all()
 
 
 def test_a_shallow_column_keeps_the_grain_in_the_water(tmp_path):

@@ -46,7 +46,7 @@ comes from `top_level` / `bottom_level`).
 **MITgcm (`mesh.type: mitgcm`; user page [mitgcm.md](../mitgcm.md))** — no directory scanning.
 `ncinput` (and `ncinput_v` when V lives in separate files) accepts a NetCDF file
 or Zarr store, a glob pattern, or a list of paths and globs (`ncinput_scalars` the
-same, for separate scalar files and for `ETAN`; `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused). Only the
+same, for separate scalar files, `var_kh`, `var_az`, and `ETAN`; `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused). Only the
 variables the run uses (U, V, and any requested cell-centre scalars) are decoded
 and joined along time per variable, ordered by each file's first timestamp (each
 file decoded with its own epoch and calendar; non-increasing timestamps are
@@ -69,7 +69,7 @@ file with the grid.
 **MOM6 (`mesh.type: mom6`; user page [mom6.md](../mom6.md))** — no directory scanning. `ncinput`, `ncinput_v` and
 `ncinput_scalars` take a file, a glob, or a list; every variable may have files of its own; `ssh`
 is read from `ncinput`. `ncinput_u`, `ncinput_w` and `ncinput_eta` are refused. `mesh.meshpath` is the static file of the run, with the
-same rows and columns as the output.
+same rows and columns as the output, or the `deptho` file of a CMIP6 archive.
 
 **ICON-O (`mesh.type: icon`; user page [icon.md](../icon.md))** — no directory scanning. `ncinput`, `ncinput_v` and
 `ncinput_scalars` take a file, a glob, or a list; every variable may have files of its own, with the same cells in the same
@@ -104,7 +104,7 @@ detected from the path:
 - **Separate stores** ([healpix.md](../healpix.md) §2): `ncinput` is u's store;
   `ncinput_v` and `ncinput_w` each name the one store that holds v or w (a list
   is refused), and `ncinput_scalars` one or more stores searched for the
-  sampled variables and the beaching dry mask. Each separate store must have
+  sampled variables, `var_kh`, `var_az`, and the beaching dry mask. Each separate store must have
   `ncinput`'s exact time axis, the same HEALPix grid when both carry `crs`
   attributes, and the same cells (`healpix_index` in both and equal, or in
   neither). Its variable is joined to the dataset (replacing one of the same
@@ -135,21 +135,30 @@ never by their names:
   read, and the files holding each variable the run consumes are taken
   together — whatever the names (`<var>_<runid>_<YYYYMMDD>.nc` of the raw
   writer, the CMIP6 names, others). Other variables and files are ignored.
-- Consumed: `mode.var_u` / `var_v` (`uo` / `vo`), in 3-D `var_w` (`wo`), the
+- Consumed: `mode.var_u` / `var_v` (`uo` / `vo`, or 2-D surface ice speeds such
+  as `siu` / `siv` in 2-D runs with `mode.sigma_layer` null or `0` and
+  `mode.sigma_mean: false`), in 3-D `var_w` (`wo`), the
   sea-surface height `var_eta` (`zos`) when some file holds it, every
   `mode.sample_vars` entry (`thetao`, `so`, …), `numerics.diffusion.var_kh`
   (with `scheme: hastings1970` in 3-D: one value per column; a field with a
   depth lies on the levels and is refused; [diffusion/varying_in_3d.md](../diffusion/varying_in_3d.md)),
+  `numerics.diffusion.var_az` (with `az_enabled: true` in 3-D: `Kv` from
+  `<runid>.<year>.oce.diag.nc` on an ASCII mesh, whose segment values are mapped
+  onto the levels and whose snapshots are blended in time to `u`'s records, or a
+  level-wise field taken on its levels; broken diagnostic `time` coordinates and
+  negative wet values are refused; [diffusion.md](../diffusion.md) §7),
   and, with beaching enabled, `beaching.dry_mask_var`. A required variable that
   no file holds is refused, listing the variables the files hold.
 - Each variable's time axis is decoded file by file (each file's own epoch and
   calendar) and resolved (the `fesom14` part of the `data.time_stamp` row of
   [§5](data.md)); then every consumed
-  variable must have exactly the records of u — the same instants and windows.
+  variable must have exactly the records of u — the same instants and windows
+  (except snapshot `Kv` in `oce.diag.nc`, which blends onto `u`'s records).
   The default raw output writes `zos` daily and the velocities monthly, which
   is refused (the message suggests leaving `zos` out of `ncinput`).
 - Refused with a message: FESOM 1.4 restart files (they hold `wpot` or
-  `iter`: snapshots with u/v in the rotated model frame) and the older
+  `iter`: snapshots with u/v in the rotated model frame), diagnostic files
+  `<runid>.<year>.oce.diag.nc` for anything other than `var_az`, and the older
   branch's `<runid>.<year>.oce.mean.nc` mean output (its writer is not part of
   FESOM 1.4, so neither its frame nor its time axis can be checked); files or
   variables of different layouts, levels or node coordinates; and a variable
@@ -158,6 +167,50 @@ never by their names:
   along one horizontal dimension (`ncells`, `nodes_2d` or `nodes_3d`), both
   of them and along the same one (cell bounds such as `lon_bnds` are not
   affected); write them so or remove them from the file.
+- **Physics modules and streams on FESOM 1.4:** every built-in physics module
+  runs on `mesh.type: fesom14` ([capabilities.md](../capabilities.md)). Auxiliary
+  fields on the FESOM 1.4 mesh (such as sea ice for `sea_ice` `mode: two_state`,
+  `oil`, or `iceberg`) use `reader: fesom14` in `data.aux_streams` with their
+  own declared clock ([aux_streams.md](../aux_streams.md) §3); wind and waves
+  come from `reader: cf_latlon` or `healpix`. For pure sea ice
+  (`modules.sea_ice`, `mode: pure`), point `mesh.meshpath` at the ocean files
+  holding the levels (or the ASCII mesh directory) and `data.ncinput` at the
+  ice files (`siu`, `siv`, `siconc`, `sithick`), leaving `data.time_averaging`
+  unset ([sea_ice/pure.md](../sea_ice/pure.md) §2–§3). A compact 3-D run with
+  two-state sea ice, windage, and vertical mixing looks like:
+
+```yaml
+mode: {Fdrift2D: false, Fdrift3D: true, time_dir: 1.0}
+numerics:
+  dt: 3600.0
+  integrator: rk2
+  uv_interp: barycentric
+  temporal_interp: true
+  diffusion: {enabled: true, scheme: uniform, az_enabled: true, var_az: Kv}
+mesh:
+  type: fesom14
+  meshpath: path/to/fesom14_ocean_or_ascii_mesh
+  rotation: fesom2
+data:
+  ncinput: path/to/fesom14_ocean_and_diag/*.nc
+  inicloud: path/to/seeds_3d.dat
+  output_path: tracks_fesom14.zarr
+  aux_streams:
+    atmos:
+      reader: cf_latlon
+      path: path/to/era5_wind_*.nc
+      variables: {u10: u10, v10: v10}
+      time_averaging: instant
+    ice:
+      reader: fesom14
+      path: path/to/fesom14_ice_*.nc
+      variables: {u: siu, v: siv, conc: siconc}
+      time_stamp: centre
+      time_window: calendar_day
+modules:
+  windage: {stream: atmos, wind_factor: 0.03}
+  sea_ice: {mode: two_state, stream: ice, A_in: 0.40, A_out: 0.15}
+```
 - The checks against the mesh (sizes, the level axis, node coordinates, the
   wet mask of record 0 of every variable) run right after, before any output
   file exists. Node coordinates count from any file that carries them, along
@@ -279,9 +332,8 @@ misses them in an interpolated RK run, and options that do not go with the mesh 
 layout of u and v (`uv_interp`, `uv_vertical`, `integrator`). It
 opens the data as a run does, through the same helper: `ncinput` with
 `ncinput_v`/`ncinput_w`, `ncinput_eta`, `ncinput_scalars` (HEALPix, NEMO
-`cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_kh` with `hastings1970` and `var_az` on
-NEMO `cgrid` and ROMS), the diffusion block when it reads a `var_az` field (FESOM2,
-FVCOM, NEMO `cgrid` and ROMS), the `data.time_*` stamp options (passed to the `fesom14` reader,
+`cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`, with the names the run reads as scalars plus `var_kh` with `hastings1970` and `var_az` with `az_enabled`), the diffusion block when it reads a `var_az` field or 2-D `em`/`m1` Kh fields (FESOM2,
+FESOM 1.4, FVCOM, NEMO `cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre`), the `data.time_*` stamp options (passed to the `fesom14` reader,
 applied to the opened dataset for every other one) and, for `fesom14` and `fvcom` with
 beaching enabled, `beaching.dry_mask_var`; it cuts
 `mode.max_levels` from the levels (the `sigma:` line shows the file's count),

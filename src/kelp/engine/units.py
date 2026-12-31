@@ -29,7 +29,8 @@ UNIT_CLASSES: Dict[str, Tuple[str, ...]] = {
                      "uE m-2 s-1", "µE m-2 s-1", "umol photons m-2 s-1"),
     "mg m-3": ("mg m-3", "mg/m3", "mg m**-3", "mg m^-3", "mg Chl m-3", "mg chl m-3",
                "mg Chl/m3"),
-    "m s-1": ("m s-1", "m/s", "m s**-1", "m s^-1", "m.s-1"),
+    "m s-1": ("m s-1", "m/s", "m s**-1", "m s^-1", "m.s-1", "meters s-1", "metres s-1",
+              "meter s-1", "metre s-1"),
     "m": ("m", "meter", "metre", "meters", "metres"),
     "s": ("s", "second", "seconds", "sec"),
 }
@@ -38,6 +39,9 @@ UNIT_CLASSES: Dict[str, Tuple[str, ...]] = {
 #: accumulation period)
 ACCUMULATED_SPELLINGS: Tuple[str, ...] = ("J m-2", "J m**-2", "J m^-2", "J/m2", "J/m^2",
                                           "J.m-2")
+
+#: spellings of a stress (refused where the wind is asked for)
+STRESS_SPELLINGS: Tuple[str, ...] = ("Pa", "Pascal", "N m-2", "N m**-2", "N/m2", "N/m^2")
 
 _WATT_CLASS = "W m-2"
 
@@ -92,6 +96,9 @@ def _class_of(head: str, name: str, text: str, required: str, role: Optional[str
                          f"module needs {required}: divide by the accumulation period before "
                          "use, or use the mean-rate parameter")
     cls = units_class(text)
+    if cls is None and plain_units(text) in {plain_units(s) for s in STRESS_SPELLINGS}:
+        raise ValueError(f"{head}: {name} is a stress or a pressure ({text!r}, {source}), no wind and no "
+                         f"current; the module needs {required}, and KELP makes none from it")
     if cls is None:
         raise ValueError(f"{head}: {name} has the units {text!r} ({source}), not a spelling "
                          f"KELP knows; the module needs {required} (valid: "

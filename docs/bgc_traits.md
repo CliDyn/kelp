@@ -161,7 +161,7 @@ subtracted to obtain degrees Celsius:
 | Accepted `units` spellings | Offset subtracted |
 |---|---|
 | `K`, `kelvin`, `Kelvin` | `273.15` |
-| `degC`, `deg_C`, `degree_C`, `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` | `0.0` |
+| `degC`, `deg_C`, `degree_C`, `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, `°C` | `0.0` |
 
 Any other `units` spelling, or a temperature variable with no `units` attribute,
 is refused before any output and in `kelp info`.
@@ -213,8 +213,7 @@ auxiliary stream. `bgc_traits` uses this path by default for `temp_var` (when
   files:` in `kelp info`, `nemo/inputs_and_layouts.md` §3 and `cgrid_modules.md`), MITgcm (`mesh.type:
   mitgcm`, 2-D and 3-D, including `data.ncinput_scalars` listed under `Separate
   files:` in `kelp info`, `mitgcm/inputs.md` §2), the other C-grid readers (`oceananigans`, `mom6`, `icon`, `roms`,
-  `lonlat_centre`), NEMO T-point meshes, and FESOM-C and FVCOM in
-  2-D (in 3-D a sigma run refuses the module). Sampling a
+  `lonlat_centre`), NEMO T-point meshes, FESOM-C and FVCOM. Sampling a
   scalar of the run's own output is refused before any output (at load and in
   `kelp info`) with `numerics.temporal_reconstruction: pchip` and on HEALPix
   pixel geometry. A
@@ -387,12 +386,10 @@ are refused). Unknown keys are refused; keys given as `null` count as unset.
 
 ### 7.2 Scope and module combinations
 
-- **Grids and integrators:** runs in 2-D and 3-D on `fesom2`, `fesom14`,
+- **Grids and integrators:** runs in 2-D and 3-D on `fesom2`, `fesom14`, `fesomc`, `fvcom` (row `sigma_nodes` in 3-D),
   `healpix` dual, and C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or
   `lonlat_centre`; capability row `side_3d_bgc_traits` in 3-D, with `roms` `side_terrain`, `cgrid_modules.md`), and in 2-D on
-  `nemo` T-point
-  and `fesomc` or `fvcom`, with `euler`, `rk2`, or `rk4`. Refused on 3-D sigma meshes (`fesomc`, `fvcom`)
-  and with `rk45`. On HEALPix pixel geometry, runs only when no primary scalar
+  `nemo` T-point, with `euler`, `rk2`, or `rk4`. Refused with `rk45`. On HEALPix pixel geometry, runs only when no primary scalar
   is sampled (`q10 == 1` and not a primary `rate_var`).
 - **Module combinations:** `bgc_traits` writes no velocity (only its own
   properties, plus `status.proposal` when `retire_below` is set), so it

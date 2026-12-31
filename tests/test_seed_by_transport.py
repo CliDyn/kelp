@@ -889,15 +889,17 @@ def test_bed_fesom2_rows_stop_at_the_bed(tmp_path):
     assert rows["instant_below_bed"][0] == 1                 # the 64..500 m cell
     from kelp.statistics import FlowSampler
     with FlowSampler(cfg) as fs:
-        np.testing.assert_array_equal(fs.bed_depth([5.0, 4.6], [4.5, 5.4]), [30.0, 30.0])
+        np.testing.assert_array_equal(fs.bed_depth([5.0, 4.6], [4.5, 5.4]),
+                                      [np.nextafter(30.0, 0.0)] * 2)
 
 
 def test_bed_fesom2_variable_bathymetry(tmp_path):
-    """30 m at and south of 5N, 100 m (the deepest level) north of it: each
-    row lies above the bed of the node nearest to it, the deep part of the
+    """30 m at and south of 4.5N, 100 m (the deepest level) north of it; an
+    element with a node on each side of the step is 30 m deep. Each
+    row lies above the bed of the element that holds it, the deep part of the
     section has rows below 30 m, and a section on each side alone sums to
     its wet thickness exactly."""
-    cfg = _fesom2_bed_cfg(tmp_path, lambda lon, lat: np.where(np.asarray(lat) <= 5.0,
+    cfg = _fesom2_bed_cfg(tmp_path, lambda lon, lat: np.where(np.asarray(lat) <= 4.5,
                                                                 30.0, 100.0))
     gate = [{"name": "g", "coords": [[5.0, 4.2], [5.0, 5.8]]}]
     edges = [0.0, 20.0, 64.0, 150.0, 500.0]
@@ -905,13 +907,27 @@ def test_bed_fesom2_variable_bathymetry(tmp_path):
     from kelp.statistics import FlowSampler
     with FlowSampler(cfg) as fs:
         bed = fs.bed_depth(rows["lon"], rows["lat"])
-    assert set(np.unique(bed)) == {30.0, 100.0}
+    south, north_bed = np.nextafter([30.0, 100.0], 0.0)       # just above the bed of the element
+    assert set(np.unique(bed)) == {south, north_bed}
     assert (rows["depth"] < bed).all(), rows["depth"][rows["depth"] >= bed]
-    assert (rows["depth"][bed == 100.0] > 30.0).any()
+    assert (rows["depth"][bed == north_bed] > 30.0).any()
     lo, hi = 0.2 * 1.6 * MPD * 30.0, 0.2 * 1.6 * MPD * 100.0
     assert lo < rows["weight"].sum() < hi
     north = _rows(cfg, [{"name": "n", "coords": [[5.0, 5.6], [5.0, 5.9]]}], edges)
     _check_wet(north, 100.0, 0.2, 0.3 * MPD)
+
+
+def test_bed_depth_outside_the_mesh_and_with_max_levels(tmp_path):
+    """Outside the mesh the bed of the nearest node; never below the last level that is kept."""
+    cfg = _fesom2_bed_cfg(tmp_path, lambda lon, lat: np.where(np.asarray(lat) <= 5.0,
+                                                                25.0, 100.0))
+    from kelp.statistics import FlowSampler
+    with FlowSampler(cfg) as fs:
+        np.testing.assert_array_equal(fs.bed_depth([5.0, 5.0], [3.0, 7.0]), [25.0, 100.0])
+    cfg = dataclasses.replace(cfg, mode=dataclasses.replace(cfg.mode, max_levels=3))
+    with FlowSampler(cfg) as fs:                        # the levels kept: 0, 10 and 25 m
+        np.testing.assert_array_equal(fs.bed_depth([5.0, 5.0, 5.0], [3.0, 7.0, 5.7]),
+                                      [25.0, 25.0, 25.0])
 
 
 @pytest.mark.parametrize("deptho", [False, True], ids=["wet_levels", "deepest_level"])

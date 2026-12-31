@@ -140,6 +140,8 @@ class DiffusionStepArgs(NamedTuple):
     # the last wet layer of every node or cell (readers._kh.kh_columns).  None = ``kh_x`` everywhere.
     var_kh: Optional[str] = None
     kh_columns: Optional[tuple] = None
+    # Every value of that field is multiplied by it (the fields of em / m1 come multiplied from the reader).
+    kh_factor: float = 1.0
 
     @property
     def has_horizontal_kick(self) -> bool:

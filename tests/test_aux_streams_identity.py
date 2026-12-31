@@ -28,14 +28,17 @@ file, the same helpers, the same environment) and are compared here with the cur
    global step 5 on 63ed0ab: its inputs, configuration, partial trajectory store, statistics
    store and standalone restart are committed under ``tests/data/identity_checkpoint`` (the
    work folder written as ``<work>``).  The current source resumes it and must write the
-   trajectory store, restart and records of the uncut run of test 1, and the statistics store
-   that the same cut and resume wrote on 63ed0ab (a resumed run's statistics store holds two
-   generations, the uncut run's one).
+   records of the uncut run of test 1 and the stores of :data:`RESUMED` and
+   :data:`RESUMED_DATA`.
 
 3. :func:`test_driver_fingerprints_unchanged` -- the init, column and post-step drivers that
    the preflight of ``kelp info`` renders for buoyancy (with and without re-entrainment), the
    three diel-migration rules and the sea-ice module (pure, and with LANDFAST and the year
    class): the SHA-256 of each driver's text, and its fingerprint.
+
+The ``.data`` and ``stats.meta`` digests of ``fesom2_3d`` were taken again when a step of the bed
+became a wall (:mod:`kelp.engine.bed`): particles of this case met the bed of their element.
+Without that rule the source gives the digests of 63ed0ab.
 
 What a digest covers.  The stores are described by ``tests/_gen_golden_stores.describe``
 (after its raw checks): NetCDF variables in creation order, Zarr arrays, their dims, dtypes,
@@ -321,6 +324,7 @@ def info_text(cfg: Path) -> str:
     for label in ("Seeds:", "Run:", "Velocity:"):
         out, n = re.subn(rf"^ *{label} .*\n", "", out, flags=re.MULTILINE)
         assert n == 1, (label, out)
+    out = re.sub(r"^ *Diffusion: .*\n", "", out, flags=re.MULTILINE)      # of a run with diffusion, later than 63ed0ab
     return _ELAPSED.sub("(<s>)", _sub_work(out, Path(cfg).parent))
 
 
@@ -605,7 +609,7 @@ DIGESTS: Dict[str, Dict[str, str]] = {
         'info': '9763fc3d32c1f2996802f762f23e84198ca561e21f4d5059daf7dbb35aacd2ab',
         'restart.meta': 'bc505e44a780691d14d88705ff8744f656c5521e8a652d6119e7271e682ac4d4',
         'run_record': '4ebeede73fd354ce034ca42ab3cd459b7d00d6f92b646195175c1638a837f5ab',
-        'stats.meta': '6abd3c8129c99119879d7e448d36c2645b58c6e9a4dc9efe21c4052324d10263',
+        'stats.meta': 'a0e7bab4e324787acd0806b831a4e2653c6b093e26ab54fcd235e6f985e5a1ac',
         'tag': 'd2fc90b64187c312',
         'traj.meta': '92030588bc7e1e829a80167a399a46483682e25c8a6170f5f9348442ef6b52cd',
     },
@@ -641,9 +645,9 @@ DATA: Dict[str, Dict[str, str]] = {
         'traj.data': '6828a4df46d198b887185e90fb4144bf1607f9ea35ff7576bbc6db3d671a9a15',
     },
     'fesom2_3d': {
-        'restart.data': 'be5bf98f09e4e60d5ec736753286c14bd4f39887046493b033764b991f7906d4',
-        'stats.data': '8bede475e476cc96f1a0dc1f3252df596160ea766903662ac55b1c90facc1080',
-        'traj.data': 'd42cc627e97d1b297d747401ac984581a54269abb0b09f65876d254ed2e3d45e',
+        'restart.data': '5b1aba011e9ca561e4f54bc675b51ae77965fccc18d0a507f5c4946cdce407fa',
+        'stats.data': '01f81d474225c30b4b3b79ca938a08489a23e6e6df0df5d2e74c70a9e565070b',
+        'traj.data': 'c56ea88970bc7ca219390449f8b2e5adbe4ffd14ceff126f25eaee7f4e7ed806',
     },
     'healpix_2d': {
         'restart.data': '362102d2dba07d66a02aacd3ca470c851db0cca791cfd45200dd05a0243d012a',
@@ -656,13 +660,15 @@ DATA: Dict[str, Dict[str, str]] = {
         'traj.data': '2eb846551019f1d902595b9f7b25af3b4c2335a70a8b7a8f9e1c83b2230ccf7e',
     },
 }
-#: the statistics store of the ``fesom2_3d`` run cut after global step 5 and resumed, both
-#: jobs on 63ed0ab: a store of two generations, so not the uncut store's digests (the
-#: trajectory store, the restart and both records of that run equal the uncut run's)
+#: the ``fesom2_3d`` run cut after global step 5 on 63ed0ab and resumed here: a statistics store of
+#: two generations, and the depths that 63ed0ab gave particles below the bed of their element before
+#: the cut, so not the uncut run's digests (the other digests of that run equal the uncut run's)
 RESUMED: Dict[str, str] = {
-    "stats.meta": "e8ab9a677632b960d0ad07374cf2e6f799821253d7c1909243e0cc42ad9be553"}
+    "stats.meta": "de7ad59f192883dfb813d5db686ef56f217f650f9efb97ed94efc0f78c8999b4"}
 RESUMED_DATA: Dict[str, str] = {
-    "stats.data": "3568097b5c70388b8eeaf04cb52c0fa068218e7c33839f3e14545f3ffd56b642"}
+    "restart.data": "59b03a7370efced332a36151a54fd5281078fd973e31e697250ee4cb591cf050",
+    "stats.data": "76d662bce4ab9af436069b6a9b2bfe62527bab2c2553795cbf2458cec23f6e7b",
+    "traj.data": "11a43bfc9c2c296875bc6590c4655f998b1cd88e5b7ec0d6ff05de4bf72992fe"}
 #: case -> drivers (``kind -> [fingerprint, text sha256]``, ``other``); the column drivers with
 #: the present kick in an ``A_z`` field
 DRIVERS: Dict[str, Dict[str, Any]] = {
@@ -759,8 +765,8 @@ def test_checkpoint_of_previous_version_resumes(tmp_path, monkeypatch):
     """The checkpoint of the ``fesom2_3d`` run cut after global step 5 on 63ed0ab (the
     committed inputs, configuration, partial trajectory store, statistics store and
     standalone restart, the work folder moved to ``tmp_path``) resumes with ``kelp run
-    --resume`` to the trajectory store, restart and records of the uncut run of 63ed0ab and
-    to the statistics store the same cut and resume wrote there.
+    --resume`` to the records of the uncut run and to the stores of :data:`RESUMED` and
+    :data:`RESUMED_DATA`.
 
     Mutant: the run record of a run without streams given an ``aux_streams`` key -> red
     (the resume is refused: the run differs from the checkpoint)."""

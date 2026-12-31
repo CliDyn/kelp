@@ -79,6 +79,10 @@ merged particle shards (the statistics roles ``stats_jobs`` and
     python tests/_gen_golden_stores.py --write tests/data/golden_stores_status --set jitstatus
     NUMBA_DISABLE_JIT=1 python tests/_gen_golden_stores.py --write tests/data/golden_stores_status_nojit --set nojitstatus
 
+The z-level cases ``az_zlevel_beach_maxage``, ``probe_module_zlevel``, ``az_shard_concat`` and
+``status_items_*`` were frozen again when a step of the bed became a wall: their particles
+differ where they met the bed of their element.
+
 ``--check <dir> --set <set>`` builds every case of the set again in a fresh
 directory and compares it with ``<dir>``.
 """

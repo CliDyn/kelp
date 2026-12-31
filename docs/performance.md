@@ -18,10 +18,10 @@ is general.
 Two facts (in the source) explain the whole cost structure:
 - **Interpolation is local** (containing element / nearest-node ring; O(1) grid-hash localization)
   → **kernel cost ∝ number of ALIVE tracers**, independent of mesh size or where the tracers are.
-  *Exception:* 3-D RK4 on node and element meshes and all steps on sigma layers (FESOM-C, FVCOM), with `temporal_interp: true`, blend the two
-  records over the **whole field** in every step. With few particles on a large mesh this is the whole cost, so there use many particles and a step no
-  shorter than the current needs, or cut out the region. 3-D steps on C-grid meshes blend only the values a particle reads (`tests/test_side_point_blend.py`): on 750,000 cells and
-  64 levels, 16 threads, RK2, a step takes 0.7 ms with 100 particles, 7 ms with 10,000 and 0.7 s with a million. What a run reads as a whole field is
+  In 3-D with `temporal_interp: true` this holds on every mesh: the two records are blended only where a particle reads them
+  (`tests/test_side_point_blend.py`, `tests/test_read_columns.py`). C-grid, 750,000 cells, 64 levels, 16 threads, RK2: a step takes 0.7 ms with 100 particles,
+  7 ms with 10,000 and 0.7 s with a million. FESOM2 (speeds on the elements), 197,000 nodes, 21 layers, RK2: 0.9 ms, 10 ms, and 0.18 s with 300,000. Where so many particles
+  sit on a small mesh that the whole blend is cheaper, the step takes that; the result has the same bits. What a run reads as a whole field is
   still blended whole: a field sampled along the tracks at each output record, and in every step a diffusivity that varies in space (`var_az`; `var_kh` in 3-D).
 - **The snapshot read is full-field** (`ds[var].isel(time=t).values` loads all nodes) → **I/O ∝
   mesh/field size and number of days, NOT tracer count or location**.
@@ -44,6 +44,12 @@ depth): node layout, fused 3-D RK2, 1.10 with a linear time blend and 1.00 with 
 script (`--vertical sigma`: the unfused 3-D RK2 step on a FESOM-C-like sigma mesh): element
 `leastsq` 0.98 with a linear time blend (within the run-to-run spread) and 1.03 with PCHIP; node
 `barycentric` 1.03 and 1.04.
+
+**The bed as a wall** (3-D on z-levels with velocities on nodes or elements, `vertical/bounds.md` §4) adds up to 1 % to a step
+in open water and up to 3 % with random kicks. Where 1 % of all particles meet a step of the bed in every step it adds 1 to 5 %,
+with kicks 4 to 9 %; at 10 % up to 25 % (particles sinking slowly along the bed for 14 days reached 4 %). With a vertical module a step takes
+as long as with the clamp to the nearest node, within the spread of the measurement (10 %). Measured with 1,000,000 particles
+on a synthetic mesh of 130,321 nodes and 32 threads (`benchmarks/single_node/bed_wall_cost.py`).
 
 **Run-time rule of thumb** (global, 1-day step, ≥16 threads, rk2): `T ≈ n_days × (1.0 s + 6.6 µs × N)`.
 Below ~130k tracers the run is **I/O-bound** (tracer count barely matters); above, it grows linearly

@@ -21,8 +21,15 @@ snapshots, `mean` for averages), and read the lines `mesh layout:` and `moving l
 
 ## 1. What the reader does
 
-[Oceananigans](https://github.com/CliMA/Oceananigans.jl) is an ocean model in Julia. The reader takes its NetCDF output on a
-`LatitudeLongitudeGrid` with a sea floor (`ImmersedBoundaryGrid`), from version 0.96 on.
+[Oceananigans](https://github.com/CliMA/Oceananigans.jl) is an ocean model in Julia. The reader takes its NetCDF output on
+a grid of the sphere with a sea floor (`ImmersedBoundaryGrid`), from version 0.96 on:
+
+| Grid of the model | Note |
+|---|---|
+| `LatitudeLongitudeGrid` | a region or around the Earth |
+| `TripolarGrid` | the whole Earth, with each of its three folds (`UPivot`, `TPivot`, `FPivot`) |
+| `RotatedLatitudeLongitudeGrid` and other curvilinear grids (`OrthogonalSphericalShellGrid`) | a region; the places of all points stand in the file |
+
 
 - **Cells.** The cells of the run are the cells of the model. The velocities stay on the sides of the cells, where the model has
   them (`numerics.uv_interp: side` is set by itself). Nothing is averaged to the cell centres. The file holds all faces of the
@@ -36,6 +43,12 @@ snapshots, `mean` for averages), and read the lines `mesh layout:` and `moving l
   it in one of up to six records of the file `mesh.meshpath` (the first, the last and some between), else as a **wall**. A particle that leaves through
   an open side ends as `OUTSIDE`.
 - **Around the Earth.** Columns that close around the Earth are recognised by themselves.
+- **The fold in the north.** The last row of a tripolar grid is folded: its two halves lie side by side. The reader finds this from the
+  places of the points, and particles cross the fold like any other side. Where the fold runs through the centres of the cells (`UPivot`, the
+  default of the model, and `TPivot`), the file holds each cell of the last row twice; the mesh has it once, and the line `mesh layout:` says
+  `half of the last row of cells is a copy`. The two poles of the grid must lie on land, as they do in the model's own set-ups.
+- **Curvilinear grids.** `u` and `v` are the speeds along the rows and columns of the grid, not to the east and north; the reader knows this.
+  Seeds and output are in longitude and latitude as always.
 
 `kelp info` and the run print how the grid was read, for example:
 
@@ -62,6 +75,16 @@ simulation.output_writers[:kelp] = NetCDFWriter(model, outputs;
 | `eta` | the layers move with the sea surface (§4) | `eta = model.free_surface.displacement` in the outputs; the files belong to `data.ncinput` |
 | `start_date` | dates in the output, seasons, light, forcing from other files | `global_attributes`, or later `mesh.time_origin` (§5) |
 | tracers | only when they are sampled or a physics module reads them | `model.tracers` |
+| vertical diffusivity `κc` (or `κᶜ`) | only when `diffusion.var_az` is used | diffusivity of the closure at `(Center, Center, Face)` (`z_aaf` or `r_aaf`) |
+
+**On a tripolar or another curvilinear grid** version 0.120 of the model stops with a `DimensionMismatch` when
+`model.free_surface.displacement` itself is written. Write it as a flat field:
+
+```julia
+@inline top(i, j, k, grid, η) = @inbounds η[i, j, grid.Nz + 1]
+eta = KernelFunctionOperation{Center, Center, Nothing}(top, model.grid, model.free_surface.displacement.data)
+outputs = merge(model.velocities, model.tracers, (; eta))
+```
 
 The writer splits long output into parts (`_part1.nc`, `_part2.nc`). Give all of them as a glob or a list. The format JLD2 is not
 read.
@@ -73,10 +96,10 @@ read.
 | `mesh.meshpath` | one output file with the grid; usually the first data file. For a run with open boundaries take a file in which water crosses them |
 | `mesh.moving_layers` | `auto` (default) or `off` (§4) |
 | `mesh.time_origin` | the date of second 0 of the model clock, for files without one (§5) |
-| `mesh.rotation` | `fesom2` for particles north of about 60 degrees ([coordinate_frame.md](coordinate_frame.md)) |
+| `mesh.rotation` | `fesom2` for particles north of about 60 degrees, and always for a tripolar grid ([coordinate_frame.md](coordinate_frame.md)). It puts the pole of the run's frame on Greenland and its opposite on Antarctica. In an ocean with other coasts give three angles `[lon + 90, 90 - lat, -90]` for a place `lon`, `lat` that is land, with land opposite to it too |
 | `data.ncinput` | a file, a glob or a list. It holds `u`, `eta`, and normally `v` and the tracers |
 | `data.ncinput_v` | only when `v` has files of its own |
-| `data.ncinput_scalars` | tracers in other files, at the same times and levels |
+| `data.ncinput_scalars` | tracers, `var_kh`, or `var_az` in other files, at the same times and cells |
 | `data.time_averaging` | `instant` for snapshots, `mean` for averages (§5) |
 | `data.ts_convention` | `teos10` when the model runs with the TEOS-10 equation of state: its temperature and salinity are then Conservative Temperature and Absolute Salinity |
 | `mode.var_u`, `mode.var_v`, `mode.var_eta` | only for names other than `u`, `v`, `eta` (or the Greek letter that the model uses for the sea surface) |
@@ -139,7 +162,11 @@ All messages begin with `Oceananigans reader:` unless the table shows another be
 |---|---|---|
 | `the names xC, yC, zC are those of Oceananigans before 0.96` | old output without the grid | write it again with a newer version |
 | `the grid is a box in metres (x_caa, y_aca): it has no place on the Earth` | a `RectilinearGrid` | not supported |
-| `only LatitudeLongitudeGrid is supported; this file has a curvilinear grid (i_caa, j_aca)` | a tripolar, rotated or cubed-sphere grid | interpolate the output to a `LatitudeLongitudeGrid`, or not supported |
+| `... has no λ_ffa, φ_ffa, the places of the points of a curvilinear grid` | a file cut or written by another program | write it with the model's `NetCDFWriter` |
+| `... wet cells lie at a pole of the grid, where its last row bends back on itself` | water at one of the two northern poles of a tripolar grid | there must be land |
+| `... wet cells lie at a pole of the run's frame, ...; set mesh.rotation: fesom2` | without `mesh.rotation` the geographic pole is in the water; with `fesom2` this ocean has water in Greenland or opposite to it | `fesom2`, or three angles (§3) |
+| `... rows of cells with ... faces, and the last row is not folded: a part of the grid ...` | rows were cut from a tripolar grid | write the whole grid |
+| `... columns of cells with ... faces that do not close around the Earth: a box periodic in x, or a part of the grid ...` | columns were cut, or a periodic box | write the whole grid; a periodic box is not supported |
 | `... is the file of one rank; join the ranks first` | output of a distributed run | join the files |
 | `the file holds halo cells; write it with with_halos = false` | halo cells in the file | write it again |
 | `... is not in the file: write it with include_grid_metrics = true` | no side lengths | write it again |
@@ -169,7 +196,8 @@ All messages begin with `Oceananigans reader:` unless the table shows another be
 | `water crosses the edge of the grid at ... in the record of ..., but the speeds there are 0 in mesh.meshpath, a wall, ...` | the file says nowhere which edge is open; no water crossed this one in the records of `mesh.meshpath` that were looked at (up to six). Checked at the start in six records, then in every record that is read | give as `mesh.meshpath` a file in which water crosses this edge; one record is enough, for example cut from the same output |
 | `... files of another grid` | `mesh.meshpath` and `data.ncinput` are not of one run | give files of one run |
 | `the sea surface is no number above the floor in ... cells of the record of ...` | `eta` reaches the floor, or the model blew up | look at the record; `moving_layers: off` hides the problem |
-| `mesh.type 'oceananigans' runs support the constant az_const only` | `diffusion.var_az` is set | use `az_const` |
+| `diffusion.var_az: ... lies on the layer centres (z_aac)` (or `does not lie at the cell centres`, `is not in the files`) | `diffusion.var_az` is not at `(Center, Center, Face)` on all interfaces | write `κc` (or `κᶜ`) on `z_aaf`/`r_aaf`, or use `az_const` |
+| `diffusion.var_az=...: ... wet cells have no value at an interface above their sea floor` | missing values in wet water in a starting record | check the diffusivity field against the grid and times of `u` |
 
 ### Warnings
 
@@ -177,6 +205,7 @@ All messages begin with `Oceananigans reader:` unless the table shows another be
 |---|---|---|
 | `the layers of the model move with the sea surface (r axes), but the files hold no eta: ...` | §4 | write `eta`; in the deep ocean the error is small |
 | `cell_methods of ... are 'time: mean' ...` | `data.time_averaging: instant` on a file of means | `mean` (§5) |
+| `numerics.diffusion.var_az: ... is a viscosity, the mixing of momentum` | a viscosity (`κu`, `κᵘ`, `ν`) was named as `var_az` | take a tracer diffusivity (`κc`, `κᶜ`) instead |
 
 ## 7. Why single tracks differ from the model's own particles
 
@@ -211,17 +240,19 @@ to be compared, take the open ocean away from the floor and the first day.
 
 ## 8. Limits and tests
 
-**Not supported:** grids other than `LatitudeLongitudeGrid`; JLD2 files; a flat floor without an immersed boundary; ice shelves; a box that is
-periodic in longitude; `rk45`, `pchip`, and the other options that no C-grid run has
+**Not supported:** boxes in metres; the whole cubed sphere (the NetCDF writer of the model writes single panels only; one panel is read as a region); JLD2 files; a flat floor without an immersed boundary; ice shelves; a box that is
+periodic in x and does not go around the Earth; `rk45`, `pchip`, and the other options that no C-grid run has
 ([cgrid_modules.md](cgrid_modules.md) §1).
 
-**Sea ice.** The reader gives no stream of sea ice, and an ice drift must lie on the mesh of the run. So `modules.sea_ice`, the ice options of
+**Sea ice.** The reader gives no stream of sea ice: the ice of Oceananigans is a package of its own (ClimaSeaIce.jl), and no published output with it
+is known to us to build the reading on and to check it with. An ice drift must lie on the mesh of the run. So `modules.sea_ice`, the ice options of
 `modules.oil` and `modules.iceberg` with `ice_stream` do not run on this mesh. Wind, waves and light come from
 `reader: cf_latlon` or `reader: healpix` streams as on every mesh ([aux_streams.md](aux_streams.md)); they need dates (§5).
 
-**The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)). In 3-D, spatially varying horizontal diffusion (`numerics.diffusion.scheme: hastings1970`) reads a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)); vertical mixing uses constant `az_const` only.
+**The other modules** run as on every C-grid mesh ([capabilities.md](capabilities.md)). In 3-D, spatially varying horizontal diffusion (`numerics.diffusion.scheme: hastings1970`) reads a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)). Vertical mixing uses constant `az_const` or the model's diffusivity field `diffusion.var_az` (`κc` or `κᶜ` of the closure at `(Center, Center, Face)`, from `data.ncinput` or `data.ncinput_scalars`, on the times of `u`; a constant background closure used beside it is not in that field). Values on layer centres are refused, viscosities (`κu`, `κᵘ`, `ν`) warn, missing values in wet water at starting records are refused, and `A_z` falls linearly to 0 at each cell's floor ([diffusion.md](diffusion.md) §7). With moving layers (`r_aaf`), the field stays on the interfaces at rest and the kick scales the column by `J`.
 
 **Tested** on the output of a regional case of 30 days with version 0.120, with layers at rest and with moving layers, and on synthetic files with the names, dimensions and attributes that version 0.120 of the model writes
-(`tests/test_oceananigans_reader.py`). Open boundaries, a grid around the Earth, split output, a clock of dates and files of other
-versions were tested only in this form. The numbers stand in
+(`tests/test_oceananigans_reader.py`, `tests/test_oceananigans_curvilinear.py`). Tripolar grids with each fold and a rotated grid were tested on own runs of the model of
+10 days, the fold also on a published snapshot ([20950679](https://zenodo.org/records/20950679)). Open boundaries, a grid around the Earth, split output, a clock of dates and files of other
+versions were tested only in this form. No published Oceananigans files with both currents and a vertical diffusivity were found: `diffusion.var_az` was checked with synthetic files (`tests/test_var_az_side_readers.py`) and on the grid of the regional case with the diffusivity of another model. The numbers stand in
 [validation_and_performance.md](validation_and_performance.md) §3.

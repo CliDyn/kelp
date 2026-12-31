@@ -7,6 +7,7 @@ noon of 1 January 2010.  60.2 N is a grid line of the mesh, so the seeds lie bes
 
 Each test names in its docstring the change of the source (mutant) that turns it red.
 """
+import dataclasses
 import hashlib
 from types import SimpleNamespace
 
@@ -17,6 +18,8 @@ import xarray as xr
 from kelp.backends.numba.hook_drivers import (ColumnDriver, PostDriver, layout_of,
                                               render_column_driver, render_post_driver)
 from kelp.core.particles import ParticleStatus as S
+from kelp.engine import column
+from kelp.numerics.bed import bed_of
 from tests._info_refusal import refusal
 from tests import _cavity_case as cavity
 from tests import _physics_post as post_kernels
@@ -332,25 +335,28 @@ def test_lifted_grain_stays_below_the_ice(tmp_path):
 
 
 def test_a_bed_above_the_base(tmp_path, monkeypatch):
-    """The nearest node need not be a corner of the element: where its bed, here at 50 m, lies above
-    the base at 100 m, the column of a sinking particle is the base alone, and that is the bed of
-    the ``post_step`` kernels too.
+    """On an edge the bed and the base can be those of two elements: where the bed, here at 50 m, lies
+    above the base at 100 m, the column of a sinking particle is the base alone, and that is the bed
+    of the ``post_step`` kernels too.
 
     Old source: at 50 m, in the ice.  Mutants: the bed not raised to ``tops`` in either step."""
     c = cavity.build(tmp_path, FRONT)
-    ds = xr.load_dataset(c.shelf.mesh)
-    ds["zbar_n_bottom"][:] = np.where(cavity._grid()[0] > 1.0, -50.0, ds["zbar_n_bottom"])
-    ds.to_netcdf(c.shelf.mesh)
     beds, call = [], PostDriver.__call__
+
+    def shallow(mesh):
+        bed = bed_of(mesh)
+        under = np.asarray(mesh.nodes_lon)[np.asarray(mesh.elem_nodes)[:, :3]].mean(axis=1) > 1.0
+        return dataclasses.replace(bed, depth=np.where(under, 50.0, bed.depth))
 
     def seen(self, *args, **kw):
         beds.append(kw["z_bot"].copy())
         return call(self, *args, **kw)
 
+    monkeypatch.setattr(column, "bed_of", shallow)
     monkeypatch.setattr(PostDriver, "__call__", seen)
     t, _ = _run(c, tmp_path / "r", _seeds(100.0, UNDER, OPEN), n_steps=3, modules=_grains(0.12, 1.0))
     np.testing.assert_array_equal(t.z[0], 100.0)
-    np.testing.assert_array_equal(beds, [[100.0, 400.0]] * 3)
+    np.testing.assert_array_equal(beds, [[100.0, np.nextafter(400.0, 0.0)]] * 3)
 
 
 # ---------------------------------------------------------------------------

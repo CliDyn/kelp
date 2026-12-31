@@ -24,6 +24,11 @@ these without tracking. An error that shows only at a later record of the data e
 line too: the output written so far stays, and a run with `--resume` goes on from its last checkpoint
 ([running/resume.md](running/resume.md)).
 
+Several runs in one Python process (a notebook that calls `run_tracking` again) may change an input file
+between them: KELP lets go of the files of the run before. A file that you opened yourself with xarray must be
+closed (`ds.close()`) before you put another in its place: xarray 2026.12 and later give the old data to everyone,
+KELP too, as long as one opening of that path is alive.
+
 Everything below is a key in that config. The complete option list with defaults
 is in the README's *Config file reference* and, with full prose, in
 [`configuration.md`](configuration.md). The run pipeline itself is in
@@ -250,15 +255,16 @@ pulse is refused, shard 0 included (`configuration/data.md` §5).
 - **Outside the mesh:** no element contains the point (land, or beyond the edge of
   the mesh). These particles get the status `outside` and never move. A warning gives
   the number and the first row; swapped `lon lat` columns show up here.
-- **Below the bed:** deeper than the mesh is at the nearest node. The particle is
-  moved up to the bed (a tolerance of 1 cm); a warning gives the number, the largest
-  excess and the first row. The bed of a z-level mesh is a staircase, so a seed at the
-  true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C, FVCOM) the line
+- **Below the bed:** deeper than the bed of the cell that holds the seed
+  ([vertical/bounds.md](vertical/bounds.md) §4). The particle is moved up to the
+  bed (a tolerance of 1 cm); a warning gives the number, the largest excess and
+  the first row. The bed of a z-level mesh is a staircase, so a seed at the true
+  depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C, FVCOM) the line
   says "deeper than the still-water depth" and gives no warning, because the sea surface
   may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm, Oceananigans, MOM6, ICON-O, ROMS, `lonlat_centre`) it says "on land" (2-D) or "on land or below the floor" (3-D), where
   the velocity is zero (where the layers move with the sea surface
   the line ends with "(floor of the layers in the first record)": the floor counts from the sea surface in the first record of the run, and the warning says how many seeds lie below it only because the surface stands low then, those written at the depth at rest among them, whatever the rounding (1 cm): [nemo/moving_layers.md](nemo/moving_layers.md), [roms/layers.md](roms/layers.md) §4): one on land ends as
-  `outside` in its first step, and one below the floor stays alive and never moves unless a module brings it back to the floor or above it (`cgrid_modules.md`, `beaching.md` §6).
+  `outside` in its first step, and one below the floor stays alive and never moves unless a module or a diffusion kick brings it back to the floor or above it (`cgrid_modules.md`, `beaching.md` §6).
 - **Inside the ice** (a run with ice shelves): between the sea surface and the base of the shelf. The particle is
   put on the base ([vertical/ice_shelves.md](vertical/ice_shelves.md)); the line says `inside the ice, put on its base`.
 - **A line that is no numbers** (a header line, commas between the columns) is refused with
@@ -325,10 +331,29 @@ over a closed border of the raster, or across a strip of land) strand as `beache
 line of the end report rather than under `outside`, while seeds that started in a land cell
 stay `outside`; open edges of a regional crop stay `outside`.
 
-On such a mesh a 3-D run also counts, in a line of its own, the alive
-particles that `are below the floor of their cell, where the velocity is zero`: seeds placed there,
-and the few whose step led behind a step of the sea floor. A module that moves particles in the
-vertical (`buoyancy`, `dvm`, ...) brings them back, so that the line is then absent.
+On a C-grid mesh, a 3-D run also counts, in a line of its own, the alive
+particles that `are below the floor of their cell, where the velocity is zero`:
+seeds placed below the floor. A step of a particle in water against a shallower
+cell meets a closed-side wall instead, and sinking below the floor puts it on
+the bed (`vertical/bounds.md` §4). A module that moves particles in the vertical
+(`buoyancy`, `dvm`, ...) or a diffusion kick brings seeds below the floor onto
+the bed, so that the line is then absent.
+
+On a z-level node, element, or HEALPix mesh, a 3-D run prints one line when at
+least one particle met a step of the bed or came onto the bed (parts that are 0
+are left out; a resumed leg ends with `in this call`):
+
+```text
+    bed: 119 particles met a step of the bed (21353 steps, 0 of them held back), 341 came onto the bed (5120 steps)
+```
+
+"Held back" counts steps where the particle returned to where the step began
+([vertical/bounds.md](vertical/bounds.md) §4). If many steps are held back,
+shorten `numerics.dt` against the mesh cells or check whether particles sit in
+corners of the bed.
+
+The line `alive: ... have no position or no depth (NaN)` must never appear. It means an error in KELP, not in your
+configuration: leave those particles out and report it with the configuration.
 
 ## Optional subsystems
 
@@ -364,7 +389,8 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
 Set `data.output_path` to stream trajectories to disk (backend by extension:
 `.nc` → NetCDF, `.zarr` → Zarr; empty = keep in RAM). A run without `--resume`
 **replaces** an output that already exists there, the statistics store included;
-`kelp run` and `kelp info` name every file it replaces. Enable periodic restart
+`kelp run` and `kelp info` name every file it replaces. An output at the place of a file or folder
+the run reads is refused. Enable periodic restart
 checkpoints with `numerics.checkpoint_freq: N` (written into the same file).
 
 ```python

@@ -152,7 +152,7 @@
   [../configuration/module_bgc_traits.md](../../configuration/module_bgc_traits.md) §8.6.
 - **`modules/biofouling.py`** — built-in physics module (`Biofouling`, id `39`,
   version `"2"`): algal biofouling of spherical microplastics (Kooi et al.
-  2017; Lobelle et al. 2021; Fischer et al. 2022) in 3-D forward runs on z-levels and ROMS layers.
+  2017; Lobelle et al. 2021; Fischer et al. 2022) in 3-D forward runs on z-levels, sigma layers (FESOM-C, FVCOM) and ROMS layers.
   Updates `bf_a` (`m-2`), `bf_r_tot` (`m`), `bf_rho_tot` (`kg m-3`), and
   `bf_w` (`m s-1`, positive down) once per step via exponential sub-steps
   (`const_int.n_ode`, `ops.fori_loop`, `phi1`, held rule at `z <= z_top` for
@@ -169,7 +169,7 @@
 - **`modules/regulated_sinking.py`** — built-in physics module
   (`RegulatedSinking`, id `40`, version `"1"`): nutrient-regulated sinking of
   phytoplankton cells (`relax` and `logistic` laws; Richardson and Cullen
-  1995) in 3-D forward runs on z-levels and ROMS layers. Advances `rs_s` (`[0, 1]`) and `rs_w`
+  1995) in 3-D forward runs on z-levels, sigma layers (FESOM-C, FVCOM) and ROMS layers. Advances `rs_s` (`[0, 1]`) and `rs_w`
   (`m s-1`, positive down) once per step from 3-D DIN (`din_var` or
   `bgc_stream`, by default a warning above 5 days between records, `field_has_depth`), writes 1-D
   `int32` trajectory counters `rs_invalid_din_steps` and
@@ -193,8 +193,8 @@
   or `huth2022` deterministic foot area with restart-only `berg_foot*`; booking
   `berg_calved`; 144 / 152 / 176 B per particle), and retiring (`RETIRED` /
   `MELTED` = 6). Exclusive run particle type (refused with diffusion and every
-  other physics module), forward only, on `fesom2`, `healpix` `dual` and the
-  meshes with velocities on the cell sides (not in 3-D on ROMS layers).
+  other physics module), forward only, on `fesom2`, `fesom14`, `fesomc`, `fvcom`, `healpix` `dual` and the
+  meshes with velocities on the cell sides (including 3-D on ROMS and sigma layers).
   Companion tool `utils/iceberg_seeds.py` turns stores into fragment and
   meltwater seed files. Notes: [engine.md](../engine.md); user guide
   [../iceberg.md](../../iceberg.md), [../configuration/module_iceberg.md](../../configuration/module_iceberg.md) §8.10.

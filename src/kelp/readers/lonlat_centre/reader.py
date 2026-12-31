@@ -20,11 +20,13 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import files_text, register, resolve_w_sign
+from .._az import AzField, check_az, off_levels, record_az, wanted, with_az
 from .._records import (cell_scalars, decode, files, holders, join, open_raw_file, open_scalars,
-                        with_dims)
-from .._sides import gather
+                        open_stream_file, with_dims)
+from .._sides import SideStreams, gather, ice_from_centres
 from .._w_source import ZERO_HINT, no_water_w
-from ._grid import HEAD, TIME_DIMS, find_velocity, load, open_currents
+from ._grid import (HEAD, TIME_DIMS, ReaderData, find_velocity, interfaces, load, open_currents, points,
+                    same_points)
 
 _NO_W = f"give data.ncinput_w, {ZERO_HINT}"
 _NO_W_THERE = ("these are the files of data.ncinput_w: give those that hold it, name the variable in "
@@ -55,6 +57,15 @@ def _warn_of_no_w(ds: xr.Dataset) -> None:
                       "not: the water has no vertical motion there. Give data.ncinput_w with other "
                       "files, or set mode.w_source: zero to say that this is meant",
                       RuntimeWarning, stacklevel=3)
+
+
+def _off_the_interfaces(raw, var, cells: tuple, z) -> Optional[str]:
+    """Why a variable does not lie on the cells, at the interfaces that the mesh has between the levels
+    ``z`` of the currents; None where it does."""
+    if var.ndim < 3 or var.shape[-2:] != cells:
+        return f"{var.dims} {var.shape} does not lie on the points of the currents"
+    axis = str(var.dims[1]) if var.ndim == 4 else None
+    return off_levels(var, axis, lambda: raw[axis].values if axis in raw.variables else None, interfaces(z))
 
 
 def _wet_cells(ds: xr.Dataset, role: str, timestep: int, mesh: Mesh, three_d: bool) -> np.ndarray:
@@ -117,8 +128,9 @@ def _w_at_interfaces(w: np.ndarray, z: np.ndarray, mesh: Mesh) -> np.ndarray:
 
 
 @register("lonlat_centre")
-class LonLatCentreReader:
+class LonLatCentreReader(SideStreams):
     """Reader of eastward and northward velocities at the cell centres."""
+    ICE_AT_CENTRES = True
 
     @staticmethod
     def load_mesh(mesh_cfg, data_cfg, mode_cfg) -> Mesh:
@@ -152,7 +164,7 @@ class LonLatCentreReader:
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None,
-                     scalar_names=None) -> xr.Dataset:
+                     scalar_names=None, diffusion=None) -> xr.Dataset:
         """u, v, w and the sampled scalars of one run, lazily, on the times of u.
 
         Parameters
@@ -167,13 +179,16 @@ class LonLatCentreReader:
             (``data.ncinput_scalars``), at the points, levels and times of u.
         scalar_names : list of str, optional
             With ``scalar_paths``: the scalars to open, in place of ``sample_vars``.
+        diffusion : DiffusionConfig, optional
+            ``var_az`` of a 3-D run with the vertical kick is opened too.
 
         Returns
         -------
         xr.Dataset
-            ``u, v (time[, z], y, x)``, ``w (time, z_w, y, x)`` on its own levels, and the
-            scalars under their own names; the attribute ``scalar_sources`` names the files of
-            those from ``scalar_paths`` (:func:`kelp.readers.scalar_sources`).
+            ``u, v (time[, z], y, x)``, ``w (time, z_w, y, x)`` on its own levels,
+            ``var_az (time, z_az, y, x)`` and the scalars under their own names; the attribute
+            ``scalar_sources`` names the files of those from ``scalar_paths``
+            (:func:`kelp.readers.scalar_sources`).
         """
         cur = open_currents(path, v_path, mode_cfg)
         three_d, opened = bool(getattr(mode_cfg, "Fdrift3D", False)), cur.raws + cur.v_raws
@@ -207,9 +222,15 @@ class LonLatCentreReader:
 
         s_paths = files(scalar_paths, "ncinput_scalars", HEAD) if scalar_paths else []
         s_raws = [open_raw_file(p) for p in s_paths]
+        sampled, az, cells = (getattr(mode_cfg, "sample_vars", None), wanted(mode_cfg, diffusion),
+                              (cur.lat.size, cur.lon.size))
+        if az:                                      # the name is free: the standard_name tells it
+            az = AzField(HEAD, az, cur.raws, s_raws, (),
+                         lambda raw, var: _off_the_interfaces(raw, var, cells, cur.z))
+        names_, take = with_az(az, sampled if scalar_names is None else scalar_names, sampled, take, cells,
+                               ("y", "x"), first=lambda da, found: cur.check(da, found, da.name))
         scalars, sources = open_scalars(
-            scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None),
-            (cur.paths, cur.raws), (s_paths, s_raws), cur.u, (cur.lat.size, cur.lon.size), take,
+            names_, (cur.paths, cur.raws), (s_paths, s_raws), cur.u, cells, take,
             head=HEAD, time_dims=TIME_DIMS, three_d=three_d)
         out = xr.Dataset({**data, **scalars}, coords=coords)
         for role, name in names.items():
@@ -257,21 +278,57 @@ class LonLatCentreReader:
     def prepare(mesh, ds, *, mode_cfg=None, keep_gaps=False) -> None:
         """Refuse records of another grid; read the first one."""
         rd = mesh.reader_data
-        if keep_gaps:
-            raise ValueError(f"{HEAD}: the speeds of the sea ice cannot be the velocity of the run: "
-                             "they have no number in open water, which would become land")
+        if keep_gaps and not rd.of_ice:
+            raise ValueError(f"{HEAD}: {_name(ds, 'u')} is not known as the velocity of the sea ice, which has no "
+                             "number in open water, and this would become land: its standard_name must be "
+                             "eastward_sea_ice_velocity")
         if not (np.array_equal(ds["x"].values, rd.lon) and np.array_equal(ds["y"].values, rd.lat)
                 and (rd.z is None or "z" in ds and np.array_equal(ds["z"].values, rd.z))):
             raise ValueError(f"{HEAD}: the currents are not on the points and levels of those the mesh "
                              "was made from")
-        LonLatCentreReader.read_velocities(ds, 0, mesh, mode_cfg)
+        LonLatCentreReader.read_velocities(ds, 0, mesh, mode_cfg, keep_gaps=keep_gaps)
+
+    @staticmethod
+    def _open_stream_file(path) -> xr.Dataset:
+        return open_stream_file(path, TIME_DIMS)
+
+    @staticmethod
+    def _stream_shapes(mesh, role) -> list:
+        rd = mesh.reader_data
+        return [(rd.lat.size, rd.lon.size)] if isinstance(rd, ReaderData) else []
+
+    @classmethod
+    def open_stream(cls, spec, mesh, mode_cfg, *, vector_roles=()) -> xr.Dataset:
+        """:meth:`~kelp.readers._sides.SideStreams.open_stream`; refuses other points than those of the
+        currents."""
+        ds = super().open_stream(spec, mesh, mode_cfg, vector_roles=vector_roles)
+        name = str(next(iter(ds.data_vars)))
+        try:
+            same_points(name, points(ds, name), "the mesh of the run", (mesh.reader_data.lon, mesh.reader_data.lat))
+        except ValueError as exc:
+            raise ValueError(f"{spec.prefix}{exc}") from None
+        return ds
+
+    check_var_az = staticmethod(check_az)
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
-                        velocity_float32=False) -> VelocityField:
-        """One record: the speeds on the sides, w at the interfaces of the layers."""
+                        velocity_float32=False, keep_gaps=False, cover=None) -> VelocityField:
+        """One record: the speeds on the sides, w at the interfaces of the layers.
+
+        ``keep_gaps``: the speeds are those of the sea ice.  A side takes them from its cells with ice
+        alone: those with a number where the concentration ``cover``
+        (:class:`~kelp.readers._sides.IceCover`) reaches its floor.
+        """
         three_d = bool(getattr(mode_cfg, "Fdrift3D", False))
         dtype, n = np.float32 if velocity_float32 else np.float64, mesh.sides.cell_levels[:mesh.sides.n_wet]
+        if keep_gaps:
+            rd = mesh.reader_data
+            return VelocityField(
+                u=ice_from_centres(ds, timestep, mesh, rd.cells, rd.n_u, rd.side_levels == 0, cover, dtype),
+                v=np.empty(0, dtype), w=None, eta=np.zeros(mesh.n_nodes), uv_layout="side",
+                scalars=(LonLatCentreReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
+                         if sample_vars else None))
         speeds = []
         for role in ("u", "v"):
             a = _wet_cells(ds, role, timestep, mesh, three_d)
@@ -286,6 +343,7 @@ class LonLatCentreReader:
                 w[:] = LonLatCentreReader._read_w(ds, timestep, mesh, mode_cfg, moves=bool(u.any()))
         return VelocityField(
             u=u, v=np.empty(0, dtype), w=w, eta=np.zeros(mesh.n_nodes), uv_layout="side",
+            az=record_az(ds, timestep, mesh, mode_cfg, diffusion),
             scalars=(LonLatCentreReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 

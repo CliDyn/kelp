@@ -1269,8 +1269,8 @@ class Oil:
     def for_run(self, shape: RunShape) -> "Oil":
         """A copy holding the effective ``vertical`` (default: a 3-D run) and ``entrainment``
         (default: as ``vertical``).  Refuses droplets in a 2-D run, a 2-D run of another level than
-        the surface, depth-linear u/v, entrainment without droplets, and entrainment without its
-        sea state or its wind."""
+        the surface, entrainment without droplets, and entrainment without its sea state or its
+        wind."""
         cfg = self.settings
         flat = shape.vertical == "2d"
         if flat and cfg["vertical"]:
@@ -1283,9 +1283,6 @@ class Oil:
         if flat and shape.sigma_mean:
             raise ValueError("oil acts at the sea surface; this 2-D run asks for the vertical "
                              "mean (mode.sigma_mean: true); valid: mode.sigma_mean false")
-        if shape.uv_vertical != "layer":
-            raise ValueError(f"mode.uv_vertical: {shape.uv_vertical}; valid: layer (the generic "
-                             "driver of the slick's wind and ice terms)")
         vertical = not flat if cfg["vertical"] is None else cfg["vertical"]
         entrainment = vertical if cfg["entrainment"] is None else cfg["entrainment"]
         if entrainment and not vertical:

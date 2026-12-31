@@ -49,7 +49,7 @@ A run whose modules have an ``update_state`` kernel runs Stage 2 of the step
 (:class:`UpdateStep`) after activation, expiry and the init pass, before the
 integrator: each kernel, in module order, for the particles of its
 ``KernelSpec.statuses``, with the step-start inputs (``t``, ``age``, the
-position, ``status``, ``reason``, ``layer``/``layer_dz``/``on_bed`` of a 3-D z-level run, the solar
+position, ``status``, ``reason``, ``layer``/``layer_dz``/``on_bed`` of a 3-D run, the solar
 time ``n_j2000`` at ``t``) and the held samples of the passive fields
 (:func:`kelp.engine.velocity_terms.sample_passive`); its property writes come
 back as arrays the loop puts into the state, with one "stored this step"
@@ -81,6 +81,7 @@ import numpy as np
 from ..api import HOOK_INPUTS, Boundaries, Outcome
 from ..core.particles import ParticleState, ParticleStatus, StatusReason
 from ..numerics.az_substeps import az_columns
+from ..numerics.bed import bed_of, beds_at, shallowest_around
 from .preflight import NO_CALENDAR_EPOCH_TEXT, NO_EPOCH_TEXT, ColumnPlan
 from .status import IGNORE_PROPOSALS, NO_CHANGE, StatusProposal
 
@@ -499,6 +500,14 @@ def _sigma_column(mesh, numerics, multistage: bool, state_pre, state, mask, *, v
     return np.maximum(H - float(numerics.z0b_min), 0.0), H
 
 
+def _on_the_bed(state: ParticleState) -> np.ndarray:
+    """The ``SETTLED`` particles that lie on the bed: not a berg aground, which stays at the surface."""
+    settled = state.status == ParticleStatus.SETTLED
+    if state.failure_reason is not None:
+        settled &= state.failure_reason != int(StatusReason.GROUNDED)
+    return settled
+
+
 def _sigma_bed(*args, **kw) -> np.ndarray:
     """The bed of :func:`_sigma_column`."""
     return _sigma_column(*args, **kw)[0]
@@ -509,18 +518,29 @@ def _surface_depth(mesh) -> float:
     return float(mesh.z_levels[0]) if getattr(mesh, "vertical_coord", "zlevel") == "zlevel" else 0.0
 
 
-def _zlevel_bed(mesh, state: ParticleState, nn: np.ndarray, mask: np.ndarray,
-                z_top: float, stretch=None) -> np.ndarray:
+def _zlevel_bed(mesh, state: ParticleState, nn: np.ndarray, mask: np.ndarray, z_top: float,
+                stretch=None, *, bed=None, elem: Optional[np.ndarray] = None) -> np.ndarray:
     """The bed (m) at which the column step holds each particle of ``mask`` on a z-level mesh, not
-    above ``z_top`` (``z_top`` outside ``mask``): the depth of the nearest node ``nn``; with
-    velocities on the cell sides :func:`kelp.numerics.side_velocity.module_bed` of the
-    containing cell, at the instant of ``stretch`` (moving layers)."""
+    above ``z_top`` (``z_top`` outside ``mask``).
+
+    It is that of the cell of the particle (:func:`kelp.numerics.bed.beds_at` with ``bed``, the
+    :class:`~kelp.numerics.bed.CellBed` of the mesh); outside every element the depth of the
+    nearest node ``nn``.  ``elem``: the elements where they are known (-1: searched).  With
+    velocities on the cell sides :func:`kelp.numerics.side_velocity.module_bed`, at the instant of
+    ``stretch`` (moving layers).
+
+    On an edge between two beds a particle above both has the bed of the element found, one below
+    that the deepest.  One exactly on the bed of the element found was put there, and stays."""
     if mesh.sides is not None:
         from ..numerics.side_velocity import module_bed
-        return module_bed(mesh, state.lon, state.lat, nn, mask, z_top, stretch)
-    bed = np.full(state.n_particles, z_top, dtype=np.float64)
-    bed[mask] = np.maximum(np.asarray(mesh.depth)[nn[mask]].astype(np.float64), z_top)
-    return bed
+        return module_bed(mesh, state.lon, state.lat, nn, mask, z_top, stretch, state.z)
+    beds = beds_at(mesh, bed, state.lon, state.lat, nn, mask, elem=elem,
+                   z=np.nextafter(state.z, -np.inf))[0]
+    out = np.full(state.n_particles, z_top, dtype=np.float64)
+    at = np.flatnonzero(mask)
+    beds = np.where(np.isfinite(beds[at]), beds[at], np.asarray(mesh.depth)[nn[at]])
+    out[at] = np.maximum(beds, z_top)
+    return out
 
 
 def _bed_layer(mesh, state: ParticleState, mask: np.ndarray, stretch=None) -> np.ndarray:
@@ -528,7 +548,7 @@ def _bed_layer(mesh, state: ParticleState, mask: np.ndarray, stretch=None) -> np
     (:func:`kelp.numerics.side_velocity.module_bed_layer`), at the instant of ``stretch``."""
     from ..numerics.side_velocity import module_bed_layer
     return module_bed_layer(mesh, state.lon, state.lat, np.asarray(state.nearest_node), mask,
-                            stretch)
+                            stretch, state.z)
 
 
 def _bed_share(mesh, state: ParticleState, mask: np.ndarray) -> np.ndarray:
@@ -635,6 +655,8 @@ class ColumnStep:
         self._mesh = mesh
         self._numerics = numerics
         self._sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
+        #: the beds of the cells; None on a sigma mesh and with velocities on the cell sides
+        self._bed = bed_of(mesh)
         #: the interfaces of a field of A_z, on a sigma mesh on the axis ``1 - sigma``; None where
         #: the run can have none
         self._z_levels = None
@@ -665,8 +687,8 @@ class ColumnStep:
              recon, step_len: float, sigma_eta_start, sigma_eta_end, diff_args, t_n: float,
              g: int, time_dir: float, real_id: int,
              particle_offset: int, samples=None, stretch_end=None,
-             tops: Optional[np.ndarray] = None, under_ice: Optional[np.ndarray] = None
-             ) -> Tuple[ParticleState, StatusProposal]:
+             tops: Optional[np.ndarray] = None, under_ice: Optional[np.ndarray] = None,
+             elem: Optional[np.ndarray] = None) -> Tuple[ParticleState, StatusProposal]:
         """One column step of the post-step ``state``.
 
         ``samples`` are the held Stage-2 samples of the step
@@ -677,7 +699,8 @@ class ColumnStep:
         ``tops`` (needed with ``plan.tops``) is the base of the ice shelf above
         each particle after the step, 0 in the open sea: its column begins there,
         and it stays ``ALIVE`` where it reaches it.  ``under_ice`` (0/1) is the
-        input of that name, at the step start.
+        input of that name, at the step start.  ``elem`` (z-levels with velocities on nodes
+        or elements) are the elements of the particles after the step, -1 or None: searched.
 
         Returns the state with the new depths (every ``ALIVE`` particle; on
         sigma meshes and with moving layers also every ``SETTLED`` one, put
@@ -690,7 +713,7 @@ class ColumnStep:
         nn = np.ascontiguousarray(state.nearest_node, dtype=np.int32)
         settled = stretch = None
         if self._sigma:
-            settled = state.status == ParticleStatus.SETTLED
+            settled = _on_the_bed(state)
             z_bot, height = _sigma_column(
                 self._mesh, self._numerics, self._multistage, state_pre, state, alive | settled,
                 vel=vel, vel_next=vel_next, dt_to_next=dt_to_next, recon=recon, step_len=step_len,
@@ -702,15 +725,18 @@ class ColumnStep:
             # the column is the cell that holds the particle at the end of the step; its
             # bed is that of _zlevel_bed.  A kick starts inside the column: without Kh the
             # step function did not know of it (hand_over_kick) and left the depth alone
-            from ..numerics.side_velocity import into_column, side_column_at
+            from ..numerics.side_velocity import (SideColumn, into_column, side_column,
+                                                  side_column_at)
+            column = side_column_at(self._mesh, state.lon, state.lat, nn, alive, self._z_top,
+                                    stretch_end, state.z)
             if stretch_end is not None:
-                settled = state.status == ParticleStatus.SETTLED
-                if state.failure_reason is not None:
-                    settled &= state.failure_reason != int(StatusReason.GROUNDED)
-            column = side_column_at(self._mesh, state.lon, state.lat, nn,
-                                    alive if settled is None else alive | settled, self._z_top,
-                                    stretch_end)
-            if settled is not None:
+                # no step has moved a settled particle: its depth is that of the start of the step
+                settled = _on_the_bed(state)
+                at = side_column_at(self._mesh, state.lon, state.lat, nn, settled, self._z_top,
+                                    vel.stretch, state.z)
+                rest = side_column(self._mesh, at.cell, at.wet, self._z_top, stretch_end)
+                column = SideColumn(*(np.where(settled, new, old)
+                                      for new, old in zip(rest, column)))
                 settled &= column.wet
                 if self._least is not None:
                     self._tell_thinner(column.stretch[alive & column.wet])
@@ -718,9 +744,8 @@ class ColumnStep:
             if kick:
                 z_in = into_column(z_in, column, self._z_top)
         else:
-            # the bed of each alive particle's column (the nearest node of the
-            # post-step state); the driver reads no other entry
-            z_bot = _zlevel_bed(self._mesh, state, nn, alive, self._z_top)
+            # the bed of each alive particle's column; the driver reads no other entry
+            z_bot = _zlevel_bed(self._mesh, state, nn, alive, self._z_top, bed=self._bed, elem=elem)
             if tops is not None:
                 z_bot = np.maximum(z_bot, tops)
         z_bot = np.ascontiguousarray(z_bot, dtype=np.float64)
@@ -940,6 +965,7 @@ class PostStep:
         self._reads_depth = "depth_nn" in layout.particle or "depth_map_ok" in layout.particle
         self._reads_bed_layer = "bed_layer_dz" in layout.particle
         self._reads_bed_share = "bed_layer_share" in layout.particle
+        self._cell_bed = None if two_d else bed_of(mesh)
         self._bed = bed
         self._bed_rotation = _rotation_of(mesh, bed is not None)
         self._mesh = mesh
@@ -959,7 +985,7 @@ class PostStep:
         self._ignore = np.array(sorted(IGNORE_PROPOSALS))
 
     def _z_bot(self, state: ParticleState, mask: np.ndarray, *, vel, vel_next, dt_to_next,
-               recon, step_len, sigma_eta_start, sigma_eta_end, stretch_end) -> np.ndarray:
+               recon, step_len, sigma_eta_start, sigma_eta_end, stretch_end, elem) -> np.ndarray:
         """The bed of each particle's end-of-step column (the mask), raised to the top; zeros
         in a 2-D run (allocated once)."""
         if self._two_d:
@@ -973,7 +999,7 @@ class PostStep:
                              sigma_eta_end=sigma_eta_end)
             return np.ascontiguousarray(np.maximum(bed, self._z_top), dtype=np.float64)
         return _zlevel_bed(self._mesh, state, np.asarray(state.nearest_node), mask, self._z_top,
-                           stretch_end)
+                           stretch_end, bed=self._cell_bed, elem=elem)
 
     def _check(self, k: int, status: np.ndarray, reason: np.ndarray, z: Optional[np.ndarray],
                z_bot: np.ndarray, tops: Optional[np.ndarray] = None) -> None:
@@ -1117,7 +1143,7 @@ class PostStep:
              t_n: float, g: int, time_dir: float, real_id: int, particle_offset: int,
              ice: Optional[Mapping[str, np.ndarray]] = None, samples=None,
              step_inputs: Optional[Mapping[str, np.ndarray]] = None, stretch_end=None,
-             tops: Optional[np.ndarray] = None
+             tops: Optional[np.ndarray] = None, elem: Optional[np.ndarray] = None
              ) -> Tuple[Tuple[StatusProposal, ...], Dict[str, np.ndarray]]:
         """The proposals of the kernels for the post-hook ``state`` (after the periodic fold)
         and the properties they write.
@@ -1135,6 +1161,7 @@ class PostStep:
         of the step, the instant of ``z_bot``.  ``tops`` is that of
         :meth:`ColumnStep.step`: it is the ``z_top`` of the kernels, and a
         proposal of ``SURFACED`` or ``GROUNDED`` below an ice shelf is dropped.
+        ``elem`` is that of :meth:`ColumnStep.step`, at the folded position.
 
         Returns
         -------
@@ -1158,7 +1185,7 @@ class PostStep:
         mask = np.ascontiguousarray(~np.isin(state.status, self._ignore))
         z_bot = self._z_bot(state, mask, vel=vel, vel_next=vel_next, dt_to_next=dt_to_next,
                             recon=recon, step_len=step_len, sigma_eta_start=sigma_eta_start,
-                            sigma_eta_end=sigma_eta_end, stretch_end=stretch_end)
+                            sigma_eta_end=sigma_eta_end, stretch_end=stretch_end, elem=elem)
         if tops is not None:
             z_bot = np.maximum(z_bot, tops)
         zeros = np.zeros(n, dtype=np.int8)
@@ -1228,7 +1255,8 @@ class UpdateStep:
         The run's mesh: the levels and the bed of ``layer`` / ``layer_dz`` / ``on_bed``,
         the rotation of ``lon_geo`` / ``lat_geo``.
     numerics : NumericsConfig
-        ``w_interp`` and ``Dmin``, which give the depth of the water on a sigma mesh.
+        ``w_interp``, ``Dmin`` and ``z0b_min``, which give the depth of the water and the bed on a
+        sigma mesh.
     folder : Path or None
         The folder of the generated drivers (None: ``generated_dir()``).
     constants : float64 array
@@ -1271,6 +1299,9 @@ class UpdateStep:
         self._reason = "reason" in layout.particle
         self._mesh = mesh
         self._numerics = numerics
+        #: the beds of the cells, and above which depth no cell near a node has one
+        self._bed = bed_of(mesh) if self._on_bed else None
+        self._no_bed_above = None if self._bed is None else shallowest_around(mesh, self._bed)
         #: the status codes some kernel runs on (the layer and the bed are found for these)
         self._codes = tuple(sorted({int(ParticleStatus[name]) for k in self.driver.kernels
                                     for name in (k.spec.statuses or ("ALIVE",))}))
@@ -1293,14 +1324,28 @@ class UpdateStep:
         return mask, nn
 
     def _bed_array(self, state: ParticleState, mask: np.ndarray, nn: np.ndarray,
-                   stretch=None) -> np.ndarray:
+                   stretch=None, eta=None) -> np.ndarray:
         """``on_bed``: 1 where the step-start depth is at or below the bed of the column step.
 
         The comparison is exact: the column step gives a particle it clamps the depth of the bed
         itself, after the horizontal move of the step, and the next step starts from that position
         and nearest node, so :func:`_zlevel_bed` returns the same number: also where the layers
-        move, since the stretch at the end of a step and at the start of the next is one array."""
-        bed = _zlevel_bed(self._mesh, state, nn, mask, _surface_depth(self._mesh), stretch)
+        move, since the stretch at the end of a step and at the start of the next is one array.
+        On a mesh of :func:`~kelp.numerics.bed.bed_of` the cell is searched only for the particles
+        that are as deep as a bed near them.
+        On a sigma mesh the height of the water is interpolated anew, with a rounding error: there a
+        particle less than ``_BED_ROUNDING_M`` above the bed lies on it."""
+        if self._mesh.vertical_coord == "sigma":
+            from ..numerics.integrators import _BED_ROUNDING_M, _sigma_col_H
+            H = _sigma_col_H(self._mesh, state.lon, state.lat, nn, np.asarray(eta, dtype=np.float64), mask,
+                             self._numerics.w_interp, float(self._numerics.Dmin))
+            bed = np.maximum(H - float(self._numerics.z0b_min), 0.0)
+            return np.ascontiguousarray(mask & (np.asarray(state.z) >= bed - _BED_ROUNDING_M),
+                                        dtype=np.float64)
+        if self._bed is not None:
+            mask = mask & (np.asarray(state.z) >= self._no_bed_above[nn])
+        bed = _zlevel_bed(self._mesh, state, nn, mask, _surface_depth(self._mesh), stretch,
+                          bed=self._bed)
         return np.ascontiguousarray(mask & (np.asarray(state.z) >= bed), dtype=np.float64)
 
     def _layer_arrays(self, state: ParticleState, mask: np.ndarray, nn: np.ndarray,
@@ -1373,7 +1418,7 @@ class UpdateStep:
             ``layer_dz`` and ``on_bed``.
         eta : float64 array (N,), optional
             Sigma meshes: the elevation of the surface at the nodes at the start of the step,
-            for ``layer`` and ``layer_dz``.
+            for ``layer``, ``layer_dz`` and ``on_bed``.
         under_ice : bool array of length ``P``, optional
             The input of that name; needed when a kernel reads it.
 
@@ -1395,7 +1440,7 @@ class UpdateStep:
             if self._layers:
                 extra |= self._layer_arrays(state, mask, nn, stretch, eta)
             if self._on_bed:
-                extra[_ON_BED] = self._bed_array(state, mask, nn, stretch)
+                extra[_ON_BED] = self._bed_array(state, mask, nn, stretch, eta)
         if self._reason:
             # untracked reasons (no module of the run gives one): 0
             extra["reason"] = (np.zeros(n) if state.failure_reason is None else

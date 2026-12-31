@@ -64,12 +64,11 @@ def test_levels_are_no_layers(tmp_path):
 
 
 def test_what_the_readers_declare():
-    """Mutant: a reader of sigma layers with the field."""
+    """Mutant: the declaration of one reader taken out."""
     options = {"nemo": {"nemo_grid": "cgrid"}}
     for name in kc.READERS:
         assert declaration(name).var_kh(options.get(name, {})) is None
     assert declaration("nemo").var_kh({"nemo_grid": "tpoint"}) is not None
-    assert declaration("fesomc").var_kh is None and declaration("fvcom").var_kh is None
 
 
 @pytest.mark.parametrize("time,numerics,mode,want", [

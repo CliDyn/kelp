@@ -51,7 +51,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
 | a duration + cadence | `dt` (how to choose: [references/knobs.md](references/knobs.md)), `n_steps`, `temporal_interp`, `on_exhausted` |
 | a run longer than one job's wall clock | the same command in repeated jobs: `kelp run config.yaml --resume --max-wall <budget>` (exit 75 = stopped with a checkpoint, run again; 0 = done); several shards in one job add `--stop-every N` ([references/launch.md](references/launch.md)) |
 | "how deep do they get" / subduction / any depth statistic | `mode.max_levels: null` (full column) — `max_levels` is a RAM lever that inserts an artificial bottom and CLAMPS exactly the quantity measured; never trim it "to save time" (it saves none) |
-| "vertical mixing" / "how deep" with turbulence | `diffusion.az_enabled: true` + `az_const` (3-D only, composes with `uniform` or `hastings1970`/split; `var_az` field on FESOM2 z-levels, FESOM-C sigma (`snu`, on nodes), FVCOM (`kh`), NEMO `cgrid` W points via `data.ncinput_scalars` and ROMS `AKs`, constant `az_const` on MITgcm and others) -- a second experiment after the deterministic one, never in a dt comparison |
+| "vertical mixing" / "how deep" with turbulence | `diffusion.az_enabled: true` + `az_const` or `var_az` (3-D only, with `uniform` or `hastings1970`/split; `var_az` on vertical interfaces on every 3-D reader; separate files in `data.ncinput_scalars`; names per model in `docs/diffusion.md` §7) -- a second experiment after the deterministic one, never in a dt comparison |
 | sinking, rising, swimming, fouled, oily, frozen-in, melting or dying particles, wind and waves | `modules:` — skill **kelp-modules** |
 | iceberg grounding on a finer sea-bed relief than the ocean mesh | `data.maps` + `modules.iceberg.bed_map` — skill **kelp-modules** (`references/iceberg.md`) and `docs/iceberg/bed_map.md` §15 |
 | a number, map or transport that the task fixes before the run | `statistics:` — [references/which-statistic.md](references/which-statistic.md); a question decided after the run needs the trajectories |
@@ -98,10 +98,10 @@ gate (ask, then wait for an explicit yes) holds for every run.
      is clamped to the bottom on step 0 and then reported as "subducted"; a
      seed on a shelf shallower than the release depth dies as a coastal loss.
      Always drop seeds off the mesh or on land and report the count. For a release
-     at depth, also keep only seeds whose nearest-node `mesh.depth` exceeds the
-     release depth by a margin (+50 m); a surface release keeps shelf seeds unless the
-     owner excludes them (on a store without a depth table `mesh.depth` is 0 and this
-     filter would drop every seed). A low
+     at depth, a +50 m margin on `mesh.depth[nn]` stays fine as a coarse filter,
+     but near the bed use `FlowSampler.bed_depth` (the cell bed,
+     `docs/vertical/bounds.md` §4); a surface release keeps shelf seeds unless
+     excluded (without a depth table `mesh.depth` is 0 and drops all seeds). A low
      alive fraction on a fresh seed set is the seeds, not the engine: measure the
      attrition on the target mesh (land, shelf, coast) before blaming the tracker;
      coastal loss is physics, step-size independent, and a regional crop's open

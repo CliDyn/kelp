@@ -80,8 +80,8 @@ def refuse_run(config, reader, mesh) -> None:
     """
     from .readers._declare import declaration
     from .readers._w_source import refuse_w_source
-    refuse_w_source(config, declaration(config.mesh.type).computes_w(config.mesh.options))
-    refusal = hastings_refusal(config, getattr(mesh, "vertical_coord", "zlevel"))
+    refuse_w_source(config, declaration(config.mesh.type))
+    refusal = hastings_refusal(config)
     if refusal is not None:
         raise ValueError(refusal)
     if config.data.eddy_velocity is not None:
@@ -224,11 +224,13 @@ def _refuse_side_options(config, mesh) -> None:
                       or getattr(vertical, "cell_metres", None) != "porous"),
         f"beaching.criteria {beach.criteria} (give on_failure, which strands a step that ends on "
         "land, alone or with coastal_element or stochastic; the criterion "
-        "depth is for cells that fall dry, which these runs do not have)":
-            not beach.enabled or ("on_failure" in beach.criteria and "depth" not in beach.criteria),
-        "beaching.use_eta, dry_mask_var and zone_depth (no cell falls dry in these runs)":
-            not beach.enabled or not (beach.use_eta or beach.dry_mask_var
-                                      or beach.zone_depth is not None),
+        "depth is for cells that fall dry and needs beaching.dry_mask_var, a variable of the "
+        "cells above 0.5 where they are dry)":
+            not beach.enabled or ("on_failure" in beach.criteria
+                                  and ("depth" not in beach.criteria or bool(beach.dry_mask_var))),
+        "beaching.use_eta and zone_depth (the water is not measured against a depth in these runs; cells "
+        "that fall dry are told by beaching.dry_mask_var)":
+            not beach.enabled or not (beach.use_eta or beach.zone_depth is not None),
         f"mode.max_levels {mode.max_levels} in 3-D (the step uses all {n_levels} interfaces of the "
         "mesh; remove the key)": mode.max_levels is None or mode.max_levels >= n_levels,
         f"vertical grid {type(vertical).__name__}": known,
@@ -653,7 +655,8 @@ def _median_width(mesh) -> float:
         known = nodes >= 0
         share = np.broadcast_to((area / known.sum(axis=1))[:, None], nodes.shape)
         area = np.bincount(nodes[known], weights=share[known], minlength=mesh.n_nodes)
-        area = area[(area > 0.0) & (np.asarray(mesh.depth) > 0.0)]
+        # on sigma layers a node above the datum has water at times
+        area = area[(area > 0.0) & ((np.asarray(mesh.depth) > 0.0) | (mesh.vertical_coord == "sigma"))]
     return float(np.sqrt(np.median(area))) if area.size else math.nan
 
 

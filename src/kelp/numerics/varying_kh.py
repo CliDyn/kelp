@@ -15,7 +15,9 @@ time step, beside every coast and slope, and no derivative of ``K`` is needed.  
 is not done stays where the flow has left it; the walk ends no particle.
 
 ``K`` is that of the layer the particle is in (or the one of the column), of the nearest node, or of
-the cell where the velocities lie on the cell sides.  The base of an ice shelf is no matter of the
+the cell where the velocities lie on the cell sides.  On sigma layers the same depth lies in other
+layers at the two ends of a kick, and the layers are those of the end of the step; where the water at
+the nearest node is not deeper than ``numerics.Dmin`` the place is dry: no kick starts or ends there.  The base of an ice shelf is no matter of the
 kick: the step loop takes back what ends in the ice (:func:`kelp.engine.ceiling.refuse_kicks`).
 """
 from __future__ import annotations
@@ -92,7 +94,7 @@ class _Diffusivity:
     one number."""
 
     def __init__(self, diffusion: DiffusionStepArgs, vel):
-        self.field, self.number = None, float(diffusion.kh_x)
+        self.field, self.number, self.factor = None, float(diffusion.kh_x), diffusion.kh_factor
         if diffusion.var_kh is None:
             if diffusion.kh_x != diffusion.kh_y:
                 raise ValueError("diffusion.scheme hastings1970: kh_x and kh_y must be equal, got "
@@ -108,8 +110,9 @@ class _Diffusivity:
     def at(self, column, layer, mask):
         if self.field is None:
             return np.where(mask, self.number, 0.0)
-        return _of_the_layer(self.field, np.asarray(column, dtype=np.int64),
-                             np.asarray(layer, dtype=np.int64), self.first, self.last, mask)
+        k = _of_the_layer(self.field, np.asarray(column, dtype=np.int64),
+                          np.asarray(layer, dtype=np.int64), self.first, self.last, mask)
+        return k if self.factor == 1.0 else k * self.factor
 
 
 def _walk(state, mesh, dt, diffusion, k0, elem0, mask, look, closed):
@@ -139,8 +142,9 @@ def _walk(state, mesh, dt, diffusion, k0, elem0, mask, look, closed):
     return done, lon, lat, idx, found
 
 
-def node_kick(state, mesh, dt: float, diffusion: DiffusionStepArgs, vel, bed_of):
-    """The kick on a mesh with the velocities on nodes or elements, on z-levels.
+def node_kick(state, mesh, dt: float, diffusion: DiffusionStepArgs, vel, water_of, z_top: float,
+              end_elem=None):
+    """The kick on a mesh with the velocities on nodes or elements.
 
     Parameters
     ----------
@@ -154,9 +158,14 @@ def node_kick(state, mesh, dt: float, diffusion: DiffusionStepArgs, vel, bed_of)
         ``var_kh`` with ``kh_columns``, or ``kh_x = kh_y``.
     vel : VelocityField
         At the start of the step; ``scalars`` holds the field.
-    bed_of : callable
-        ``bed_of(z, nodes) -> (z, below)``: the depths held in the columns of the nodes, and which of
-        them lay below the bed there.
+    water_of : callable
+        ``water_of(lon, lat, z, nodes, elem) -> (z, below, dry, layer)``, ``nodes`` the nearest ones and
+        ``elem`` the elements (-1 outside the mesh): the depths held in the water of the places, which of
+        them lay below the bed there, which places are dry (or False), and the layers the depths lie in.
+    z_top : float
+        The depth of the surface (m).
+    end_elem : ndarray of int (P,) or None
+        Gets the elements where the kicks end that are done.
 
     Returns
     -------
@@ -167,25 +176,26 @@ def node_kick(state, mesh, dt: float, diffusion: DiffusionStepArgs, vel, bed_of)
     kh = _Diffusivity(diffusion, vel)
     if not alive.any() or (kh.field is None and not kh.number > 0.0):
         return state
-    levels, z = mesh.z_levels, state.z
+    z = state.z
     if diffusion.surfaced is not None:
-        z = np.where(diffusion.surfaced, levels[0], z)
-    layer = np.searchsorted(levels, z, side="right") - 1
+        z = np.where(diffusion.surfaced, z_top, z)
     # the place of the start by the same search as that of the end
     node, elem = np.zeros(z.size, dtype=np.int64), np.full(z.size, -1, dtype=np.int32)
     i = np.flatnonzero(alive)
     node[i] = find_nearest_nodes(mesh, state.lon[i], state.lat[i])
     elem[i], inside = find_containing_elements(mesh, state.lon[i], state.lat[i], node[i])
     alive = alive.copy()
-    alive[i] = inside
+    layer = np.zeros(z.size, dtype=np.int64)
+    _, _, dry, layer[i] = water_of(state.lon[i], state.lat[i], z[i], node[i], elem[i])
+    alive[i] = inside & np.logical_not(dry)
     k0 = kh.at(node, layer, alive)
 
     def look(lon, lat, idx):
         nn = find_nearest_nodes(mesh, lon, lat)
         el, water = find_containing_elements(mesh, lon, lat, nn)
-        held, below = bed_of(z[idx], nn)
-        water = water & ~below
-        return water, kh.at(nn, layer[idx], water), (nn, el, held)
+        held, below, dry, layer = water_of(lon, lat, z[idx], nn, el)
+        water = water & ~(below | dry)
+        return water, kh.at(nn, layer, water), (nn, el, held)
 
     done, lon, lat, idx, (nn, el, held) = _walk(
         state, mesh, dt, diffusion, k0, elem, alive, look, np.zeros(mesh.n_elements, dtype=bool))
@@ -199,6 +209,8 @@ def node_kick(state, mesh, dt: float, diffusion: DiffusionStepArgs, vel, bed_of)
     if state.elem is not None:
         out["elem"] = state.elem.copy()
         out["elem"][idx[ok]] = el[ok]
+    if end_elem is not None:
+        end_elem[idx[ok]] = el[ok]
     return state.replace(lon=np.where(done, lon, state.lon), lat=np.where(done, lat, state.lat), **out)
 
 

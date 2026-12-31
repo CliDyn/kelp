@@ -6,10 +6,10 @@
 
 ## 14. C-grid models (NEMO `cgrid`, MITgcm)
 
-Both modes of `modules.sea_ice` run on meshes whose velocities sit on the cell sides (`mesh.type: nemo` with `nemo_grid: cgrid`, and `mesh.type: mitgcm`):
+Both modes of `modules.sea_ice` run on meshes whose velocities sit on the cell sides (`mesh.type: nemo` with `nemo_grid: cgrid`, and `mesh.type: mitgcm`; for `icon`, `mom6`, `roms` and `lonlat_centre` see [§15](more_models.md)):
 
 - **`mode: pure`** runs in 2-D (`mode.Fdrift2D: true`, `mode.Fdrift3D: false`, horizontal diffusion off), with the ice speeds as the run's own velocity field (`numerics.uv_interp: side`, the default on C-grid meshes).
-- **`mode: two_state`** runs in 2-D and 3-D z-level runs (`mode.uv_vertical: layer`), with the ocean as the primary velocity field and the ice read from a `data.aux_streams` entry whose `reader` is the reader of the run's own mesh (`nemo` or `mitgcm`) on the same grid.
+- **`mode: two_state`** runs in 2-D and 3-D z-level runs, with the ocean as the primary velocity field and the ice read from a `data.aux_streams` entry whose `reader` is the reader of the run's own mesh (`nemo` or `mitgcm`) on the same grid.
 
 ### 14.1 Which files fit
 
@@ -43,7 +43,8 @@ On NEMO global rasters with halo or north-fold copies, empty (`NaN`) copies pass
 ### 14.2 Cell-based velocity, concentration, thickness, and land
 
 - **When a cell has an ice velocity.** The cell that contains the particle decides: it has an ice velocity where its concentration reaches `conc_floor` (`A >= conc_floor`) and all four of its side speeds are finite numbers. A closed side has speed 0 from the mesh's own mask. Neighbouring cells are not checked for ice, so ice moves up to the outer side of the last ice-covered cell and along coasts and one-cell channels without crossing closed sides.
-- **Missing side speeds.** If an open side of an ice-covered cell has no finite value (which can happen at thin ice edges in CMIP6 files where `siu` and `siv` are written only where the file's own cell has ice), that cell counts as having no ice velocity (all-masked) and is not filled from the opposite side. Between two records, both records must hold finite values for the cell to have an ice velocity.
+- **Missing side speeds.** If an open side of an ice-covered cell has no finite value (which can happen at thin ice edges in CMIP6 files where `siu` and `siv` are written only where the file's own cell has ice), that cell counts as having no ice velocity (all-masked) and is not filled from the opposite side. Between two records in which the cell has ice, both must hold finite values for the cell to have an ice velocity.
+- **Ice that comes or goes between two records.** Where the cell has ice in only one of the two records (its concentration reaches `conc_floor` there and not in the other), the speeds of that record hold for all the time between them. What the other record holds as a speed, 0 or nothing or the speed of the water, is no speed of ice and is not blended in.
 - **Concentration and thickness.** Both are read as the values of the containing cell and blended linearly in time between records. In `mode: pure`, the trajectory store stamps `ice_conc_interp = "cell value"`, `ice_vector_frame = "none: speeds through the cell sides"`, and (in forward runs) `ice_end_meaning = "concentration below conc_min at the particle (melt, divergence or drift into open water), or no ice velocity in the cell"`.
 - **Missing concentration.** A wet cell without a concentration value counts as water without ice (`A = 0`), also in the blend between two records.
 - **Missing thickness.** Published ice files often omit thickness (`NaN`) where there is no ice. In a wet cell with no thickness value, the thickness is unknown (`thick_ok = False`), so `ice_thick_*` stay unset at that moment, including at any time between a record with a number and one without a number.

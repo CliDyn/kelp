@@ -51,7 +51,7 @@ COUNTERS = ("oil_n_entrained", "oil_n_surfaced", "oil_n_beached", "oil_n_sea_sta
 AS_GIVEN = ("vertical", "entrainment", "windage", "stokes_attribution", "mass_max_kg",
             "mass_quantum_kg")
 UNITS_VALID = ("valid: K, kelvin, Kelvin, degC, deg_C, degree_C, degrees_C, degree_Celsius, degrees_Celsius, "
-               "celsius, Celsius, C, grad C")
+               "celsius, Celsius, C, grad C, °C")
 CAVEAT = ("Wave entrainment is decided once per time step; the time a slick stays at the surface is "
           "biased by about (1/2 to 3/2) dt/tau, tau = 1/Q the entrainment time scale. Keep dt at or "
           "below 0.3 tau at the strongest wind of interest: about 5 % too much evaporation in a "
@@ -501,11 +501,10 @@ def test_init_kernels_and_order(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_for_run_refusals(tmp_path):
-    """Droplets in 2-D, a 2-D run of another level than the surface, depth-linear u/v,
-    ``entrainment`` without droplets: refused at the load of the configuration.
+    """Droplets in 2-D, a 2-D run of another level than the surface, ``entrainment`` without
+    droplets: refused at the load of the configuration.
 
-    Mutants: ``sigma_mean`` not looked at -> red; ``uv_vertical`` not looked at -> red (the generic
-    text of the velocity terms, or none with ``windage: 0``)."""
+    Mutant: ``sigma_mean`` not looked at -> red."""
     p = "modules.oil: "
     flat = section(waves_stream=None)
     assert refused_at_load(tmp_path, section(vertical=True), three_d=False) == (
@@ -518,11 +517,20 @@ def test_for_run_refusals(tmp_path):
             "(mode.sigma_mean: true); valid: mode.sigma_mean false")
     assert refused_at_load(tmp_path, section(entrainment=True), three_d=False) == (
         p + "entrainment needs vertical: true (droplets in the water column)")
-    for raw in (section(), section(**BARE)):
-        assert refused_at_load(tmp_path, raw, mode={"uv_vertical": "linear"}) == (
-            p + "mode.uv_vertical: linear; valid: layer (the generic driver of the slick's wind "
-                "and ice terms)")
     load_config(str(written(tmp_path, flat, three_d=False, mode={"sigma_layer": 0})))
+
+
+def test_a_current_linear_in_depth(tmp_path):
+    """``mode.uv_vertical: linear`` changes nothing in the module: the same configuration and the
+    same kernels, with the wind, the ice and the droplets; a run without wind loads.
+
+    Mutant: the refusal of ``uv_vertical`` in ``for_run`` put back -> red."""
+    linear = RunShape("z_level", uv_vertical="linear")
+    for change in ({}, ICE, BARE):
+        layer, line = shaped(**change), shaped(linear, **change)
+        assert line.settings == layer.settings
+        assert [k.hook for k in line.kernels()] == [k.hook for k in layer.kernels()]
+    load_config(str(written(tmp_path, section(**BARE), mode={"uv_vertical": "linear"})))
 
 
 def test_scope():
@@ -530,7 +538,7 @@ def test_scope():
     rows; every other mesh is refused, also where no wind or ice term would be refused by its own
     check; the adaptive step by its own row.
 
-    Mutant: the oil rows left out of the matrix -> red (a run on FESOM 1.4 accepted)."""
+    Mutant: the oil rows left out of the matrix -> red (a run on another mesh accepted)."""
     quiet = section(windage=0, evaporation="none", atmos_stream=None, waves_stream=None,
                     entrainment=False)
     for mesh in ("fesom2", "healpix"):
@@ -542,12 +550,13 @@ def test_scope():
         for raw in (section(), quiet):
             got = resolve(raw, vertical, mesh="side", uv_interp="side")
             assert got.modules[0].capability.row_id == row
-    end = ("row 'oil_other': oil runs on fesom2, on healpix or on meshes with velocities on the "
-           "cell sides in this version")
-    for mesh, vertical in (("fesom14", "z_level"), ("fesom14", "2d"), ("nemo", "2d"),
-                           ("fesomc", "sigma"), ("fesomc", "2d")):
+    for mesh, vertical in (("fesomc", "sigma"), ("fesomc", "2d"), ("fvcom", "sigma"), ("fvcom", "2d"),
+                           ("fesom14", "z_level"), ("fesom14", "2d")):
         for raw in (section(), quiet):
-            assert refused(resolve, raw, vertical, mesh=mesh).endswith(end), (mesh, vertical)
+            assert resolve(raw, vertical, mesh=mesh).modules[0].capability.row_id == "oil_nodes"
+    end = "row 'oil_other': oil does not run on this mesh in this version"
+    for raw in (section(), quiet):
+        assert refused(resolve, raw, "2d", mesh="nemo").endswith(end)
     assert refused(resolve, section(), integrator="rk45").endswith(
         "row 'rk45': the adaptive RK45 step has no module hooks")
 

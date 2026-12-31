@@ -161,7 +161,7 @@ module's random streams count only when one of its kernels runs) and
 beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`,
 `uv_interp` and `elem_search` when they are not `leastsq` and `local`,
 `sample_interp` with `mode.sample_vars` (the value of `numerics.sample_interp`; in 3-D runs on C-grids `linear in depth` or `cell and layer value`; not written in 2-D runs on C-grids),
-`w_source` (`zero` or `file`) when `mode.w_source` is set,
+`w_source` (`zero`, `continuity` or `file`) when `mode.w_source` is set,
 `eddy_velocity` (the settings as JSON, each path reduced to its last name) and `eddy_velocity_time` (the clock of its
 records, the first and the last of them, their interval) with `data.eddy_velocity` ([eddy_velocity.md](../eddy_velocity.md) §4),
 and `ice_*` data-decision attributes for pure sea-ice runs — `sea_ice/output.md` §8)

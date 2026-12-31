@@ -2,7 +2,7 @@
 
 > **Covers:** the comparison with independent tracks and with the vertical velocity of the model on real files, the checks of mixing and settling, the length of a degree, what was not tried.
 > **Index of the guide:** [roms.md](../roms.md); the sections keep their numbers over all its pages.
-> **Code:** `tests/test_roms_reader.py`, `tests/_roms_files.py`, `tests/test_terrain_layers.py`, `tests/test_terrain_modules.py`, `tests/test_buoyancy_resuspend_terrain.py`.
+> **Code:** `tests/test_roms_reader.py`, `tests/_roms_files.py`, `tests/test_terrain_layers.py`, `tests/test_terrain_modules.py`, `tests/test_buoyancy_resuspend_terrain.py`, `tests/test_roms_drying.py`, `tests/test_terrain_icebergs.py`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 ## 10. What was checked
@@ -73,11 +73,42 @@ Ten hourly records of an idealised CROCO run (Dong et al., 2020; https://doi.org
 
 The run says nothing about layers over a slope or about a coast in CROCO files.
 
+### Cells that fall dry: a tidal marsh
+
+Twelve files with three hourly records each of the creeks of Barnegat Bay (Reedy Creek), made with ROMS in COAWST (https://doi.org/10.5066/P9QO091Z): cells of 5 m, 7 layers (transform 2, `hc` 0), the ground up to 4.8 m above the zero of the model.
+Of the cells, 6064 fall dry or are flooded within these files and 31560 are dry all the time. 2000 particles, 35 hours, RK4 with 30 s, hourly records. The second program is again one that follows the flow through the sides of the cells without KELP.
+
+| Quantity | Result |
+|---|---|
+| distance to the tracks of the second program after 30 h, `dt` 30 s | median 0.04 m, 90 % 21 m (way of a particle: median 60 m, largest 3.2 km) |
+| the same with the length of a degree of the file in the second program, `dt` 10 s | median below 1 mm, 90 % 8.7 m, 99 % 122 m |
+| for scale: the same seeds moved by 1 mm, second program alone | 90 % 1.9 m, 99 % 122 m |
+| `dt` 1 s, 10 minutes | 1 of 2000 particles more than 5 cm away |
+| particles in cells that are dry in both records around | they move less than 1 cm in an hour (median of 8400 particle-hours) |
+| with beaching on `dry_rho` and a random walk: `beached` records | 43289 of 44586 in cells dry in both records around, 1297 dry in one of them, none in cells that stay wet |
+
+A particle can still move a little in a dry cell: the model lets water into it from a wet neighbour. The files hold no vertical diffusivity, so `var_az` was not tried together with dry cells.
+
+### Icebergs on the layers: a check of the method
+
+There are no icebergs in Hood Canal; its files serve here because they have slopes, layers and a tide of nearly 4 m. 600 bergs with a draft of 3 to 150 m, 20 hours, RK2 with 60 s, no wind, no erosion by waves. A second program took the means over the draft
+from the files, at the place and time of every twentieth step.
+
+| Quantity, 27000 samples | Result |
+|---|---|
+| speed of the drifting berg against the mean current over the draft (median 0.037 m/s) | difference: median 6e-6 m/s, 99 % 4e-4 m/s |
+| for scale: current of the top layer against that mean | median 0.080 m/s |
+| `berg_water_depth` against `h + zeta` of the cell | equal |
+| aground against draft >= `h + zeta` | the same in every sample; 285 groundings, 97 floated again |
+| melt at the sides against the mean of its law over the draft | difference: median 0.05 %, largest 0.3 % |
+| for scale: the same law with the temperature of the top layer | median 55 % |
+
 ### The length of a degree
 
 KELP counts 111 120 m per degree everywhere. `pm` and `pn` of the files belong to the radius with which the grid was made. In Hood Canal the two agree to 0.01 %. A grid made for a sphere of 6371.3 km has degrees of 111 200 m, and
 KELP's tracks are 0.14 % too fast on it: 14 m on a way of 10 km. (The difference counts twice, because KELP divides the flow through the sides, taken
-from the files, by the area of the cell in its own degrees.) In general expect 0.1 to 0.2 %. `mesh.r_earth` does not change it.
+from the files, by the area of the cell in its own degrees.) In general expect 0.1 to 0.2 %. The grid of the hindcast SVIM (4 km, Nordic Seas) is further off: its spacing is 0.5 % smaller than the distances between its points, and the tracks are 0.9 % too slow. Compare `1/pm` with the distance of two neighbouring rho points
+before a study of travel times. `mesh.r_earth` does not change it.
 
 ### Synthetic files
 

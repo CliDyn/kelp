@@ -163,7 +163,7 @@ _NUMBERS = {
     "breakup_youngs_modulus": ((1e6, 1e10), (9.99e5, 1.01e10)),
     "breakup_yield_stress": ((1e3, 1e7), (999, 1.01e7)),
     "rho_berg": ((800.001, 919.999), (800, 920)),
-    "rho_water": ((1000.001, 1039.999), (1000, 1040)),
+    "rho_water": ((990, 1000, 1039.999), (989.9, 1040)),
     "c_air": ((1e-9, LARGE), (0, np.inf)),
     "c_water": ((1e-9, LARGE), (0, np.inf)),
     "gamma": ((0.0, 0.1), (-1e-9, 0.1001)),
@@ -598,7 +598,7 @@ def test_resolved_module():
     """The statuses, the policies and the name of the velocity in the output."""
     resolved = resolve(section())
     mod = resolved.modules[0]
-    assert (mod.module_id, mod.version, mod.capability.row_id) == (41, "1", "iceberg_fesom2")
+    assert (mod.module_id, mod.version, mod.capability.row_id) == (41, "1", "iceberg_nodes")
     assert mod.module.initial_pairs() == ((6, 12),)
     assert mod.module.proposals() == ((7, 10), (6, 12), (8, 6))
     assert mod.backward is BackwardPolicy.REFUSE and not mod.rng_streams
@@ -646,7 +646,6 @@ def test_backward_refused():
     (dict(diffusion="uniform", composition="split"), "iceberg_diffusion", "diffusion"),
     (dict(diffusion="em", composition="split", mesh="healpix"), "iceberg_diffusion", "diffusion"),
     (dict(mesh="nemo_tpoint"), "iceberg_other", "mesh"),
-    (dict(mesh="fesomc", vertical="sigma"), "iceberg_other", "mesh"),
     (dict(mesh="side", diffusion="uniform", composition="split"), "iceberg_side_diffusion",
      "diffusion"),
     (dict(mesh="side", vertical="2d", diffusion="uniform", composition="split"),
@@ -660,8 +659,7 @@ def test_capability_rows(facts, row, reason):
     text = {"diffusion": "numerics.diffusion.enabled: true; a random walk stands for unresolved "
                          "eddies acting on water parcels, not on a berg of hundreds of metres; "
                          "valid: numerics.diffusion.enabled: false",
-            "mesh": "icebergs run on fesom2, on healpix or on meshes with velocities on the cell "
-                    "sides (z-levels in 3-D) in this version"}
+            "mesh": "icebergs do not run on this mesh in this version"}
     assert refused(capabilities.check_capabilities, facts, ["iceberg"]) == (
         f"modules: module 'iceberg' is not supported with {facts.describe()}: row {row!r}: "
         f"{text[reason]}")
@@ -671,7 +669,7 @@ def test_a_run_without_icebergs_is_told_first():
     """What no setting can repair comes before the demands of the module; a module with an allowed form
     is asked for its settings first.  Mutant: the check after ``parse_config``."""
     facts = dict(backend="numba", integrator="rk2", diffusion="off", composition=None, time_dir=1.0)
-    deep = RunFacts(mesh="side", vertical="terrain", **facts)
+    deep = RunFacts(mesh="nemo", vertical="z_level", **facts)
     node = RunFacts(mesh="fesom2", vertical="z_level", **facts)
     for name, run, text in (("iceberg", deep, "module 'iceberg' is not supported"),
                             ("sea_ice", deep, "conc_var is required"),
@@ -680,7 +678,7 @@ def test_a_run_without_icebergs_is_told_first():
 
 
 def test_healpix_allowed():
-    assert resolve(section(), mesh="healpix").modules[0].capability.row_id == "iceberg_healpix"
+    assert resolve(section(), mesh="healpix").modules[0].capability.row_id == "iceberg_nodes"
 
 
 @pytest.mark.parametrize("vertical, shape, change", [("z_level", DEEP, {}), ("2d", FLAT, SURFACE)])
@@ -936,7 +934,7 @@ def test_salinity_with_layers():
 def test_temperature_units(units, has):
     assert refused(check, module(), units=units) == (
         f"the temperature variable temp has {has}; valid: K, kelvin, Kelvin, degC, deg_C, "
-        "degree_C, degrees_C, degree_Celsius, degrees_Celsius, celsius, Celsius, C, grad C")
+        "degree_C, degrees_C, degree_Celsius, degrees_Celsius, celsius, Celsius, C, grad C, °C")
     check(module(decay=False), units=units)
 
 

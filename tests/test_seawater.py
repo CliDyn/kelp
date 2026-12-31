@@ -141,13 +141,13 @@ def test_temperature_units():
     assert (seawater.TEMP_KELVIN + seawater.TEMP_CELSIUS
             == collection.THETA_KELVIN + collection.THETA_CELSIUS)
     assert [seawater.temp_offset(u) for u in seawater.TEMP_KELVIN] == [273.15] * 3
-    assert [seawater.temp_offset(u) for u in seawater.TEMP_CELSIUS] == [0.0] * 10
+    assert [seawater.temp_offset(u) for u in seawater.TEMP_CELSIUS] == [0.0] * 11
     for units in ("degF", None):
         with pytest.raises(ValueError) as err:
             seawater.temp_offset(units)
         assert str(err.value) == (
             f"temperature units {units!r}; valid: K, kelvin, Kelvin, degC, deg_C, degree_C, degrees_C, "
-            "degree_Celsius, degrees_Celsius, celsius, Celsius, C, grad C")
+            "degree_Celsius, degrees_Celsius, celsius, Celsius, C, grad C, °C")
     assert 283.15 - seawater.temp_offset("K") == pytest.approx(10.0, rel=3.6e-15)
 
 

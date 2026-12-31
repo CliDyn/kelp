@@ -110,9 +110,21 @@ class ReaderDeclaration:
     computes_w : callable
         The mesh options -> True when the reader takes the vertical velocity of a 3-D
         run from the continuity of the flow and reads none from the files.
+    w_from_continuity : bool
+        The reader reads w from the files, and computes it from u and v with ``mode.w_source: continuity``.
     eddy_velocity : EddyVelocityNames, optional
         The reader adds the eddy-induced velocity of the model to the current
         (``data.eddy_velocity``) and finds it under these names; None: it adds none.
+    velocity_terms : bool
+        The mesh has its scalars on the nodes and u, v on the nodes or the elements, and the reader is
+        checked with modules that add a velocity (wind, waves, oil, ...).  Velocities on the cell sides
+        have their own way and need no word here.
+    node_streams : bool
+        The reader opens auxiliary streams on the nodes of its own mesh, which modules sample as any
+        field (:mod:`kelp.readers._node_streams`); not only the sea ice on cells and sides.
+    clock_from_files : bool
+        The reader places every record from what the files say of their averaging windows, and refuses
+        files that do not say it: a run whose clock must be declared needs no key for it.
     """
     mesh_options: Tuple[MeshOption, ...] = ()
     velocity_layout: Callable[[Mapping[str, Any]], Optional[str]] = lambda options: None
@@ -127,7 +139,11 @@ class ReaderDeclaration:
     var_kh: Optional[Callable[[Mapping[str, Any]], Optional[str]]] = None
     scalar_files: Callable[[Mapping[str, Any]], bool] = lambda options: False
     computes_w: Callable[[Mapping[str, Any]], bool] = lambda options: False
+    w_from_continuity: bool = False
     eddy_velocity: Optional[EddyVelocityNames] = None
+    velocity_terms: bool = False
+    node_streams: bool = False
+    clock_from_files: bool = False
 
 
 def origin_as_text(raw: dict) -> dict:
@@ -165,6 +181,20 @@ def eddy_velocity_types() -> Tuple[str, ...]:
     from . import _DECLARATIONS, _KNOWN_READERS
     return tuple(name for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
                  if declaration(name).eddy_velocity is not None)
+
+
+def velocity_term_types() -> Tuple[str, ...]:
+    """The mesh types that declare ``velocity_terms``."""
+    from . import _DECLARATIONS, _KNOWN_READERS
+    return tuple(name for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
+                 if declaration(name).velocity_terms)
+
+
+def node_stream_types() -> Tuple[str, ...]:
+    """The mesh types that declare ``node_streams``."""
+    from . import _DECLARATIONS, _KNOWN_READERS
+    return tuple(name for name in dict.fromkeys([*_KNOWN_READERS, *_DECLARATIONS])
+                 if declaration(name).node_streams)
 
 
 def _owners(option: str) -> str:

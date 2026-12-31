@@ -20,7 +20,7 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
 | Of cell `(j, i)` | In the files |
 |---|---|
 | centre | rho `(j + 1, i + 1)` |
-| corner in the south-west | psi `(j, i)`, or the mean of the four rho points around it |
+| corner in the south-west | psi `(j, i)`, or the mean of the four rho points around it (also when psi is constant, e.g. 0 everywhere) |
 | west side, length `2 / (pn_a + pn_b)` | `u[j + 1, i]` |
 | south side, length `2 / (pm_a + pm_b)` | `v[j, i + 1]` |
 
@@ -47,9 +47,7 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
   (motion of the surface: 1.1e-4).
 - W is `w_from_side_fluxes` and `close_surface`, as in `omega.F`. `w` of the files is the motion in metres; it holds
   `u * grad(z)` of the sloping layers and must not be used. `omega` is not read.
-- **`diffusion.var_az`** (`_diffusivity`): `AKs`, `AKt` or any variable on `(s_w, eta_rho, xi_rho)`, m2/s; another place is refused. Turned to top
-  first, it goes through `az_at_interfaces` onto the interfaces of each cell. The files hold 0 or the background value at the
-  surface and at the bed; the value at the bed is not read, A_z falls to 0 there.
+- **`diffusion.var_az`** (`_diffusivity`, via `readers/_az.py`): `AKs`, `AKt` or any variable on `(s_w, eta_rho, xi_rho)`, m2/s; another place is refused. `AzField(..., momentum=("AKv",))` checks existence and warns on viscosities; turned to top first, `record_az` puts it through `az_at_interfaces` onto the interfaces of each cell, and `check_var_az = staticmethod(check_az)` checks the starting records. The files hold 0 or the background value at the surface and at the bed; the value at the bed is not read, A_z falls to 0 there.
 - `h` on land may be 0 or missing: the least depth of the water stands in for it, because `TerrainSides.cell_h` must be above 0.
 
 ## Records and clock
@@ -65,12 +63,22 @@ older CROCO. The files differ in names, not in the grid. Files of the package: `
   side, so a missing number at an open side is refused.
 - A sampled variable lies at the rho points, in the layers of u or at the surface; its place is told by its size, because the names of
   the dimensions differ. `AKs`, `AKt` lie on `s_w` and are refused as samples.
-- `_check_mixing` warns of a `var_az` that is a viscosity by its name or `long_name`. `_records.held` lists at most 15 names in a message.
+- `_records.held` lists at most 15 names in a message.
+- *Sea ice:* `RomsReader` inherits `SideStreams` (`_open_stream_file`, `_stream_shapes`) for sea-ice streams and pure sea ice (`keep_gaps=True` in `prepare` and `read_velocities`, leaving open-side NaNs, skipping `no_other_river` and `dries`, and zeroing NaN on `ReaderData.rivers` so no ice leaves through a river).
+
+## Cells that fall dry (`WET_DRY`)
+
+- Known by `wetdry_mask_rho` in a data, scalar or grid file or by `CPP_options` (`_grid._cells_dry`). Then `Grid.model_h` and `ReaderData.model_h` hold `h` of the model, which may be below 0; `Grid.h`, the depth at
+  rest, is `max(h, LEAST_REST)` with `LEAST_REST` = 1 m. The shares of the layers (`Layers.share`) come from the `h` of the model, for `Hz = (zeta + h) * share(h)` holds for `h` below 0 too (`set_depth.F`, form 2).
+- `J = (h + zeta) / rest` (`reader._stretch`); `FILM` = 0.01 m stands for the water where `h + zeta` is not above 0 or no number (averages over a time in which the cell was dry). `J` is small (0.1) and `MovingLayers.least` with it.
+- `u` and `v` have the fill value at a side between two dry cells: `_records.side_speeds(..., dries=True)` reads 0 there. In runs without dry cells a missing number at an open side stays refused.
+- `open_dataset` makes `dry_rho` = 1 - `wetdry_mask_rho` for `beaching.dry_mask_var`, one value per cell (`evaluate_beaching` looks at the containing cell when the mesh has sides). `wetdry_mask_rho` itself as the mask is refused.
+- 2-D: the depth of the mesh is the one at rest, so an iceberg on a flat is held against `max(h, 1 m)` there.
 
 ## Refused in 3-D
 
-Wetting and drying (`wetdry_mask_rho`, `WET_DRY`), an ice shelf (`zice` not 0), a moving bed (`bath`, `SED_MORPH`, an `h` with a time),
-`NBQ_MASS`, no `zeta`, icebergs ([../../capabilities.md](../../capabilities.md)). The reader has no `SideStreams` yet, so `sea_ice` finds no stream. The options come from the attributes
+An ice shelf (`zice` not 0), a moving bed (`bath`, `SED_MORPH`, an `h` with a time),
+`NBQ_MASS`, no `zeta`. The options come from the attributes
 `CPP_options` and `CPP-options`; one with a `!` before it was off. In every run: no longitudes and latitudes, `mesh.crop_bbox`,
 `data.ncinput_w`, `mode.var_w`, `mode.w_positive`, `mode.w_source: file`, `mode.sigma_layer` (also `0`), `mode.sigma_mean`.
 

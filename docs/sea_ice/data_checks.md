@@ -132,7 +132,7 @@ or on the native output.
 
 ### Step-length speed warning
 
-On node meshes (FESOM2, HEALPix), on the start record of each realization,
+On node meshes (FESOM2, FESOM 1.4, FVCOM, HEALPix), on the start record of each realization,
 preflight computes `q = |u_ice| · |dt| / h_node` over all nodes with finite
 `A · scale >= conc_floor` and finite `u`, `v`, where `h_node` is the node's
 shortest incident element edge (great-circle length on `mesh.r_earth`). If the
@@ -172,7 +172,7 @@ opened, except the HEALPix 5 % guard, which runs when each record is read:
   the run at that read, so `kelp info` does not see it and the output written
   so far stays on disk. On FESOM2 ice streams, `check_fesom_frame` checks the
   `u`/`v` files as for primary velocities, and missing values are read as in
-  "Missing values in FESOM2 ice files" (§7). On C-grid ice streams (`nemo`,
-  `mitgcm`), closed sides are checked for non-zero speeds at open (first record
+  "Missing values in FESOM2 ice files" (§7). On C-grid ice streams with speeds on the sides (`nemo`,
+  `mitgcm`, `roms`, and `mom6` with `UI`, `VI`), closed sides are checked for non-zero speeds at open (first record
   with any non-zero speed) and on every record read, while missing speeds on
   open sides stay `NaN` ([§14](cgrid.md)).

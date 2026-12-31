@@ -166,9 +166,9 @@ _REFUSALS = [
     ("name_33", "a" * 33, lambda t: _stream(t / "a.nc"),
      "a stream name is a lower-case letter followed by at most 31 lower-case letters, "
      "digits or underscores"),
-    ("reader_fesom14", "atmos", lambda t: _stream(t / "a.nc", reader="fesom14"),
-     "reader 'fesom14' is not a stream reader in this version; valid: cf_latlon, fesom2, "
-     "healpix, mitgcm, nemo"),
+    ("reader_fesomc", "atmos", lambda t: _stream(t / "a.nc", reader="fesomc"),
+     "reader 'fesomc' is not a stream reader in this version; valid: cf_latlon, fesom14, fesom2, "
+     "fvcom, healpix, icon, lonlat_centre, mitgcm, mom6, nemo, roms"),
     ("reader_unknown", "atmos", lambda t: _stream(t / "a.nc", reader="foo"),
      None),   # the registry's own message
     ("grib_suffix", "atmos", lambda t: _stream("x.grib"),

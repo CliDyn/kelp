@@ -74,14 +74,14 @@ A 2-D run (`Fdrift2D: true`) uses the top level and needs neither `meshpath` nor
 - **A sampled temperature is that of the cell of the particle**, in 3-D linear in depth between the centres of its layers, never interpolated from cell to
   cell. Leave `numerics.sample_interp` unset; `nearest` gives the value of the layer (KELP 1.5.0 and earlier), `barycentric` and `idw` only a warning.
 - **u, v inside a layer (3-D)**: constant by default. `mode.uv_vertical: linear` (straight lines between the centres of the layers) for tracks near
-  the surface and in strong shear, `layer` for transports and volumes (`docs/vertical/uv_in_depth.md` §2.1). Refused with modules that add a velocity (`windage`, `stokes`, `oil`, `iceberg`).
+  the surface and in strong shear, `layer` for transports and volumes (`docs/vertical/uv_in_depth.md` §2.1).
 - **`field_type: daily_mean_centered_at_time_field`** in Mediterranean files does not speak against `time_stamp: start`: look at the stamps.
 - **The edge of the box is open.** Particles that reach it end as `OUTSIDE`. Take the box larger than the expected drift.
-- **`outside: ... left the water at the coast`** and **`alive: ... are below the floor`** at the end: steps that cut a corner of the coast or of the sea floor. A few in 5000 are usual; more ask for a shorter `dt` (`docs/lonlat_centre.md` §6).
+- **`outside: ... left the water at the coast`** at the end counts steps that cut a corner of the coast (take a shorter `dt`); **`alive: ... are below the floor`** counts seeds placed below the floor of their cell (closed sides at steps of the sea floor act as walls, `docs/vertical/bounds.md` §4, `docs/lonlat_centre.md` §6).
 - **Global files** need tens of GB of memory: download the region that the particles can reach.
 - **Shallow water with tides**: the layers are at rest and the sea level is not used, so transports are off by about tide over depth.
-- **Mixing in 3-D**: horizontal `uniform` (equal `kh_zonal`/`kh_meridional`) or `hastings1970` with a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` (`docs/diffusion/varying_in_3d.md`); vertical `az_const` only, no `var_az`.
-- **Sea ice**: `modules.sea_ice` and the ice options of `oil` and `iceberg` do not run on this mesh.
+- **Mixing in 3-D**: horizontal `uniform` (equal `kh_zonal`/`kh_meridional`) or `hastings1970` with a cell-centre `var_kh` from `data.ncinput` or `data.ncinput_scalars` (`docs/diffusion/varying_in_3d.md`); vertical `az_const` or `diffusion.var_az` at cell centres on the interfaces half way between the levels of the currents, from `data.ncinput` or `data.ncinput_scalars` (layer levels refused, viscosities warn; no Copernicus Marine product with such a field is known to us; `docs/lonlat_centre.md` §7).
+- **Sea ice** (`usi`, `vsi`, `siconc`, `sithick`): `reader: lonlat_centre` as a stream, or the velocity of a 2-D run with `modules.sea_ice`, which needs the static file; block in `docs/sea_ice/more_models.md` §15.
 - **Credit**: "E.U. Copernicus Marine Service Information" and the DOI of the product go into every figure caption and text.
 
 ## Before the run

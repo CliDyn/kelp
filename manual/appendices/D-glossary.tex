@@ -232,7 +232,8 @@
   trajectory crosses the hemispheric summer-minimum date (15~September in the Northern Hemisphere, 15~March in
   the Southern Hemisphere; \cref{sec:ice-pure-yearclass}).
 \item[Auxiliary forcing stream (\conf{data.aux\_streams})] External forcing archive with its own reader
-  (\code{cf\_latlon}, \code{fesom2}, \code{healpix}, or \code{nemo}/\code{mitgcm} for sea ice on the run's own
+  (\code{cf\_latlon}, \code{fesom2}, \code{fesom14}, \code{fvcom}, \code{healpix}, or
+  \code{nemo}/\code{mitgcm}/\code{icon}/\code{mom6}/\code{roms}/\code{lonlat\_centre} for sea ice on the run's own
   C-grid mesh), record clock, calendar class, strict unit checks, and role-to-variable map, read by physics
   modules without altering the primary ocean velocity pipeline (\cref{sec:surf-streams}).
 \item[Generic RK driver] The Runge--Kutta step \fn{generic\_step} of \srcfile{rk\_driver.py}, which applies \code{velocity\_add} terms and a \code{velocity\_lock} at every stage of Euler, RK2, and RK4,

@@ -667,7 +667,7 @@ INFO_MODULES = """\
       capability:    allowed (row default)
 """
 INFO_TERMS = ("  Velocity terms:    stokes, windage through the generic RK driver (the family is "
-              "chosen per step as without terms; fused families in blocks of 16384, unfused "
+              "chosen per step; fused families in blocks of 16384, unfused "
               "paths on the whole array)")
 
 
@@ -1044,39 +1044,6 @@ def test_statistics_velocity_use_refused(tmp_path):
     rc, _out, err = _info(cfg)
     assert rc == 1 and msg in err, err
     assert _refused_by_run(cfg) == msg
-
-
-def test_fesomc_2d_windage_refused(tmp_path):
-    """A 2-D run on a FESOM-C file (sigma levels, ``mode.sigma_layer`` null, no
-    ``sigma_mean``) with ``windage``: refused before any output and by ``kelp info`` by the
-    mesh scope of velocity terms.  Mutant: the mesh scope dropped -> red."""
-    import xarray as xr
-    from tests.test_fesomc_w_contract import SIG_U, _grid as fesomc_grid, _write
-    data = tmp_path / "data"
-    data.mkdir(parents=True)
-    lon_n = fesomc_grid()[0]
-    n_t = 4
-    fesomc = _write(data / "fesomc.nc", np.arange(n_t) * H, np.zeros((n_t, lon_n.size)),
-                    np.zeros((n_t, SIG_U.size, lon_n.size)), sig=SIG_U, depth=20.0)
-    raw = sd.wind_file(data / "raw.nc", sd.hourly(n_t), 5.0, 0.0,
-                       **_grid(lon=(-5.0, 5.0), lat=(-5.0, 5.0), step=1.0))
-    with xr.open_dataset(raw, decode_times=False) as ds:
-        ds = ds.load()
-    ds["time"].attrs["units"] = "seconds since 2000-01-01 00:00:00"
-    wind = data / "wind.nc"
-    ds.to_netcdf(wind)
-    cfg = sd.config(tmp_path / "run", fesomc, fesomc, modules=_windage(), n_steps=1,
-                    streams={"atmos": sd.stream(wind, sd.WIND_ROLES)},
-                    seeds=[(float(lon_n.mean()), float(fesomc_grid()[1].mean()))])
-    _edit(cfg, lambda d: (d["mesh"].update(type="fesomc"), d["mode"].pop("var_u"),
-                          d["mode"].pop("var_v")))
-    text = ("modules.windage: velocity terms run on FESOM2 and HEALPix meshes and with "
-            "velocities on the cell sides in this version (mesh fesomc, vertical 2d); valid: "
-            "mesh.type fesom2 or healpix, or a mesh with velocities on the cell sides")
-    msg = _refused_by_run(cfg)
-    assert msg.endswith(text), msg
-    rc, _out, err = _info(cfg)
-    assert rc == 1 and text in err, err
 
 
 # ---------------------------------------------------------------------------

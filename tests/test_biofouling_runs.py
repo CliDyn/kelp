@@ -119,7 +119,7 @@ def test_alive_on_the_bed(base, tmp_path):
     assert (np.diff(a[bed:leaves + 1]) < 0.0).all()
     np.testing.assert_allclose(a[bed:leaves + 1], a[bed] * np.exp(
         -cases.BF1_LOSS / 86400.0 * fr.HOUR * np.arange(leaves - bed + 1)), rtol=1e-12)
-    assert (z[bed:leaves] == 100.0).all() and z[leaves] < 100.0 and t["bf_w"][0, leaves] < 0.0
+    assert (z[bed:leaves] == np.nextafter(100.0, 0.0)).all() and z[leaves] < 100.0 and t["bf_w"][0, leaves] < 0.0
     fr.check_rows(t, cases.BF1_FREE)
     assert (t["status"] == 1).all()
     assert fr.counters(t) == (0, 0, cases.BF1_FREE_LAYER_CROSS_STEPS)

@@ -38,10 +38,13 @@
   `mesh.rotation` is resolved in [config.md](../config.md) (`ModeConfig.w_positive`,
   `MeshConfig.rotation`).
 - **`readers/fesom14/`** — FESOM 1.4 (a package: `reader.py` with `Fesom14Reader`;
-  `_ascii_mesh.py`, `_polygons.py`, `_layout.py`, `_timeaxis.py`): the mesh from an
+  `_ascii_mesh.py`, `_polygons.py`, `_layout.py`, `_timeaxis.py`, `_diffusivity.py`, `_streams.py`): the mesh from an
   ASCII mesh directory or recovered from the cell polygons of level-wise data;
-  level-wise or 3-D-node files; u/v/w on the levels (`native_uv_vertical = "level"`,
-  always linear in depth); each record's time resolved by the reader (no midpoint
+  level-wise, 3-D-node, or 2-D surface files (including pure sea ice with `variable_files`);
+  u/v/w on the levels (`native_uv_vertical = "level"`, always linear in depth);
+  vertical diffusivity `var_az` (`_diffusivity.py`: segment-to-level mapping and snapshot-to-record linear blend of `Kv` in `oce.diag.nc`, or level-wise);
+  auxiliary streams on the run's mesh (`_streams.py`, `reader: fesom14`);
+  each record's time resolved by the reader (no midpoint
   shift, `data.time_averaging` refused; `data.time_stamp` / `time_window` /
   `time_offset` when the files do not say what their stamps mean — the same keys the
   other readers take, whose axis `_timeaxis.resolve_stamps` resolves); a check-only
@@ -58,10 +61,13 @@
   W or with `w_cart` before any output and in `kelp info` (repeated in
   `read_velocities`); rejects `mesh.rotation`. Notes: [readers.md](../readers.md).
 - **`readers/fvcom/`** — FVCOM (a package: `_declare.py` with `DECLARATION`;
-  `_mesh.py` with `FvcomGrid`, `load`; `reader.py` with `FvcomReader`): triangular
+  `_mesh.py` with `FvcomGrid`, `load`; `_continuity.py` with `w_from_continuity`;
+  `_ice.py` with `elements_with_ice`; `reader.py` with `FvcomReader(NodeStreams)`): triangular
   mesh on sigma coordinates (including per-node levels via `Mesh.sigma_nodes`),
-  vertical velocity `omega`, vertical diffusivity `kh`, `dry_nodes` tidal-flat
-  mask, and projected velocity rotation to east/north; rejects `mesh.rotation` and
+  vertical velocity `omega` (or `mode.w_source: continuity` from `u`/`v`), vertical diffusivity `kh`,
+  horizontal diffusivity fields (`var_kh` and 2-D `em`/`m1`, with `var_kh_factor`), `dry_nodes` tidal-flat
+  mask, wind and ice streams (`reader: fvcom`) and pure sea ice (`uuice`/`vvice` averaged onto nodes),
+  and projected velocity rotation to east/north; rejects `mesh.rotation` and
   `crop_bbox`. Notes: [readers/fvcom.md](../readers/fvcom.md); user page
   [../fvcom.md](../../fvcom.md).
 - **`readers/healpix.py`** — HEALPix stores (Zarr, NetCDF, kerchunk): the mesh is
@@ -113,6 +119,11 @@
   `kh_layers`, `kh_check`, `first_records`, and `check_kh_source`. Notes:
   [numerics/diffusion_and_beaching.md](../numerics/diffusion_and_beaching.md); user guide
   [../diffusion/varying_in_3d.md](../../diffusion/varying_in_3d.md).
+- **`readers/_az.py`** — shared `diffusion.var_az` helper for side-velocity readers
+  (`mitgcm`, `mom6`, `icon`, `oceananigans`, `lonlat_centre`, `roms`): `wanted`,
+  `off_interfaces`, `off_levels`, `AzField`, `with_az`, `read_az`, `record_az`,
+  and `check_az`. Notes: [readers/cgrid.md](../readers/cgrid.md); reader guide
+  [../writing_a_cgrid_reader/records.md](../../writing_a_cgrid_reader/records.md).
 - **`readers/_sigma.py`** — shared sigma-column helper `layer_mean` (thickness-weighted
   mean over sigma layers) used by `readers/fesomc.py` and `readers/fvcom/reader.py`.
 - **`readers/_sides.py`** — model-agnostic helpers for C-grid readers:
@@ -162,12 +173,12 @@
   [../mitgcm.md](../../mitgcm.md).
 - **`readers/oceananigans/`** — Oceananigans (a package: `_declare.py` with `DECLARATION`, options
   `moving_layers` and `time_origin`; `_grid.py` with `Grid`, `ReaderData`, `load_grid`, `build_mesh`,
-  `outer_flow`; `reader.py` with `OceananigansReader`): `LatitudeLongitudeGrid` with a floor, W from
+  `outer_flow`; `reader.py` with `OceananigansReader`): lon-lat and curvilinear grids (tripolar with its fold) with a floor, W from
   continuity, layers at rest or moving with eta. Notes: [readers/cgrid.md](../readers/cgrid.md); user page
   [../oceananigans.md](../../oceananigans.md).
-- **`readers/mom6/`** — MOM6 (a package: `_declare.py` with `DECLARATION`, option `rho0`; `_grid.py` with `Grid`,
-  `ReaderData`, `load_grid`, `build_mesh`, `lies`, `level_axis`; `reader.py` with `Mom6Reader`, `bring_above_the_floor`):
-  regional output on levels in metres, side speeds from mass transports, layers moving with `ssh`, W from continuity. Notes:
+- **`readers/mom6/`** — MOM6 (a package: `_declare.py` with `DECLARATION`, option `rho0`; `_cmip6.py` with `open_file`, `own_names`, `static_of`; `_grid.py` with `Grid`,
+  `ReaderData`, `load_grid`, `build_mesh`, `lies`, `level_axis`; `reader.py` with `Mom6Reader(SideStreams)`, `bring_above_the_floor`):
+  regional and global output (with the north fold and CMIP6 archive files) on levels in metres, side speeds from mass transports, layers moving with `ssh`, W from continuity, `var_az`, and sea ice. Notes:
   [readers/mom6.md](../readers/mom6.md); user page [../mom6.md](../../mom6.md).
 - **`readers/icon/`** — ICON-O (a package: `_declare.py` with `DECLARATION`; `_grid.py` with `Triangles`, `Transfer`, `ReaderData`,
   `load_triangles`, `interfaces`, `build_mesh`; `reader.py` with `IconReader`): triangles cut into three quadrilaterals each, transports
@@ -184,8 +195,10 @@
 - **`readers/_velocities.py`** — what a run says about its velocities: `velocity_line` (the variables taken as u, v and w,
   their files, the direction of w) and `exchanged_uv_text` (a warning when the files label u and v the other way round).
   Notes: [readers/interface.md](../readers/interface.md).
-- **`readers/_w_source.py`** — `no_water_w`, `refuse_w_source`, `w_source_line`, `ZERO_HINT` for
+- **`readers/_w_source.py`** — `no_water_w`, `w_from_flow`, `refuse_w_source`, `w_source_line`, `ZERO_HINT` for
   `mode.w_source`. Notes: [readers/interface.md](../readers/interface.md).
+- **`readers/_node_streams.py`** — `NodeStreams`: auxiliary streams on the nodes of the run's own mesh, `elements_to_nodes`,
+  `element_areas`. Notes: [readers/interface.md](../readers/interface.md), [readers/fvcom.md](../readers/fvcom.md).
 - **`readers/_eddy.py`** — `data.eddy_velocity`: `attach_eddy_velocity` (opens the files and places every record of the
   current between their records), `EddySource.at` (the velocity at a position), the refusals, warnings, line and attributes.
   Notes: [readers/interface.md](../readers/interface.md); user page [../eddy_velocity.md](../../eddy_velocity.md).

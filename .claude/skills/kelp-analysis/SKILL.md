@@ -62,6 +62,7 @@ node, never on the login node (`srun --partition=<CPU partition> --cpus-per-task
 - No attribute `kelp_output_format` means the old format 1: other `time`, no `release_*`; read
   [references/output-arrays.md](references/output-arrays.md) before using it.
 - A `.nc` file is locked until the run closes it; a `.zarr` store can be read during the run.
+- **Bed end line** (3-D z-level node, element, and HEALPix runs): `bed: N particles met a step of the bed (M steps, K of them held back), ... came onto the bed (...)` counts wall slides, steps returned to the start ("held back"), and particles placed on the cell bed (`docs/vertical/bounds.md` §4). Many held steps indicate a long `numerics.dt` against the cells or particles sitting in bed corners.
 
 ## Rules that hold for every number
 

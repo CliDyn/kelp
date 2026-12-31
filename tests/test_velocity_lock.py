@@ -796,29 +796,18 @@ def test_all_masked_hold_wins_over_arrival_outside(tmp_path, mods, path):
     assert float(ds["lk_am"].values[0, -1]) == 1.0, ds["lk_am"].values
 
 
-#: the node of the shallow bed (10 m) in the 3-D hold case
-SHALLOW = (0.5, 0.0)
-
-
 @pytest.mark.parametrize("integrator,family", [("rk2", "rk2_3d_bary_tinterp"),
                                                ("rk4", "unfused")])
 def test_all_masked_hold_3d(tmp_path, mods, integrator, family):
     """3-D, the probe locking ``pid = 0`` (``ALIVE`` at 20 m, 0.2 degrees east of the
     origin), ice 0.1 degrees per hour east, ``A = 0`` on the record of the step start and
     0.9 on the next: the first stage has no valid ice node, the later ones move the
-    particle to about 0.3 degrees, whose anchor is the node with a 10 m bed, where the
-    arrival depth is clamped to 10 m.  The held particle keeps 0.2 degrees, 20 m, ``ALIVE``;
-    the same run with ``A = 0.9`` on both records moves to the shallow node and to 10 m
-    (the case discriminates).  Mutant: the hold restoring the position only (depth, status,
-    reason and anchor dropped) -> red (fused: 10 m)."""
-    mesh = _mesh()
-    lon_n, lat_n = np.asarray(mesh.nodes_lon), np.asarray(mesh.nodes_lat)
-    shallow = int(np.argmin(np.hypot(lon_n - SHALLOW[0], lat_n - SHALLOW[1])))
-    depth = np.full(mesh.n_nodes, 90.0)
-    depth[shallow] = 10.0
+    particle to about 0.3 degrees.  The held particle keeps 0.2 degrees, 20 m, ``ALIVE``; the
+    same run with ``A = 0.9`` on both records moves (the case discriminates).  No depth changes
+    here: ``w`` is 0 for a locked particle.  Mutant: the position not restored by the hold -> red."""
     u = 0.1 * METERS_PER_DEG_LAT / H
     kw = {"integrator": integrator, "module": {"lock": "first"}, "seeds": ((0.2, 0.1, 20.0),),
-          "depth": depth, "n_steps": 1}
+          "n_steps": 1}
     held = _case3d(tmp_path / "held", ice={"u": u, "conc": lambda k: 0.0 if k == 0 else 0.9},
                    **kw)
     moved = _case3d(tmp_path / "moved", ice={"u": u, "conc": 0.9}, **kw)
@@ -831,7 +820,7 @@ def test_all_masked_hold_3d(tmp_path, mods, integrator, family):
     np.testing.assert_array_equal(a["z"].values[0], 20.0)
     np.testing.assert_array_equal(a["status"].values[0], ALIVE)
     assert float(b["lon"].values[0, -1]) > 0.28, b["lon"].values
-    assert float(b["z"].values[0, -1]) == 10.0, b["z"].values
+    np.testing.assert_array_equal(b["z"].values[0], 20.0)
 
 
 # ---------------------------------------------------------------------------

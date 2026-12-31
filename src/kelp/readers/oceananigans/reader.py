@@ -1,5 +1,5 @@
 """Oceananigans reader (``mesh.type: oceananigans``): NetCDF output of version 0.96 or later on a
-``LatitudeLongitudeGrid`` with a sea floor, 2-D and 3-D, layers at rest or moving (z-star).
+grid on the sphere (lon-lat, tripolar, turned) with a sea floor, 2-D and 3-D, layers at rest or moving (z-star).
 
 Velocities stay on the west and south sides of the cells (``uv_layout="side"``); the vertical
 velocity comes from their fluxes, as the model computes its own.  Moving layers are stretched by
@@ -21,16 +21,20 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import _render_datetime64, refuse_dates_as_numbers, register, set_meshpath
-from .._records import (cell_scalars, decode, files, iso_date, join, open_raw_file, open_scalars,
+from .._az import AzField, check_az, off_levels, record_az, wanted, with_az
+from .._records import (cell_scalars, decode, files, iso_date, join, open_scalars,
                         side_speeds, uneven_records, with_dims)
 from .._sides import (layers_that_move, refuse_other_times, side_stretch, stretch_of_height,
                       velocity_names, vertical_velocity)
-from ._grid import (CENTRE, ETA, HEAD, MEANS, ON_U, ON_V, build_mesh, load_grid, means, outer_flow,
+from ._grid import (CENTRE, ETA, HEAD, MEANS, ON_U, ON_V, build_mesh, load_grid, means, open_file, outer_flow,
                     refuse_flow_through_walls, span, velocity_name)
 
 TIME_DIMS = ("time",)
 #: ``schedule`` of a file of snapshots
 _SNAPSHOTS = ("TimeInterval", "IterationInterval", "WallTimeInterval")
+#: the fields kappa_c and kappa_u of the closures of the model (the second spelling: ConvectiveAdjustment)
+_AZ, _VISCOSITY = ("\u03bac", "\u03ba\u1d9c"), ("\u03bau", "\u03ba\u1d58", "\u03bd")
+_FACES = re.compile("[zr]_aaf")
 _ADD_ETA = "eta = model.free_surface.displacement"
 
 
@@ -84,7 +88,7 @@ def _without_start(paths: list, raws: list) -> tuple:
 def _open(spec, key: str, origin: Optional[str]) -> tuple:
     """The files of ``data.<key>``: paths, datasets, the start records left out, the open files."""
     paths = files(spec, key, HEAD)
-    opened = [open_raw_file(p) for p in paths]
+    opened = [open_file(p) for p in paths]
     return (*_without_start(paths, [_dated(r, origin) for r in opened]), opened)
 
 
@@ -130,13 +134,22 @@ def _scalar(da: xr.DataArray, layers: Optional[str], depth, three_d: bool) -> xr
             raise ValueError(f"{HEAD}: {da.name} holds the level at {z:g} m alone; a sampled variable "
                              "has all layers, or is one of the surface")
         da = da[:, 0]
-    if da.ndim == 4 and re.match("[zr]_aaf", da.dims[1]):
+    if da.ndim == 4 and _FACES.match(da.dims[1]):
         raise ValueError(f"{HEAD}: {da.name} {da.dims} lies on the interfaces of the layers; only "
                          "variables at the cell centres can be sampled")
     da, own = _layers(da, three_d)
     if own is not None and (depth is None or own.shape != depth.shape or not np.allclose(own, depth)):
         raise ValueError(f"{HEAD}: {da.name} and u are at different levels: {own} against {depth}")
     return with_dims(da, ("time", "z", "y", "x")[:da.ndim - 2] + ("y", "x"))
+
+
+def _off_the_interfaces(raw, var, zw) -> Optional[str]:
+    """Why a variable is not at ``(Center, Center, Face)``, on the interfaces of all layers; None where it is."""
+    if var.dims[-2:] != CENTRE:
+        return f"{var.dims} does not lie at the cell centres"
+    axis = str(var.dims[1]) if var.ndim == 4 else None
+    return off_levels(var, axis, lambda: 0.0 - raw[axis].values[::-1] if axis in raw.variables else None, zw,
+                      named=axis is not None and _FACES.fullmatch(axis) is not None)
 
 
 def _surface_height(raws: list, given: Optional[str], u: xr.DataArray) -> Optional[xr.Variable]:
@@ -211,7 +224,7 @@ class OceananigansReader:
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None, scalar_paths=None,
-                     scalar_names=None, mesh=None) -> xr.Dataset:
+                     scalar_names=None, mesh=None, diffusion=None) -> xr.Dataset:
         """u, v and the sampled scalars of one run, lazily, on the times of u.
 
         Parameters
@@ -230,12 +243,15 @@ class OceananigansReader:
             The mesh of the run.  ``mesh.sides.moving`` is set for this dataset, to None unless this
             is a 3-D run whose layers move (:func:`_decide_moving_layers`).  Without it the layers
             are at rest, and only ``start_date`` gives a date.
+        diffusion : DiffusionConfig, optional
+            ``var_az`` of a 3-D run with the vertical kick is opened too.
 
         Returns
         -------
         xr.Dataset
             ``u (time[, z], y, xg)``, ``v (time[, z], yg, x)``, the scalars ``(time[, z], y, x)``
-            under their own names and, where the layers move, ``eta (time, y, x)``; the top layer
+            under their own names, ``var_az (time, z_az, y, x)`` and, where the layers move,
+            ``eta (time, y, x)``; the top layer
             first, in a 2-D run alone.
         """
         if w_path:
@@ -257,11 +273,20 @@ class OceananigansReader:
                              f"{v_depth}")
         s_paths, s_raws, _, s_opened = (_open(scalar_paths, "ncinput_scalars", origin) if scalar_paths
                                         else ([], [], {}, []))
+        sampled, az, cells = (getattr(mode_cfg, "sample_vars", None), wanted(mode_cfg, diffusion),
+                              (u.shape[-2], v.shape[-1]))
+        if az:
+            zw = None if mesh is None or mesh.sides.vertical is None else mesh.sides.vertical.zw
+            az = AzField(HEAD, az, raws, s_raws, _AZ, lambda raw, var: _off_the_interfaces(raw, var, zw),
+                         momentum=_VISCOSITY)
+        names, take = with_az(az, sampled if scalar_names is None else scalar_names, sampled,
+                              lambda da, found: _scalar(da, u.dims[1] if u.ndim == 4 else None, depth, three_d),
+                              cells, ("y", "x"))
         scalars, sources = open_scalars(
-            scalar_names if scalar_names is not None else getattr(mode_cfg, "sample_vars", None),
-            (paths, raws), (s_paths, s_raws), u, (u.shape[-2], v.shape[-1]),
-            lambda da, found: _scalar(da, u.dims[1] if u.ndim == 4 else None, depth, three_d),
+            names, (paths, raws), (s_paths, s_raws), u, cells, take,
             head=HEAD, time_dims=TIME_DIMS, three_d=three_d)
+        if az:                                      # the files begin at the bottom
+            scalars[az.name] = scalars[az.name][:, ::-1]
         z = ("z",)[:top_u.ndim - 3]
         data = {"u": with_dims(top_u, ("time", *z, "y", "xg")),
                 "v": with_dims(top_v, ("time", *z, "yg", "x")), **scalars}
@@ -312,7 +337,7 @@ class OceananigansReader:
         origin = iso_date(config.mesh.options.get("time_origin"), "mesh.time_origin", HEAD)
 
         def opener(path, skip):
-            opened = open_raw_file(path)
+            opened = open_file(path)
             ds = decode(_dated(opened, origin).isel(time=slice(skip, None)), var, HEAD, TIME_DIMS)
             ds.set_close(opened.close)
             return ds
@@ -359,10 +384,12 @@ class OceananigansReader:
                                  "the top level, which a 2-D run uses")
         for k in uneven_records(ds.sizes["time"]):
             one = slice(k, k + 1)
-            flow = outer_flow(ds["u"][one], ds["v"][one], "west" not in rd.walls)
+            flow = outer_flow(ds["u"][one], ds["v"][one], "west" not in rd.walls, "north" not in rd.walls)
             refuse_flow_through_walls({e: int(np.count_nonzero(flow[e][at])) for e, (_, at) in
                                        rd.walls.items()}, ds["time"].values[k])
         OceananigansReader.read_velocities(ds, 0, mesh, mode_cfg)
+
+    check_var_az = staticmethod(check_az)
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None, sample_vars=None,
@@ -389,6 +416,7 @@ class OceananigansReader:
         return VelocityField(
             u=u, v=np.empty(0, u.dtype), eta=np.zeros(mesh.n_nodes), uv_layout="side",
             w=vertical_velocity(u, mesh.sides, mode_cfg) if three_d else None, stretch=stretch,
+            az=record_az(ds, timestep, mesh, mode_cfg, diffusion),
             scalars=(OceananigansReader.read_scalar_fields(ds, timestep, mesh, sample_vars, mode_cfg)
                      if sample_vars else None))
 

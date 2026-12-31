@@ -35,7 +35,7 @@
 ## Parallel kernels
 
 - **Parallel statistics kernels** (`items.py`, `base.py`, `sums.py`, `grids.py`, `field_events.py`, `sampler.py`):
-  - Multi-layer `counts` (`Counts._base_index` + `_add_label_layers` / `_add_label_layers_py`) accumulate per layer in `prange(n_layers)` directly into flat count/outside arrays without materialising `(n_layers, P)` index arrays.
+  - Multi-layer `counts` (`Counts._base_index` + `_add_label_layers`) accumulate per layer in `prange(n_layers)` directly into flat count/outside arrays without materialising `(n_layers, P)` index arrays.
   - Large-target `scatter_add` (`base.py:_scatter_add_striped_kernel`) and `Sums` (`sums.py:_sums_scatter_striped_kernel`) use 2-pass bucket-partitioned parallel kernels (preserving exact out-of-bounds `IndexError` reporting and upper-bound checks `b < n_bins`).
   - `StepView.sample_many` batches uncached forcing scalars in `Sums.update` into one `EndpointSampler.sample_scalars` call; `sample_scalars` partitions static vs time-varying scalars so static scalars preserve their one-snapshot shortcut.
   - `LonLatGrid.cell_of`, `DepthBins.index` and `HealpixGrid.cell_of` dispatch parallel Numba kernels for at least 2,048 eligible inputs (`>= 2048`).

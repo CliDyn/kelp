@@ -85,10 +85,12 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
      (`docs/nemo/moving_layers.md`).
    - The statistic `w` is refused, and particles cross fixed depth edges with the tide.
 7. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed on land
-   ends `OUTSIDE` in the step of its release; in a 3-D run with a
-   diffusion kick (`Kh > 0` or vertical mixing active), a seed below a wet
-   cell's floor moves up to the bed on its first step and drifts thereafter.
-   Check seed cells against the mesh's `tmask` first.
+   ends `OUTSIDE` in the step of its release. A particle in water that meets a
+   shallower cell without its layer goes along the closed side (a wall), and one
+   that sinks below its floor is put on `floor - 1 mm`, also without a module
+   (`docs/vertical/bounds.md` §4); only a seed placed below a wet cell's floor
+   stays there (`ALIVE`, zero velocity) unless a physics module or diffusion
+   kick moves it to the bed. Check seed cells against the mesh's `tmask` first.
 8. **Arctic / transpolar**: add `mesh.rotation: fesom2` (cells degenerate above
    ~88 N; the reader warns).
 
@@ -133,7 +135,7 @@ NEMO-specific points to check before running:
 
 - **Auxiliary streams**: use `reader: cf_latlon`, or `reader: healpix` for fields on HEALPix pixels (`docs/aux_streams/healpix.md`), for wind, waves, or radiation; `reader: nemo` streams carry sea ice on the run's own C-grid only (plain non-ice fields on `reader: nemo` are refused; `docs/aux_streams.md` §3).
 - **Sea ice and icebergs**: ice speeds must be the normal speeds at the U and V points (cell-centre speeds are refused; `docs/sea_ice/cgrid.md` §14). For icebergs in 2-D, a `zps` mesh file without `e3t_0`, `e3u_0`, `e3v_0` gives full reference cell floors that are too deep for grounding (`docs/iceberg/inputs.md` §7, `docs/iceberg/physics.md` §2.7).
-- **Beaching**: `numerics.beaching` runs in 2-D and 3-D with `on_failure` in `criteria` (alone or with `coastal_element` or `stochastic`; `depth`, `use_eta`, `dry_mask_var`, and `zone_depth` are refused; `resuspension: never` required with `oil`; no effect on `iceberg`; `docs/beaching.md` section 6). In runs with wind, waves, ice, oil or horizontal diffusion KELP checks the straight line of a step against the coast (`docs/beaching.md` section 7); with currents only it looks at the end of the step alone. Keep `numerics.dt` short against the scales of the flow and the coast because a stopped step ends at its start position (`docs/cgrid_modules.md` section 3).
+- **Beaching**: `numerics.beaching` runs in 2-D and 3-D with `on_failure` in `criteria` (alone or with `coastal_element` or `stochastic`; `use_eta`, `zone_depth`, and `depth` without `dry_mask_var` are refused; `resuspension: never` required with `oil`; no effect on `iceberg`; `docs/beaching.md` section 6). In runs with wind, waves, ice, oil or horizontal diffusion KELP checks the straight line of a step against the coast (`docs/beaching.md` section 7); with currents only it looks at the end of the step alone. Keep `numerics.dt` short against the scales of the flow and the coast because a stopped step ends at its start position (`docs/cgrid_modules.md` section 3).
 
 ## Pitfalls
 
@@ -153,10 +155,9 @@ NEMO-specific points to check before running:
 - **A `sample_vars` typo** is refused by `kelp info` and at the start of a run, not silently dropped.
 - **Refused combinations**: `mode.w_source: file`, `data.eddy_velocity`, `rk45`, `temporal_reconstruction: pchip`, `em`/`m1`,
   unequal `kh_zonal` and `kh_meridional` in 3-D, 3-D diffusion with
-  `nemo_partial_cells: porous`, beaching without `on_failure` or with `depth` /
-  `use_eta` / `dry_mask_var` / `zone_depth`,
-  `mode.uv_vertical: linear` with `windage`, `stokes`, `oil`, `iceberg` or
-  `sea_ice` in `mode: two_state`, `mode.max_levels` below the mesh's full
+  `nemo_partial_cells: porous`, beaching without `on_failure` or with `use_eta` /
+  `zone_depth` or `depth` without `dry_mask_var`,
+  `mode.max_levels` below the mesh's full
   interface count in 3-D, `Fdrift3D` / `var_az` / `ncinput_scalars` with
   `tpoint`, `var_az` not on W points or with missing values in wet cells at a
   starting record, `iceberg` with diffusion or another module or `boundaries_as_coast: true`, and plain (non-ice) auxiliary fields on a

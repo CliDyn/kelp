@@ -153,7 +153,8 @@ class MeshGrid:
     Attributes
     ----------
     kind : str
-        ``"fesom2"``, ``"healpix"``, or ``"side"``: 2-D values on the cells and
+        ``"fesom2"``, ``"healpix"``, ``"nodes"`` (another reader with values on
+        the nodes of its own mesh), or ``"side"``: 2-D values on the cells and
         sides of a mesh with ``sides`` (``readers._sides.SideStreams``).
     layouts : Mapping[str, str]
         Per source variable, its vertical layout on the source axis:

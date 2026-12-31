@@ -82,15 +82,17 @@ offset, so the midpoint method with PCHIP is the cost-effective way to buy tempo
 \paragraph{Three dimensions.} The fused three-dimensional midpoint kernel for node-layout
 barycentric velocities on z-level meshes (\cref{ch:fused}) evaluates the whole step, including the
 four-snapshot PCHIP blend, per particle; on steady steps its cost per particle does not depend on the
-mesh (\cref{sec:perf-mesh}). The unfused three-dimensional paths on node and element meshes --- among them RK4, sigma meshes, and
-\conf{w\_interp} other than nearest or barycentric --- blend whole fields per stage (three-dimensional C-grid steps blend only the values their particles read; \cref{sec:perf-mesh}). Those blends
+mesh (\cref{sec:perf-mesh}). With linear time interpolation, the unfused three-dimensional paths on node and element meshes --- among them RK4, sigma meshes, element-layout steps, and
+\conf{w\_interp} other than nearest or barycentric --- blend only the columns their particles read (\srcfile{numerics/read\_columns.py}), falling back to a whole-field blend only when so many particles sit on a small mesh that blending the whole field is cheaper (bit-identical); three-dimensional C-grid steps also blend only the values their particles read (\cref{sec:perf-mesh}). Whole-field blends still run for PCHIP on unfused paths, fields sampled at output records, and spatially varying diffusivities; those blends
 run in a parallel kernel over contiguous double-precision fields, and RK4 reconstructs its repeated
 midpoint stage once: a four-snapshot PCHIP blend of a global field of \num{47} layers by
 \num{244000} elements (an element velocity field of the \emph{core2} mesh) takes \SI{46}{ms} at eight threads instead of \SI{953}{ms} serially, and a full
 RK4 stage set (u, v, w, surface) about \SI{275}{ms} at eight threads and \SI{136}{ms} at 32.
 
 \codeanchor{Parallel blends: \fn{\_pchip\_blend4\_flat} in
-\srcfile{numerics/temporal\_reconstruct.py} and \fn{\_blend} in \srcfile{core/io.py}; the lazy
+\srcfile{numerics/temporal\_reconstruct.py} and \fn{\_blend} in \srcfile{core/io.py}; on-demand column
+blends: \fn{reading\_columns}, \fn{w\_columns} and \fn{columns\_pay} in
+\srcfile{numerics/read\_columns.py}; the lazy
 payload is \fn{LazyLerpField} in \srcfile{core/io.py}; the stage dedup is in
 \fn{make\_stage\_vels\_recon}.}
 
@@ -249,11 +251,14 @@ meshes, so the variation is not the nearest-node search. The step grows slightly
 with the number of particles (\cref{fig:perf-particles}): from \SI{0.144}{\micro s} per particle-step at
 three million to \SI{0.106}{\micro s} at 24 million on 128 threads, a log--log slope of 0.88.
 
-Three-dimensional RK4 on node and element meshes and all steps on sigma layers (FESOM-C, FVCOM) are an exception when
-\conf{temporal\_interp} is on: they blend the two records over the whole field in every step, so a step has a part that grows with the mesh and
-not with the particles. Three-dimensional steps on side-velocity meshes blend only the values that a particle reads; of the fields of a random walk
-a diffusivity that varies in space is blended whole. On 750\,000 cells and 64 levels
-a midpoint step on 16 threads takes \SI{0.7}{ms} with 100 particles, \SI{7}{ms} with 10\,000 and \SI{0.7}{s} with a million.
+With \conf{temporal\_interp: true} and linear time reconstruction, three-dimensional steps blend only the
+values their particles read on every mesh --- side-velocity meshes as well as node, element and sigma
+meshes (\srcfile{numerics/read\_columns.py}, switching to a whole-field blend with the same bits when many
+particles sit on a small mesh). Only PCHIP on unfused paths, fields sampled at output records, and
+spatially varying diffusivities (\conf{var\_az} and 3-D \conf{var\_kh}) are still blended whole. On
+750\,000 C-grid cells and 64 levels a midpoint step on 16 threads takes \SI{0.7}{ms} with 100 particles,
+\SI{7}{ms} with 10\,000 and \SI{0.7}{s} with a million; on a FESOM2 element mesh of 197\,000 nodes and 21
+layers it takes \SI{0.9}{ms}, \SI{10}{ms} and \SI{0.18}{s} with 300\,000 particles.
 
 \begin{table}[t]
 \centering\small

@@ -654,7 +654,7 @@ def test_leg_summary():
 
 
 _UNITS_VALID = ("valid: K, degC, C, kelvin, Kelvin, deg_C, degree_C, degrees_C, degree_Celsius, "
-                "degrees_Celsius, celsius, Celsius, grad C")
+                "degrees_Celsius, celsius, Celsius, grad C, °C")
 
 
 def test_celsius_spellings_are_those_of_the_statistics():

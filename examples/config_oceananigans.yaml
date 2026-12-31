@@ -1,6 +1,6 @@
 # ==========================================================================
 # kelp example — Oceananigans NetCDF output (0.96 or later) on a
-# LatitudeLongitudeGrid with a sea floor, 3-D (docs/oceananigans.md)
+# lon-lat, tripolar or rotated grid with a sea floor, 3-D (docs/oceananigans.md)
 # ==========================================================================
 # Needs u and v of all layers on the cell sides, the grid with side lengths and
 # bottom_height (the defaults of the writer), and eta when the layers of the

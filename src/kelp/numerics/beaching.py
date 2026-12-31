@@ -199,6 +199,12 @@ def evaluate_beaching(state, mesh, vel, args: BeachingStepArgs, *,
     None).
     """
     P = state.lon.shape[0]
+    under_dry = np.zeros(P, dtype=np.bool_)
+    if dry_mask is not None:
+        # one value per cell with velocities on the cell sides, else one per node
+        at = state.nearest_node if mesh.sides is None else containing_elems
+        # clip(-1 -> 0) is harmless: ``at >= 0`` masks the bogus row out
+        under_dry = (at >= 0) & (dry_mask[np.clip(at, 0, None)] > 0.5)
     alive = coastal_set(state.status, state.failure_reason)   # ALIVE, SURFACED not frozen in
     beached = state.status == ParticleStatus.BEACHED
     nn = state.nearest_node
@@ -218,11 +224,7 @@ def evaluate_beaching(state, mesh, vel, args: BeachingStepArgs, *,
 
     to_beach = np.zeros(P, dtype=np.bool_)
     if args.use_depth:
-        dry = h_raw < args.depth_min
-        if dry_mask is not None:
-            # clip(-1 -> 0) is harmless: valid_nn masks the bogus row out
-            dry |= valid_nn & (dry_mask[np.clip(nn, 0, None)] > 0.5)
-        to_beach |= dry
+        to_beach |= (h_raw < args.depth_min) | under_dry
     if args.use_coastal:
         to_beach |= coastal_contact
     if args.use_stochastic and args.t_beach > 0:
@@ -256,9 +258,7 @@ def evaluate_beaching(state, mesh, vel, args: BeachingStepArgs, *,
         # marks dry is never wet, and an unknown nearest node (h_raw = inf)
         # proves nothing (review 2026-09-22, F06: a permanently masked node
         # with a large nominal depth released its particle every step).
-        rewet &= valid_nn
-        if dry_mask is not None:
-            rewet &= ~(dry_mask[np.clip(nn, 0, None)] > 0.5)
+        rewet &= valid_nn & ~under_dry
         wet_streak[resusp & rewet] += 1
         wet_streak[resusp & ~rewet] = 0
         if args.resuspension in (RESUSP_AUTO, RESUSP_BOTH):

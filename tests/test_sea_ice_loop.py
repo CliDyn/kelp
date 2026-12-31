@@ -506,7 +506,7 @@ def test_preflight_refusals_before_output(tmp_path, masked):
     el = tmp_path / "elem"
     cfg = _case(el, mesh, _daily(4), {"uice": 0.02, "vice": 0.0, "a_ice": 0.9},
                 seeds=[(1.0, 71.0)], dims={"uice": "elem", "vice": "elem"})
-    _refused_before_output(cfg, el, "element u, v are refused: FESIM velocities are node fields")
+    _refused_before_output(cfg, el, "element u, v are refused: the speeds of the ice are read at the nodes")
 
     di = tmp_path / "discrete"
     cfg = _case(di, mesh, _daily(6), {"uice": 0.02, "vice": 0.0, "a_ice": 0.9},

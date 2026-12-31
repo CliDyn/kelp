@@ -45,20 +45,21 @@ More optional staticmethods; a reader without them needs no change:
     check_var_az(mesh, ds, var_az, records) -> None
         raises for a variable of ``diffusion.var_az`` the reader cannot take as the
         vertical diffusivity; ``records`` are the starting records of the run
-        (:func:`check_az_source`).
+        (:func:`check_az_source`).  With a parameter ``mode_cfg`` it gets the mode of the run.
 """
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
 
 import functools
+import gc
 import inspect
 import re
 import warnings
 
 import numpy as np
 
-from ..core.config import kh_field
+from ..core.config import kh_factor, kh_field
 
 if TYPE_CHECKING:
     import xarray as xr
@@ -180,7 +181,13 @@ def load_run_mesh(reader, config):
     ``config.data`` by keyword: a mesh may depend on what is read (the wet cells of a layer), or
     be described by the files of the velocities.  In a run of icebergs alone nothing looks below
     an ice shelf: the mesh says so (:func:`kelp.numerics.ceiling.layers_to_fill`).
+
+    First the files of an earlier run in this process are let go.  Functions that refer to each
+    other keep its auxiliary streams open until the garbage collector comes, and xarray 2026.12
+    gives the data of the old file to all who open its path as long as one opening is alive, also
+    when another file lies there now.
     """
+    gc.collect()
     takes = inspect.signature(reader.load_mesh).parameters
     more = {key: getattr(config, section)
             for key, section in (("mode_cfg", "mode"), ("data_cfg", "data")) if key in takes}
@@ -239,6 +246,33 @@ def _prepare_dataset(reader, mesh, ds, mode=None, *, ice: bool = False) -> None:
     if ice and "keep_gaps" in takes:
         kw["keep_gaps"] = True
     prep(mesh, ds, **kw)
+
+
+def ice_read_kwargs(reader, mesh, *, conc_var: Optional[str] = None, floor: float = 0.0,
+                    scale: float = 1.0, thick_var: Optional[str] = None,
+                    thick_is_volume: bool = False) -> dict:
+    """The keywords of ``read_velocities`` where the velocity of the run is that of the sea ice.
+
+    A reader with a hook of this name gives them; any other one on velocities at cell sides
+    leaves a side without a number as it is (``keep_gaps``).
+
+    Parameters
+    ----------
+    reader, mesh
+        Of the run.
+    conc_var : str, optional
+        The concentration; None: not decided yet, the hook is not asked.
+    floor, scale : float
+        The concentration (as a fraction) from which a place has ice, and the factor that makes
+        a fraction of the values in the files.
+    thick_var, thick_is_volume
+        The thickness of the ice, or its volume per area.
+    """
+    hook = getattr(reader, "ice_read_kwargs", None)
+    if hook is not None and conc_var is not None:
+        return hook(conc_var=conc_var, floor=float(floor), scale=float(scale), thick_var=thick_var,
+                    thick_is_volume=thick_is_volume)
+    return {"keep_gaps": True} if mesh.sides is not None else {}
 
 
 def _apply_max_levels(mesh, mode, verbose: bool = False) -> None:
@@ -368,7 +402,8 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     reader gets them as ``extra_vars`` (assembled like ``mode.sample_vars``
     in the yearly layout, and the pure-ice layout rules), the HEALPix
     reader's ``scalar_names`` end with them (:func:`_scalar_names`); with
-    velocities on the cell sides they are opened like ``passive_vars``.  With
+    velocities on the cell sides, and for a reader that opens only the variables it is
+    named (:data:`_READER_OPENS_CONSUMED`), they are opened like ``passive_vars``.  With
     ``()`` (every other run) nothing changes.
 
     ``passive_vars`` (``ResolvedModules.primary_scalars``: the scalars of the
@@ -437,8 +472,10 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
     if getattr(config.data, "ncinput_eta", ""):
         _refuse_eta_file(reader, config)
         extra["eta_path"] = config.data.ncinput_eta
-    if reads_az and "diffusion" in inspect.signature(reader.open_dataset).parameters:
-        # the reader finds the files of the field from it (FESOM2: the
+    reads_kh_pair = diff.enabled and diff.scheme in ("em", "m1")
+    if ((reads_az or reads_kh_pair)
+            and "diffusion" in inspect.signature(reader.open_dataset).parameters):
+        # the reader finds the files of the fields from it (FESOM2: the
         # multi-year exact layout, Av.fesom.<year>.nc)
         extra["diffusion"] = diff
     if "mesh" in inspect.signature(reader.open_dataset).parameters:
@@ -452,8 +489,12 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         extra["extra_vars"] = tuple(str(n) for n in extra_vars)
     extra.update(_time_option_kwargs(config))
     extra.update(_dry_mask_kwargs(config))
-    in_mode = ((*extra_vars, *passive_vars) if extra_vars and mesh.sides is not None
-               else passive_vars)
+    in_mode = passive_vars
+    if extra_vars and (config.mesh.type in _READER_OPENS_CONSUMED or mesh.sides is not None):
+        in_mode = (*extra_vars, *passive_vars)
+    beach = getattr(config.numerics, "beaching", None)
+    if beach is not None and beach.enabled and beach.dry_mask_var and mesh.sides is not None:
+        in_mode = (*in_mode, str(beach.dry_mask_var))       # one value per cell
     var_kh = kh_field(diff)
     if var_kh is not None:
         in_mode = (*in_mode, var_kh)
@@ -2094,7 +2135,8 @@ def check_az_source(config, reader, mesh, ds) -> None:
             f"the dataset (variables: {sorted(ds.data_vars)})")
     check = getattr(reader, "check_var_az", None)
     if check is not None:
-        check(mesh, ds, var_az, start_records(config, ds))
+        mode = {"mode_cfg": config.mode} if "mode_cfg" in inspect.signature(check).parameters else {}
+        check(mesh, ds, var_az, start_records(config, ds), **mode)
     end = _levels_end(mesh)
     if end is not None:
         warnings.warn(
@@ -2723,7 +2765,7 @@ _ELEM_DIM_HINTS = frozenset(
 # Vertical / time dims that carry no horizontal location info; stripped
 # before a metadata-only spatial-dim classification.
 _VERTICAL_DIM_HINTS = frozenset(
-    ("time", "nz1", "nz", "sigma", "sigmam1", "sigma_lay", "depth", "level")
+    ("time", "nz1", "nz", "sigma", "sigmam1", "sigma_lay", "siglay", "siglev", "depth", "level")
 )
 
 
@@ -2828,7 +2870,7 @@ def _resolve_kh_var_name(ds, override: Optional[str], defaults):
 
 
 def _read_kh_fields(ds, timestep, mesh, diffusion):
-    """Load (kh_zonal, kh_meridional, kh_layout) from a dataset.
+    """Load (kh_zonal, kh_meridional, kh_layout) from a dataset, times ``diffusion.var_kh_factor``.
 
     Returns ``None`` when ``diffusion`` is None, disabled, or no Kh
     variables are present.  Reader call sites can pass the result
@@ -2940,6 +2982,8 @@ def _read_kh_fields(ds, timestep, mesh, diffusion):
                 "docs/coordinate_frame.md §3.",
                 RuntimeWarning,
             )
+    if (factor := kh_factor(diffusion)) != 1.0:
+        kh_x, kh_y = kh_x * factor, kh_y * factor
     return kh_x, kh_y, layout_x
 
 

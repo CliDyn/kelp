@@ -132,7 +132,7 @@ def test_forward_backward_returns_to_the_start(tmp_path):
     free_sink, free_rise = sink & (z0 < 21.2), ~sink & (z0 > 14.4)
     np.testing.assert_allclose(z_end[free_sink], z0[free_sink] + 28.8, rtol=0, atol=1e-9)
     np.testing.assert_allclose(z_end[free_rise], z0[free_rise] - 14.4, rtol=0, atol=1e-9)
-    assert (z_end[sink & ~free_sink] == H_FB).all()
+    assert (z_end[sink & ~free_sink] == np.nextafter(H_FB, 0.0)).all()
     assert (z_end[~sink & ~free_rise] == 0.0).all()
 
     rows = [(lon, lat, z, 0.0, 1.0, 0.0, ws) for lon, lat, z, ws in
@@ -353,7 +353,7 @@ def _assert_declared(t: dict, outcomes, z_bot: float):
                                    if o == outcomes[0]])
     on_bed = np.isin(t["status"], [ref.BED[o][0] for o in ("to_settled", "to_retired")
                                    if o == outcomes[1]])
-    assert (t["z"][on_top] == 0.0).all() and (t["z"][on_bed] == z_bot).all()
+    assert (t["z"][on_top] == 0.0).all() and (t["z"][on_bed] == np.nextafter(z_bot, 0.0)).all()
 
 
 @pytest.mark.parametrize("case", list(SMOKE))
@@ -514,7 +514,7 @@ def test_reasons_budget_and_end_record(run, tmp_path):
                        np.where(np.isin(st, (SETTLED, RETIRED)), BOTTOM_HIT, 0))
     assert t["reason"] is not None
     np.testing.assert_array_equal(t["reason"], reasons)
-    assert (t["z"][np.isin(st, (SETTLED, RETIRED))] == 50.0).all()
+    assert (t["z"][np.isin(st, (SETTLED, RETIRED))] == np.nextafter(50.0, 0.0)).all()
     assert (t["z"][st == SURFACED] == 0.0).all()
     if outcomes[0] == "clamp_alive":
         assert t["z"][0, 0] == 0.0 and t["z"][1, 3] == 0.0
@@ -543,7 +543,7 @@ def test_reasons_budget_and_end_record(run, tmp_path):
             assert end_n[p] == int(held[0]) + 1, p
             assert ends[end_status[p]] == NAMES[int(st[p, -1])], p
             assert int(s["end_reason"].values[p]) == BOTTOM_HIT
-            assert float(s["end_z"].values[p]) == 50.0
+            assert float(s["end_z"].values[p]) == np.nextafter(50.0, 0.0)
         else:
             assert (end_n[p], end_status[p]) == (-1, 0), p
 

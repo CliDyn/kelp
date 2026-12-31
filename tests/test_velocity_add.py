@@ -7,7 +7,7 @@ sample (``time_dir·U_phys``) and ``S`` the term the module returns (also
 each step (the generic RK driver), logs the integrator family per step (never
 persisted), writes ``velocity_add_modules`` and refuses the configurations
 this version does not define: meshes other than FESOM2 and HEALPix, the
-HEALPix pixel geometry, ``rk45``, the PCHIP reconstruction, depth-linear u/v,
+HEALPix pixel geometry, ``rk45``, the PCHIP reconstruction,
 the combined diffusion composition, a masked primary beside a velocity term,
 and every statistics item that reads ``u`` / ``v`` (the primary sample, not
 the particle's velocity).
@@ -509,16 +509,10 @@ def test_resume_across_family_change_bytes_equal(tmp_path, probe):
 # ---------------------------------------------------------------------------
 
 _SCOPE = {
-    "fesom14": (lambda d: d["mesh"].update(type="fesom14"),
-                "modules.stage_probe: velocity terms run on FESOM2 and HEALPix meshes and with "
-                "velocities on the cell sides in this version (mesh fesom14, vertical 2d); "
-                "valid: mesh.type fesom2 or healpix, or a mesh with velocities on the cell "
-                "sides"),
-    "fesomc": (lambda d: d["mesh"].update(type="fesomc"),
-               "modules.stage_probe: velocity terms run on FESOM2 and HEALPix meshes and with "
-               "velocities on the cell sides in this version (mesh fesomc, vertical 2d); "
-               "valid: mesh.type fesom2 or healpix, or a mesh with velocities on the cell "
-               "sides"),
+    "nemo": (lambda d: d["mesh"].update(type="nemo"),
+                "modules.stage_probe: no velocity can be added to the current on this mesh in this "
+                "version (mesh nemo, vertical 2d); valid: mesh.type fesomc, fesom2, fvcom, "
+                "healpix, fesom14, or a mesh with velocities on the cell sides"),
     "pixel": (lambda d: d["mesh"].update(type="healpix", healpix_geometry="pixel"),
               "modules.stage_probe: velocity terms on a HEALPix mesh need the dual geometry "
               "(mesh.healpix_geometry pixel); valid: mesh.healpix_geometry: dual"),
@@ -530,9 +524,6 @@ _SCOPE = {
     "pchip": (lambda d: d["numerics"].update(temporal_reconstruction="pchip"),
               "modules.stage_probe: the PCHIP reconstruction is not supported with velocity terms "
               "in this version; valid: numerics.temporal_reconstruction: linear"),
-    "uv_linear": (lambda d: d["mode"].update(Fdrift2D=False, Fdrift3D=True, uv_vertical="linear"),
-                  "modules.stage_probe: depth-linear u/v is not supported with velocity terms in "
-                  "this version; valid: mode.uv_vertical: layer"),
     "combined": (lambda d: d["numerics"].update(
         integrator="euler", diffusion={"enabled": True, "scheme": "em",
                                        "composition": "combined"}),
@@ -574,7 +565,7 @@ def _cli_raise(args):
 def test_scope_refusals(tmp_path, probe, row):
     """Each row of the refusal table, in ``kelp info`` and ``kelp run``, with the exact
     message and no output: a mesh other than FESOM2 and HEALPix, the HEALPix pixel geometry,
-    ``rk45`` (the capability matrix), the PCHIP reconstruction, depth-linear u/v, the
+    ``rk45`` (the capability matrix), the PCHIP reconstruction, the
     combined composition, and a module holding the masked primary beside a velocity term
     (the pair rule ``masked_primary_add``).  Red on the old source: every row but rk45
     accepted.  Mutant: a row dropped from ``_check_velocity_terms`` -> red."""

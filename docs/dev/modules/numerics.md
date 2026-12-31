@@ -47,6 +47,8 @@
   (vertical first, then `nearest`, `leastsq`, `barycentric` or `idw` across the
   neighbours, bottom-aware). Notes: [numerics.md](../numerics.md); the `w_interp`
   validation against its method map: [config.md](../config.md).
+- **`numerics/bed.py`** — the bed of the cell that holds a particle on z-levels (`CellBed`, `bed_of`, `beds_at`,
+  `shallowest_around`). Ask `bed_of`, never the metadata keys. Notes: [engine/bed.md](../engine/bed.md).
 - **`numerics/ceiling.py`** — base of the ice per element (`Ceiling`, `ceiling_of`, `tops_at`)
   and `fill_above`, by which a node reads water above its base. Trap: ask
   `ceiling_of`, never the metadata keys. Notes: [engine/ice_shelves.md](../engine/ice_shelves.md).
@@ -131,6 +133,11 @@
   (`data.maps`, `LonLatMap`): bilinear point value (`map_centre` via
   `numerics/bilinear.py`) and least finite value within a great-circle radius
   (`map_least`, `@njit(parallel=True)`). Notes: [numerics/sampling.md](../numerics/sampling.md).
+- **`numerics/read_columns.py`** — blends in time only the columns a 3-D unfused
+  stage reads (`columns_pay`, `reading_columns`, `w_columns`, `release`, `buffers`),
+  filling thread-local NaN buffers for the particles' stencils and falling back to a
+  whole-field blend when many particles make per-column fills dearer. Notes:
+  [integrators/step_functions.md](../integrators/step_functions.md).
 - **`numerics/integrators.py`** — Euler, RK2, RK4, RK45: fused Numba kernels and
   unfused paths, failure handling (`OUTSIDE` + `failure_reason`), diffusion
   composition, time-aware stages. `step(...)` returns a new state. Notes:

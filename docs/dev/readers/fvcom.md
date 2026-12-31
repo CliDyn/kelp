@@ -1,9 +1,9 @@
 # Developer notes — readers: FVCOM
 
-> **Covers:** the package `readers/fvcom/` and `readers/_sigma.py`: mesh, projections, sigma levels, the clock, the names of the run's dataset, checks.
+> **Covers:** the package `readers/fvcom/` and `readers/_sigma.py`: mesh, projections, sigma levels, the clock, the names of the run's dataset, wind and ice as streams, w from continuity, `viscofh`, checks.
 > **Does not cover:** how to set up a run: user guide [fvcom.md](../../fvcom.md).
 > **Index:** [readers.md](../readers.md); the interface: [interface.md](interface.md).
-> **Code:** `src/kelp/readers/fvcom/reader.py:FvcomReader`, `src/kelp/readers/fvcom/_mesh.py:load`, `src/kelp/readers/fvcom/_declare.py`, `src/kelp/readers/_sigma.py:layer_mean`.
+> **Code:** `src/kelp/readers/fvcom/reader.py:FvcomReader`, `src/kelp/readers/fvcom/_mesh.py:load`, `src/kelp/readers/fvcom/_continuity.py:w_from_continuity`, `src/kelp/readers/fvcom/_ice.py:elements_with_ice`, `src/kelp/readers/fvcom/_declare.py`, `src/kelp/readers/_sigma.py:layer_mean`.
 
 The rules below name the file of the FVCOM source they come from.
 
@@ -36,7 +36,7 @@ milliseconds. The hour in the units of `Itime` is not added. Units without a dat
 | `w` | `mode.var_w` or `omega`, positive up in the files | nodes, levels |
 | `eta` | `mode.var_eta` or `zeta` | nodes |
 | `dry_nodes` | `1 - wet_nodes` | nodes |
-| sampled names, `var_az` | the same name | nodes |
+| sampled names, `var_az`, `var_kh`, `var_kh_zonal`, `var_kh_meridional` | the same name | nodes |
 
 Fields are placed by the names of their dimensions, so a variable on the elements cannot be taken for one on the nodes. The step is the sigma step of the core
 (`ds/dt = W / H`); `omega` is the flow through a level in m/s (`mod_lag.F` divides it by the depth), not a rate as its unit says.
@@ -44,8 +44,27 @@ Files whose title says `Average output file!` get `cell_methods: time: mean` on 
 
 `_sigma.layer_mean(field, sigma)` is the mean weighted by the thickness of the layers; `fesomc.py` uses it too.
 
+## w from continuity (`_continuity.py`)
+
+- `boxes(...)` once per mesh (`FvcomGrid.boxes`, only with `mode.w_source: continuity`): the box around a node is bounded by the lines from the middles of the edges to the centres of the triangles, as the
+  tracer box of the model. The thickness of a layer in a triangle is the mean share of its three nodes times the mean of `h + zeta`.
+- `w_from_continuity` sums the gain of the boxes from the surface down and gives every layer its share of the gain of the whole column: `w = f - levels * f[-1]`. That is the rise of the surface divided by the
+  shares, so no second record of `zeta` is read, w is 0 at both ends, and an error of the balance of the files is spread by the thickness. `vertvl_edge.F` spreads it evenly over the levels; by share the result lies nearer to `omega` of the Gulf of Maine.
+- *Edge of the mesh:* the files do not tell the coast from the open boundary. At a node on the edge the water through the edge is counted where that leaves less than `OPEN` (0.4) of the sum of the layers' gains and losses.
+- All layers are read, also with `mode.max_levels`: the sum needs them.
+
+## Wind and ice as streams (`_ice.py`)
+
+`FvcomReader` is a `NodeStreams`. `elements_with_ice` repeats the mask of the model (`mod_ice2d.F`, `ISICEC`): two of the three nodes and the mean of the three have ice, or the element moves. `STREAM_ICE` = `vice`,
+`vsno`: opened where the files hold them, for the least mass. In a pure-ice run (`mode.var_u: uuice`), `open_dataset` opens `aice` (and `STREAM_ICE` where present), `probe_uv_layout` returns `"node"`, and `read_velocities` averages the ice speeds onto the nodes weighted by `element_areas * elements_with_ice`. Tests: `tests/test_sigma_sea_ice.py`.
+
+## `viscofh`
+
+`viscofh` is the deformation times the area (`mod_main.F`, `viscofh.F`); the tracer equations multiply it by `FACT * NN_HVC`, for salt and heat without the Prandtl number of the momentum. So `_check_diffusion` asks for
+`numerics.diffusion.var_kh_factor`, the coefficient of the namelist, even when it is 1.
+
 ## Tests
 
 `tests/test_fvcom_reader.py`, files from `tests/_fvcom_files.py` (`write`: the layout of `mod_ncdio.F`; `write_fesomc`: the same flow as a FESOM-C file). The
 main check compares the tracks of the two. Per-node sigma levels: `tests/test_fvcom_node_levels.py` (whole runs, files from `tests/_node_levels.py`) and
-`tests/test_sigma_nodes.py` (kernels and steps).
+`tests/test_sigma_nodes.py` (kernels and steps). w from continuity: `tests/test_fvcom_continuity.py`. Modules: `tests/test_sigma_modules.py`, `tests/test_sigma_icebergs.py`; varying mixing: `tests/test_sigma_hastings.py`.

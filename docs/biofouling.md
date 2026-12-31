@@ -182,7 +182,7 @@ Preflight therefore emits a recorded `OuterGuard("biofilm-depth coupling", ...)`
 
 ### 4.3 Layer-crossing counter and optional `guard.w_max`
 
-On every step where a particle starts `ALIVE` with valid temperature and salinity, KELP checks whether `|bf_w| * |dt| > guard.layer_fraction * layer_dz` (strict inequality; `guard.layer_fraction` defaults to `0.5`, and `layer_dz` is the thickness of the model z-level layer holding the particle at step start). Each exceeding particle-step increments `bf_layer_cross_steps`.
+On every step where a particle starts `ALIVE` with valid temperature and salinity, KELP checks whether `|bf_w| * |dt| > guard.layer_fraction * layer_dz` (strict inequality; `guard.layer_fraction` defaults to `0.5`, and `layer_dz` is the thickness of the model layer holding the particle at step start (on sigma or moving layers, that of the moment)). Each exceeding particle-step increments `bf_layer_cross_steps`.
 
 Because `r_tot` and `bf_w` grow dynamically with the biofilm, `biofouling` has no built-in static speed bound. If you supply `guard.w_max` (m s⁻¹, positive), preflight emits an `OuterGuard("layer crossing", ...)` warning whenever `|dt| > guard.layer_fraction * dz_min / guard.w_max` and (when vertical `A_z` diffusion is enabled) a `"warn"` `SubstepGuard("layer crossing", ...)` against `dt_sub`. Without `guard.w_max`, `biofouling_guard_w_max` is recorded as `"none"` and only `bf_layer_cross_steps` monitors layer crossings.
 
@@ -222,7 +222,7 @@ KELP never guesses unknown biogeochemical or temperature units. Factors convert 
 |---|---|---|
 | `algae`, `npp_denom` | `mmol/m3`, `mmol m-3`, `mmol m**-3`, `mmol m^-3` (`1`); the same four spellings with `mol` (`1e3`) | `algae_units`: `mmol_m3` (`1`), `mol_m3` (`1e3`) |
 | `npp` | `mmol/m3/s`, `mmol m-3 s-1`, `mmol m**-3 s**-1` (`1`); the same three spellings with `mol`, and `molC/m3/s` (`1e3`) | `npp_units`: `mmol_m3_s` (`1`), `mol_m3_s` (`1e3`), `mmol_m3_d` (`1/86400`), `mol_m3_d` (`1e3/86400`), `mgC_m3_d` (`1/(12.011 * 86400)`, requires `basis: carbon`) |
-| `temp_var` | Kelvin: `K`, `kelvin`, `Kelvin` (offset `273.15`); Celsius: `degC`, `deg_C`, `degree_C`, `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C` (offset `0.0`) | None (missing or other `units` attribute is refused) |
+| `temp_var` | Kelvin: `K`, `kelvin`, `Kelvin` (offset `273.15`); Celsius: `degC`, `deg_C`, `degree_C`, `degrees_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`, `grad C`, `°C` (offset `0.0`) | None (missing or other `units` attribute is refused) |
 | `salt_var` | Any but kg/kg (`kg/kg`, `kg kg-1`, …), which is refused | Interpreted via `data.ts_convention` (`eos80` practical salinity vs `teos10` Absolute Salinity) |
 
 Rules on units:
@@ -311,8 +311,8 @@ The state is `44` bytes per particle, all in the restarts. The module draws no r
 
 ## 8. Supported setups, module combinations, and backward runs
 
-- **3-D only, on z-levels or the layers of `roms`:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or `lonlat_centre`, capability row `side_3d_biofouling`, with `roms` `side_terrain`, `docs/cgrid_modules.md`) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
-  - Refused in 2-D, on sigma meshes (`fesomc`, `fvcom`; capability rows `biofouling_2d` and `sigma_other`), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
+- **3-D only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `fesomc`, `fvcom` (row `sigma_nodes`), `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or `lonlat_centre`, capability row `side_3d_biofouling`, with `roms` `side_terrain`, `docs/cgrid_modules.md`) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
+  - Refused in 2-D (capability row `biofouling_2d`) and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
   - Refused with `numerics.integrator: rk45` (row `rk45`) and `numerics.temporal_reconstruction: pchip` (because primary passive `temp`/`salt` sampling is not defined with PCHIP).
   - `time.on_exhausted: cycle` is allowed, with BGC fields from the primary dataset or from `bgc_stream`, which repeats with the ocean ([aux_streams/repeating.md](aux_streams/repeating.md)); the seam counts as an interval between records.
 - **Incompatible modules:**

@@ -42,12 +42,16 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     tree. Every file's header is read, and the files are grouped by the variables they hold, never by their
     names. Only the variables the run \emph{consumes} are opened: $u$ and $v$ (\conf{mode.var\_u},
     \conf{var\_v}, default \code{uo}, \code{vo}), in three dimensions $\Wvel$ (\code{wo}), the sea-surface
-    height (\code{zos}) when a file holds it, every \conf{mode.sample\_vars} entry and, with beaching enabled,
+    height (\code{zos}) when a file holds it, every \conf{mode.sample\_vars} entry, in three dimensions
+    a vertical diffusivity \conf{diffusion.var\_az} (\code{Kv} in \code{<runid>.<year>.oce.diag.nc} on an ASCII mesh,
+    whose segment values are mapped onto the levels and whose snapshots blend linearly in time onto the records of $u$,
+    or a level-wise field on its levels; broken diagnostic \code{time} axes and negative wet values are refused), and, with beaching enabled,
     \conf{beaching.dry\_mask\_var}; a required variable that no file holds is refused, and the message lists
     what the files do hold. Two data forms are recognised from the dimensions: level-wise files
     $(\text{time},\text{depth},\text{node})$, such as the published CMIP6 output, and the raw writer's
     vectors over the three-dimensional nodes $(\text{time},\text{nodes\_3d})$, which are mapped onto the
-    levels through the index table of the ASCII mesh. Model restart files, the mean files of an older model
+    levels through the index table of the ASCII mesh (plus two-dimensional surface fields such as \code{siu}/\code{siv} in
+    two-dimensional runs). Model restart files, diagnostic mixing files for anything other than \conf{var\_az}, the mean files of an older model
     branch whose frame and time axis cannot be checked, and files whose layouts, levels or node coordinates
     disagree are refused. Every record of every variable is compared with the static wet mask of the mesh
     on every level before anything is changed; only then are $u$, $v$ and $\Wvel$ set to zero below the bed
@@ -57,7 +61,7 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     mean (\conf{mode.sigma\_mean}) or the surface. Without \code{zos} the surface height is zero. The
     reader resolves the time each record represents itself (\cref{sec:input-timeavg}). Refused before the
     output file exists: the \conf{em} and \conf{m1} diffusion schemes, since FESOM~1.4 output holds no
-    diffusivity fields, and \conf{beaching.use\_eta} without a sea-surface height; the offline
+    horizontal diffusivity fields for them, and \conf{beaching.use\_eta} without a sea-surface height; the offline
     reconstruction of $\Wvel$ refuses FESOM~1.4 meshes, whose output holds \code{wo} itself.
   \item[FESOM-C] One NetCDF file carries the mesh and the forcing; separate files for $v$ and $w$ may be
     merged in. A vertical diffusivity named by \conf{diffusion.var\_az} is read on the nodes and the sigma interfaces,
@@ -109,7 +113,7 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     files of their own. The model counts seconds: the date of second 0 comes from the global attribute \code{start\_date} or from
     \conf{mesh.time\_origin}, else the run works without dates. In files of averages (\code{AveragedTimeInterval}) the first record is a
     snapshot of the start, not an average, and is left out. \conf{data.ncinput\_w} is refused.
-  \item[MOM6] (\conf{mom6}) \conf{mesh.meshpath} is the static file of the run, \conf{data.ncinput} the files of \code{umo}, \code{vmo} and
+  \item[MOM6] (\conf{mom6}) \conf{mesh.meshpath} is the static file of the run, or a CMIP6 \code{deptho} file with cell corners; \conf{data.ncinput} holds the files of \code{umo}, \code{vmo} and
     \code{ssh}, for a 2-D run of \code{ssu} and \code{ssv}, in any order. The model stamps a mean at the centre of its window: set
     \conf{data.time\_stamp: centre} and \conf{data.time\_window}. \conf{data.ncinput\_w} is refused.
   \item[ICON-O] (\conf{icon}) \conf{mesh.meshpath} is the grid file of the ocean or an output file with the corners of the triangles, \conf{data.ncinput} the files
@@ -120,6 +124,8 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     \code{Itime2} where the files hold them, because \code{time} in days is wrong by minutes in single precision. The records are
     snapshots; files of means are stamped at the end of their window and need \conf{time\_averaging: mean}. For tidal flats the reader makes the
     mask \code{dry\_nodes}, 1 where \code{wet\_nodes} is 0, for \conf{beaching.dry\_mask\_var}.
+    With \conf{reader: fvcom} in \conf{data.aux\_streams} the same files give the wind and the sea ice (\cref{sec:surf-streams}); files without \code{omega}
+    run in three dimensions with \conf{mode.w\_source: continuity} (\cref{eq:vert-continuity}).
   \item[ROMS and CROCO] (\conf{roms}) \conf{mesh.meshpath} is a history file of the run, or its grid file, which then takes the layers from the first
     data file. \conf{data.ncinput} takes a file, a glob or a list and holds \code{u}, \code{v} and \code{zeta}; \conf{data.ncinput\_v} and
     \conf{data.ncinput\_scalars} are for files of their own. A first record that repeats the last one of the file before is left out. An average is stamped at
@@ -128,14 +134,15 @@ without loading the field arrays, and a snapshot is materialized only when a ste
   \item[Currents at cell centres] (\conf{lonlat\_centre}) \conf{data.ncinput} takes a file, a store, a glob or a list; the velocities are
     found by their CF \code{standard\_name}, then by the names \code{uo}, \code{vo}, \code{wo}. \conf{data.ncinput\_v},
     \conf{data.ncinput\_w} and \conf{data.ncinput\_scalars} name other files on the same points and times. The static file with the
-    sea floor is \conf{mesh.meshpath}, required in three dimensions.
+    sea floor is \conf{mesh.meshpath}, required in three dimensions and for pure sea-ice runs.
 \end{description}
 A reader may supply a light \fn{ReaderDeclaration} (\srcfile{readers/\_declare.py}) naming its own keys of
 the \conf{mesh} section, its velocity layout, the form of its layers (\code{vertical}), any YAML spelling normalizations, transport-seeding checks,
 its default \conf{time\_averaging} and stamp hint, whether the model stamps its means at the centre of the
 averaging window (\code{stamps\_centred}), whether it reads \conf{diffusion.var\_az} (\code{var\_az}),
 whether it accepts \conf{data.ncinput\_scalars} (\code{scalar\_files}), whether it computes $\Wvel$ from continuity
-(\code{computes\_w}) and how an eddy-induced velocity is called in the files (\code{eddy\_velocity}), without importing \code{xarray} or
+(\code{computes\_w}, or on request via \code{w\_from\_continuity}), whether it declares \code{velocity\_terms},
+\code{node\_streams} or \code{clock\_from\_files}, and how an eddy-induced velocity is called in the files (\code{eddy\_velocity}), without importing \code{xarray} or
 the reader itself; a separate \conf{data.ncinput\_u} is accepted by any reader whose \fn{open\_dataset} takes
 \code{u\_path}. A reader may also provide optional static methods: \fn{check\_run} (run-level refusals before
 the dataset is opened, called through \fn{refuse\_run} in \srcfile{side\_checks.py}), \fn{check\_var\_az}
@@ -390,8 +397,11 @@ stencil and the read-ahead window and releases the rest (\cref{sec:temp-prefetch
 fraction $\interpfrac$ the step receives a lazy view of the pair rather than an interpolated field: each field
 is blended, $(1-\interpfrac)\,a+\interpfrac\,b$, the first time a consumer reads it and is then cached, and a
 field that no consumer reads is never blended --- the two-dimensional fused kernels, the
-three-dimensional barycentric RK2 kernel and the three-dimensional steps on C-grid meshes read none, the fused three-dimensional Euler kernel reads the
-blended velocities, and the beaching hook the surface height and a dry mask. At a snapshot, to within $10^{-12}$ in $\interpfrac$, the snapshot itself is passed. With the
+three-dimensional barycentric RK2 kernel, the three-dimensional steps on C-grid meshes, and the unfused
+three-dimensional steps with linear time interpolation (\srcfile{numerics/read\_columns.py}, which also
+takes over from the fused three-dimensional Euler kernel when column blending is cheaper) read no
+whole-field velocity blend, whereas a whole-field blend is formed when many particles sit on a small mesh,
+under PCHIP on unfused paths, or when the beaching hook reads the surface height and a dry mask. At a snapshot, to within $10^{-12}$ in $\interpfrac$, the snapshot itself is passed. With the
 view come the target snapshot and the time to it (\cref{sec:temp-linear}). Large blends run as a parallel
 loop that is bit-identical to the array expression; fields stored in single precision are blended serially.
 
@@ -407,7 +417,8 @@ HEALPix hook and the rule for the vertical axes are \fn{HealpixReader.prepare}, 
 \fn{\_level\_rule} in \srcfile{readers/healpix.py}; the
 midpoint shift (\fn{\_shift\_to\_midpoints}), the start date (\fn{\_resolve\_start\_date}), the payload
 (\fn{\_build\_vel\_payload}) and the cache \fn{\_VelCache} are in \srcfile{tracking.py}; the lazy view
-\fn{LazyLerpField} and its blend are in \srcfile{core/io.py}.}
+\fn{LazyLerpField} and its blend are in \srcfile{core/io.py}; on-demand three-dimensional column blending
+is in \srcfile{numerics/read\_columns.py}.}
 
 \section{Sharing snapshots between processes}\label{sec:input-shared}
 

@@ -798,7 +798,8 @@ def _trench_beds():
 
 
 def _line_beds():
-    """Node beds: the line of deep nodes, the rest shelf."""
+    """Node beds: the line of deep nodes, the rest shelf (every triangle at the line is deep, so
+    that a particle can be below the bed of a vertex)."""
     i = np.arange(NX_T * NY_T) % NX_T
     j = np.arange(NX_T * NY_T) // NX_T
     deep = (j == LINE_ROW) & (i >= TRENCH_I0) & (i <= TRENCH_I1)
@@ -869,7 +870,8 @@ def test_trench_wall_keeps_speed(tmp_path, layout, uv_interp, bc):
     ``barycentric`` leaves the shelf nodes out); in layer mode they read
     the shelf's zeros below its bed and are slower.  At the east end of
     the trench (``leastsq``: fewer than three wet ring elements, their
-    area mean; ``barycentric``: the wet vertices) the speed is ``U`` too.
+    area mean; ``barycentric``: the wet vertices) the speed is ``U`` too,
+    until the end of the trench holds the particle.
     (``edge_leastsq``'s end wall, across the flow, brakes it as a coast
     does.)  ``edge_leastsq_bc: noslip`` brakes at every wall by design: the
     recorded ``vel_u`` is the hand value of the no-slip fit
@@ -890,7 +892,8 @@ def test_trench_wall_keeps_speed(tmp_path, layout, uv_interp, bc):
     0.28 .. 0.63 ``U T``."""
     path = tmp_path / "fesom.mesh.diag.nc"
     if layout == "node":
-        mesh_path = _write_mesh(path, NX_T, NY_T, LEVELS_T, SHELF,
+        tri = synth.grid_geometry(NX_T, NY_T, GRID0, GRID0, STEP)[2]
+        mesh_path = _write_mesh(path, NX_T, NY_T, LEVELS_T, _line_beds()[tri - 1].max(axis=1),
                                 node_bed=_line_beds())
     else:
         mesh_path = _write_mesh(path, NX_T, NY_T, LEVELS_T, _trench_beds())
@@ -942,11 +945,13 @@ def test_trench_wall_keeps_speed(tmp_path, layout, uv_interp, bc):
                       & (dx.sum(axis=1) < 0.8 * U_T * N_STEPS_T2 * DT)), (
             dx.sum(axis=1) / (U_T * N_STEPS_T2 * DT))
         return
-    # free slip: every step moves U dt east
+    # free slip: every step moves U dt east, but none over the end of the trench
     quantum = (_wrap_quantum(lon[:, 1:]) * np.cos(lat[:, 1:] * DEG2RAD)
                * M_DEG)
-    assert np.all(np.abs(dx - U_T * DT) <= 1e-12 * U_T * DT + quantum), (
-        np.abs(dx / (U_T * DT) - 1.0).max())
+    step = U_T * DT / (np.cos(lat[:, 1:] * DEG2RAD) * M_DEG)
+    want = np.where(lon[:, :-1] + step < GRID0 + (TRENCH_I1 + 1) * STEP, U_T * DT, 0.0)
+    assert np.all(np.abs(dx - want) <= 1e-12 * U_T * DT + quantum), (
+        np.abs((dx - want) / (U_T * DT)).max())
     # layer mode: slower than U, every main particle
     t_l = runs["layer"]
     n_main = len(main)

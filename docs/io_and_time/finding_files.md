@@ -45,7 +45,8 @@ they hold — never by their names — so the u files are the files holding
 `mode.var_u` (default `uo`), wherever they sit and whatever they are called;
 only the variables the run consumes are opened. Each variable's records are
 then placed in time on their own (next section) and must match those of u
-exactly.
+exactly, except a vertical diffusivity (`numerics.diffusion.var_az`), which is
+blended linearly in time onto u's records ([diffusion.md](../diffusion.md) §7).
 
 Because the FESOM2 directory case picks files by a **prefix glob** (`u*`, `v*`, …) and
 takes the *first sorted match*, it is possible to point it at a directory where

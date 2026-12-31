@@ -653,33 +653,33 @@ def test_backends_imported_only_for_drivers(tmp_path):
 
 # --- 10. the run's own refusals, the direct API and the outer guards ------------------------------
 
-def test_var_az_off_fesom2_refused_before_the_first_record(sandbox, tmp_path, monkeypatch,
-                                                           capsys):
-    """An ``A_z`` field (``var_az``) with the column step's kick on a reader the run refuses it on
-    (a 3-D HEALPix run with ``sinker``): ``kelp info`` exits 1 with ``error:`` and the run's own
-    refusal text, and ``run_tracking`` raises the same text, before the first record is read."""
+def test_var_az_on_the_layers_refused_before_the_first_record(sandbox, tmp_path, monkeypatch,
+                                                              capsys):
+    """An ``A_z`` field (``var_az``) the reader cannot take, with the column step's kick (a 3-D
+    HEALPix run with ``sinker`` and a field on the layers): ``kelp info`` exits 1 with ``error:``
+    and the run's own refusal text, and ``run_tracking`` raises the same text, before the first
+    record is read."""
     pytest.importorskip("healpy")
     from kelp.cli.main import main as cli_main
     from kelp.tracking import run_tracking
     from tests.test_healpix_3d import _store_3d
     from tests.test_healpix_reader import LEVELS_M
 
-    store = _store_3d(tmp_path, name="hp.nc")
+    store = _store_3d(tmp_path, name="hp.nc", with_theta=True)
     seeds = tmp_path / "seeds.dat"
     seeds.write_text("0.0 0.0 10.0\n")
     doc = {"mode": {"Fdrift2D": False, "Fdrift3D": True, "time_dir": 1.0},
            "mesh": {"type": "healpix", "meshpath": str(store), "levels": list(LEVELS_M)},
            "numerics": {"integrator": "rk2", "dt": 3600.0, "uv_interp": "barycentric",
                         "temporal_interp": True,
-                        "diffusion": {"enabled": True, "az_enabled": True, "var_az": "Av"}},
+                        "diffusion": {"enabled": True, "az_enabled": True, "var_az": "avg_thetao"}},
            "data": {"ncinput": str(store), "inicloud": str(seeds),
                     "output_path": str(tmp_path / "out.zarr"), "time_averaging": "instant"},
            "time": {"start_time_idx": 0, "n_steps": 2},
            "modules": {"sinker": {"w": 1e-3}}}
     path = tmp_path / "hp.yaml"
     path.write_text(yaml.safe_dump(doc, sort_keys=False))
-    message = ("diffusion.var_az: the reader of mesh.type 'healpix' reads no field of the vertical "
-               "diffusivity; valid: the constant az_const")
+    message = "diffusion.var_az='avg_thetao' ends in every column with the last layer of 'avg_uoe'"
     reads = []
     build = pre.build_context
 
@@ -694,12 +694,11 @@ def test_var_az_off_fesom2_refused_before_the_first_record(sandbox, tmp_path, mo
     assert f"error: {message}" in capsys.readouterr().err
     with pytest.raises(ValueError) as err:
         run_tracking(load_config(str(path)))
-    assert str(err.value) == message
+    assert str(err.value).startswith(message)
     assert reads == []
     assert not (tmp_path / "out.zarr").exists()
-    # one text for the run and `kelp info`
     from kelp.core.config import var_az_refusal
-    assert var_az_refusal("healpix") == message
+    assert var_az_refusal("healpix") is None
     assert var_az_refusal("fesom2") is None
 
 

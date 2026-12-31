@@ -17,7 +17,8 @@
   `verify_checkpoint`), the wall-clock budget (`WallBudget`, exit status 75) and the stop at SIGTERM (`StopFlag`,
   `install_sigterm`), and the outputs a run from step 0 replaces
   (`replaced_stores(config, output_path)`, printed by the run and `kelp info`; one path per realization from
-  `realization_path`). It never imports `kelp.tracking`. Notes: [tracking.md](../tracking.md).
+  `realization_path`), refused where one of them would replace what the run reads (`refuse_output_over_input`: mesh, `data`
+  paths, streams, maps, eddy velocity; also in `kelp info`). It never imports `kelp.tracking`. Notes: [tracking.md](../tracking.md).
 - **`side_checks.py`** — pre-output checks for side-velocity runs (`refuse_run`
   allow-list + optional `reader.check_run`, `check_layout` checking agreement of
   declaration, `mesh.sides`, `probe_uv_layout`, and 3-D `mesh.sigma` vs
@@ -67,7 +68,7 @@
   `ncinput_v` / `ncinput_w` / `ncinput_eta` / `ncinput_scalars`, the `var_az`
   diffusion block, the stamp options; then the reader's `prepare`, with the run's
   mode; for HEALPix the store of each variable read, `describe_stores`) without
-  importing `tracking.py`. Notes:
+  importing `tracking.py` (except `tracking.diffusion_line` when diffusion is enabled). Notes:
   [tracking.md](../tracking.md); what `kelp info` applies and prints (the grid-hash
   cell) in [config.md](../config.md) and [mesh.md](../mesh.md).
 

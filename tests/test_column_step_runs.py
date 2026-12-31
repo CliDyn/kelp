@@ -354,7 +354,7 @@ def test_column_step_position(sandbox, tmp_path):
         np.testing.assert_array_equal(z_beach, z_out)
     status = t["status"][:, -1]
     assert status[1] == S.BEACHED and status[2] == S.SETTLED, t["status"]
-    assert t["z"][2, -1] == 90.0, t["z"]
+    assert t["z"][2, -1] == np.nextafter(90.0, 0.0), t["z"]
 
 
 # ---------------------------------------------------------------------------
@@ -390,7 +390,7 @@ def test_outcomes_in_runs(side, outcome, status, reason, sandbox, tmp_path):
     paths = cr.run(cfg)
     t = cr.traj_arrays(paths["traj"])
     i = 0 if side == "surface" else 1
-    boundary = 0.0 if side == "surface" else 90.0
+    boundary = 0.0 if side == "surface" else np.nextafter(90.0, 0.0)
     assert t["status"][i, -1] == status, t["status"]
     if reason:
         assert t["failure_reason"][i, -1] == reason, t["failure_reason"]

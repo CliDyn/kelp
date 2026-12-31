@@ -135,16 +135,12 @@ _FIELD_HOOKS: FrozenSet[str] = frozenset({"update_state", "velocity_add", "verti
 #: the kernel inputs of a field sample and of its validity
 _FIELD_PREFIX = "field."
 _FIELD_OK_PREFIX = "field_ok."
-#: the inputs of update_state that exist only in a 3-D run, "on_bed" only on z-levels
+#: the inputs of update_state that exist only in a 3-D run
 _LAYER_INPUTS: Tuple[str, ...] = ("layer", "layer_dz", "on_bed")
 #: the stream evaluators of this version: requirements on a stream of the run's own mesh,
 #: expanded at resolution, exempt from the reader rule, evaluated by the core (the ice lock
 #: and the end-of-step evaluation)
 _STREAM_EVALUATORS: Tuple[str, ...] = ("masked_uv", "conc_at")
-#: the stream readers whose fields the core samples for a module: a latitude-longitude grid,
-#: the pixels of a HEALPix grid, and the nodes of the run's own mesh.  Any other reads the sea
-#: ice on the cells and sides of that mesh (``readers._sides.SideStreams``)
-_SAMPLED_STREAM_READERS: Tuple[str, ...] = ("cf_latlon", "fesom2", "healpix")
 #: the fixed head of the outputs of a post_step kernel: a status proposal and, optionally, its
 #: depth; the writes (properties of the kernel's module and mask.<name> outputs) follow the head
 POST_STEP_OUTPUTS: Tuple[Tuple[str, ...], ...] = (("status", "reason", "z"), ("status", "reason"))
@@ -1274,15 +1270,12 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
                     why = _ice_input_refusal(x, ice_source)
                     if why is not None:
                         raise ValueError(f"{where}: {why}")
-                if hook == "update_state" and x in _LAYER_INPUTS and (
-                        vertical == "2d" or (vertical == "sigma" and x == "on_bed")):
+                if hook == "update_state" and x in _LAYER_INPUTS and vertical == "2d":
                     if facts is not None:
                         # a run the capability matrix refuses is told so first
                         capabilities.check_capabilities(facts, names, capability_names={
                             n: parts[n].get("capability_name", n) for n in names})
-                    raise ValueError(f"{where}: reads {x}; layer and layer_dz need a 3-D run, "
-                                     "on_bed a 3-D run on z-levels or on layers that "
-                                     "follow the bottom")
+                    raise ValueError(f"{where}: reads {x}; layer, layer_dz and on_bed need a 3-D run")
                 wrong = {"bed_layer_dz": two_d or facts is None or facts.mesh != "side",
                          "bed_layer_share": vertical != "sigma"}
                 if facts is not None and wrong.get(x):
@@ -1548,7 +1541,7 @@ def _check_column_facts(primary_fields: Sequence[PrimaryField],
                         column_fields: Sequence[ColumnField], facts: RunFacts) -> None:
     """The run facts the averages over a depth and the samples at a property's depth need;
     refuses (ValueError) the first that does not hold: a 3-D run (not for ``column_top``), a
-    FESOM2 or HEALPix dual mesh (``column_bottom`` also on sigma), for a velocity
+    mesh whose reader declares ``velocity_terms`` (HEALPix: the dual one), for a velocity
     ``numerics.uv_interp`` barycentric or leastsq,
     for the mean of a scalar ``numerics.sample_interp`` barycentric or nearest.  With velocities
     on the cell sides only the first: there every field is taken from the containing cell."""
@@ -1566,16 +1559,15 @@ def _check_column_facts(primary_fields: Sequence[PrimaryField],
                              f"{f.depth_from} needs a 3-D run; valid: mode.Fdrift3D: true")
     if facts.mesh == "side":
         return
+    from ..readers._declare import velocity_term_types
+    types = velocity_term_types()
     for f in (*column_fields, *at_depth):
-        if facts.vertical == "sigma" and getattr(f, "evaluator", None) == "column_bottom":
-            continue
-        if (facts.mesh not in ("fesom2", "healpix")
+        if (facts.mesh not in types
                 or (facts.mesh == "healpix" and facts.healpix_geometry != "dual")):
             shown = facts.mesh + (f" {facts.healpix_geometry}" if facts.mesh == "healpix" else "")
-            raise ValueError(f"modules.{f.module}: averages over a depth and samples at a "
-                             "property's depth run on FESOM2 and HEALPix dual meshes and with "
-                             f"velocities on the cell sides in this version (mesh {shown}); valid: "
-                             "mesh.type fesom2, or healpix with mesh.healpix_geometry: dual, "
+            raise ValueError(f"modules.{f.module}: averages over a depth and samples at a property's "
+                             f"depth do not run on this mesh in this version (mesh {shown}); valid: "
+                             f"mesh.type {', '.join(types)} (healpix with mesh.healpix_geometry: dual), "
                              "or one with velocities on the cell sides")
     for f in column_fields:
         if f.source_var is None and facts.uv_interp not in ("barycentric", "leastsq"):
@@ -1635,7 +1627,9 @@ def _check_stream_requirement(name: str, req: FieldRequirement,
         if req.params is not None:
             raise ValueError(f"{head}: params are read by an evaluator; valid: params=None "
                              "without one")
-        if reader not in _SAMPLED_STREAM_READERS:
+        from ..readers._declare import node_stream_types
+        # any other reads the sea ice on the cells and sides of its mesh (readers._sides.SideStreams)
+        if reader not in ("cf_latlon", *node_stream_types()):
             raise ValueError(f"modules.{name}: data.aux_streams.{req.stream} has the reader "
                              f"{reader}, whose streams carry the sea ice of the run's own mesh "
                              f"alone, and the module reads the {named} as a plain field; valid: "
@@ -1648,8 +1642,7 @@ def _check_stream_requirement(name: str, req: FieldRequirement,
             raise ValueError(f"modules.{name}: the ice velocity ({named}) of data.aux_streams."
                              f"{req.stream} must be on the run's own mesh, and the stream has the "
                              f"reader {reader}; valid: an aux stream with the reader of the "
-                             "run's mesh (fesom2, healpix, or one with velocities on the cell "
-                             "sides)")
+                             "run's mesh")
         params = req.params
         if req.evaluator == "masked_uv":
             shaped = (req.role == "active_stage" and params is not None
@@ -1902,11 +1895,6 @@ def _check_bed_map(names: Sequence[str], parts: Mapping[str, Dict[str, Any]],
     return use
 
 
-#: the meshes a run with velocity terms runs on (the generic RK driver's twins; "side", the
-#: velocities on the cell sides: its unfused path in 2-D, the 3-D step on cell sides)
-_VELOCITY_TERM_MESHES: Tuple[str, ...] = ("fesom2", "healpix", "side")
-
-
 class _VelocityScope:
     """The facts of a resolution :func:`_check_velocity_terms` reads before the
     :class:`ResolvedModules` exists (``velocity_writers``, ``primary_mask`` and
@@ -1925,9 +1913,9 @@ def _check_velocity_terms(resolved, facts: RunFacts) -> None:
     """The run facts a run with velocity terms runs with (``resolved.velocity_writers``,
     the modules with a kernel of :data:`VELOCITY_WRITER_HOOKS`; nothing to check without
     one); refuses (ValueError, naming the first writer) the first that does not hold, in
-    this order: a mesh other than FESOM2, HEALPix or one with velocities on the cell
-    sides, the HEALPix pixel geometry, the adaptive RK45 step, the PCHIP
-    reconstruction in time, depth-linear u/v, the combined diffusion composition, and a writer that also holds the masked primary field
+    this order: a mesh whose reader does not declare ``velocity_terms`` and that has no velocities on
+    the cell sides, the HEALPix pixel geometry, the adaptive RK45 step, the PCHIP
+    reconstruction in time, the combined diffusion composition, and a writer that also holds the masked primary field
     (``resolved.primary_mask``; a masked primary field in another module is the pair rule
     ``masked_primary_add`` or ``masked_primary_lock`` of
     :data:`kelp.engine.resources.PAIR_RULES`).  A ``velocity_lock`` writer is a velocity
@@ -1938,11 +1926,12 @@ def _check_velocity_terms(resolved, facts: RunFacts) -> None:
     if not writers:
         return
     m = writers[0]
-    if facts.mesh not in _VELOCITY_TERM_MESHES:
-        raise ValueError(f"modules.{m}: velocity terms run on FESOM2 and HEALPix meshes and with "
-                         "velocities on the cell sides in this version (mesh "
-                         f"{facts.mesh}, vertical {facts.vertical}); valid: mesh.type fesom2 or "
-                         "healpix, or a mesh with velocities on the cell sides")
+    from ..readers._declare import velocity_term_types
+    valid = velocity_term_types()
+    if facts.mesh != "side" and facts.mesh not in valid:
+        raise ValueError(f"modules.{m}: no velocity can be added to the current on this mesh in this "
+                         f"version (mesh {facts.mesh}, vertical {facts.vertical}); valid: mesh.type "
+                         f"{', '.join(valid)}, or a mesh with velocities on the cell sides")
     if facts.mesh == "healpix" and facts.healpix_geometry != "dual":
         raise ValueError(f"modules.{m}: velocity terms on a HEALPix mesh need the dual geometry "
                          f"(mesh.healpix_geometry {facts.healpix_geometry}); valid: "
@@ -1955,9 +1944,6 @@ def _check_velocity_terms(resolved, facts: RunFacts) -> None:
         raise ValueError(f"modules.{m}: the PCHIP reconstruction is not supported with velocity "
                          "terms in this version; valid: numerics.temporal_reconstruction: "
                          "linear")
-    if facts.uv_vertical == "linear":
-        raise ValueError(f"modules.{m}: depth-linear u/v is not supported with velocity terms "
-                         "in this version; valid: mode.uv_vertical: layer")
     if facts.composition == "combined":
         raise ValueError(f"modules.{m}: the combined composition adds the diffusion kick inside "
                          "the Euler step, where velocity terms are not composed in this "
@@ -1980,7 +1966,7 @@ def velocity_terms_line(resolved) -> Optional[str]:
     if not writers:
         return None
     return (f"  {'Velocity terms:':<19}" + ", ".join(writers) + " through the generic RK driver "
-            "(the family is chosen per step as without terms; fused families in blocks of "
+            "(the family is chosen per step; fused families in blocks of "
             "16384, unfused paths on the whole array)")
 
 
@@ -2078,8 +2064,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        bool (``numpy.bool_`` accepted), true only on a ``vertical_velocity``
        or ``post_step`` kernel, and true exactly when the kernel reads
        ``lon_geo`` or ``lat_geo`` (``n_j2000`` needs no flag); an ``update_state`` kernel
-       reads ``layer`` or ``layer_dz`` only in a 3-D run and ``on_bed`` only on z-levels, and
-       where the
+       reads ``layer``, ``layer_dz`` or ``on_bed`` only in a 3-D run, and where the
        capability matrix refuses such a run too, its text is the one raised;
     5. the capability matrix of the run, then, with a masked primary field
        (``ResolvedModules.primary_mask``), the run facts it needs
