@@ -24,6 +24,7 @@ Every reader that builds a `SideGrid` (`numerics.uv_interp: side`, set automatic
 | `sea_ice` (`mode: pure`) | yes (horizontal diffusion off) | no (refused by `side_3d`) | `sea_ice_side`; ice speeds as primary velocity | [sea_ice/cgrid.md](sea_ice/cgrid.md) §14 |
 | `sea_ice` (`mode: two_state`) | yes | yes | `sea_ice_two_state_side`, `side_3d_sea_ice` | [sea_ice/cgrid.md](sea_ice/cgrid.md) §14 |
 | `iceberg` | yes (surface settings) | yes | `iceberg_side`; alone, forward, diffusion off | [iceberg/inputs.md](iceberg/inputs.md) §7 |
+| `tides` | yes | yes | `tides_side_2d`, `tides_side_z`; not on layers that follow the bottom in 3-D | [tides.md](tides.md) |
 
 Every other module is refused in 3-D (capability row `side_3d`).
 

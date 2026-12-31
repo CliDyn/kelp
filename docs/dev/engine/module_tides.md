@@ -37,7 +37,9 @@ which refuses a run without it. Three places ask it:
 
 **The rate of the depth.** `tide_stretch = time_dir ln(H(x + d) / H(x)) / dt`, `d` the way of the tide alone in one step
 of the integrator of the run (with another scheme a particle would go up or down on a way it does not take), `H` the
-nodal `mesh.depth` linear in the triangle (at least `Dmin`). It is measured from the start of the step, not centred on
+bed of the nodes linear in the element (at least `Dmin`): `mesh.depth`, and on cell sides (`mesh.sides`) `node_beds`, the
+mean of the floors of the wet cells around a corner, at rest. Readers of C-grids write the deepest neighbour or zeros
+into `mesh.depth`. It is measured from the start of the step, not centred on
 it: then a run of the tide alone keeps `z / H` exactly, and backward too. `keep_share` returns `z (exp(rate dt_sub) - 1)
 / dt_sub`, so the number of sub-steps does not matter.
 
@@ -46,6 +48,14 @@ water from the base `B` of the ice to the bed, and the kernel solves `dz/dt = a 
 `tide_sink` is `a = (B1 - B0 g) ln(g) / (g - 1) / dt` with `g = H1 / H0`, so `z - B` grows by `g`. `B` is linear between
 the nodes (0 at the front), not the base of the element, which has steps; `engine/ceiling.py:keep_below` holds the
 particle at these afterwards.
+
+**At the bed** (`HarmonicSource._share_at_bed`): the lowest wet layer at the nearest node, on cell sides that of the cell
+that holds the point.
+
+**Meshes**: the rows `tides_*` of `engine/capabilities.py`. A C-grid is `side` in the table whatever its model, so ROMS
+passes in 2-D and is refused in 3-D by its kind of layers (`terrain`). Nothing in the module or the source asks for a
+model. On land a step ends by the rule of every velocity term (`engine/coast.py`, `_end_on_land`): `OUTSIDE`, or with
+`numerics.beaching` back at its start.
 
 **Traps**
 
@@ -61,4 +71,4 @@ particle at these afterwards.
 
 **Tests:** `tests/test_tides_arguments.py`, `tests/test_tides_sampling.py`, `tests/test_tides_readers.py`,
 `tests/test_tides_module.py`, `tests/test_tides_run.py`, `tests/test_tides_depth.py`, `tests/test_tides_forces.py`,
-`tests/test_physics_ast.py`.
+`tests/test_tides_meshes.py`, `tests/test_physics_ast.py`.

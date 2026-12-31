@@ -20,7 +20,7 @@ reference file** — not the others. The run itself follows **kelp-run**, the re
 | phytoplankton that sinks faster when nitrate runs out | `regulated_sinking` | [references/regulated_sinking.md](references/regulated_sinking.md) |
 | lose individuals or mass by mortality (larvae, super-individuals) | `bgc_traits` | [references/bgc_traits.md](references/bgc_traits.md) |
 | float and are pushed by the 10-m wind (`windage`) or drift with the waves (`stokes`): debris, drifters | `windage`, `stokes` | [references/surface_drift.md](references/surface_drift.md) |
-| water of a FESOM2 run without tides, to which the tidal current of an atlas is added | `tides` | [references/tides.md](references/tides.md) |
+| water of a model run without tides, to which the tidal current of an atlas is added | `tides` | [references/tides.md](references/tides.md) |
 | an oil slick that evaporates and is mixed into the water by waves | `oil` | [references/oil.md](references/oil.md) |
 | sea-ice floes, or tracers that freeze in and melt out | `sea_ice` | [references/sea_ice.md](references/sea_ice.md) |
 | icebergs, their fragments and their meltwater | `iceberg` | [references/iceberg.md](references/iceberg.md) |
@@ -44,7 +44,7 @@ result (`docs/vertical/w.md` §3.1).
 | `oil` | 2-D, 3-D | `fesom2`, `fesom14`, `healpix` dual, `fesomc`, `fvcom`, C-grid | with `vertical: false` |
 | `sea_ice` | `pure` 2-D; `two_state` 2-D, 3-D | `fesom2`, `fesom14`, `healpix` dual, `fvcom`, C-grid | `pure` yes; `two_state` with `backward: symmetric` |
 | `iceberg` | 2-D, 3-D | `fesom2`, `fesom14`, `healpix` dual, `fesomc`, `fvcom`, C-grid | no |
-| `tides` | 2-D, 3-D | `fesom2` | yes |
+| `tides` | 2-D, 3-D | `fesom2`, `fesom14`, `healpix`, C-grids (3-D on z-levels) | yes |
 
 None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it. For what is common to C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre`), see `docs/cgrid_modules.md`. FVCOM files bring wind and ice themselves (`reader: fvcom`, `docs/fvcom.md` §6). Sea ice of ICON-O, MOM6, ROMS and Copernicus Marine files: names and rules in `docs/sea_ice/more_models.md`. On `fesomc` and `oceananigans` there is no stream of sea ice: no `sea_ice`, no ice options of `oil`, no `iceberg` with an `ice_stream`. On `roms` the bed of a module is the moving bed `h + zeta` (`docs/roms/modules.md`).
 

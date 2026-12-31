@@ -76,8 +76,7 @@ def test_share_of_the_depth_over_a_slope(tmp_path, mesh):
     """Over a slope of 50 m per degree the particle keeps z / H, and the way back ends where it began.
     On cell sides a particle that passes into the next cell keeps its share of the layer it is in, also without a
     tide.  In the lowest layer, which is 25 m thinner from cell to cell here, that is a jump on top, and it is
-    taken back when the tide brings the particle back.  On HEALPix the bed of the pixel holds the lowest one.
-    Mutant: ``mesh.depth`` (the deepest cell around a corner) for the mean of the cells -> red on cell sides."""
+    taken back when the tide brings the particle back.  On HEALPix the bed of the pixel holds the lowest one."""
     ocean = sea(tmp_path / "sea", mesh, u=0.0)
     module = tides(tmp_path / "atlas", {"m2": 1.0 + 0j, "k1": 0j}, {"m2": 0j, "k1": 0j})
     share = np.array([0.1, 0.4, 0.8])
@@ -101,6 +100,26 @@ def test_near_a_step_of_the_bed(tmp_path):
     assert (t["status"] == 1).all()
     assert (t["z"] <= step(t["lon"], 0.0)).all() and (t["z"] > 0.0).all()
     assert t["z"][2].min() > 9.0 and t["z"][2].max() < 21.0
+
+
+def test_the_bed_at_the_corners(tmp_path):
+    """Between cells whose floors follow a slope the bed at a corner is that of the slope; elsewhere the mesh has its
+    own.  Mutant: ``mesh.depth`` (the deepest cell around a corner) -> half a cell too deep."""
+    from kelp.core.config import load_config
+    from kelp.engine.harmonics import node_beds
+    from kelp.readers import get_reader, load_run_mesh
+    grid = {}
+    for mesh in ("nemo", "healpix"):
+        ocean = sea(tmp_path / mesh, mesh)
+        cfg = load_config(str(config(tmp_path / mesh, ocean, tides(tmp_path / "atlas"), [(LON0, LAT0, 1.0)])))
+        grid[mesh] = load_run_mesh(get_reader(cfg.mesh.type), cfg)
+    assert node_beds(grid["healpix"]) is None
+    nemo = grid["nemo"]
+    beds, lon, lat = node_beds(nemo), np.asarray(nemo.nodes_lon), np.asarray(nemo.nodes_lat)
+    inner = (np.abs(lon - LON0) < 1.0) & (np.abs(lat - LAT0) < 1.1)
+    assert inner.sum() >= 4
+    np.testing.assert_allclose(beds[inner], bed(lon[inner], lat[inner]), atol=1e-3)
+    assert (np.asarray(nemo.depth)[inner] - beds[inner]).min() > 5.0
 
 
 def test_the_share_at_the_bed(tmp_path):

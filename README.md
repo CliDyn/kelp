@@ -620,7 +620,7 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   - `iceberg` — icebergs that drift with the current, the wind and the sea ice,
     melt, capsize, break up and run aground ([`docs/iceberg.md`](docs/iceberg.md);
     fragment and meltwater seeds via `utils/iceberg_seeds.py`).
-  - `tides` — the tidal current of an atlas (FES2014, TPXO) added to a FESOM2 run
+  - `tides` — the tidal current of an atlas (FES2014, TPXO) added to a model run
     without tides ([`docs/tides.md`](docs/tides.md)); you bring the atlas.
   - your own process as a small Python module
     ([`docs/dev/engine.md`](docs/dev/engine.md)).

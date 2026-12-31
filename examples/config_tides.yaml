@@ -23,7 +23,7 @@ numerics:
   checkpoint_freq: 720
 
 mesh:
-  type: fesom2                  # the only mesh with tides in this version
+  type: fesom2                  # other models: docs/tides.md §7
   meshpath: path/to/fesom.mesh.diag.nc
 
 data:

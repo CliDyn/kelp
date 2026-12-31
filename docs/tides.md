@@ -1,7 +1,7 @@
 # Tidal currents from an atlas (`modules.tides`)
 
-> **Covers:** adding the tidal current of an atlas to the current of a FESOM2 run that has no tides: when to use it, how to
-> get an atlas, a complete configuration, how to check it, what it leaves out, what does not run with it, how it is
+> **Covers:** adding the tidal current of an atlas to the current of a model run that has no tides: when to use it, how
+> to get an atlas, a complete configuration, how to check it, what it leaves out, what does not run with it, how it is
 > computed.
 > **Does not cover:** the keys one by one ([configuration/module_tides.md](configuration/module_tides.md)), models that have
 > tides of their own (nothing is needed: their output holds them).
@@ -34,8 +34,20 @@ the current of the model.
 
 ## 1. When to use it
 
-- **The model has no tides.** Look into the settings of the model run, not into the output. In FESOM2 the switch is
-  `use_global_tides` (tidal potential) in `namelist.oce`.
+- **The model has no tides.** Most global runs have none, most regional ones do. Look into the settings of the model run,
+  not into the output:
+
+| Model | Tides are on when |
+|---|---|
+| FESOM2, FESOM 1.4 | `use_global_tides = .true.` (tidal potential); in a regional FESOM 1.4 set-up also the compiler key `use_opbnd_tide` |
+| NEMO | `ln_tide = .true.` in `&nam_tide`, with `ln_tide_pot` (potential) or `&nambdy_tide` (open boundaries); newer versions: `ln_tsltde_pot` in `&namtsl_tde` |
+| MITgcm | `useOBCStides = .TRUE.` in `data.obcs` (open boundaries), or a `tidePotFile` in `data.exf` (potential) |
+| MOM6 | `TIDES = True`, or `OBC_TIDE_N_CONSTITUENTS` above 0 (open boundaries), in `MOM_parameter_doc` |
+| ICON-O | `use_tides = .TRUE.` in `&ocean_forcing_nml` |
+| Oceananigans | the script of the run: a tidal forcing or a tidal speed at its open boundaries |
+| Copernicus Marine | the manual of the product. In the merged surface currents (SMOC) `uo` and `vo` are without tides, `utotal` and `vtotal` hold them. Products for one shelf sea often hold the tide |
+| HEALPix stores | the settings of the model the store was made from |
+
 - **The model has tides, but its output holds daily means.** Such means hold 4 % of M2 and 8 % of O1, so the daily and
   shorter tides can be added as an approximation. Then write the list of constituents out, without `mf`, `mm`, `msf`,
   `mtm`, `msqm`, `ssa` and `sa`: a daily mean keeps tides of a week and longer almost whole, and they would count twice.
@@ -114,7 +126,9 @@ time:
 ```
 
 - **The time of the data must be real dates in UTC.** The phase of the tide hangs on them. A calendar of 360 days is
-  refused.
+  refused. One without leap years runs, and each date is taken as the same date of the real calendar. In a run of a
+  climate model whose years are only numbers the tide is right in size and rhythm, but belongs to no real day.
+  Oceananigans files that count seconds need `mesh.time_origin` ([oceananigans.md](oceananigans.md) §5).
 - **`temporal_interp: true`** with a step well below one hour is the normal case. The tide itself is computed at the
   exact time of every stage of the integrator and is not interpolated between records.
 - **`time.on_exhausted: cycle`**: when the data are repeated the tide goes on with the clock of the run and does not
@@ -125,6 +139,7 @@ time:
   FESOM2 files with stamps at 23:40; 3600 s does not. The refusal names the steps that fit.
 - **In 3-D** nothing changes in the section (§5). A mesh with ice shelves needs `numerics.w_interp: barycentric`, as
   without tides.
+- **Another model** changes `mesh`, `data` and the interpolation, as its own guide says, and nothing in this section.
 
 ## 4. Checks
 
@@ -151,6 +166,24 @@ Tides (modules.tides):
   `tides_missing_steps`. Many steps there mean that the atlas does not know the region. In 3-D the line also counts the
   points below an ice shelf. Atlases are least sure there, and at the edge of the water below the ice the tide can
   change within a few cells, so a tide taken from the nearest point gives its order of size there and not more.
+- **At the coast.** The current of a C-grid model never crosses a closed side of a cell, and the tide of the atlas knows
+  nothing of these sides. It can push a particle onto land, as wind does, and the particle ends there as `outside`. Of
+  the particles released within 25 km of land 22 to 33 % were lost in 28 days on real grids of NEMO, MITgcm, MOM6 and
+  ICON-O, and none without the tide. Released anywhere on the same shelves it was 0 to 2 % in 10 days. To keep them in
+  the water, close the coast: such a step is then taken back and the particle goes on from where it began. In the same
+  runs on grids of MITgcm, FESOM2, FESOM 1.4 and HEALPix no particle was lost then, and the paths of the others did not
+  change. On FESOM2 and HEALPix the setting also stops the losses that the current alone has near the coast
+  ([beaching.md](beaching.md) §3, §6):
+
+```yaml
+numerics:
+  beaching:
+    enabled: true
+    criteria: [on_failure]
+    resuspension: auto
+    min_wet_steps: 1
+```
+
 - **warning**: a step longer than 1/12 of the shortest period follows the tide badly (about 3600 s for the half-daily
   tides, 1800 s for `m4`). A constituent counts here when its current over the mesh is at least a tenth of that of the
   strongest. The run goes on.
@@ -168,7 +201,7 @@ The atlas gives one current for the whole depth. Every particle gets it, whateve
 The water that moves up a slope with the tide is squeezed, and it moves down again when the tide turns. A particle that
 only went sideways would run into the slope. The module therefore keeps the share of the depth: a particle half-way
 between surface and bed stays half-way while the tide carries it. The depth comes from the nodes of the mesh, linear in
-the triangle.
+the element. On a C-grid the depth at the corner of a cell is the mean of the floors of the wet cells around it.
 
 - Only the way of the tide counts. The current of the model has its own vertical velocity.
 - The depth used here is smooth, the bed of a run is a staircase: every cell has its own flat bed, and a step of it is a
@@ -177,6 +210,10 @@ the triangle.
   time. In a test with M2 alone in still water, on steep triangles of a real mesh, 13 of 1000 particles rose by more than
   2 % of the depth in 14 days when they were released at nine tenths of the depth of the bed of their cell. None of the
   2000 released at half and at a tenth of it did.
+- **On C-grids** a particle that passes into the next cell keeps its place within the layer, also without tides
+  ([cgrid_modules.md](cgrid_modules.md) §2). Where the lowest layers of the two cells differ in thickness its depth
+  jumps there. The jump is taken back when the tide brings the particle back. On HEALPix the flat bed of each pixel
+  stops the lowest particles, and what is lifted there stays higher.
 - **Below an ice shelf** the tide moves the particles too, while wind and waves do not. There a particle keeps its share
   of the water between the base of the ice and the bed. Both are linear in the triangle between the nodes; the base at a
   node is that of the shallowest triangle around it. The front of the ice and its steps stay walls, as without tides
@@ -198,7 +235,16 @@ the triangle.
 
 ## 7. With other parts of KELP
 
-The module runs on `mesh.type: fesom2`, in 2-D and 3-D, forward and backward, with `euler`, `rk2` and `rk4`.
+The module runs forward and backward, with `euler`, `rk2` and `rk4`:
+
+| Mesh | 2-D | 3-D |
+|---|---|---|
+| FESOM2, FESOM 1.4, HEALPix | yes | yes |
+| C-grids on z-levels: NEMO (`cgrid`), MITgcm, MOM6, ICON-O, Oceananigans, and `lonlat_centre` | yes | yes |
+| ROMS, CROCO | yes, for a run without tides of its own | refused |
+| FVCOM, FESOM-C, NEMO at the T-points | refused | refused |
+
+ROMS, FVCOM and FESOM-C are used for coasts, where the model has the tide itself as a rule.
 
 | Together with | |
 |---|---|
@@ -209,7 +255,7 @@ The module runs on `mesh.type: fesom2`, in 2-D and 3-D, forward and backward, wi
 | `iceberg` | runs; the berg drifts with the tide, and the tide flows past one that is aground and melts it. Give `slip_background` for eddies alone then, not for tides. The tide moves no sea ice: a berg held by it follows the ice of the model |
 | `biofouling`, `regulated_sinking` in 3-D | refused: they need to be the only ones that move a particle up and down |
 | in-run statistics of `u`, `v` | refused, as with every added velocity: they would show the current without the tide |
-| `rk45`, other meshes | refused in this version |
+| `rk45` | refused in this version |
 
 ## 8. How it is computed
 
@@ -233,12 +279,16 @@ the largest eight.
   and `d` the way of the tide alone during the step, computed with the integrator of the run. Below the ice the change
   of its base is added.
 - **At the bed**, for `resuspend`: the tide times `(z / (0.32 H))^(1/7)` for `z < H/2`, else times 1.07 (Soulsby 1997),
-  with `z` the height of the middle of the lowest wet layer at the nearest node. With a layer of 5 m in 40 m of water
-  this is 0.79. In the deep sea a layer is thicker than the part where friction slows the tide, and the law makes the
-  current there somewhat too weak.
+  with `z` the height of the middle of the lowest wet layer at the nearest node (C-grid: of the cell). With a layer of
+  5 m in 40 m of water this is 0.79. In the deep sea a layer is thicker than the part where friction slows the tide, and
+  the law makes the current there somewhat too weak.
 - **On a mesh with `mesh.rotation`** the vector is turned into the frame of the mesh.
 
 Compared:
+
+- the tide of the first step with a sum computed apart from KELP, on real output of FESOM2, FESOM 1.4, HEALPix, NEMO,
+  MITgcm, MOM6, ICON-O, Oceananigans and a global Copernicus Marine product, in 2-D and 3-D: equal to 0.1 mm/s (MOM6,
+  with dates of the year 151: 1 mm/s);
 
 - the arguments and corrections with two other programs, UTide 0.4 and pyTMD 3.1, at four dates: with the latter to
   0.03° and 0.0002 for all 36 constituents, but for `m3`: pyTMD has it half a turn away from Schureman (1958) and from

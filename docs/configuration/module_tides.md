@@ -40,9 +40,9 @@ The run and `kelp info` refuse, before any output:
 | `atlas: ...; valid: ...`, `constituents: ... is not known` | a name of the tables above |
 | `the tide needs the date of every record` | a time axis with units `seconds since <date>` |
 | `the time axis of the data has the calendar 360_day` | a run with real dates; `noleap` is accepted |
-| `a 3-D run needs the depth of the nodes` | the `fesom.mesh.diag.nc` of the run as `mesh.meshpath` |
+| `a 3-D run needs the depth of the water` | a mesh file that holds it; for FESOM2 the `fesom.mesh.diag.nc` of the run as `mesh.meshpath` |
 | rule `masked_primary_add` (with `sea_ice` in `mode: pure`) | leave out `tides`: the particles follow the ice, not the water |
 | row `rk45` | `integrator: rk4`, `rk2` or `euler` |
-| row `tides_other` of [capabilities.md](../capabilities.md) | `mesh.type: fesom2` |
+| row `tides_other` of [capabilities.md](../capabilities.md) | one of the meshes in [tides.md](../tides.md) §7; 3-D only on z-levels |
 
 A step longer than 1/12 of the shortest period among the constituents that matter gives a warning.
