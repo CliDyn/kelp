@@ -278,6 +278,8 @@ def _scenario_3d(tmp: Path, direction: int) -> Scenario:
         return d
     eta = [0.0, -0.45, -0.85, -0.85, -0.45, 0.0, 0.3, 0.0] * 4
     case = synth.case_3d(n_time=len(eta), eta=eta, depth=depth, calendar="proleptic_gregorian")
+    # 90 m deep up to the strip: particles below 1 m pass over it
+    case.mesh.metadata["elem_bed"] = np.asarray(case.mesh.depth)[case.mesh.elem_nodes].max(axis=1)
     ds = case.ds.copy(deep=True)
     w = _w_records(len(eta))
     ds["unod"][:] = 0.2

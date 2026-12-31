@@ -99,6 +99,18 @@ class BedRule:
         view._skip = mask
         return view
 
+    def moved(self, before: ParticleState, after: ParticleState) -> None:
+        """Empty :attr:`end_elem` where another rule has moved a particle from ``before`` to
+        ``after``: the elements there are searched when they are asked for."""
+        if after is not before:
+            self.end_elem[(after.lon != before.lon) | (after.lat != before.lat)] = -1
+
+    def beds_of(self, lon, lat, nearest, elem) -> np.ndarray:
+        """The beds (m) of places in the elements ``elem`` (-1: searched), on an edge the deepest
+        that meets there; infinite outside the mesh."""
+        return beds_at(self._mesh, self.bed, lon, lat, nearest, np.ones(lon.size, dtype=bool),
+                       elem=elem)[0]
+
     def _at(self, lon, lat, z) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Nearest nodes, elements (-1: none) and beds of places; ``z`` as for ``beds_at``."""
         node = find_nearest_nodes(self._mesh, lon, lat)

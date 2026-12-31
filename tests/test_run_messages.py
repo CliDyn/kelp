@@ -110,7 +110,7 @@ def test_seeds_are_counted_against_the_mesh(sloping, tmp_path):
     assert info.err.splitlines() == [f"warning: {out}", f"warning: {bed}"]
     with xr.open_dataset(tmp_path / "tracks.nc") as ds:       # what the line says is what happens
         assert ds["status"].values[3, 0] == S.OUTSIDE
-        assert ds["z"].values[2, 0] == 60.0
+        assert ds["z"].values[2, 0] == np.nextafter(60.0, 0.0)
 
 
 def test_clean_seeds_give_no_warning(sloping, tmp_path):

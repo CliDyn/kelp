@@ -79,6 +79,9 @@ reference, as a plain script from the repository root::
     python tests/_gen_statistics_golden.py --write --sampled
     python tests/_gen_statistics_golden.py --write --tables
     python tests/_gen_statistics_golden.py --write --events
+
+All four manifests were written again when a step of the bed became a wall
+(:mod:`kelp.engine.bed`): particles that met the bed of their element differ.
 """
 from __future__ import annotations
 

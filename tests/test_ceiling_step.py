@@ -87,12 +87,21 @@ def _step(mesh, start, end, *, status=S.ALIVE, reason=R.NONE, walk=False):
     return before, after
 
 
+def _bed(mesh, after):
+    """The rule of the bed of a run, after a step function that ended in ``after``."""
+    from kelp.engine.bed import bed_rule_of
+    bed = bed_rule_of(mesh, SimpleNamespace(Fdrift3D=True), after.n_particles)
+    if after.elem is not None:
+        bed.end_elem[:] = after.elem
+    return bed
+
+
 def _rule(mesh, *args, **kw):
     from kelp.engine.ceiling import keep_below
     from kelp.numerics.ceiling import ceiling_of
     before, after = _step(mesh, *args, **kw)
     kept = {k: getattr(after, k).copy() for k in ("lon", "lat", "z", "status", "nearest_node")}
-    out = keep_below(before, after, mesh, ceiling_of(mesh))
+    out = keep_below(before, after, mesh, ceiling_of(mesh), _bed(mesh, after))
     for k, a in kept.items():
         np.testing.assert_array_equal(getattr(after, k), a)     # the state given is not written to
     state, tops, what = out
@@ -125,19 +134,20 @@ def test_held_particle_is_back_where_the_step_began(tmp_path, walk):
 
 def test_held_particle_stays_in_the_column_of_its_start(tmp_path):
     """From an element whose base lies at 5 m to one with 100 m: the depth of the end of the step,
-    3 m, lies in the ice of the start too, so the particle stands on the base there.  Over a bed
-    of 20 m, 30 m becomes 20 m; where the bed of the nearest node lies above the base, the base
-    holds.
+    3 m, lies in the ice of the start too, so the particle stands on the base there.  Over an
+    element with its bed at 20 m, 30 m becomes 20 m, however deep the nearest node; where the bed
+    lies above the base, the base holds.
 
     Mutants: the top of the start left out (3 m); ``tops`` of the end kept (100 m); the bed left
-    out (30 m); the bed after the top (4 m)."""
+    out or that of the nearest node (30 m); the bed after the top (4 m)."""
     from kelp.engine.ceiling import WALL
     mesh = _mesh(cavity.build(tmp_path, lambda x: np.where(x > 1.0, 100.0, 5.0)))
     _b, _a, state, tops, what = _rule(mesh, [0.999, LAT, 5.0], [1.002, LAT, 3.0])
     assert (what[0], state.z[0], tops[0], state.lon[0]) == (WALL, 5.0, 5.0, 0.999)
     for bed, end, z in ((20.0, 30.0, 20.0), (4.0, 3.0, 5.0)):
-        mesh.depth = np.full(mesh.n_nodes, bed)
-        assert _rule(mesh, [0.999, LAT, 5.0], [1.002, LAT, end])[2].z[0] == z
+        mesh.metadata["elem_bed"] = np.full(mesh.n_elements, bed)
+        got = _rule(mesh, [0.999, LAT, 5.0], [1.002, LAT, end])[2].z[0]
+        assert got == (np.nextafter(z, 0.0) if z == bed else z)
 
 
 def test_vertical_only_is_no_wall(tmp_path):
@@ -168,7 +178,7 @@ def test_tops_of_every_status(tmp_path):
     before, after = _step(mesh, end, end)          # all in one element
     status = np.array([int(s) for s in S], np.int32)
     before, after = before.replace(status=status), after.replace(status=status)
-    state, tops, what = keep_below(before, after, mesh, ceiling_of(mesh))
+    state, tops, what = keep_below(before, after, mesh, ceiling_of(mesh), _bed(mesh, after))
     has = np.isin(status, [S.ALIVE, S.SURFACED, S.SETTLED, S.BEACHED])
     np.testing.assert_array_equal(tops, np.where(has, 100.0, 0.0))
     np.testing.assert_array_equal(what != 0, np.isin(status, [S.ALIVE, S.SURFACED]))

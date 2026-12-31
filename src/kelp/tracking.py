@@ -2062,7 +2062,8 @@ def _step_mobile(step_fn, state, *args, **kwargs):
     position reverted, its reason set when reasons are tracked).  The
     status array keeps its dtype.  The step function cannot tell these
     particles from the others, so the diffusion arguments name them
-    (``DiffusionStepArgs.surfaced``).  Without a SURFACED particle:
+    (``DiffusionStepArgs.surfaced``), and so does the rule of the bed
+    (``BedRule.without``).  Without a SURFACED particle:
     ``step_fn(state, ...)`` itself, the same call (the same state object
     in, the step function's result object out).  The step functions
     called directly see no SURFACED handling: their kernels skip every
@@ -2073,6 +2074,8 @@ def _step_mobile(step_fn, state, *args, **kwargs):
         return step_fn(state, *args, **kwargs)
     if kwargs.get("diffusion") is not None:
         kwargs["diffusion"] = kwargs["diffusion"]._replace(surfaced=surfaced)
+    if kwargs.get("bed") is not None:
+        kwargs["bed"] = kwargs["bed"].without(surfaced)
     shown = state.status.copy()
     shown[surfaced] = ParticleStatus.ALIVE
     out = step_fn(state.replace(status=shown), *args, **kwargs)
@@ -3393,6 +3396,9 @@ def _run_single_realization(
         open_edges = {"neighbors": coast.water_neighbors(mesh),
                       "closed": coast.shelf_elements(mesh)}
     on_land = [0, 0]
+    # z-levels: a step of the bed is a wall (engine.bed); None in every other run
+    from .engine.bed import bed_rule_of
+    bed_rule = bed_rule_of(mesh, mode, init_state.n_particles)
     # an ice shelf: the particles stay below its base (engine.ceiling), the seeds inside it are
     # put on it.  A run on a mesh without cavities does not come there
     ceiling = particle_ceiling(mode, [m.name for m in getattr(modules, "modules", ())], mesh)
@@ -3452,11 +3458,12 @@ def _run_single_realization(
         from .numerics.integrators import _apply_split_diffusion_kick, _lock_kh_scale
         from .numerics.integrators import _restore_locked_kick
 
-        def kick_beside_ice(state, start, vel, dt_step, diffusion, terms):
+        def kick_beside_ice(state, start, vel, dt_step, diffusion, terms, bed):
             # as the step functions make it; a kick off the mesh ends at the start of the step
-            kicked = _apply_split_diffusion_kick(start, state, mesh, dt_step, diffusion, vel)
+            kicked = _apply_split_diffusion_kick(start, state, mesh, dt_step, diffusion, vel, bed=bed)
             kh_scale = _lock_kh_scale(terms)
-            return kicked if kh_scale is None else _restore_locked_kick(state, kicked, kh_scale)
+            return (kicked if kh_scale is None
+                    else _restore_locked_kick(state, kicked, kh_scale, bed=bed))
 
     # Copy initial state
     state = init_state.replace(
@@ -4226,6 +4233,8 @@ def _run_single_realization(
             state = state.replace(tried=tuple(
                 x.copy() for x in (state.lon, state.lat, state.lon, state.lat)))
         _sig_kw = {}
+        if bed_rule is not None:
+            _sig_kw["bed"] = bed_rule
         if sigma_eta_start is not None:
             _sig_kw["sigma_eta_start"] = sigma_eta_start
         if sigma_eta_end is not None:
@@ -4330,15 +4339,20 @@ def _run_single_realization(
             # an iceberg that ran into a coast or an ice shelf slides along it, or stays where
             # the step began
             from .engine.column import _release_g
+            _flown = state
             state, held, slid = hold_at_coast(
                 state_before, state, status_after_activation, reason_after_activation, mesh,
                 shelf=shelf, first=_release_g(state) == global_step_i, seconds=step_len,
                 neighbors=neighbors, crossed=crossed)
+            if bed_rule is not None:
+                bed_rule.moved(_flown, state)
             state_before = crossed = None
         if coast_rule or crossed is not None:
-            _stepped = state.status
+            _flown, _stepped = state, state.status
             state, _n = _end_on_land(state_pre, state, mesh, crossed=crossed,
                                      strand=beach_enabled and mesh.sides is not None)
+            if bed_rule is not None:
+                bed_rule.moved(_flown, state)
             # the other meshes do not tell how many of those outside came to land
             if mesh.sides is not None and not beach_enabled:
                 # and those whose step led over the last land before the end of the mesh
@@ -4354,7 +4368,7 @@ def _run_single_realization(
             state = _step_call(
                 kick_after, state, state_pre, mesh, step_len, vel, time_dir=time_dir,
                 diffusion=diff_args if column_hand_over is None else column_hand_over(diff_args),
-                terms=_sig_kw.get("terms"), stretch_end=stretch_end,
+                terms=_sig_kw.get("terms"), stretch_end=stretch_end, bed=bed_rule,
                 **({} if not _sigma3d else {
                     "Dmin": numerics.Dmin, "z0b_min": numerics.z0b_min,
                     "sigma_col": (_sigma_end_eta(vel, vel_next, dt_to_next, step_len, recon, sigma_eta_end,
@@ -4364,32 +4378,35 @@ def _run_single_realization(
                 met = np.where(_left != coast.FREE, _left, met)
                 state = state.replace(tried=None)
         if ceiling is not None:
-            state, _tops, _what = ice_base.keep_below(state_pre, state, mesh, ceiling)
+            state, _tops, _what = ice_base.keep_below(state_pre, state, mesh, ceiling, bed_rule)
             _hits = [_what == ice_base.WALL, _what == ice_base.BASE]
             if kick_beside_ice is not None:
                 _flown = state
                 state, _tops, _refused = ice_base.refuse_kicks(
                     _flown, _step_call(kick_beside_ice, _flown, state_pre, vel, step_len,
-                                       diffusion=diff_args, terms=_sig_kw.get("terms")),
-                    mesh, ceiling, _tops)
+                                       diffusion=diff_args, terms=_sig_kw.get("terms"),
+                                       bed=bed_rule),
+                    mesh, ceiling, _tops, bed_rule)
                 _hits[0] |= _refused
                 # a kick over land ends as such a step does
+                _kicked = state
                 state, _n = _end_on_land(state_pre, state, mesh, crossed=coast.crossed_land(
                     _flown, state, mesh, **coast_line))
+                bed_rule.moved(_kicked, state)
             if kick_after is not None:
                 state, _tops, _refused = ice_base.refuse_kicks(
                     state, _step_call(
                         kick_after, state, state_pre, mesh, step_len, vel, time_dir=time_dir,
                         diffusion=diff_args._replace(az_enabled=False),
-                        terms=_sig_kw.get("terms")),
-                    mesh, ceiling, _tops)
+                        terms=_sig_kw.get("terms"), bed=bed_rule),
+                    mesh, ceiling, _tops, bed_rule)
                 _hits[0] |= _refused
             for _k, _hit in enumerate(_hits):
                 in_ice[1 + _k] += int(np.count_nonzero(_hit))
                 ever[_k] |= _hit
             if kick_below_ice is not None:
                 state = kick_below_ice(state_pre, state, mesh, step_len, diff_args, vel,
-                                       time_dir=time_dir, tops=_tops)
+                                       time_dir=time_dir, tops=_tops, bed=bed_rule)
 
         # The vertical column step of the physics modules: after the step
         # function, before the periodic fold; its outcomes are the
@@ -4902,6 +4919,8 @@ def _run_single_realization(
         print(_line)
     if ceiling is not None and any(in_ice):
         print(_ice_shelf_end_line(*in_ice, *ever.sum(axis=1), part=start_step_i > 0))
+    if bed_rule is not None and bed_rule.steps.any():
+        print(_bed_end_line(*bed_rule.steps, *bed_rule.ever.sum(axis=1), part=start_step_i > 0))
     if not no_records and _done < _rec_every:
         _due = f"the first record is due after step {_rec_every} (numerics.output_freq)"
         if forcing_used_up:
@@ -5174,6 +5193,19 @@ def _ice_shelf_end_line(seeds: int, held: int, based: int, n_held: int, n_based:
     if came:
         said.append(", ".join(came))
     return f"    ice shelf: {'; '.join(said)}" + (" in this call" if part else "")
+
+
+def _bed_end_line(along: int, held: int, down: int, n_wall: int, n_down: int, *, part: bool) -> str:
+    """What :mod:`kelp.engine.bed` did in a call, of which at least one count is not 0: the steps
+    (and the particles) that went along a step of the bed or were held back at one, and those that
+    were put on the bed; ``part``: the call goes on from a restart."""
+    came = []
+    if along + held:
+        came.append(f"{n_wall} particles met a step of the bed ({along + held} steps, "
+                    f"{held} of them held back)")
+    if down:
+        came.append(f"{n_down} {'' if came else 'particles '}came onto the bed ({down} steps)")
+    return f"    bed: {', '.join(came)}" + (" in this call" if part else "")
 
 
 def _write_summaries(writer, state, specs, traj_sel) -> None:
