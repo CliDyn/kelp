@@ -34,7 +34,7 @@ from ..core.particles import (IMMOBILE_STATUSES, MOBILE_STATUSES, ParticleState,
                               StatusReason, in_set)
 from ..numerics.ceiling import Ceiling, tops_at
 from ..numerics.integrators import _restore_locked_kick
-from .coast import along_the_ice, water_neighbors
+from .coast import SLID, along_the_ice, water_neighbors
 
 #: what :func:`keep_below` did with a particle: a wall of ice was in its way, put on the base
 WALL, BASE = 1, 2
@@ -147,9 +147,10 @@ def keep_below(before: ParticleState, state: ParticleState, mesh, ceiling: Ceili
         a[wall] for a in (k, lon0, lat0, node0, top0, elem0, depth))
     what[k] = WALL
     if k.size:
-        lon1, lat1, along = along_the_ice(
+        lon1, lat1, found = along_the_ice(
             lon0, lat0, state.lon[k], state.lat[k], elem0, depth, ceiling.top, mesh.elem_nodes,
-            mesh.nodes_lon, mesh.nodes_lat, water_neighbors(mesh))
+            mesh.nodes_lon, mesh.nodes_lat, water_neighbors(mesh), np.full(k.size, np.inf))
+        along = found == SLID
         node1 = find_nearest_nodes(mesh, lon1, lat1)
         top1, elem1 = tops_at(mesh, ceiling, lon1, lat1, node1, along)
         along &= (elem1 >= 0) & (top1 <= depth)

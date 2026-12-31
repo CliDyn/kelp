@@ -53,7 +53,8 @@ from ..core.side_grid import E, N, S, W
 
 __all__ = ["OFF_EDGE_M", "WAY_ROUND", "FREE", "COAST", "OPEN", "shelf_elements", "water_neighbors",
            "stopped_on_the_way", "coast_distance", "crossed_land", "left_the_mesh",
-           "slide_along_edge", "along_the_ice", "hold_at_coast"]
+           "slide_along_edge", "SLID", "NO_WAY", "LAND_FIRST", "along_the_ice", "along_the_pixels",
+           "hold_at_coast"]
 
 #: a sliding iceberg keeps this distance from the edges, m, so that no number of slides rounds it
 #: out of the mesh; a slide shorter than this is none
@@ -65,6 +66,9 @@ OFF_EDGE_M = 0.01
 WAY_ROUND = 1.5
 #: what a step met on its way: nothing that stops it, a coast, an open edge of the mesh
 FREE, COAST, OPEN = 0, 1, 2
+#: what became of a way that a wall may end (:func:`along_the_ice`): the part along the wall is
+#: kept, there is none, land or the edge of the mesh lies before the wall
+SLID, NO_WAY, LAND_FIRST = 1, 0, -1
 #: the most elements one path is followed through
 _MAX_ELEMENTS = 256
 #: ... and the most elements looked at for one way round
@@ -533,12 +537,15 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
 
 @njit(cache=True)
 def along_the_ice(lon, lat, lon1, lat1, elem, depth, top, elem_nodes, nodes_lon, nodes_lat,
-                  neighbors):
-    """Where particles come to whose straight way ends at the face of the ice.
+                  neighbors, through):
+    """Where particles come to whose straight way ends at a wall: the face of the ice, or a step
+    of the bed (:mod:`kelp.engine.bed`, with the signs of the depths turned).
 
-    The face is the first edge on the way from ``(lon, lat)`` to ``(lon1, lat1)`` behind which the
+    The wall is the first edge on the way from ``(lon, lat)`` to ``(lon1, lat1)`` behind which the
     water begins below the particle.  Of the whole way only the part along that edge is kept,
-    from the start on: the particle keeps its distance from the edge.
+    from the start on: the particle keeps its distance from the edge.  Where that part meets a
+    second wall, the part of the whole way along the second one is taken instead; where that one
+    meets a wall too, the particle is in a corner and stays.
 
     Parameters
     ----------
@@ -552,17 +559,23 @@ def along_the_ice(lon, lat, lon1, lat1, elem, depth, top, elem_nodes, nodes_lon,
         The top of the water of every element, m (:class:`kelp.numerics.ceiling.Ceiling`).
     elem_nodes, nodes_lon, nodes_lat, neighbors : np.ndarray
         The mesh and :func:`water_neighbors` of it.
+    through : float64 (n,)
+        The depth at which the way along the wall is looked at: an element whose top lies below it
+        is the second wall.  Infinite: there is none, only land and the edge of the mesh end the
+        way.
 
     Returns
     -------
     lon, lat : float64 (n,)
         The new places; what lies there is not looked at.
-    found : bool (n,)
-        False, with the start: no such edge before the line comes to the edge of the mesh, or
-        the way along it leads over land.
+    found : int8 (n,)
+        :data:`SLID`; with the start as the place :data:`LAND_FIRST` where the line comes to land
+        or to the edge of the mesh before any such edge, and :data:`NO_WAY` where it meets neither
+        or no way along a wall is free.
     """
     n = lon.shape[0]
-    to_lon, to_lat, found = lon.copy(), lat.copy(), np.zeros(n, dtype=np.bool_)
+    to_lon, to_lat, found = lon.copy(), lat.copy(), np.full(n, NO_WAY, dtype=np.int8)
+    off = OFF_EDGE_M / METERS_PER_DEG_LAT
     width = elem_nodes.shape[1]
     room = np.empty(width, dtype=np.int64), np.empty(width), np.empty(width)
     for i in range(n):
@@ -572,20 +585,151 @@ def along_the_ice(lon, lat, lon1, lat1, elem, depth, top, elem_nodes, nodes_lon,
         dx = (((lon1[i] - lon[i] + 180.0) % 360.0) - 180.0) * c
         dy = lat1[i] - lat[i]
         mesh = (lon[i], lat[i], c, elem_nodes, nodes_lon, nodes_lat, neighbors, top, *room)
-        t, nx, ny, _, behind = _first_edge(elem[i], 0.0, 0.0, dx, dy, *mesh, depth[i])
+        t, nx, ny, dist, behind = _first_edge(elem[i], 0.0, 0.0, dx, dy, *mesh, depth[i])
         if t > 1.0 or behind < 0:
+            if t <= 1.0 and (nx != 0.0 or ny != 0.0):        # else not followed to its end
+                found[i] = LAND_FIRST
             continue
-        against = dx * nx + dy * ny
-        dx -= against * nx
-        dy -= against * ny
-        # no element is closed here: only the edge of the mesh ends this way
-        if _first_edge(elem[i], 0.0, 0.0, dx, dy, *mesh, np.inf)[0] <= 1.0:
+        way_x, way_y, x, y = dx, dy, 0.0, 0.0
+        for _ in range(2):               # along the wall, then along a second one behind it
+            against = way_x * nx + way_y * ny
+            dx, dy = way_x - against * nx, way_y - against * ny
+            if through[i] < np.inf:
+                # looked at from a little before the wall, or a particle on it would meet it again
+                inward = max(off - dist, 0.0)
+                x, y = x - inward * nx, y - inward * ny
+            t, nx, ny, dist, behind = _first_edge(elem[i], x, y, dx, dy, *mesh, through[i])
+            if t > 1.0 or behind < 0:
+                break
+        if t <= 1.0:
             continue
         x = lon[i] + dx / c
         # turned only over the date line: a particle that does not move keeps its bits
         to_lon[i] = x if -180.0 <= x < 180.0 else ((x + 180.0) % 360.0) - 180.0
         to_lat[i] = lat[i] + dy
-        found[i] = True
+        found[i] = SLID
+    return to_lon, to_lat, found
+
+
+@njit(cache=True)
+def _unit(lon, lat):
+    """The unit vector of a place in degrees."""
+    lon, lat = lon * DEG2RAD, lat * DEG2RAD
+    c = math.cos(lat)
+    return c * math.cos(lon), c * math.sin(lon), math.sin(lat)
+
+
+@njit(cache=True)
+def _degrees(x, y, z):
+    """Longitude in [-180, 180) and latitude of the direction ``(x, y, z)``."""
+    lon = math.atan2(y, x) / DEG2RAD
+    return (lon if lon < 180.0 else lon - 360.0), math.atan2(z, math.sqrt(x * x + y * y)) / DEG2RAD
+
+
+@njit(cache=True)
+def _first_pixel(a, x, y, z, dx, dy, dz, depth, bed, node_to_elems, node_to_elems_count,
+                 elem_nodes, nodes_lon, nodes_lat):
+    """The first pixel with a bed above ``depth`` on the straight way from ``(x, y, z)`` by
+    ``(dx, dy, dz)``, followed from pixel ``a`` on: ``(t, nx, ny, nz, dist)`` with the share ``t``
+    of the way up to it (2.0: there is none), the unit vector from the centre of the pixel before
+    it to its own and the distance of the start from the plane between them.  A way through too
+    many pixels gives the share 0 and no vector.
+
+    The search takes the nearest centre, so pixel ``a`` ends towards ``b`` at the plane through
+    the centre of the sphere with ``p . (b - a) = 0``.  The neighbours are the pixels that share an
+    element with ``a``."""
+    for _ in range(_MAX_ELEMENTS):
+        ax, ay, az = _unit(nodes_lon[a], nodes_lat[a])
+        best, out = (2.0, 0.0, 0.0, 0.0, 0.0), -1
+        for k in range(node_to_elems_count[a]):
+            for b in elem_nodes[node_to_elems[a, k]]:
+                if b < 0 or b == a:
+                    continue
+                nx, ny, nz = _unit(nodes_lon[b], nodes_lat[b])
+                nx, ny, nz = nx - ax, ny - ay, nz - az
+                length = math.sqrt(nx * nx + ny * ny + nz * nz)
+                nx, ny, nz = nx / length, ny / length, nz / length
+                speed = dx * nx + dy * ny + dz * nz
+                if speed <= 0.0:
+                    continue
+                dist = -(x * nx + y * ny + z * nz)
+                if dist / speed < best[0]:
+                    best, out = (dist / speed, nx, ny, nz, dist), b
+        if best[0] > 1.0:
+            return 2.0, 0.0, 0.0, 0.0, 0.0
+        if bed[out] < depth:
+            return best
+        a = out
+    return 0.0, 0.0, 0.0, 0.0, 0.0
+
+
+@njit(cache=True)
+def along_the_pixels(lon, lat, lon1, lat1, node, elem, depth, bed, node_to_elems,
+                     node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, neighbors):
+    """:func:`along_the_ice` for a step of the bed on a mesh whose nodes are the cells: the pixels
+    of a HEALPix mesh.
+
+    The wall is the plane halfway between the centre of the last open pixel on the way and that of
+    the first one whose bed lies above the particle: there the nearest node changes.  The way is
+    the chord between the two ends on the unit sphere; it loses its part along the line that joins
+    the two centres.  Land is looked for in longitude and latitude, as everywhere.
+
+    Parameters
+    ----------
+    lon, lat, lon1, lat1 : float64 (n,)
+        The two ends of the step, degrees, in the frame of the mesh.
+    node, elem : int (n,)
+        The nearest nodes and the elements of the starts; -1 for an element: none.
+    depth : float64 (n,)
+        The depths of the particles, m.
+    bed : float64 (N,)
+        The bed of every node, m.
+    node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, neighbors : np.ndarray
+        The mesh and :func:`water_neighbors` of it.
+
+    Returns
+    -------
+    lon, lat, found
+        As for :func:`along_the_ice`; the second wall is the first pixel on the way along the first
+        one whose bed lies above the particle.
+    """
+    n = lon.shape[0]
+    to_lon, to_lat, found = lon.copy(), lat.copy(), np.full(n, NO_WAY, dtype=np.int8)
+    off = OFF_EDGE_M / METERS_PER_DEG_LAT * DEG2RAD
+    width = elem_nodes.shape[1]
+    room = np.empty(width, dtype=np.int64), np.empty(width), np.empty(width)
+    closed = np.zeros(elem_nodes.shape[0], dtype=np.bool_)       # no element is: land only
+    for i in range(n):
+        if elem[i] < 0:
+            continue
+        mesh = (bed, node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat)
+        land = (lon[i], lat[i], 1.0, elem_nodes, nodes_lon, nodes_lat, neighbors, closed, *room, 0.0)
+        x, y, z = _unit(lon[i], lat[i])
+        dx, dy, dz = _unit(lon1[i], lat1[i])
+        dx, dy, dz = dx - x, dy - y, dz - z
+        t, nx, ny, nz, dist = _first_pixel(node[i], x, y, z, dx, dy, dz, depth[i], *mesh)
+        t_land, mx, my, _, _ = _first_edge(
+            elem[i], 0.0, 0.0, ((lon1[i] - lon[i] + 180.0) % 360.0) - 180.0, lat1[i] - lat[i], *land)
+        if t_land < t and (mx != 0.0 or my != 0.0):
+            found[i] = LAND_FIRST
+            continue
+        if t > 1.0 or (nx == 0.0 and ny == 0.0 and nz == 0.0):
+            continue
+        way_x, way_y, way_z, x0, y0, z0 = dx, dy, dz, x, y, z
+        for _ in range(2):               # as in along_the_ice
+            against = way_x * nx + way_y * ny + way_z * nz
+            dx, dy, dz = way_x - against * nx, way_y - against * ny, way_z - against * nz
+            inward = max(off - dist, 0.0)
+            x, y, z = x - inward * nx, y - inward * ny, z - inward * nz
+            t, nx, ny, nz, dist = _first_pixel(node[i], x, y, z, dx, dy, dz, depth[i], *mesh)
+            lon2, lat2 = _degrees(x0 + dx, y0 + dy, z0 + dz)
+            t_land = _first_edge(elem[i], 0.0, 0.0, ((lon2 - lon[i] + 180.0) % 360.0) - 180.0,
+                                 lat2 - lat[i], *land)[0]
+            if t > 1.0 or t_land < t:
+                break
+        if min(t, t_land) <= 1.0:
+            continue
+        to_lon[i], to_lat[i], found[i] = lon2, lat2, SLID
     return to_lon, to_lat, found
 
 

@@ -203,7 +203,7 @@ def test_the_way_along_leads_over_no_land(mesh):
     from 60.19 N to 60.21 N crosses them and is not made, although there is water at its end.
 
     Mutant: the way along the wall not followed from element to element."""
-    from kelp.engine.coast import along_the_ice, water_neighbors
+    from kelp.engine.coast import SLID, along_the_ice, water_neighbors
     place = [np.array([v]) for v in (0.999, 60.19, 1.002, 60.21)]
     near = find_nearest_nodes(mesh, *place[:2])
     elem = find_containing_elements(mesh, *place[:2], near)[0]
@@ -213,8 +213,9 @@ def test_the_way_along_leads_over_no_land(mesh):
         if closed:
             behind[(behind >= 0) & (south[behind] != south[:, None])] = -1
         lon, lat, found = along_the_ice(*place, elem, np.array([5.0]), ceiling_of(mesh).top,
-                                        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, behind)
-        assert (found[0], lon[0]) == (not closed, 0.999)
+                                        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, behind,
+                                        np.array([np.inf]))
+        assert (found[0] == SLID, lon[0]) == (not closed, 0.999)
         assert lat[0] == pytest.approx(60.19 if closed else 60.21, abs=1e-12)
 
 
@@ -223,7 +224,7 @@ def test_over_the_date_line():
     a slanting face carries it over the date line.
 
     Mutant: the difference of the longitudes taken as it is."""
-    from kelp.engine.coast import along_the_ice
+    from kelp.engine.coast import SLID, along_the_ice
     lon = np.array([179.99, -179.99, -179.99, 179.99])     # two triangles over 180 E
     lat = np.array([0.0, 0.0, 0.02, 0.02])
     tri = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32)
@@ -231,8 +232,8 @@ def test_over_the_date_line():
     # from the north-western triangle against the diagonal, the south-eastern one is ice
     got = along_the_ice(np.array([179.9995]), np.array([0.01]), np.array([-179.9985]),
                         np.array([0.01]), np.array([1]), np.array([5.0]), np.array([100.0, 0.0]),
-                        tri, lon, lat, neighbors)
-    assert got[2][0]
+                        tri, lon, lat, neighbors, np.array([np.inf]))
+    assert got[2][0] == SLID
     assert got[0][0] == pytest.approx(-179.9995, abs=1e-9)
     assert got[1][0] == pytest.approx(0.011, abs=1e-9)
 
