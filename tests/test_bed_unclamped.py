@@ -333,6 +333,13 @@ def test_the_rule_acts_between_the_flow_and_the_kicks(name):
             super().keep(before, after)
             return after.replace(z=np.full(after.n_particles, 5.0))
 
+        @property
+        def end_elem(self):
+            return self.elem
+
+        def beds(self, _state, mask, *, elem=None):
+            return np.full(mask.size, np.inf)               # every kick is made
+
     bed = Lift()
     kick = DiffusionStepArgs(scheme="uniform", kh_x=20.0, kh_y=20.0, seed=3, real_id=0, step_i=0)
     out = _run(name, mesh, state, bed, diffusion=kick)

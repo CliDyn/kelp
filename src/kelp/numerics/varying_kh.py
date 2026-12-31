@@ -142,7 +142,8 @@ def _walk(state, mesh, dt, diffusion, k0, elem0, mask, look, closed):
     return done, lon, lat, idx, found
 
 
-def node_kick(state, mesh, dt: float, diffusion: DiffusionStepArgs, vel, water_of, z_top: float):
+def node_kick(state, mesh, dt: float, diffusion: DiffusionStepArgs, vel, water_of, z_top: float,
+              end_elem=None):
     """The kick on a mesh with the velocities on nodes or elements.
 
     Parameters
@@ -158,11 +159,13 @@ def node_kick(state, mesh, dt: float, diffusion: DiffusionStepArgs, vel, water_o
     vel : VelocityField
         At the start of the step; ``scalars`` holds the field.
     water_of : callable
-        ``water_of(lon, lat, z, nodes) -> (z, below, dry, layer)``, ``nodes`` the nearest ones: the depths
-        held in the water of the places, which of them lay below the bed there, which places are dry (or
-        False), and the layers the depths lie in.
+        ``water_of(lon, lat, z, nodes, elem) -> (z, below, dry, layer)``, ``nodes`` the nearest ones and
+        ``elem`` the elements (-1 outside the mesh): the depths held in the water of the places, which of
+        them lay below the bed there, which places are dry (or False), and the layers the depths lie in.
     z_top : float
         The depth of the surface (m).
+    end_elem : ndarray of int (P,) or None
+        Gets the elements where the kicks end that are done.
 
     Returns
     -------
@@ -183,14 +186,14 @@ def node_kick(state, mesh, dt: float, diffusion: DiffusionStepArgs, vel, water_o
     elem[i], inside = find_containing_elements(mesh, state.lon[i], state.lat[i], node[i])
     alive = alive.copy()
     layer = np.zeros(z.size, dtype=np.int64)
-    _, _, dry, layer[i] = water_of(state.lon[i], state.lat[i], z[i], node[i])
+    _, _, dry, layer[i] = water_of(state.lon[i], state.lat[i], z[i], node[i], elem[i])
     alive[i] = inside & np.logical_not(dry)
     k0 = kh.at(node, layer, alive)
 
     def look(lon, lat, idx):
         nn = find_nearest_nodes(mesh, lon, lat)
         el, water = find_containing_elements(mesh, lon, lat, nn)
-        held, below, dry, layer = water_of(lon, lat, z[idx], nn)
+        held, below, dry, layer = water_of(lon, lat, z[idx], nn, el)
         water = water & ~(below | dry)
         return water, kh.at(nn, layer, water), (nn, el, held)
 
@@ -206,6 +209,8 @@ def node_kick(state, mesh, dt: float, diffusion: DiffusionStepArgs, vel, water_o
     if state.elem is not None:
         out["elem"] = state.elem.copy()
         out["elem"][idx[ok]] = el[ok]
+    if end_elem is not None:
+        end_elem[idx[ok]] = el[ok]
     return state.replace(lon=np.where(done, lon, state.lon), lat=np.where(done, lat, state.lat), **out)
 
 
