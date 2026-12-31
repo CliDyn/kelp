@@ -761,7 +761,8 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
     properties = {name: _float(_part(a, sl)) for name, a in terms.properties.items()}
     S_u = S_v = fail = None
     for driver, consts in zip(terms.adds, terms.constants):
-        du, dv, f = driver(sel if driver.module_id in own else open_sea, t=t_k, age=age, dt=float(step_len), time_dir=float(time_dir),
+        on = sel if terms.covered is None or driver.module_id in own else open_sea
+        du, dv, f = driver(on, t=t_k, age=age, dt=float(step_len), time_dir=float(time_dir),
                            stage=int(k), c_stage=c_k, lon=lon, lat=lat, z=z, lon_geo=lon_geo,
                            lat_geo=lat_geo, u_base=u_base, v_base=v_base, status=status,
                            fields=fields, properties=properties, consts=consts)
