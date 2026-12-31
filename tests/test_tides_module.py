@@ -72,7 +72,8 @@ def test_declaration():
         r = _resolve(vertical=vertical)
         assert r.stream_fields == ()
         assert [(f.stream, f.role, f.north, f.kind) for f in r.harmonic_fields] == [
-            ("harmonic constants", "u_tide", "v_tide", "active_stage"), ("harmonic constants", "tide_stretch", None, "passive_step")]
+            ("harmonic constants", "u_tide", "v_tide", "active_stage"), ("harmonic constants", "tide_stretch", None, "passive_step"),
+            ("harmonic constants", "tide_sink", None, "passive_step")][:2 if vertical == "2d" else 3]
         use = r.harmonics
         assert (use.module, use.atlas, use.path, use.constituents) == ("tides", "fes2014", "/atlas", None)
         assert {w for w in r.modules[0].writes if not w.startswith("extras.")} == writes
@@ -155,11 +156,19 @@ def test_kernels_as_functions():
     for parts in (1, 7):
         z = 50.0
         for _ in range(parts):
-            z += tides.keep_share(z, 600.0 / parts, 1.0, rate, 1.0) * 600.0 / parts
+            z += tides.keep_share(z, 600.0 / parts, 1.0, rate, 0.0, 1.0, 1.0) * 600.0 / parts
         assert z == pytest.approx(60.0, rel=1e-13)
-    assert tides.keep_share(0.0, 600.0, 1.0, rate, 1.0) == 0.0
-    assert tides.keep_share(50.0, 600.0, 1.0, 0.0, 1.0) == 0.0
-    assert tides.keep_share(50.0, 600.0, -1.0, rate, 1.0) == pytest.approx(50.0 * (1 / 1.2 - 1) / 600.0)
+    # below the ice: the base goes from 100 to 130 m, the water below it from 200 to 240 m, or stays as deep
+    for grown in (math.log(1.2), 0.0):
+        sink = (130.0 - 100.0 * math.exp(grown)) * (grown / math.expm1(grown) if grown else 1.0) / 600.0
+        for parts in (1, 7):
+            for way, z, end in ((1.0, 150.0, 130.0 + 50.0 * math.exp(grown)), (-1.0, 130.0 + 50.0 * math.exp(grown), 150.0)):
+                for _ in range(parts):
+                    z += tides.keep_share(z, 600.0 / parts, way, grown / 600.0, sink, 1.0, 1.0) * 600.0 / parts
+                assert z == pytest.approx(end, rel=1e-12)
+    assert tides.keep_share(0.0, 600.0, 1.0, rate, 0.0, 1.0, 1.0) == 0.0
+    assert tides.keep_share(50.0, 600.0, 1.0, 0.0, 0.0, 1.0, 1.0) == 0.0
+    assert tides.keep_share(50.0, 600.0, -1.0, rate, 0.0, 1.0, 1.0) == pytest.approx(50.0 * (1 / 1.2 - 1) / 600.0)
     assert [tides.count_missing(3.0, s, r, ok) for s, r, ok in (
         (1.0, 0.0, 1.0), (1.0, 0.0, 0.0), (6.0, float(tides.FROZEN_IN), 0.0), (6.0, 0.0, 0.0))] == [3, 4, 3, 4]
-    assert np.isfinite(tides.keep_share(1.0, 1.0, 1.0, 0.0, 0.0))
+    assert np.isfinite(tides.keep_share(1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0))

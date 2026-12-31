@@ -52,12 +52,18 @@ def add_tide(time_dir, u_tide, v_tide, u_ok, v_ok):
     return (time_dir * ops.select(ok, u_tide, 0.0), time_dir * ops.select(ok, v_tide, 0.0))
 
 
-def keep_share(z_refl, dt_sub, time_dir, rate, ok):
-    """The vertical speed (m/s, positive down) with which a particle keeps its share ``z / H`` of the
-    depth.  ``rate``: the change of ``ln H`` per second along the way of the tide.  Over a part of
-    the step the depth grows by ``exp(rate dt_sub)``, so any number of parts gives the same end."""
-    grown = ops.exp(ops.select(ok != 0, time_dir * rate * dt_sub, 0.0))
-    return z_refl * (grown - 1.0) / dt_sub
+def keep_share(z_refl, dt_sub, time_dir, rate, sink, rate_ok, sink_ok):
+    """The vertical speed (m/s, positive down) with which a particle keeps its share of the
+    water: ``dz/dt = sink + rate z``.  ``rate``: the change per second of ``ln H``, ``H`` the water from the ice or
+    the surface to the bed, along the way of the tide; ``sink``: the part of the base of the ice, 0 in the
+    open sea.  The equation is solved exactly over a part of the step, so any number of parts gives the
+    same end."""
+    ok = (rate_ok != 0) & (sink_ok != 0)
+    x = ops.select(ok, time_dir * rate * dt_sub, 0.0)
+    grown = ops.exp(x)
+    small = ops.abs(x) < 1e-9
+    mean = ops.select(small, 1.0, (grown - 1.0) / ops.select(small, 1.0, x))
+    return z_refl * (grown - 1.0) / dt_sub + ops.select(ok, time_dir * sink * mean, 0.0)
 
 
 def count_missing(tides_missing_steps, status, reason, ok):
@@ -145,8 +151,11 @@ class Tides:
                              "set to zero)"),)
 
     def required_fields(self):
-        return (FieldRequirement("harmonic constants", "u_tide", "active_stage", north="v_tide", units="m s-1"),
-                FieldRequirement("harmonic constants", "tide_stretch", "passive_step"))
+        wanted = (FieldRequirement("harmonic constants", "u_tide", "active_stage", north="v_tide", units="m s-1"),
+                  FieldRequirement("harmonic constants", "tide_stretch", "passive_step"))
+        if self.deep:
+            wanted += (FieldRequirement("harmonic constants", "tide_sink", "passive_step"),)
+        return wanted
 
     def resources(self) -> Resources:
         return Resources(writes=("velocity.add",) + (("velocity.vertical",) if self.deep else ()))
@@ -169,7 +178,8 @@ class Tides:
             return (add, count)
         return (add, count, KernelSpec("vertical_velocity", keep_share,
                                        ("z_refl", "dt_sub", "time_dir", "field.tide_stretch",
-                                        "field_ok.tide_stretch"), ("dw",)))
+                                        "field.tide_sink", "field_ok.tide_stretch",
+                                        "field_ok.tide_sink"), ("dw",)))
 
     def attributes(self, preflight, run) -> Dict[str, Any]:
         """The global attributes of the trajectory store; the constituents and the reference of the atlas

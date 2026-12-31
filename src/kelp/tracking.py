@@ -3422,7 +3422,7 @@ def _run_single_realization(
             in_ice[0] += n
             return state, tops
         below_ice = functools.partial(ice_base.points_under_ice, mesh, ceiling)
-        reads_cover = bool(stage2_plans or add_drivers or harmonics is not None) or any(
+        reads_cover = bool(stage2_plans or add_drivers) or any(
             s is not None and "under_ice" in s.driver.layout.particle
             for s in (update_step, column_step))
     # there the A_z kick of a run without an active column step is taken out of the step function
@@ -4188,7 +4188,7 @@ def _run_single_realization(
         if harmonics is not None:
             step_samples.update(harmonics.sample_step(
                 mesh, state, _step_start(), dt, float(direction), deep=bool(mode.Fdrift3D),
-                least=numerics.Dmin, integrator=numerics.integrator, covered=covered))
+                least=numerics.Dmin, integrator=numerics.integrator))
         if step_samples is not None:
             _sampled_rows = passive_mask(state.status)
             for _key, (_f, _ok) in step_samples.items():

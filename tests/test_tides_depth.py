@@ -1,5 +1,5 @@
-"""``modules.tides`` in 3-D: over a slope a particle keeps its share of the depth, below an ice shelf there
-is no tide, and the vertical speeds of the other modules add up with it."""
+"""``modules.tides`` in 3-D: over a slope a particle keeps its share of the depth, below an ice shelf its
+share of the water between the ice and the bed, and the vertical speeds of the other modules add up with it."""
 import numpy as np
 import pytest
 
@@ -115,18 +115,48 @@ def test_the_sub_steps_of_mixing_do_not_change_it(tmp_path):
     assert np.abs(both["z"][0] - still["z"][0]).max() > 3.0
 
 
-def test_no_tide_below_an_ice_shelf(tmp_path):
-    """Under the ice a particle stands still and is not counted, and the run says so; in the open sea beside
-    it the tide moves it.  Mutant: ``covered`` not looked at -> red."""
-    case = cavity.build(tmp_path / "in", cavity.FRONT, u=0.0)
-    module = tides(tmp_path / "atlas")
-    cfg = shelf.config(case.shelf, tmp_path / "run", [(1.5, 60.2, 200.0), (0.5, 60.2, 200.0)], dt=1800.0,
-                       n_steps=12, modules=module)
+def below_the_ice(tmp, draft, seeds, *, dry=None, steps=24, **sections):
+    """Still water below an ice shelf over a bed at 400 m, and the tide along the parallel; 12 h."""
+    case = cavity.build(tmp / "in", draft, u=0.0)
+    write_fes(tmp / "atlas", ("m2",), lambda c, x, y: M2 + 0j, lambda c, x, y: 0j, dry=dry,
+              lon=np.arange(-1.0, 4.1, 0.25), lat=np.arange(59.0, 62.1, 0.25))
+    module = {"tides": {"atlas": "fes2014", "path": str(tmp / "atlas")}}
+    cfg = shelf.config(case.shelf, tmp / "run", seeds, dt=1800.0, n_steps=steps,
+                       modules={**module, **sections.pop("modules", {})}, **sections)
     rc, text = oc.kelp("run", cfg)[:2]
-    assert rc == 0
-    assert "0 of 2 points without a value, 1 below an ice shelf (KELP adds no tide there)" in text
-    assert "Tidal atlas:" in text and "0 of 24 particle steps without a value (modules.tides)" in text
-    t = sd.traj(tmp_path / "run" / "tracks.nc")
-    assert (t["status"] == 1).all()
-    assert np.ptp(t["lon"][0]) == 0.0 and np.ptp(t["lon"][1]) > 0.01
-    assert list(t["tides_missing_steps"]) == [0, 0]
+    assert rc == 0, text
+    return case, sd.traj(tmp / "run" / "tracks.nc"), text
+
+
+def test_share_of_the_water_below_the_ice(tmp_path):
+    """The base of the ice falls by 200 m over 28 km: a particle keeps its share of the way from the base to the
+    bed, both linear between the nodes.  Mutants: no tide there -> red (at rest); the share of the whole depth
+    -> red (no change of z)."""
+    share = np.array([0.4, 0.7, 0.95])
+    case = cavity.build(tmp_path / "look", cavity.RAMP, u=0.0)
+    x, y, _ = cavity._grid()
+    row = np.flatnonzero(np.isclose(y, 60.2))
+    top = lambda lon: np.interp(lon, x[row], case.node_top[row])
+    seeds = [(1.25, 60.2, float(top(1.25) + f * (400.0 - top(1.25)))) for f in share]
+    _, t, _ = below_the_ice(tmp_path, cavity.RAMP, seeds)
+    assert (t["status"] == 1).all() and (np.ptp(t["lon"], axis=1) > 0.1).all()
+    assert (np.ptp(t["z"], axis=1) > [15.0, 7.0, 1.0]).all()
+    got = (t["z"] - top(t["lon"])) / (400.0 - top(t["lon"]))
+    assert np.abs(got - share[:, None]).max() < 0.002
+
+
+def test_the_wind_stays_above_the_ice(tmp_path):
+    """The tide moves a particle below the ice as one in the open sea, the wind beside it does not; a step
+    without a value of the atlas is counted there too.  Mutant: ``covered`` not looked at for the wind, or
+    looked at for the tide -> red."""
+    from tests.test_ceiling_modules import _latlon
+    wind = _latlon(tmp_path, "wind", "m s-1", u10=0.0, v10=10.0)
+    seeds = [(1.5, 60.2, 8.0), (0.5, 60.2, 8.0), (1.9, 60.2, 8.0)]
+    _, t, text = below_the_ice(tmp_path, cavity.STEP1, seeds, steps=6, dry=lambda x, y: x > 1.6,
+                               data={"aux_streams": {"atmos": wind}},
+                               modules={"windage": {"stream": "atmos", "wind_factor": 0.03, "depth": 10.0}})
+    assert "1 of 3 points without a value (no tide there), 2 below an ice shelf" in text
+    way = t["lon"][:, -1] - t["lon"][:, 0]
+    assert way[1] > 0.05 and way[0] == pytest.approx(way[1], rel=1e-3) and way[2] == 0.0
+    assert np.ptp(t["lat"][0]) < 1e-9 and t["lat"][1, -1] - 60.2 > 0.003
+    assert list(t["tides_missing_steps"]) == [0, 0, 6]

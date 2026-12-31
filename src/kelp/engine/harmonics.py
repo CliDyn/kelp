@@ -20,7 +20,7 @@ import numpy as np
 
 from ..core.geometry import METERS_PER_DEG_LAT, wrap_lon
 from ..core.rotation import euler_matrix, rotate_lonlat, unrotate_lonlat
-from ..numerics.ceiling import ceiling_of
+from ..numerics.ceiling import ceiling_of, node_tops
 from .ceiling import points_under_ice
 from .registry import HARMONIC
 from .solar_time import CALENDAR_MAPPINGS, days_since_j2000
@@ -64,7 +64,9 @@ class HarmonicSource:
         self.step_fields = tuple((int(f.module_id), f.role) for f in fields
                                  if f.kind == "passive_step")
         self._factors: Dict[float, Tuple[np.ndarray, np.ndarray]] = {}
-        #: ``(lon, lat)`` geographic -> which points lie below an ice shelf (3-D runs with cavities, else None)
+        #: the base of the ice at every node, m, 0 in the open sea (3-D runs with cavities, else None)
+        self.node_top: Optional[np.ndarray] = None
+        #: ``(lon, lat)`` geographic -> which points lie below an ice shelf (as above)
         self.below_ice: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None
 
     def factors(self, t: float) -> Tuple[np.ndarray, np.ndarray]:
@@ -98,23 +100,23 @@ class HarmonicSource:
         return {(role, north): got for _mid, role, north in self.fields}
 
     def sample_step(self, mesh, state, t_start: float, dt: float, time_dir: float, *, deep: bool,
-                    least: float, integrator: str, covered: Optional[np.ndarray] = None
+                    least: float, integrator: str
                     ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
-        """The fields of a step: the rate (1/s) at which ``ln H`` grows along the way of the tide, and
-        whether the atlas has a value at the start.
+        """The fields of a step, and whether the atlas has a value at the start.
 
-        ``H`` is the depth of the nodes, linear in the triangle and at least ``least`` metres; the
-        way is that of the tide alone in one step of ``integrator``, the scheme that moves the
-        particles.  0 in a 2-D run (``deep`` false), where the way ends outside the mesh, and for the
-        particles below an ice shelf (``covered``; their ``ok`` is 1).
+        ``tide_stretch`` is the rate ``r`` (1/s) at which ``ln H`` grows along the way of the tide, ``H`` the
+        water from the base of the ice (or the surface) to the bed: both linear in the triangle between
+        their values at the nodes, ``H`` at least ``least`` metres.  ``tide_sink`` is the speed ``a`` (m/s) with
+        which ``dz/dt = a + r z`` leads the base ``B`` of the start to that of the end, 0 in the open sea.
+        The way is that of the tide alone in one step of ``integrator``, the scheme that moves the
+        particles.  Both are 0 in a 2-D run (``deep`` false) and where the way ends outside the mesh.
         """
         from .velocity_terms import passive_mask
         sel = passive_mask(state.status)
-        if covered is not None:
-            sel = sel & ~covered
         angles = getattr(mesh, "rotation_angles", None)
         lon, lat = (np.ascontiguousarray(a, dtype=np.float64) for a in (state.lon, state.lat))
         rate = np.zeros(lon.size)
+        sink = np.zeros(lon.size)
         ok = self.has_value(lon, lat, sel, angles)
         if deep and sel.any():
             u = v = mean_u = mean_v = np.zeros(lon.size)
@@ -122,12 +124,18 @@ class HarmonicSource:
                 ahead = c * time_dir * dt
                 u, v, _ = self.current(t_start + ahead, *_moved(lon, lat, u, v, ahead), sel, angles)
                 mean_u, mean_v = mean_u + weight * u, mean_v + weight * v
-            grown = np.log(_depth(mesh, *_moved(lon, lat, mean_u, mean_v, time_dir * dt), sel, least)
-                           / _depth(mesh, lon, lat, sel, least)) * (time_dir / dt)
-            rate = np.where(sel & np.isfinite(grown), grown, 0.0)
-        if covered is not None:
-            ok = np.where(covered, 1.0, ok)
-        return {(HARMONIC, mid, role): (rate, ok) for mid, role in self.step_fields}
+            (top0, h0), (top1, h1) = (
+                _column(mesh, x, y, sel, least, self.node_top)
+                for x, y in ((lon, lat), _moved(lon, lat, mean_u, mean_v, time_dir * dt)))
+            grown = np.log(h1 / h0)
+            on = sel & np.isfinite(grown)
+            rate = np.where(on, grown * (time_dir / dt), 0.0)
+            if self.node_top is not None:
+                small = np.abs(grown) < 1e-9
+                part = np.where(small, 1.0, grown / np.where(small, 1.0, np.expm1(grown)))
+                sink = np.where(on, (top1 - top0 * np.exp(grown)) * part * (time_dir / dt), 0.0)
+        got = {"tide_stretch": rate, "tide_sink": sink}
+        return {(HARMONIC, mid, role): (got[role], ok) for mid, role in self.step_fields}
 
 
 def _points(lon, lat, sel) -> tuple:
@@ -147,20 +155,25 @@ def _moved(lon, lat, u, v, seconds: float) -> Tuple[np.ndarray, np.ndarray]:
     return wrap_lon(lon + seconds * u / east), lat + seconds * v / METERS_PER_DEG_LAT
 
 
-def _depth(mesh, lon, lat, sel, least: float) -> np.ndarray:
-    """The depth of the nodes, each at least ``least``, linear in the triangle that holds a selected
-    point, m; NaN outside the mesh.  The sampler of scalars will not do: it knows the triangles around the
+def _column(mesh, lon, lat, sel, least: float, node_top) -> Tuple[np.ndarray, np.ndarray]:
+    """The base of the ice (``node_top``; None: 0) and the water below it, m, at the selected points: linear in
+    the triangle that holds a point, the water of a node at least ``least``; NaN outside the mesh.  The sampler of scalars will not do: it knows the triangles around the
     nearest node only, and beside the long side of an obtuse triangle the nearest node is no corner of it."""
     from ..core.mesh import find_containing_elements, find_nearest_nodes
     from ..numerics.vertical_sigma import sigma_column_height
-    out = np.full(lon.size, np.nan)
+    tops, water = np.full(lon.size, np.nan), np.full(lon.size, np.nan)
     at = np.flatnonzero(sel)
     lon, lat = lon[at], lat[at]
     near = find_nearest_nodes(mesh, lon, lat)
     _, inside = find_containing_elements(mesh, lon, lat, near)
-    height = sigma_column_height(mesh, lon, lat, near, np.zeros(mesh.depth.size), inside, "barycentric", least)
-    out[at] = np.where(inside, height, np.nan)
-    return out
+    none = np.zeros(mesh.depth.size)
+
+    def linear(eta, least):
+        height = sigma_column_height(mesh, lon, lat, near, eta, inside, "barycentric", least)
+        return np.where(inside, height, np.nan)
+    water[at] = linear(none if node_top is None else -node_top, least)
+    tops[at] = 0.0 if node_top is None else linear(node_top - np.asarray(mesh.depth, dtype=np.float64), 0.0)
+    return tops, water
 
 
 def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource]:
@@ -211,7 +224,7 @@ def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource
             if getattr(mesh, "rotation_angles", None) is not None:
                 lon, lat = rotate_lonlat(lon, lat, euler_matrix(*mesh.rotation_angles))
             return points_under_ice(mesh, ceiling, lon, lat)
-        source.below_ice = below_ice
+        source.below_ice, source.node_top = below_ice, node_tops(mesh)
     return source
 
 
@@ -268,8 +281,8 @@ def info_lines(source: Optional[HarmonicSource], particles=None, *, dt: Optional
         lon, lat = (np.asarray(x, dtype=np.float64) for x in particles)
         none = int(np.count_nonzero(source.has_value(lon, lat, np.ones(lon.size, dtype=bool), None) == 0))
         ice = 0 if source.below_ice is None else int(np.count_nonzero(source.below_ice(lon, lat)))
-        lines.append(f"  release:       {none} of {lon.size} points without a value"
-                     + (f", {ice} below an ice shelf (KELP adds no tide there)" if ice else " (no tide there)"))
+        lines.append(f"  release:       {none} of {lon.size} points without a value (no tide there)"
+                     + (f", {ice} below an ice shelf" if ice else ""))
     text = _long_step(source, dt)
     if text is not None and warn:
         warnings.warn(text, UserWarning, stacklevel=2)
