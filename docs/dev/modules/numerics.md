@@ -47,6 +47,8 @@
   (vertical first, then `nearest`, `leastsq`, `barycentric` or `idw` across the
   neighbours, bottom-aware). Notes: [numerics.md](../numerics.md); the `w_interp`
   validation against its method map: [config.md](../config.md).
+- **`numerics/bed.py`** — the bed of the cell that holds a particle on z-levels (`CellBed`, `bed_of`, `beds_at`,
+  `shallowest_around`). Ask `bed_of`, never the metadata keys. Notes: [engine/bed.md](../engine/bed.md).
 - **`numerics/ceiling.py`** — base of the ice per element (`Ceiling`, `ceiling_of`, `tops_at`)
   and `fill_above`, by which a node reads water above its base. Trap: ask
   `ceiling_of`, never the metadata keys. Notes: [engine/ice_shelves.md](../engine/ice_shelves.md).

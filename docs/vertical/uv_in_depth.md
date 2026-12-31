@@ -13,7 +13,7 @@ FESOM-C and FVCOM `u`/`v` on the sigma layers: `K-1` rows; on C-grids the speeds
 **piecewise constant in depth**: every member of the interpolation stencil — a
 vertex, or an element — reads the row of the particle's layer (the layer of
 [layers.md](layers.md) §2, found in the nearest node's column; on a sigma mesh in the particle's own
-column), so a particle crossing a level sees the velocity jump. With
+column; at the end of a step on z-levels the bed rule of [bounds.md](bounds.md) §4 holds the particle above the bed of its cell), so a particle crossing a level sees the velocity jump. With
 `mode.uv_vertical: linear` the same data are read **linearly in depth** between
 the layer centres instead (on a sigma mesh linearly in the sigma fraction, see
 *Sigma columns* below; on C-grids for every side of a cell, see
@@ -158,9 +158,8 @@ The rule at one column `c` (a vertex or an element) and particle depth `z`:
   functions trust the fields they receive.
 
 **Walls at depth.** A column is *wet* at the particle depth when
-`z <= bed_c`, its physical bed (nodes: `mesh.depth`, the bed the end-of-step
-clamp of [bounds.md](bounds.md) §4 uses; elements: `mesh.metadata["elem_bed"]`; `DepthPoints.bed` in
-the table, unchanged by a `max_levels` cut). A wet member reads its own column
+`z <= bed_c`, its physical bed (nodes: `mesh.depth`; elements: `mesh.metadata["elem_bed"]`; `DepthPoints.bed` in
+the table, unchanged by a `max_levels` cut; for the end-of-step bed wall see [bounds.md](bounds.md) §4). A wet member reads its own column
 by the rule above: below its last usable point (a partial bottom layer, a
 `max_levels` cut, a declared prefix ending above the bed) the value of that
 point. A member whose bed lies above the particle is *dry*: it is a wall, like
@@ -202,7 +201,7 @@ member is dry:
   element `barycentric` when their weights sum below 1e-12 (the particle on a
   left-out vertex);
 - no member wet (the particle below every bed of its stencil — possible
-  because the end-of-step clamp uses the nearest node's bed only): node
+  at an intermediate Runge-Kutta stage, or for a seed before the end-of-step bed rule of [bounds.md](bounds.md) §4 acts): node
   `barycentric` reads the vertex with the largest bed, the first of the
   element's vertices on ties, at its last usable point; the element
   interpolators read the containing element at its last usable point
@@ -224,7 +223,8 @@ the vertical interpolation: layer mode reads every member in the row of the
 nearest node's layer, a vertex or an element shallower than that layer
 included — the values stored there are zeros in FESOM2 files, so a shallow
 neighbour pulls the velocity (for `leastsq`, the plane fit) towards zero;
-linear mode leaves that member out. A uniform flow along a trench below the
+linear mode leaves that member out, and loses no speed at RK middle stages
+beside a step of the bed ([bounds.md](bounds.md) §4). A uniform flow along a trench below the
 bed of the shelf beside it keeps its speed in linear mode and is slowed in
 layer mode (`tests/test_depth_linear_analytic.py::test_trench_wall_keeps_speed`).
 

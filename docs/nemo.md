@@ -39,9 +39,11 @@ onto T-points and no vector rotation is needed:
   its step-start position in every run, as at the edge of a FESOM mesh. With
   `numerics.beaching` enabled (`criteria: [on_failure]`), it strands as `BEACHED` there
   ([cgrid_modules.md](cgrid_modules.md) section 3, [beaching.md](beaching.md) sections 6 and 7).
-  A particle that comes below the floor of a wet cell stays there, ALIVE, with zero
-  velocity, in a run without a physics module and without diffusion; the end of the run
-  counts these. In 3-D, horizontal diffusion kicks into a dry
+  At a step of the sea floor, a closed side acts as a wall and sinking below
+  the floor puts a particle on the bed (1 mm above the floor), also without a
+  module or diffusion ([vertical/bounds.md](vertical/bounds.md) §4); only seeds
+  placed below the floor stay there, ALIVE, with zero velocity (counted at the
+  end of the run). In 3-D, horizontal diffusion kicks into a dry
   cell, across land or a closed border of the raster, or below the end cell's bed are
   rejected instead ([nemo/vertical_and_mixing.md](nemo/vertical_and_mixing.md) section 4b).
 - **Frames.** The Jacobian is taken in whatever frame the mesh nodes are in, so

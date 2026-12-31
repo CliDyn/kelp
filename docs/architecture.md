@@ -215,29 +215,27 @@ for passive sampling (auxiliary streams, primary passive scalars, and
 state-kind `velocity_lock` kernel exists, setting per-particle `alpha` and
 optional `kh_scale` from the step-start `(status, reason)`; a field-kind
 `velocity_lock` kernel runs instead inside `VelocityTerms.stage` at each RK
-stage via `FieldLock` and `stage_field_lock`), move the particles (with
-the `kh_scale` horizontal-diffusion restore after the split/`split_rk` kick and
-before any `A_z` kick), let icebergs that ran into a coast or an ice shelf slide along it or hold them
-(`engine/coast.py:hold_at_coast`, only when `ICEBERG` is declared), end or strand the particles whose step led over
-land (`_end_on_land`), keep those that ran into an ice shelf in the water, ALIVE (`engine/ceiling.py:keep_below`; `vertical/ice_shelves.md`), run the vertical
-column step (only when it runs, see
-below), fold them back into the periodic window (when configured), optionally
-apply the beaching rules (coastal criteria skipping `SURFACED / FROZEN_IN` and
-`SURFACED / ICEBERG`; `on_failure` also skipping `SURFACED / ICEBERG`),
-run any `post_step` module kernels (`PostStep.step`, with optional
-`step_inputs` `u_start`, `v_start`, `eta_nn`, `held`, `slid`), update any module leg
-monitors, settle all status
-proposals via the status resolver (`resolve_state`), run Stage 7b
+stage via `FieldLock` and `stage_field_lock`), advance the flow and apply the
+bed wall rule (`engine/bed.py:BedRule.keep` on z-level node, element, and
+HEALPix meshes; `side_step_3d` on cell sides; `vertical/bounds.md` §4), apply
+the ice-shelf rule (`engine/ceiling.py:keep_below`; `vertical/ice_shelves.md`),
+run the horizontal random kick (with `kh_scale` restore) and vertical `A_z`
+kick (when not handed over to `ColumnStep`), hold icebergs at coasts or ice
+shelves (`engine/coast.py:hold_at_coast`, only when `ICEBERG` is declared), end
+or strand steps over land (`_end_on_land`), run the vertical
+column step (when active, see below), fold into the periodic window (when
+configured), apply beaching (coastal criteria skip `SURFACED / FROZEN_IN` and
+`SURFACED / ICEBERG`; `on_failure` skips `SURFACED / ICEBERG`),
+run `post_step` module kernels (`PostStep.step`, with optional
+`step_inputs` `u_start`, `v_start`, `eta_nn`, `held`, `slid`), update module leg
+monitors, settle status proposals (`resolve_state`), run Stage 7b
 `post_resolve` kernels (`ResolveStep.run`, booking resolved switches and
 diagnostics against the pre-activation baseline at geographic positions),
-advance the simulation clock (`sim_time` in temporal-interpolation mode), hand
-the step to the in-run statistics (when configured), and — on output steps —
-sample any requested scalar fields and append the snapshot to the writer
-(still-dormant particles, and expired particles after their last record,
-written as NaN positions, `mask_dormant_for_record` with `expired_hidden`;
-velocities of particles that did not move with them through the whole
-step written as NaN, `mask_inactive_velocity`; the record labelled with the time
-at the end of the step — output format 2, `io_and_time/output.md` §5).
+advance `sim_time`, update in-run statistics (when configured), and — on output
+steps — sample requested scalars and append to the writer
+(dormant and expired-hidden particles written as NaN positions,
+`mask_dormant_for_record`; inactive velocities NaN, `mask_inactive_velocity`;
+stamped at step end — output format 2, `io_and_time/output.md` §5).
 
 **Building the velocity payload.** The first job of each step is to obtain the
 velocity field the integrator will use. There are two modes, and the
@@ -554,7 +552,7 @@ particle is in.
 | `vertical_coord` | `"zlevel"` / `"sigma"` / `"terrain"` | selects the vertical-geometry backend (`"terrain"`: a C-grid whose layers follow the bottom, ROMS) |
 | `sides` | `SideGrid` or `None` | C-grid meshes (`cgrid_modules.md`): the sides of the cells, their neighbours, the wet layers of each cell and the layers (`src/kelp/core/side_grid.py`); `None` when the velocity sits on elements or nodes |
 | `rotation_angles` | `(α,β,γ)` or `None` | the Euler frame the coordinates live in; `None` = geographic |
-| `metadata` | `dict` | reader and run facts: e.g. the u/v data prefix `uv_data_last` (int `(N,)`; HEALPix, and FESOM 1.4's last wet level per column), the FESOM2 element bottoms `uv_data_last_elem` (int `(E,)`, each element's last wet layer) and `elem_bed` (float `(E,)`) from the mesh diagnostic's `nlevels` / `zbar_e_bottom` (with `elem_ulevels` when it has `ulevels`), the last wet layer of FESOM2's nodes and elements, `node_last_layer` (int `(N,)`, from `nlevels_nod2D`) and `elem_last_layer` (int `(E,)`, from `nlevels`), below which a missing velocity is zero (`io_and_time/finding_files.md` §2), and `scalars_filled_down` (HEALPix, FESOM 1.4), which the module scalars read near the bed (`field_sampling.md` §2), `mesh_cut` (regional-extract / crop tag set by the FESOM2 and HEALPix readers), `bed_stepped` (`True` on HEALPix when the bed comes from the deepest finite level), `node_first_layer` / `elem_ulevels` (ice-shelf cavity layers), and the uncut level table `sigma_full`; shared by shallow copies of the mesh |
+| `metadata` | `dict` | reader and run facts: `uv_data_last` (int `(N,)`; HEALPix and FESOM 1.4 last wet level), FESOM2 `uv_data_last_elem` / `elem_bed` (from `nlevels` / `zbar_e_bottom`), `node_last_layer` / `elem_last_layer` (`io_and_time/finding_files.md` §2), `node_is_cell` (`True` on HEALPix, where each pixel is a cell for the bed rule, `vertical/bounds.md` §4), `scalars_filled_down` (HEALPix, FESOM 1.4; `field_sampling.md` §2), `mesh_cut`, `bed_stepped`, `node_first_layer` / `elem_ulevels` (ice shelves), and uncut `sigma_full`; shared by shallow copies |
 
 The spatial search index (grid hash with its `(N, 3)` node coordinate table
 `_node_xyz`, plus a lazily built KD-tree) is attached to the mesh by

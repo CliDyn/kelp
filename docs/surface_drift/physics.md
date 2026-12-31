@@ -255,12 +255,15 @@ every Runge-Kutta stage right after the ocean velocity is interpolated:
 - **Vertical coordinate and bottom steps.** As for the ocean current alone, the
   fractional level `s` is kept across cell sides and the added horizontal drift
   receives no vertical velocity of its own (the same approximation as on node
-  meshes). At the end of a step with velocity terms, every alive particle in a
-  wet cell whose depth exceeds that cell's bed (`floor - 1 mm`) is placed on
-  that bed (`numerics/side_velocity.py:into_column`, before any diffusion kick
-  and before the column step). As a consequence, waves and wind can lift a
-  particle at the bed over a bottom step, which the ocean current alone cannot
-  do.
+  meshes). A side where the neighbouring cell lacks the particle's layer is a
+  wall ([vertical/bounds.md](../vertical/bounds.md) §4): a step pushed against
+  one keeps its layer and goes along the closed side (or returns to the start
+  in a corner), rather than lifting a particle over a bottom step. Between two
+  cells with the same number of layers (partial bottom cells) there is no wall.
+  At the end of a step with velocity terms, any alive particle still below its
+  wet cell's bed (`floor - 1 mm`, including a seed below the floor) is placed
+  on that bed (`numerics/side_velocity.py:into_column`, before any diffusion
+  kick and before the column step).
 - **Coasts and trial points.** A trial point of an intermediate Runge-Kutta
   stage on land or below the floor does not end the particle (it sees zero ocean
   velocity plus the added drift). At the end of the step, a particle in a dry

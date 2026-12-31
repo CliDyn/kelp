@@ -159,9 +159,7 @@ What to do:
 
 On every mesh KELP also checks the straight line of the step against the coast so a horizontal kick cannot jump over a strip of land into water behind it ([beaching.md](beaching.md) section 7).
 
-**The bed in 3-D.** On every mesh the kick is made at constant depth, and one that
-would end below the bed is not made (§6, step 5), from both sides of a slope alike:
-evenly filled water stays even. Without `A_z` a random walk is purely horizontal.
+**The bed in 3-D.** The kick keeps constant depth; one ending below the cell bed is refused (§6 step 5, [vertical/bounds.md](vertical/bounds.md) §4), keeping evenly filled water even. Without `A_z` the walk is horizontal.
 
 On side-velocity meshes with a dry ring (such as NEMO with `mesh.nemo_grid: cgrid`, `nemo.md`, and MITgcm, `mitgcm.md`), the coast behaviour differs between 2-D and 3-D. In 2-D with beaching off, any step ending in a dry cell or crossing land marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`cgrid_modules.md` section 3). With `numerics.beaching` enabled (`criteria: [on_failure]`, `beaching.md` section 6), 2-D kicks onto or across land strand as `BEACHED` (`resuspension: never`) or hold particles at the coast (`resuspension: auto`, `min_wet_steps: 1`), while closed sides distinguish coasts from open crop edges. In 3-D on side-velocity meshes, a horizontal kick that ends in a dry cell, leads across a closed coast (including a closed border of the raster), or ends below the end cell's bed is rejected instead: the particle keeps its projected end-of-flow position and column (`nemo/vertical_and_mixing.md` section 4b, `beaching.md` section 7), so 3-D mixing alone strands no particle under `on_failure`, while a kick over an open edge reverts to the step-start position and marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`).
 
@@ -381,12 +379,12 @@ With diffusion enabled, each tracking step does the following, in order:
    particle `OUTSIDE` (`OUT_OF_BOUNDS`). A kick into the ice of an ice shelf is
    not made on any mesh (`vertical/ice_shelves.md` §6.4).
 
-5. In 3-D (`uniform` or `hastings1970`, both `split`) the kick keeps the depth `z`, in metres. On
-   node and element meshes a kick that ends below the bed there (z-levels: that
-   of the nearest node; sigma: `H_p - z0b_min` at the end of the step) is refused:
-   the particle stays `ALIVE` where the deterministic step has left it, also when
-   the kick led over a strip of land. Step 6 is made all the same.
-   Particles that lie on the surface are kicked there, whatever `w` of the step.
+5. In 3-D (`uniform` or `hastings1970`, both `split`), after the bed rule
+   ([vertical/bounds.md](vertical/bounds.md) §4), the kick keeps `z` in metres.
+   On node and element meshes a kick ending below the bed there (z-levels: the
+   cell bed; sigma: `H_p - z0b_min` at step end) is refused: the particle stays
+   `ALIVE` where the flow left it, even across land. Step 6 still runs. Surface
+   particles are kicked at the surface, whatever `w` of the step.
 
 6. When the vertical Az kick is enabled (§7), `_apply_split_az_kick` runs last
    inside the integrator: it moves only `z`, inside the local column, so it
@@ -510,7 +508,7 @@ Two sources are selected per run:
 
 | mesh | column |
 |---|---|
-| z-level (node/element) | `[z_levels[0], depth[nearest node]]` (as `clamp_depth`); from the base of an ice shelf (`vertical/ice_shelves.md` §6.4) |
+| z-level (node/element/HEALPix) | `[z_levels[0], bed of the cell]` ([vertical/bounds.md](vertical/bounds.md) §4); from the base of an ice shelf ([vertical/ice_shelves.md](vertical/ice_shelves.md) §6.4) |
 | cell sides (3-D, also layers that follow the bottom) | `[z_levels[0], bed]` of the containing wet cell, where `bed = floor - 1e-3 m` (`BED_GAP`; with moving layers the floor `J * H0` at the end of the step); `A_z` is zero at `floor`; surfaced particles (`DiffusionStepArgs.surfaced`) skip the vertical kick (`nemo/vertical_and_mixing.md` §4b) |
 | sigma | `[0, H_p - z0b_min]`, `H_p = max(depth + eta, Dmin)` interpolated at the particle like `w` with the end-of-step surface (as `clamp_depth_sigma(H_particle=)`); the nearest node's column when called without the step's column |
 

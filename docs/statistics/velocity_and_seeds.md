@@ -79,8 +79,9 @@ the sampler does not start; in a multi-realization run the first realization's
 start is used (the starts of the others are checked).
 
 **`bed_depth(lon, lat, *, release_sec=0.0)`** (3-D runs) gives the depth a particle
-of the run is kept above: on a z-level mesh (FESOM2, HEALPix, FESOM 1.4) the bottom
-depth of the nearest node, never below the deepest level of the mesh; on a sigma
+of the run is kept above: on a z-level mesh (FESOM2, HEALPix, FESOM 1.4) the bed
+of the cell that holds the point ([vertical/bounds.md](../vertical/bounds.md) §4;
+outside the mesh, the nearest node's depth), never below the deepest level of the mesh; on a sigma
 mesh (FESOM-C, FVCOM) the depth of the deepest interface the run keeps, `(1 − sigma[-1])·H`
 with the column height `H = max(depth + eta, Dmin)` at the release instant,
 interpolated as the run's step interpolates it (`numerics.w_interp`): that is `H`

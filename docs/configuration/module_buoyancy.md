@@ -117,8 +117,9 @@ behaviour, capabilities, drivers, attributes, and records.
   - *Re-entry depth and column clipping:* when a particle re-enters, its depth
     is drawn uniformly in `[d1', d2']` with `d1' = clip(d1, z_top, z_bot)` and
     `d2' = clip(d2, d1', z_bot)` on the column at the particle's end-of-step
-    (post-wrap) position (`z_top = mesh.z_levels[0]` and
-    `z_bot = max(mesh.depth[nearest_node], z_top)` on z-level meshes;
+    (post-wrap) position (`z_top = mesh.z_levels[0]` and `z_bot` the bed of the
+    particle's cell, clamped not above `z_top`, on z-level meshes,
+    [vertical/bounds.md](../vertical/bounds.md) §4;
     `z_top = 0` and `z_bot = max(max(H_p, Dmin) - z0b_min, 0)` from the step's
     end surface on sigma meshes (`fesomc`, `fvcom`)). In a column shallower than `d1`,
     `d1' = d2' = z_bot` and the particle re-enters at the bed.
@@ -232,10 +233,11 @@ modules:
 | `period_kind` | `tm02` | The role of the period: `tm02` (zero-crossing period) or `tp` (peak period, divided by 1.28). |
 | `grain_diameter` | *(required)* | The diameter of the grains that make the bed rough, m, `> 0`; or a seed column, one value per particle. |
 
-  - *Stress of the waves:* with the depth `h` of the water at the grain, the depth of the bed at the end of the step (on a
-    mesh with velocities on the nodes or the elements that of the nearest node, on a C-grid that of its cell; it goes
-    up and down with the tide only where the layers move, [../nemo/moving_layers.md](../nemo/moving_layers.md); on a sigma
-    mesh the whole depth of the water, `max(depth + eta, Dmin)`), `H = min(hs, 0.6 h)` (breaking waves) and the zero-crossing period `T_z`:
+  - *Stress of the waves:* with the water depth `h` at the grain (on z-level
+    and C-grid meshes the bed of the cell at step end,
+    [vertical/bounds.md](../vertical/bounds.md) §4, moving with the tide only
+    where layers move, [../nemo/moving_layers.md](../nemo/moving_layers.md); on
+    sigma meshes `max(depth + eta, Dmin)`), `H = min(hs, 0.6 h)` (breaking waves) and the zero-crossing period `T_z`:
     `U_rms = H/4 · sqrt(g/h) · exp(-((3.65/T_z) · sqrt(h/g))^2.1)` (Soulsby 2006), `U_w = sqrt(2) · U_rms`,
     `A = U_w · 1.28 T_z / (2π)`, `Re = U_w A/nu`, `nu = 1.36e-6` m² s⁻¹,
     `f_w = min(max(1.39 (A/z0)^-0.52, 0.0521 Re^-0.187, 2 Re^-0.5), 0.3)` with `z0 = grain_diameter/12`: a rough bed, a

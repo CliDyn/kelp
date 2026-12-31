@@ -1307,9 +1307,10 @@ of \fn{generic\_step} and in 3-D (\conf{stokes} with \code{source: waves}) throu
 vertical $A_z$ mixing; auxiliary streams of a C-grid reader carry sea ice on the run's own mesh
 alone (\cref{sec:ice-cgrid}) and refuse plain wind or wave fields. In 3-D, the depth
 $d$ is measured below the sea surface (at rest on fixed z-levels, the moving one where the layers move with it) in the cell containing each stage (including partial
-bottom cells; on the full reference layer under \conf{mesh.nemo\_partial\_cells: porous}), and at the end of
-the drift \fn{into\_column} puts any wet alive particle below its cell's bed onto that bed (so waves and wind
-can lift a particle at the bed over a bottom step, which the current alone cannot do). Because wind, waves, and
+bottom cells; on the full reference layer under \conf{mesh.nemo\_partial\_cells: porous}), a step pushed
+across a closed bottom side slides along that side (\fn{\_along\_the\_closed\_side}; \cref{sec:vert-clamp}),
+and at the end of the drift \fn{into\_column} places any wet alive particle below its cell's bed onto that
+bed (\SI{1}{\milli\metre} above the floor). Because wind, waves, and
 two-dimensional diffusion kicks can carry a particle across a closed coastal side, \fn{crossed\_land} and
 \fn{\_end\_on\_land} end any particle whose step finishes in a dry cell or crosses land without a short way
 round through water as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its step-start position when beaching is off,

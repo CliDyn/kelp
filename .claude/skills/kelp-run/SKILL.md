@@ -98,10 +98,10 @@ gate (ask, then wait for an explicit yes) holds for every run.
      is clamped to the bottom on step 0 and then reported as "subducted"; a
      seed on a shelf shallower than the release depth dies as a coastal loss.
      Always drop seeds off the mesh or on land and report the count. For a release
-     at depth, also keep only seeds whose nearest-node `mesh.depth` exceeds the
-     release depth by a margin (+50 m); a surface release keeps shelf seeds unless the
-     owner excludes them (on a store without a depth table `mesh.depth` is 0 and this
-     filter would drop every seed). A low
+     at depth, a +50 m margin on `mesh.depth[nn]` stays fine as a coarse filter,
+     but near the bed use `FlowSampler.bed_depth` (the cell bed,
+     `docs/vertical/bounds.md` §4); a surface release keeps shelf seeds unless
+     excluded (without a depth table `mesh.depth` is 0 and drops all seeds). A low
      alive fraction on a fresh seed set is the seeds, not the engine: measure the
      attrition on the target mesh (land, shelf, coast) before blaming the tracker;
      coastal loss is physics, step-size independent, and a regional crop's open

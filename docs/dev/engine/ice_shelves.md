@@ -37,29 +37,27 @@
 2. **Step start:** `under_ice(state, ...)` gives `covered`, only in a run that has streams, velocity terms or a kernel
    that reads `under_ice`.
 3. **The step function knows nothing of the ice.** Its clamp ends at `z_levels[0]`.
-4. **`keep_below(before, after)`** after `hold_at_coast` and `_end_on_land`, before the kicks, the column step, the
-   periodic fold and beaching. It returns the state, the top at each particle and what it did (`WALL`, `BASE`). It
-   compares the two ends of the step and finds both elements from the positions, so nothing is carried in the state or
+4. **`keep_below(before, state, mesh, ceiling, bed)`** after `hold_at_coast` and `_end_on_land`, before the kicks, the column step, the
+   periodic fold and beaching. It reads `bed.end_elem` for `tops_at` (avoiding a second element search when the step function already found it) and returns the state, the top at each particle and what it did (`WALL`, `BASE`). It
+   compares the two ends of the step, so nothing is carried in the state or
    a restart file, and the rule has no sign of time.
-   - The height of the wall is `top1 - max(z, top0)`: the base of the element before the step has already held the
+   - The height of the wall is `top1 - max(min(z, bed0), top0)`: the base and the bed (`bed.beds_of`) of the element before the step have already held the
      particle. A flat base is therefore no wall, however far the particle rose in the step.
-   - `coast.along_the_ice(lon, lat, lon1, lat1, elem, depth, top, ...)` finds the first edge on the straight line with
-     `top > depth` behind it (`_first_edge`, shared with the icebergs), and returns start + the part along that edge, in
-     metres of longitude times `cos(lat)` and latitude. `found` is False where that way meets land or the edge of the
-     mesh. The new place is searched again and must have `top <= depth`; otherwise the start is kept. It does not slide on
-     along a second edge, so a corner can hold a particle.
+   - `coast.along_the_ice(lon, lat, lon1, lat1, elem, depth, top, ..., through=inf)` finds the first edge on the straight line with
+     `top > depth` behind it (`_first_edge`, shared with the icebergs and the bed wall), and returns start + the part along that edge, in
+     metres of longitude times `cos(lat)` and latitude. `found` is an `int8` code (`SLID`, `NO_WAY`, `LAND_FIRST`; `along = found == SLID`), and passing `through = inf` stops only at land or the mesh edge (no second ice face). The new place is searched again and must have `top <= depth` and `bed1 >= depth`; otherwise the start is kept. `bed.end_elem` gets the element of the final place for wall-moved particles.
    - `WALL` stands for both outcomes, along the wall and held.
 5. **The horizontal kick** (`walk_2d` of the loop) is taken out of the step function on such a mesh, which gets no diffusion arguments, and made
-   after `keep_below` by `kick_beside_ice`: the same `_apply_split_diffusion_kick` with the same draws and, with a
+   after `keep_below` by `kick_beside_ice(..., bed=bed_rule)`: the same `_apply_split_diffusion_kick` with the same draws and, with a
    velocity lock, the same `_restore_locked_kick`, so a particle in the open sea has the same bits as without the ice.
-   `refuse_kicks` then takes a kick back as a whole when its end lies above the top there, whatever the height of the step.
+   `refuse_kicks(..., bed=bed_rule)` then takes a kick back as a whole when its end lies above the top there, whatever the height of the step (via `_restore_locked_kick(..., bed=bed)`, which sets `bed.end_elem = -1` for refused kicks).
    Such a refusal is the same from either side of a face, so even water stays even. The part along the face does not have this
    property: beside a corner the first face on the line differs with the start, and the water there is thinned out
    (-11 % in one step). Following a step of the base does not have it either, because no kick leads back up. The flow and
    the kick each have their own line for `crossed_land`. A 3-D run uses the `split` composition (`uniform` via `kick_beside_ice`, or `hastings1970` via `kick_after` / `split_kicks`), so flow and kick can always be
    told apart; icebergs are refused together with diffusion.
 6. **The `A_z` kick** is taken out of the step function on such a mesh (`hand_over_kick`, as for the column step) and
-   made after `keep_below` by `_apply_split_az_kick(..., tops=)`, or by the column driver when a column step runs.
+   made after `keep_below` by `_apply_split_az_kick(..., tops=, bed=bed_rule)`, or by the column driver when a column step runs.
    Draw keys are the same. Made before, a kick would be reflected in the column of an element that the wall takes the
    particle out of.
 7. **End line:** `_ice_shelf_end_line` from the counts of this call; they are not in the restart file. A refused kick counts as
@@ -97,8 +95,7 @@ depth-linear currents for direct callers.
 
 - A node takes the highest level of its elements. Under a strip of ice one element wide every `ulevels_nod2D` is 1, so
   the reader sets `node_first_layer` (then 0 everywhere) also when only `ulevels` is above 1: ask `> 0`, not the key.
-- `numerics.elem_search: walk` hands the element of the end of the step to `keep_below`; with `local` it searches once
-  more per step. The start and the place along the wall are searched only for the particles that end in the ice.
+- `keep_below` reads `bed.end_elem` for both `local` and `walk` (only `-1` slots, such as particles moved by another rule, are searched again). The start and the place along the wall are searched only for particles that end in the ice.
 - `along_the_ice` wraps the longitude only outside [-180, 180): wrapping every value changes the last bits.
 - `modules/biofouling.py` compares with the first level of the mesh, not with `z_top` of the column, to tell a sphere
   that is held.

@@ -13,8 +13,7 @@ The rules come from `docs/configuration.md`; [SKILL.md](../SKILL.md) step 4 name
   side-velocity meshes such as NEMO `cgrid` and MITgcm, `kh_zonal` and
   `kh_meridional` must be equal in 3-D, `nemo_partial_cells` must be
   `shrunk`, and kicks into dry cells, across land or closed raster borders
-  (`docs/beaching.md` section 7) are rejected). On every mesh a kick that would end below the bed is
-  not made: the particle keeps its place and depth. Vertical `A_z` mixing, next bullet, is separate.
+  (`docs/beaching.md` section 7) are rejected). On every z-level mesh a step of the bed is a wall (no key; `docs/vertical/bounds.md` §4), and a horizontal kick that would end below the bed of the end cell is refused (vertical `A_z` mixing reflects at the cell bed). Vertical `A_z` mixing, next bullet, is separate.
 - `mode.w_source: zero`, `continuity` (w from u and v, for `fvcom` files without `omega`; both 3-D only): not together with `mode.var_w`, `mode.w_positive` or
   `data.ncinput_w`; `file` is refused where the reader computes w (NEMO `cgrid`, MITgcm,
   Oceananigans, MOM6, ICON-O, ROMS).

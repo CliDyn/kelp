@@ -18,10 +18,10 @@ The documentation for users is one level up, in `docs/` (entry point [../archite
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py`, `core/side_grid.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/coast.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/maps.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_cadence.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`, `seawater.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/oil.py`, `modules/oil_record.py`, `modules/bgc_traits.py`, `modules/biofouling.py`, `modules/regulated_sinking.py`, `modules/iceberg.py` |
+| [engine.md](engine.md) | `engine/status.py`, `engine/coast.py`, `engine/bed.py`, `engine/ceiling.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/maps.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_cadence.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`, `seawater.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/oil.py`, `modules/oil_record.py`, `modules/bgc_traits.py`, `modules/biofouling.py`, `modules/regulated_sinking.py`, `modules/iceberg.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py`, `backends/numba/rk_driver.py` |
 | [writers.md](writers.md) | `writers.py` |
-| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/column_mean.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/sigma_nodes.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/varying_kh.py`, `numerics/az_substeps.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/bilinear.py`, `numerics/map_sampling.py`, `numerics/stream_sampling.py`, `numerics/healpix_sampling.py`, `numerics/side_velocity.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
+| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/column_mean.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/bed.py`, `numerics/ceiling.py`, `numerics/vertical_sigma.py`, `numerics/sigma_nodes.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/varying_kh.py`, `numerics/az_substeps.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/bilinear.py`, `numerics/map_sampling.py`, `numerics/stream_sampling.py`, `numerics/healpix_sampling.py`, `numerics/side_velocity.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/read_columns.py`, `numerics/temporal_reconstruct.py`, `backends/numba/rk_driver.py`; the 3-D step of `numerics/side_velocity.py`; the ice step of `numerics/ice_drift.py` |
 | [tracking.md](tracking.md) | `tracking.py`, `side_checks.py`, `resume.py`, `cli/main.py` |
 | [readers.md](readers.md) | `readers/` |
@@ -76,7 +76,8 @@ Entries: [modules/engine.md](modules/engine.md).
 | Module | What it holds | Notes |
 |---|---|---|
 | `engine/status.py` | which status a particle has after a step, codes a run declares | [engine](engine.md), [tracking](tracking.md) |
-| `engine/coast.py` | icebergs slide along or stop at a coast or an ice shelf | [engine](engine.md), [tracking](tracking.md) |
+| `engine/coast.py` | icebergs slide along or stop at a coast or an ice shelf; ways along walls | [engine](engine.md), [tracking](tracking.md) |
+| `engine/bed.py` | steps of the bed act as walls; particles stay above the bed of their cell | [engine/bed](engine/bed.md) |
 | `engine/ceiling.py` | particles stay below an ice shelf | [engine/ice_shelves](engine/ice_shelves.md) |
 | `engine/resources.py` | which module writes what, order of the modules, pairs that are refused | [engine](engine.md) |
 | `engine/capabilities.py` | the table of supported combinations and its check | [engine](engine.md) |
@@ -120,6 +121,7 @@ Entries: [modules/numerics.md](modules/numerics.md).
 | `numerics/interpolate.py` | horizontal interpolation of u and v | [numerics](numerics.md), [integrators](integrators.md) |
 | `numerics/vertical_uv.py` | u and v linear in depth | [numerics](numerics.md), [integrators](integrators.md) |
 | `numerics/vertical.py` | layers and w on z-levels | [numerics](numerics.md), [config](config.md) |
+| `numerics/bed.py` | bed of every cell on z-levels (`CellBed`, `bed_of`, `beds_at`, `shallowest_around`) | [engine/bed](engine/bed.md) |
 | `numerics/ceiling.py` | base of the ice per element, water values in the ice above a node | [engine/ice_shelves](engine/ice_shelves.md) |
 | `numerics/vertical_sigma.py` | layers and w on sigma coordinates | [numerics](numerics.md), [readers](readers.md) |
 | `numerics/sigma_nodes.py` | sigma levels that differ from node to node (`Columns`, `nominal`, `carry`, `layer`) | [numerics](numerics.md), [readers/fvcom](readers/fvcom.md) |

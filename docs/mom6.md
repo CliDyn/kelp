@@ -218,8 +218,10 @@ Half of them moved more than 150 km; 901 left over the open edges of the cut.
 and 41 km for 180 days (median), and one in six left the region on the way back: there two neighbours part by a factor e in 8 to 9 days. Beyond about two months take the origins of
 many particles as a distribution, and do not read a single track.
 
-One of the particles came to rest below a step of the bed: a long step can jump over the edge of a closed level. The end of the run counts such particles
-(`below the floor of their cell`). A shorter `numerics.dt` makes them rarer.
+A step against a shallower cell without the particle's layer meets a closed-side
+wall, and a particle that sinks below its own cell's floor is placed on the bed
+(1 mm above the floor, [vertical/bounds.md](vertical/bounds.md) §4). The end of
+the run (`below the floor of their cell`) counts seeds placed below the floor.
 
 Three runs of 10 days on the same files tried the modules: grains that sink 5 mm/s settled on the bed (2764 of 3000, 116 left over the edge) while their number fell as the constant
 mortality says; swimmers with a band of 20 to 60 m were in it at the end (99.95 % of those in the water); with horizontal and vertical mixing no particle was lost inside the region.

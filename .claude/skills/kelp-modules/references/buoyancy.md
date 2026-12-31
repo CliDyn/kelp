@@ -73,5 +73,7 @@ acting in runs with and without modules (`docs/diffusion.md` §7). `var_az` runs
 before launching to inspect `N_sub`, layer-crossing guard warnings (including
 fast-particle counts for non-constant `w_sink` sources) or the settling-law
 note line, and any `|w_sink| > 0.1 m/s` or `francalanci2021` `CSF < 0.068`
-warning. Full schema and refusals: `docs/buoyancy.md` and
+warning. On z-level meshes `bed_outcome` acts at the bed of the particle's cell,
+and a step of the bed is a wall along which a particle goes or waits in a corner
+(`docs/vertical/bounds.md` §4). Full schema and refusals: `docs/buoyancy.md` and
 `docs/configuration/module_buoyancy.md` §8.1.

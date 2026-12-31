@@ -308,7 +308,7 @@ the mesh, below the bed, at the surface and under it, with a warning for the fir
 status \code{OUTSIDE} and never moves, a seed below the bed starts at the bed. On a sigma mesh the count is made against
 the still-water depth, without a warning, since the sea surface may stand higher; on a side-velocity mesh
 (such as the NEMO C-grid) it holds the seeds
-on land, which end as \code{OUTSIDE} in the first step, and those below the floor of their cell, which never move unless a module moves them (\cref{sec:mod-sides}). The next line, printed by \code{kelp info} too, gives the
+on land, which end as \code{OUTSIDE} in the first step, and those below the floor of their cell, which stay below it with zero velocity unless a module or a kick lifts them onto the bed (\cref{sec:vert-clamp,sec:mod-sides}). The next line, printed by \code{kelp info} too, gives the
 first instant of the run, the last one its records allow and the number of steps; a run that uses up its records before
 the planned end says so (\code{Ended early}), with a warning when not even the first output record was reached.
 The last line of a run, realization or leg gives the number

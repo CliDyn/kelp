@@ -55,6 +55,8 @@ guard costs +3–6 % on this workload.
   element-`leastsq` Euler step or the unfused element RK2 step, or with
   `--vertical sigma` the unfused RK2 step on a sigma mesh); method and rows in
   [depth_linear_cost.md](depth_linear_cost.md).
+- `bed_wall_cost.py` — the step cost of the bed as a wall in 3-D on z-levels: the same step with and without the
+  rule, for Euler, RK2 and RK4, with random kicks and with the column step of a module. Rows in `docs/performance.md` §1.
 - [fesom14_lr_cost.md](fesom14_lr_cost.md) — the FESOM 1.4 reader on the
   published LR output: measured I/O (mesh, dataset open, record reads) and
   the fused 3-D RK2 step cost (17.2 ms for 1e5 particles at 128 threads).

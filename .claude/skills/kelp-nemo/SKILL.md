@@ -85,10 +85,12 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
      (`docs/nemo/moving_layers.md`).
    - The statistic `w` is refused, and particles cross fixed depth edges with the tide.
 7. **Seeds**: `lon lat depth_m` with depth positive down (3-D). A seed on land
-   ends `OUTSIDE` in the step of its release; in a 3-D run with a
-   diffusion kick (`Kh > 0` or vertical mixing active), a seed below a wet
-   cell's floor moves up to the bed on its first step and drifts thereafter.
-   Check seed cells against the mesh's `tmask` first.
+   ends `OUTSIDE` in the step of its release. A particle in water that meets a
+   shallower cell without its layer goes along the closed side (a wall), and one
+   that sinks below its floor is put on `floor - 1 mm`, also without a module
+   (`docs/vertical/bounds.md` §4); only a seed placed below a wet cell's floor
+   stays there (`ALIVE`, zero velocity) unless a physics module or diffusion
+   kick moves it to the bed. Check seed cells against the mesh's `tmask` first.
 8. **Arctic / transpolar**: add `mesh.rotation: fesom2` (cells degenerate above
    ~88 N; the reader warns).
 

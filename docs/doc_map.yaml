@@ -496,6 +496,12 @@ dev_engine:
   - src/kelp/engine/__init__.py
   doc: docs/dev/engine.md
   verified_at: 8b43213
+dev_engine_bed:
+  code:
+  - src/kelp/engine/bed.py
+  - src/kelp/numerics/bed.py
+  doc: docs/dev/engine/bed.md
+  verified_at: c385dcb8
 dev_engine_column:
   code:
   - src/kelp/engine/column.py:InitStep
