@@ -38,18 +38,18 @@ def find(folder: Path) -> Found:
                          "atlas into currents")
     files = {m.group(1).lower(): (p,) for m, p in named}
 
-    def read(constituents: Tuple[str, ...], box: Box, over: Box):
-        return tuple(_component([files[c][0] for c in constituents], grid, letter, box, over)
+    def read(constituents: Tuple[str, ...], box: Box):
+        return tuple(_component([files[c][0] for c in constituents], grid, letter, box)
                      for letter in "uv")
     return Found(files, (grid,), read)
 
 
-def _component(paths, grid: Path, letter: str, box: Box, over: Box) -> HarmonicGrid:
+def _component(paths, grid: Path, letter: str, box: Box) -> HarmonicGrid:
     import netCDF4
     with netCDF4.Dataset(grid) as d:
         depth = d[f"h{letter}"]
         check_units(depth, f"h{letter}", "meter", grid)
-        w = window_of(np.asarray(d[f"lon_{letter}"][:]), np.asarray(d[f"lat_{letter}"][:]), box, over, grid)
+        w = window_of(np.asarray(d[f"lon_{letter}"][:]), np.asarray(d[f"lat_{letter}"][:]), box, grid)
         h = w.read(depth, lon_first=True)
     per_depth = 1e-4 / np.where(h > 0.0, h, np.nan)
     z = empty(w, len(paths))

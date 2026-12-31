@@ -27,13 +27,13 @@ def find(folder: Path) -> Found:
         raise ValueError(f"{HEAD}path: {folder} holds no currents of {TITLE}; valid: the folder with "
                          "eastward_velocity/<constituent>.nc and northward_velocity/<constituent>.nc")
 
-    def read(constituents: Tuple[str, ...], box: Box, over: Box):
-        return tuple(_component([both[c][i] for c in constituents], letter, box, over)
+    def read(constituents: Tuple[str, ...], box: Box):
+        return tuple(_component([both[c][i] for c in constituents], letter, box)
                      for i, (_sub, letter) in enumerate(_PARTS))
     return Found(both, (), read)
 
 
-def _component(paths, letter: str, box: Box, over: Box) -> HarmonicGrid:
+def _component(paths, letter: str, box: Box) -> HarmonicGrid:
     import netCDF4
     z = w = None
     for k, path in enumerate(paths):
@@ -43,7 +43,7 @@ def _component(paths, letter: str, box: Box, over: Box) -> HarmonicGrid:
             check_units(phase, f"{letter}g", "degrees", path)
             if w is None:
                 w = window_of(np.asarray(d["lon"][:], dtype=np.float64),
-                              np.asarray(d["lat"][:], dtype=np.float64), box, over, path)
+                              np.asarray(d["lat"][:], dtype=np.float64), box, path)
                 z = empty(w, len(paths))
             a, g = 0.01 * w.read(amplitude), np.radians(w.read(phase))
         store(z, k, a * np.cos(g), -a * np.sin(g))

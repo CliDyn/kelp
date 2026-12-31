@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from kelp.core.rotation import euler_matrix, rotate_lonlat, rotate_vectors
-from kelp.numerics.tides import harmonic_has_value, harmonic_vector_stage, nearest_with_value
+from kelp.numerics.tides import harmonic_vector_stage, nearest_with_value
 
 NO_R = np.zeros((3, 3))
 NONE = np.zeros((0, 0), dtype=np.int32)
@@ -126,17 +126,3 @@ def test_rotated_frame():
     np.testing.assert_allclose(u, want[0], atol=1e-9)
     np.testing.assert_allclose(v, want[1], atol=1e-9)
     np.testing.assert_array_equal(ok, 1.0)
-
-
-def test_has_value_is_the_verdict_of_the_sum():
-    east, north = grid(seed=5, nc=2), grid(seed=6, nc=2, shift=0.25)
-    rng = np.random.default_rng(7)
-    for g in (east, north):
-        g[2][rng.random(g[2].shape[:2]) < 0.6] = np.nan
-    lon, lat = rng.uniform(9.5, 15.0, 400), rng.uniform(39.5, 43.5, 400)
-    sel = rng.random(400) < 0.9
-    ok = stage(east, north, [1.0, 1.0], lon, lat, sel=sel)[2]
-    assert 0 < ok.sum() < sel.sum()
-    np.testing.assert_array_equal(
-        harmonic_has_value(east[2], east[0], east[1], False, north[2], north[0], north[1], False,
-                           lon, lat, sel, NO_R, False), ok)

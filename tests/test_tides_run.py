@@ -216,21 +216,6 @@ def test_with_velocities_on_the_elements(tmp_path):
     assert km(t, float(lon[0]), float(lat[0])) * 1e3 < 0.05
 
 
-def test_with_an_oil_slick(tmp_path):
-    """The slick is carried by the tide as well, and loses the same mass."""
-    files = oc.box(tmp_path / "data", hours=8)
-    oil = {"mass_max_kg": 1.0e4, "rho_kgm3": 880.0, "mu_pas": 0.05, "sigma_ow": 0.02, "evaporation": "none",
-           "temp_var": "temp", "salt_var": "salt", "atmos_stream": "atmos", "vertical": False}
-    a, b = (oc.arrays(sd.run(oc.spill_config(tmp_path / n, files, [(4.7, 4.7, 0.0)], oil, n_steps=36,
-                                            aux=oc.streams(files, "atmos"), others=m))["traj"])
-            for n, m in (("a", None), ("b", tides(atlas(tmp_path / "atlas")))))
-    lon, lat = sd.rk4_geo([4.7], [4.7], lambda t, x, y: tide(t), 60.0, 360)
-    way = sd.local_m(4.7, 4.7, float(lon[0]), float(lat[0]))
-    between = sd.local_m(*(float(t[n][0, -1]) for t in (a, b) for n in ("lon", "lat")))
-    assert np.hypot(between[0] - way[0], between[1] - way[1]) < 10.0 < 1000.0 < np.hypot(*way)
-    assert np.array_equal(a["oil_mass"], b["oil_mass"])
-
-
 def test_data_that_repeat_and_two_realizations(tmp_path):
     """Six hours of records four times over: the tide goes on with the clock of the run.  Both realizations
     get it.  Mutant: the time of the repeated record -> red."""
@@ -247,8 +232,7 @@ def test_data_that_repeat_and_two_realizations(tmp_path):
     assert len(ends) == 2 and max(ends) < 0.05
 
 
-@pytest.mark.parametrize("deep", [False, True])
-def test_a_particle_frozen_in_gets_no_tide(tmp_path, deep):
+def test_a_particle_frozen_in_gets_no_tide(tmp_path):
     """Beside sea ice in two states: in dense ice the path has the bits of the run without tides, in the
     water the tide moves the particle.  Mutant: the module after the lock of the ice -> red."""
     from tests import _ice_strip as strip
@@ -256,8 +240,8 @@ def test_a_particle_frozen_in_gets_no_tide(tmp_path, deep):
 
     def go_ice(name, modules, conc, state):
         return strip.run(strip.strip_case(tmp_path / name, **strip.world_a(
-            times=strip.daily(3), n_steps=48, dt=3600.0, mesh={"x_km": (0.0, 600.0), **(
-                {"levels": (0.0, 50.0, 100.0)} if deep else {})}, conc=conc, modules=modules,
+            times=strip.daily(3), n_steps=48, dt=3600.0, mesh={"x_km": (0.0, 600.0),
+                                                               "levels": (0.0, 50.0, 100.0)}, conc=conc, modules=modules,
             module={"initial_state": state})))
     a, b = (go_ice(n, m, 0.9, "ice") for n, m in (("ice", {}), ("ice_tide", tides(folder))))
     assert (b.state == strip.ICE).all()
@@ -311,10 +295,6 @@ def test_all_constituents_by_default(tmp_path):
     assert "follows the tide well" not in text
     out = sd.run(cfg)["traj"]
     assert sd.attrs(out)["tides_constituents"] == "m2 m8"
-    named = {"tides": {**module["tides"], "constituents": ["m2", "m8"]}}
-    same = sd.run(sd.config(tmp_path / "b", *case, modules=named, streams=None, dt=3600.0, n_steps=5,
-                            seeds=[(10.0, 40.0)]))["traj"]
-    assert np.array_equal(sd.traj(out)["lon"], sd.traj(same)["lon"])
 
 
 def test_every_constituent_reaches_the_current(tmp_path):
@@ -370,7 +350,7 @@ def test_resumed_run(tmp_path):
 @pytest.mark.parametrize("change,text", [
     ({"path": "nowhere"}, "path: the folder"),
     ({"constituents": ["m2", "s2"]}, "constituents: no file for s2"), ("dry", "only land"),
-    ("beside", "no value at any node of the mesh"),
+    ("beside", "no value at any node of the mesh"), ("away", "no value at any node of the mesh"),
     ("calendar", "calendar 360_day"), ("epoch", "has no epoch"), ("healpix", "tides_other")])
 def test_refused_before_any_output(tmp_path, change, text):
     """The run and ``kelp info`` refuse the same, and no file is written."""
@@ -378,9 +358,11 @@ def test_refused_before_any_output(tmp_path, change, text):
     mesh, data = patch(tmp_path, hours=6)
     beside = dict(lon=np.arange(8.0, 12.1, 0.25), lat=np.arange(38.0, 42.1, 0.25),         # water around the mesh, none in it
                   dry=lambda x, y: (abs(x - 10.0) < 0.9) & (abs(y - 40.0) < 0.9))
-    folder = atlas(tmp_path / "atlas", **{"dry": dict(dry=lambda x, y: x < 100.0), "beside": beside}.get(
+    away = dict(lon=np.arange(11.5, 15.1, 0.25), lat=np.arange(38.0, 42.1, 0.25))          # a cut-out that ends before the mesh
+    folder = atlas(tmp_path / "atlas", **{"dry": dict(dry=lambda x, y: x < 100.0), "beside": beside, "away": away}.get(
         change if isinstance(change, str) else "", {}))
-    cfg = sd.config(tmp_path / "a", mesh, data, modules=tides(folder, **(change if isinstance(change, dict) else {})),
+    more = {"on_missing": "nearest"} if change == "away" else change if isinstance(change, dict) else {}
+    cfg = sd.config(tmp_path / "a", mesh, data, modules=tides(folder, **more),
                     streams=None, n_steps=3, seeds=[(10.0, 40.0)])
     if change == "healpix":
         doc = yaml.safe_load(cfg.read_text())

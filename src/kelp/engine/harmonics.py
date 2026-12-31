@@ -22,6 +22,8 @@ import numpy as np
 from ..core.geometry import METERS_PER_DEG_LAT, wrap_lon
 from ..core.rotation import euler_matrix, rotate_lonlat, unrotate_lonlat
 from ..numerics.ceiling import ceiling_of, node_tops
+from ..numerics.tides import (CONSTITUENTS, harmonic_vector_stage, nearest_with_value, power_law_share,
+                              time_factors)
 from .ceiling import points_under_ice
 from .registry import HARMONIC
 from .solar_time import CALENDAR_MAPPINGS, days_since_j2000
@@ -33,6 +35,8 @@ __all__ = ["HarmonicSource", "harmonic_attributes", "info_lines", "load_run_harm
 _SHARE_OF_PERIOD = 1.0 / 12.0
 #: a constituent counts for it from this share of the strongest one on
 _COUNTS = 0.1
+#: no node stands for one without a value
+_NONE = np.zeros((0, 0), dtype=np.int32)
 #: the weights of the stages of an integrator, at the instants ``streams.STAGE_C``
 _WEIGHTS = {"euler": (1.0,), "rk2": (0.0, 1.0), "rk4": (1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0)}
 #: the instants whose factors are kept: a step of RK4 has three, the start of the next is the last of them
@@ -65,9 +69,8 @@ class HarmonicSource:
         self.step_fields = tuple((int(f.module_id), f.role) for f in fields
                                  if f.kind == "passive_step")
         #: per component the node that stands for one without a value (``on_missing: nearest``), else of size 0
-        self.near = (np.zeros((0, 0), dtype=np.int32),) * 2
+        self.near = (_NONE, _NONE)
         if use.on_missing == "nearest":
-            from ..numerics.tides import nearest_with_value
             self.near = tuple(nearest_with_value(g.z, g.lon, g.lat) for g in (atlas.east, atlas.north))
         self._bed_share: Optional[np.ndarray] = None
         self._factors: Dict[float, Tuple[np.ndarray, np.ndarray]] = {}
@@ -78,7 +81,6 @@ class HarmonicSource:
 
     def factors(self, t: float) -> Tuple[np.ndarray, np.ndarray]:
         """Real and imaginary part of the factors in time at ``t`` (s, the clock of the run)."""
-        from ..numerics.tides import time_factors
         t = float(t)
         if t not in self._factors:
             while len(self._factors) >= _KEEP:
@@ -94,14 +96,15 @@ class HarmonicSource:
         """``(u, v, ok)`` at the positions ``sel`` selects, in the tracking frame (its Euler angles
         ``angles``, or None); 0 in all three elsewhere and where the atlas has no value (with
         ``on_missing: nearest`` that of its nearest node with one)."""
-        from ..numerics.tides import harmonic_vector_stage
         return harmonic_vector_stage(*self._grids(), *self.factors(t), *_points(lon, lat, sel), *_frame(angles),
                                      *self.near)
 
-    def has_value(self, lon, lat, sel, angles) -> np.ndarray:
-        """Where the atlas itself has a value."""
-        from ..numerics.tides import harmonic_has_value
-        return harmonic_has_value(*self._grids(), *_points(lon, lat, sel), *_frame(angles))
+    def has_value(self, lon, lat, sel=None, angles=None, near=(_NONE, _NONE)) -> np.ndarray:
+        """Where the atlas itself has a value, or with ``near`` = ``self.near`` where a particle gets a tide (``sel``
+        None: at all points): the verdict of a sum over no constituent."""
+        sel = np.ones(np.size(lon), dtype=bool) if sel is None else sel
+        return harmonic_vector_stage(*self._grids(), np.zeros(0), np.zeros(0), *_points(lon, lat, sel), *_frame(angles),
+                                     *near)[2]
 
     def borrowed_from(self, lon, lat) -> np.ndarray:
         """How far away (m) the farthest node lies that gives each geographic point its tide where the atlas has none of
@@ -170,10 +173,9 @@ class HarmonicSource:
                 small = np.abs(grown) < 1e-9
                 part = np.where(small, 1.0, grown / np.where(small, 1.0, np.expm1(grown)))
                 sink = np.where(on, (top1 - top0 * np.exp(grown)) * part * (time_dir / dt), 0.0)
-        given = ok if self.use.on_missing == "zero" else sel.astype(np.float64)
+        given = sel.astype(np.float64)              # without a tide at the start the way is none, and both are 0
         got = {"tide_own": (ok, ok), "tide_stretch": (rate, given), "tide_sink": (sink, given)}
         return {(HARMONIC, mid, role): got[role] for mid, role in self.step_fields}
-
 
     def add_to_columns(self, samples, fields, mesh, state, t_start: float) -> None:
         """Add the tide to the velocities of the model in ``samples`` that a module computes a force or a melt
@@ -207,7 +209,6 @@ class HarmonicSource:
         """:func:`~kelp.numerics.tides.power_law_share` in the lowest wet layer of every node."""
         if self._bed_share is None:
             from ..numerics.column_mean import column_table
-            from ..numerics.tides import power_law_share
             table = column_table(mesh, "node", len(mesh.z_levels) - 1)
             wet = table.last >= 0
             above = 0.5 * (table.bed - table.z[np.maximum(table.last, 0)])
@@ -236,8 +237,9 @@ def _moved(lon, lat, u, v, seconds: float) -> Tuple[np.ndarray, np.ndarray]:
 
 def _column(mesh, lon, lat, sel, least: float, node_top) -> Tuple[np.ndarray, np.ndarray]:
     """The base of the ice (``node_top``; None: 0) and the water below it, m, at the selected points: linear in
-    the triangle that holds a point, the water of a node at least ``least``; NaN outside the mesh.  The sampler of scalars will not do: it knows the triangles around the
-    nearest node only, and beside the long side of an obtuse triangle the nearest node is no corner of it."""
+    the triangle that holds a point, the water of a node at least ``least``; NaN outside the mesh.  The sampler
+    of scalars will not do: it knows the triangles around the nearest node only, and beside the long side of an
+    obtuse triangle the nearest node is no corner of it."""
     from ..core.mesh import find_containing_elements, find_nearest_nodes
     from ..numerics.vertical_sigma import sigma_column_height
     tops, water = np.full(lon.size, np.nan), np.full(lon.size, np.nan)
@@ -311,8 +313,8 @@ def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource
         lon, lat = unrotate_lonlat(lon, lat, euler_matrix(*mesh.rotation_angles))
 
     def read(box):
-        atlas = read_atlas(use.atlas, use.path, use.constituents, box, box_of(lon, lat, margin=0.0))
-        return HarmonicSource(use, atlas, epoch, resolved.harmonic_fields)
+        return HarmonicSource(use, read_atlas(use.atlas, use.path, use.constituents, box), epoch,
+                              resolved.harmonic_fields)
     nearest = use.on_missing == "nearest"
     box = box_of(lon, lat, reach=METERS_PER_DEG_LAT if nearest else 0.0)
     source = read(box)
@@ -323,9 +325,10 @@ def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource
         if beyond.any():
             source = None                       # its memory, before the larger part is read
             source = read(box_of(lon, lat, reach=float(far[beyond].max()) + METERS_PER_DEG_LAT))
-    if use.on_missing == "zero" and not source.has_value(np.ravel(lon), np.ravel(lat), np.ones(np.size(lon), dtype=bool), None).any():
+    if not source.has_value(np.ravel(lon), np.ravel(lat), near=source.near).any():
         raise ValueError(f"{head}path: the atlas {use.atlas} has no value at any node of the mesh (land there, or "
-                         "waters it does not resolve); valid: an atlas with currents there, or on_missing: nearest")
+                         "waters it does not resolve); valid: an atlas with currents there"
+                         + ("" if nearest else ", or on_missing: nearest"))
     ceiling = ceiling_of(mesh) if config.mode.Fdrift3D else None
     if ceiling is not None:
         def below_ice(lon, lat):
@@ -351,7 +354,6 @@ def _long_step(source: HarmonicSource, dt: Optional[float]) -> Optional[str]:
     """The warning about a step that follows the shortest tide badly, or None.  A constituent counts when its
     current over the mesh is at least a tenth of that of the strongest: an atlas has tides of three hours
     that are nearly nothing."""
-    from ..numerics.tides import CONSTITUENTS
     size = _sizes(source.atlas)
     name = max((c for c, s in zip(source.atlas.constituents, size) if s >= _COUNTS * size.max()),
                key=lambda c: CONSTITUENTS[c].speed)
@@ -378,20 +380,21 @@ def info_lines(source: Optional[HarmonicSource], particles=None, *, dt: Optional
     info, a = ATLASES[source.atlas.name], source.atlas
     size = (a.east.z.nbytes + a.north.z.nbytes + sum(k.nbytes for k in source.near)) / 1e6
     lines = [f"Tides (modules.{source.use.module}):",
-             f"  atlas:         {info.title}, folder {Path(source.use.path).name}, {size:.1f} MB over the mesh",
+             f"  atlas:         {info.TITLE}, folder {Path(source.use.path).name}, {size:.1f} MB over the mesh",
              f"  constituents:  {' '.join(a.constituents)}"
              + (" (all of the folder)" if source.use.constituents is None else ""),
              *([f"  left out:      {' '.join(a.unknown)} (KELP does not know them)"] if a.unknown else []),
              "  note:          the model must not contain tides of its own; the permission to use the "
              "atlas and its terms are the user's matter",
-             f"  cite:          {info.citation}"]
+             f"  cite:          {info.CITATION}"]
     if particles is not None and len(particles[0]):
         lon, lat = (np.asarray(x, dtype=np.float64) for x in particles)
-        none = int(np.count_nonzero(source.has_value(lon, lat, np.ones(lon.size, dtype=bool), None) == 0))
+        none = int(np.count_nonzero(source.has_value(lon, lat) == 0))
         ice = 0 if source.below_ice is None else int(np.count_nonzero(source.below_ice(lon, lat)))
         lines.append(f"  release:       {none} of {lon.size} points without a value ("
                      + ("no tide there)" if source.use.on_missing == "zero" else
-                        f"there the tide of the nearest one, up to {source.borrowed_from(lon, lat).max() / 1e3:.0f} km away)")
+                        "there the tide of the nearest one, up to "
+                        f"{source.borrowed_from(lon, lat).max() / 1e3:.0f} km away)")
                      + (f", {ice} below an ice shelf" if ice else ""))
     text = _long_step(source, dt)
     if text is not None and warn:
@@ -407,4 +410,4 @@ def harmonic_attributes(source: Optional[HarmonicSource]) -> Mapping[str, Any]:
         return {}
     from ..readers.tides import ATLASES
     return {f"{source.use.module}_constituents": " ".join(source.atlas.constituents),
-            f"{source.use.module}_reference": ATLASES[source.atlas.name].citation}
+            f"{source.use.module}_reference": ATLASES[source.atlas.name].CITATION}

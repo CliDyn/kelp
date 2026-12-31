@@ -24,10 +24,10 @@ class HarmonicGrid(NamedTuple):
 
 class Found(NamedTuple):
     """The files of an atlas in a folder: those of each constituent, those of all, and
-    ``read(constituents, box, over) -> (east, north)``."""
+    ``read(constituents, box) -> (east, north)``."""
     files: Mapping[str, Tuple[Path, ...]]
     shared: Tuple[Path, ...]
-    read: Callable[[Tuple[str, ...], Box, Box], Tuple[HarmonicGrid, HarmonicGrid]]
+    read: Callable[[Tuple[str, ...], Box], Tuple[HarmonicGrid, HarmonicGrid]]
 
 
 class Window(NamedTuple):
@@ -78,11 +78,11 @@ def window(lon: np.ndarray, lat: np.ndarray, box: Box) -> Optional[Window]:
     return Window(slice(j0, j1), (slice(i0, i1),), lon[i0:i1].copy(), lat[j0:j1].copy(), periodic)
 
 
-def window_of(lon, lat, box: Box, over: Box, path) -> Window:
-    """:func:`window`, refused when the grid does not reach the mesh (``over``)."""
-    w = window(lon, lat, box) if window(lon, lat, over) is not None else None
+def window_of(lon, lat, box: Box, path) -> Window:
+    """:func:`window`, refused when the grid does not reach the box."""
+    w = window(lon, lat, box)
     if w is None:
-        raise ValueError(f"{HEAD}path: {path} has no value over the mesh ({over}); it covers lon "
+        raise ValueError(f"{HEAD}path: {path} has no value over the mesh ({box}); it covers lon "
                          f"{lon[0]:.2f} to {lon[-1]:.2f}, lat {lat[0]:.2f} to {lat[-1]:.2f}")
     return w
 

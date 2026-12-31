@@ -35,18 +35,18 @@ def find(folder: Path) -> Found:
     with netCDF4.Dataset(path) as d:
         names = [b"".join(np.ma.getdata(row).tolist()).decode().strip("\0 ").lower() for row in d["con"][:]]
 
-    def read(constituents: Tuple[str, ...], box: Box, over: Box):
-        return tuple(_component(path, [names.index(c) for c in constituents], grid, letter, box, over)
+    def read(constituents: Tuple[str, ...], box: Box):
+        return tuple(_component(path, [names.index(c) for c in constituents], grid, letter, box)
                      for letter in "uv")
     return Found({c: (path,) for c in names}, (grid,), read)
 
 
-def _component(path: Path, rows, grid: Path, letter: str, box: Box, over: Box) -> HarmonicGrid:
+def _component(path: Path, rows, grid: Path, letter: str, box: Box) -> HarmonicGrid:
     import netCDF4
     with netCDF4.Dataset(path) as d, netCDF4.Dataset(grid) as g:
         g.set_auto_mask(False)                      # the file declares its value of water, 1, as the fill value
         w = window_of(np.asarray(d[f"lon_{letter}"][:, 0], dtype=np.float64),
-                      np.asarray(d[f"lat_{letter}"][0, :], dtype=np.float64), box, over, path)
+                      np.asarray(d[f"lat_{letter}"][0, :], dtype=np.float64), box, path)
         land = w.read(g[f"m{letter}"], lon_first=True) == 0.0
         amplitude, phase = d[f"{letter}a"], d[f"{letter}p"]
         check_units(amplitude, f"{letter}a", "cm/s", path)

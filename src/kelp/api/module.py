@@ -83,7 +83,8 @@ class Module(Protocol):
       module asks for, ``(name, folder, constituents, "zero" | "nearest")`` (the last: the tide where the atlas has no
       value), or None (the default).  Its requirements on
       the stream ``"harmonic constants"`` are then the vector ``u_tide``/``v_tide`` (``active_stage``, m/s),
-      ``tide_own`` (``passive_step``; its ``field_ok`` says whether the atlas itself has a value at the step start) and in 3-D
+      ``tide_own`` (``passive_step``; its ``field_ok`` says whether the atlas itself has a value at the
+      step start) and in 3-D
       ``tide_stretch`` (``passive_step``, 1/s: the change of ``ln H`` along the way of the tide during
       the step) and ``tide_sink`` (``passive_step``, m/s: the part of the base of the ice).
 

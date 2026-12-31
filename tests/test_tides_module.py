@@ -101,9 +101,11 @@ def test_runs_refused(kw, text):
 
 
 def test_bodies_in_the_tide():
-    """Icebergs and grains that are lifted off the bed run with a tide."""
+    """Icebergs, grains that are lifted off the bed and an oil slick run with a tide."""
     from tests.test_iceberg_config import resolve, section
     assert "tides" in {m.name for m in resolve(section(), others={"tides": dict(RAW)}).modules}
+    from tests.test_oil_config import resolve as resolve_oil, section as slick
+    assert "tides" in {m.name for m in resolve_oil(slick(), others={"tides": dict(RAW)}).modules}
     from tests.test_buoyancy_resuspend import _resuspend, _section as sand
     assert "tides" in {m.name for m in _resolve(others={"buoyancy": sand(resuspend=_resuspend())}, vertical="z_level").modules}
 

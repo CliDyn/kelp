@@ -48,8 +48,8 @@ except ImportError:  # pragma: no cover
     def get_num_threads():
         return 1
 
-__all__ = ["CONSTITUENTS", "Constituent", "harmonic_has_value", "harmonic_vector_stage", "nearest_with_value",
-           "power_law_share", "time_factors"]
+__all__ = ["CONSTITUENTS", "Constituent", "harmonic_vector_stage", "nearest_with_value", "power_law_share",
+           "time_factors"]
 
 #: degrees per day of the mean solar hour angle and of the mean longitudes s, h, p, p1
 _RATES = (360.0, 481267.88123421 / 36525.0, (481267.88123421 - 445267.1114034) / 36525.0,
@@ -198,20 +198,6 @@ def time_factors(names: Sequence[str], n_j2000: float) -> np.ndarray:
 
 
 @njit(cache=True)
-def _wet_weights(z, i, i1, j, j1, wx, wy):
-    """The weights of the four corners ``(j, i), (j, i1), (j1, i), (j1, i1)``: 0 where the grid has
-    no value, the others made to sum to 1; ``ok`` 0 when none with a weight has a value."""
-    w00 = (1.0 - wy) * (1.0 - wx) if np.isfinite(z[j, i, 0]) else 0.0
-    w01 = (1.0 - wy) * wx if np.isfinite(z[j, i1, 0]) else 0.0
-    w10 = wy * (1.0 - wx) if np.isfinite(z[j1, i, 0]) else 0.0
-    w11 = wy * wx if np.isfinite(z[j1, i1, 0]) else 0.0
-    total = w00 + w01 + w10 + w11
-    if not total > 1e-9:                    # rounding of a position on the line of dry corners
-        return 0.0, 0.0, 0.0, 0.0, 0
-    return w00 / total, w01 / total, w10 / total, w11 / total, 1
-
-
-@njit(cache=True)
 def _corner_sum(z, j, i, fr, fi):
     """``sum_k Re[Z_k F_k]`` at one node."""
     out = 0.0
@@ -248,30 +234,29 @@ def nearest_with_value(z, grid_lon, grid_lat) -> np.ndarray:
 
 @njit(cache=True)
 def _component_point(z, near, grid_lon, grid_lat, periodic, lo, la, fr, fi):
-    """One component of the current at one geographic position: ``(value, ok)``.  ``near``: the node that
-    stands for each corner where no corner has a value (:func:`nearest_with_value`), or of size 0."""
+    """One component of the current at one geographic position: ``(value, ok)``.  The corners with a value share the
+    weight.  Where none has one: the nodes ``near`` names for them (:func:`nearest_with_value`), or with ``near`` of
+    size 0 no value."""
     i, i1, j, j1, wx, wy, ok = _locate_point(lo, la, grid_lon, grid_lat, periodic)
     if ok == 0:
         return 0.0, 0
-    w00, w01, w10, w11, ok = _wet_weights(z, i, i1, j, j1, wx, wy)
+    corners = ((j, i, (1.0 - wy) * (1.0 - wx)), (j, i1, (1.0 - wy) * wx), (j1, i, wy * (1.0 - wx)), (j1, i1, wy * wx))
+    total = 0.0
+    for jj, ii, w in corners:
+        if np.isfinite(z[jj, ii, 0]):
+            total += w
+    own = total > 1e-9                      # rounding of a position on the line of dry corners
+    if not own and near.size == 0:
+        return 0.0, 0
     out = 0.0
-    if ok == 0 and near.size > 0:
-        nlon = z.shape[1]
-        for jj, ii, w in ((j, i, (1.0 - wy) * (1.0 - wx)), (j, i1, (1.0 - wy) * wx),
-                          (j1, i, wy * (1.0 - wx)), (j1, i1, wy * wx)):
-            if w > 0.0:
-                k = near[jj, ii]
-                out += w * _corner_sum(z, k // nlon, k % nlon, fr, fi)
-        return out, 1
-    if w00 > 0.0:
-        out += w00 * _corner_sum(z, j, i, fr, fi)
-    if w01 > 0.0:
-        out += w01 * _corner_sum(z, j, i1, fr, fi)
-    if w10 > 0.0:
-        out += w10 * _corner_sum(z, j1, i, fr, fi)
-    if w11 > 0.0:
-        out += w11 * _corner_sum(z, j1, i1, fr, fi)
-    return out, ok
+    for jj, ii, w in corners:
+        if w > 0.0 and own:
+            if np.isfinite(z[jj, ii, 0]):
+                out += w / total * _corner_sum(z, jj, ii, fr, fi)
+        elif w > 0.0:
+            k = near[jj, ii]
+            out += w * _corner_sum(z, k // z.shape[1], k % z.shape[1], fr, fi)
+    return out, 1
 
 
 @njit(parallel=True, cache=True)
@@ -289,7 +274,7 @@ def harmonic_vector_stage(z_u, lon_u, lat_u, periodic_u, z_v, lon_v, lat_v, peri
     periodic_u, periodic_v : bool
         The grid goes round the circle of longitude.
     fr, fi : np.ndarray
-        ``(nc,)`` float64: real and imaginary part of :func:`time_factors`.
+        ``(nc,)`` float64: real and imaginary part of :func:`time_factors`; of size 0: ``ok`` alone is wanted.
     lon, lat : np.ndarray
         ``(n,)`` float64 positions in the tracking frame, degrees.
     sel : np.ndarray
@@ -328,31 +313,3 @@ def harmonic_vector_stage(z_u, lon_u, lat_u, periodic_u, z_v, lon_v, lat_v, peri
         v_out[p] = vn
         ok_out[p] = 1.0
     return u_out, v_out, ok_out
-
-
-@njit(cache=True)
-def _has_value_point(z, grid_lon, grid_lat, periodic, lo, la):
-    i, i1, j, j1, wx, wy, ok = _locate_point(lo, la, grid_lon, grid_lat, periodic)
-    if ok == 0:
-        return 0
-    return _wet_weights(z, i, i1, j, j1, wx, wy)[4]
-
-
-@njit(parallel=True, cache=True)
-def harmonic_has_value(z_u, lon_u, lat_u, periodic_u, z_v, lon_v, lat_v, periodic_v,
-                       lon, lat, sel, R, rotated):
-    """Whether the atlas itself has a value (float64), without the sum: the ``ok`` of :func:`harmonic_vector_stage` with
-    ``near_u``, ``near_v`` of size 0."""
-    n = lon.shape[0]
-    ok_out = np.zeros(n, dtype=np.float64)
-    for p in prange(n):
-        if not sel[p]:
-            continue
-        lo = lon[p]
-        la = lat[p]
-        if rotated:
-            lo, la = _unrotate_point(lo, la, R)
-        if (_has_value_point(z_u, lon_u, lat_u, periodic_u, lo, la) != 0
-                and _has_value_point(z_v, lon_v, lat_v, periodic_v, lo, la) != 0):
-            ok_out[p] = 1.0
-    return ok_out
