@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -581,6 +582,6 @@ def test_kelp_info_with_a_first_record_without_ice(tmp_path):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             with contextlib.suppress(SystemExit):
                 main(["info", str(cfg)])
-        text[name] = out.getvalue().replace(str(tmp_path / name), "")
+        text[name] = re.sub(r"\(\d+\.\d+s\)", "", out.getvalue().replace(str(tmp_path / name), ""))
     assert "at record 2" in text["zero"], text["zero"]
     assert text["nan"] == text["zero"]
