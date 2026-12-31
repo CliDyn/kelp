@@ -14,6 +14,7 @@ import numpy as np
 
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import ParticleState, ParticleStatus
+from .numerics.bed import bed_of, beds_at
 from .numerics.ceiling import Ceiling, tops_at
 
 __all__ = ["DEPTH_ROUNDING_M", "INFO_MAX_SEEDS", "SeedCheck", "check_seeds",
@@ -171,11 +172,15 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
             water = mesh.sides.cell_levels[np.where(inside, elem, 0)] > 0
             lowered = int(np.count_nonzero(hit & water & (rest <= BED_TOLERANCE_M) & (rest < over)))
     else:
-        # the clamp of the step: the depth of the nearest node, on a sigma mesh
-        # plus the sea surface height, which is not known here
+        # z-levels: the bed of the cell that holds the seed; sigma: the column of
+        # the nearest node plus the sea surface height, which is not known here
         sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
         kind = "still water" if sigma else "bed"
-        bed = np.asarray(mesh.depth, dtype=np.float64)[nearest]
+        cell_bed = bed_of(mesh) if three_d else None
+        if cell_bed is None:
+            bed = np.asarray(mesh.depth, dtype=np.float64)[nearest]
+        else:
+            bed = beds_at(mesh, cell_bed, lon, lat, nearest, inside, z=z, elem=elem)[0]
         over = z - (np.maximum(bed, float(dmin)) if sigma else bed)
         hit = inside & (over > BED_TOLERANCE_M) if three_d else np.zeros(z.size, dtype=bool)
     below = np.flatnonzero(hit)

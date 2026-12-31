@@ -103,6 +103,7 @@ from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
 # check of the first step); the snapshot cache.
 from ..core.config import resolve_n_steps
 from ..core.release import resolve_max_age_steps
+from ..numerics.bed import bed_of, beds_at
 from ..numerics.ceiling import ceiling_of, tops_at
 from ..numerics.integrators import _sigma_col_H, _sigma_stage_field
 from ..numerics.side_velocity import cell_floor
@@ -572,9 +573,11 @@ class FlowSampler:
     def bed_depth(self, lon: Any, lat: Any, *, release_sec: float = 0.0) -> np.ndarray:
         """The depth of the bottom that bounds a particle of the run at points.
 
-        The run keeps a particle at or above this depth (its vertical clamp):
-        on a z-level mesh (FESOM2, HEALPix, FESOM 1.4) the bottom depth of the
-        node nearest to the point (``mesh.depth``), and never below the
+        The run keeps a particle at or above this depth:
+        on a z-level mesh (FESOM2, HEALPix, FESOM 1.4) the bed of the cell
+        that holds the point (:mod:`kelp.numerics.bed`: the element, the
+        deepest of those that meet there; on HEALPix the pixel; outside the
+        mesh the depth of the nearest node), and never below the
         deepest level of the mesh, where the layers of the data end; on a
         sigma mesh the column height ``H = max(depth + eta, Dmin)``
         at the point and the release instant, interpolated as the run's step
@@ -652,6 +655,10 @@ class FlowSampler:
             s_last = float(np.asarray(mesh.sigma, dtype=np.float64)[-1])
             return (1.0 - s_last) * H if s_last != 0.0 else H
         depth = np.asarray(mesh.depth, dtype=np.float64)[nn]
+        cell_bed = bed_of(mesh)
+        if cell_bed is not None:
+            beds, cells = beds_at(mesh, cell_bed, state.lon, state.lat, nn, np.ones(n, dtype=bool))
+            depth = np.where(cells >= 0, beds, depth)
         return np.minimum(depth, float(np.asarray(mesh.z_levels, dtype=np.float64)[-1]))
 
     # -- lifetime ----------------------------------------------------------------
