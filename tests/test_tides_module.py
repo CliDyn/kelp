@@ -91,7 +91,7 @@ def test_declaration():
 
 
 @pytest.mark.parametrize("kw,text", [
-    (dict(mesh="side"), "tides_other"), (dict(mesh="healpix"), "tides_other"),
+    (dict(mesh="fvcom"), "tides_other"),
     (dict(mesh="side", vertical="terrain"), "tides_other"), (dict(mesh="fesomc", vertical="sigma"), "tides_other"),
     (dict(integrator="rk45"), "rk45")])
 def test_runs_refused(kw, text):

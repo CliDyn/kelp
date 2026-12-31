@@ -220,13 +220,19 @@ _ICEBERG_DIFFUSION = (
     "numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water "
     "parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false")
 
+_TIDES = "tidal currents of an atlas for a model run without tides"
+
 ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
                   "the adaptive RK45 step has no module hooks"),
-    CapabilityRow("tides_fesom2", "numba", "fesom2", "*", "*", "*", "tides", True,
-                  "tidal currents of an atlas on the FESOM2 mesh"),
+    CapabilityRow("tides_fesom2", "numba", "fesom2", "*", "*", "*", "tides", True, _TIDES),
+    CapabilityRow("tides_fesom14", "numba", "fesom14", "*", "*", "*", "tides", True, _TIDES),
+    CapabilityRow("tides_healpix", "numba", "healpix", "*", "*", "*", "tides", True, _TIDES),
+    CapabilityRow("tides_side_2d", "numba", "side", "2d", "*", "*", "tides", True, _TIDES),
+    CapabilityRow("tides_side_z", "numba", "side", "z_level", "*", "*", "tides", True, _TIDES),
     CapabilityRow("tides_other", "*", "*", "*", "*", "*", "tides", False,
-                  "tidal currents of an atlas are added on the FESOM2 mesh only in this version"),
+                  "tidal currents of an atlas are added on the meshes of FESOM2, FESOM 1.4 and HEALPix and, in "
+                  "2-D and on z-levels, on meshes with velocities on the cell sides"),
     CapabilityRow("side_terrain", "numba", "side", "terrain", "*", "*",
                   "buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, "
                   "bgc_traits, windage, stokes, oil, sea_ice/two_state", True,

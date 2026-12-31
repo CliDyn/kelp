@@ -76,6 +76,8 @@ class HarmonicSource:
         self._factors: Dict[float, Tuple[np.ndarray, np.ndarray]] = {}
         #: the base of the ice at every node, m, 0 in the open sea (3-D runs with cavities, else None)
         self.node_top: Optional[np.ndarray] = None
+        #: the bed at every node, m, where it is not ``mesh.depth`` (:func:`node_beds`), else None
+        self.node_bed: Optional[np.ndarray] = None
         #: ``(lon, lat)`` geographic -> which points lie below an ice shelf (as above)
         self.below_ice: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None
 
@@ -144,7 +146,7 @@ class HarmonicSource:
         """The fields of a step.  ``tide_own``: whether the atlas itself has a value at the start.
 
         ``tide_stretch`` is the rate ``r`` (1/s) at which ``ln H`` grows along the way of the tide, ``H`` the
-        water from the base of the ice (or the surface) to the bed: both linear in the triangle between
+        water from the base of the ice (or the surface) to the bed: both linear in the element between
         their values at the nodes, ``H`` at least ``least`` metres.  ``tide_sink`` is the speed ``a`` (m/s) with
         which ``dz/dt = a + r z`` leads the base ``B`` of the start to that of the end, 0 in the open sea.
         The way is that of the tide alone in one step of ``integrator``, the scheme that moves the
@@ -164,7 +166,7 @@ class HarmonicSource:
                 u, v, _ = self.current(t_start + ahead, *_moved(lon, lat, u, v, ahead), sel, angles)
                 mean_u, mean_v = mean_u + weight * u, mean_v + weight * v
             (top0, h0), (top1, h1) = (
-                _column(mesh, x, y, sel, least, self.node_top)
+                _column(mesh, x, y, sel, least, self.node_top, self.node_bed)
                 for x, y in ((lon, lat), _moved(lon, lat, mean_u, mean_v, time_dir * dt)))
             grown = np.log(h1 / h0)
             on = sel & np.isfinite(grown)
@@ -183,8 +185,7 @@ class HarmonicSource:
 
         The tide is the same at every depth, but at the bed, which a field asks for by a depth below every bed: there
         it is weaker by :func:`kelp.numerics.tides.power_law_share` at the middle of the lowest wet layer of the
-        nearest node.  Nothing is added where the model or the atlas has no value."""
-        from ..core.mesh import find_nearest_nodes
+        nearest node, or of the cell with velocities on the cell sides.  Nothing is added where the model or the atlas has no value."""
         from ..numerics.stream_sampling import _BELOW_EVERY_BED
         from .velocity_terms import passive_mask
         fields = [f for f in fields if f.source_var is None]
@@ -198,24 +199,35 @@ class HarmonicSource:
                       else sel & (np.asarray(state.extras[f.depth_from]) >= _BELOW_EVERY_BED))
             if at_bed.any():
                 share = np.ones(sel.size)
-                share[at_bed] = self._share_at_bed(mesh)[
-                    find_nearest_nodes(mesh, state.lon[at_bed], state.lat[at_bed])]
+                share[at_bed] = self._share_at_bed(mesh, state.lon[at_bed], state.lat[at_bed])
             for role, tide in ((f.role, u), (f.north, v)):
                 key = ("primary", int(f.module_id), role)
                 value, ok = samples[key]
                 samples[key] = (np.where(ok != 0, value + share * tide, value), ok)
 
-    def _share_at_bed(self, mesh) -> np.ndarray:
-        """:func:`~kelp.numerics.tides.power_law_share` in the lowest wet layer of every node."""
+    def _share_at_bed(self, mesh, lon, lat) -> np.ndarray:
+        """:func:`~kelp.numerics.tides.power_law_share` in the lowest wet layer of the column at each point: that of
+        the nearest node, or of the cell that holds the point with velocities on the cell sides; 1 outside."""
+        from ..core.mesh import find_nearest_nodes
         if self._bed_share is None:
-            from ..numerics.column_mean import column_table
-            table = column_table(mesh, "node", len(mesh.z_levels) - 1)
-            wet = table.last >= 0
-            above = 0.5 * (table.bed - table.z[np.maximum(table.last, 0)])
-            water = table.bed - (0.0 if self.node_top is None else self.node_top)
-            wet &= (above > 0.0) & (water > 0.0)
+            if mesh.sides is None:
+                from ..numerics.column_mean import column_table
+                table = column_table(mesh, "node", len(mesh.z_levels) - 1)
+                wet, bed = table.last >= 0, table.bed
+                top = table.z[np.maximum(table.last, 0)]
+            else:
+                cells, levels = np.arange(mesh.n_elements), mesh.sides.cell_levels
+                wet, bed = levels > 0, mesh.sides.vertical.floor(cells, levels)
+                top = mesh.sides.vertical.top(np.maximum(levels - 1, 0), cells)
+            above = 0.5 * (bed - top)
+            water = bed - (0.0 if self.node_top is None else self.node_top)
+            wet = wet & (above > 0.0) & (water > 0.0)
             self._bed_share = np.where(wet, power_law_share(np.where(wet, above, 1.0), np.where(wet, water, 1.0)), 1.0)
-        return self._bed_share
+        if mesh.sides is None:
+            return self._bed_share[find_nearest_nodes(mesh, lon, lat)]
+        from ..numerics.side_velocity import locate_cells
+        cell, found, _ = locate_cells(mesh, np.ascontiguousarray(lon), np.ascontiguousarray(lat))
+        return np.where(found, self._bed_share[np.where(found, cell, 0)], 1.0)
 
 
 def _points(lon, lat, sel) -> tuple:
@@ -235,9 +247,24 @@ def _moved(lon, lat, u, v, seconds: float) -> Tuple[np.ndarray, np.ndarray]:
     return wrap_lon(lon + seconds * u / east), lat + seconds * v / METERS_PER_DEG_LAT
 
 
-def _column(mesh, lon, lat, sel, least: float, node_top) -> Tuple[np.ndarray, np.ndarray]:
-    """The base of the ice (``node_top``; None: 0) and the water below it, m, at the selected points: linear in
-    the triangle that holds a point, the water of a node at least ``least``; NaN outside the mesh.  The sampler
+def node_beds(mesh) -> Optional[np.ndarray]:
+    """The bed (m) at the corners of cells with velocities on their sides, the mean of the floors of the wet cells
+    around each: between them it is linear, where the floors of the cells are steps.  None on every other mesh,
+    whose ``mesh.depth`` is the bed of the nodes."""
+    if mesh.sides is None:
+        return None
+    wet = mesh.sides.n_wet
+    corners = np.asarray(mesh.elem_nodes)[:wet]
+    floor = mesh.sides.vertical.floor(np.arange(wet), mesh.sides.cell_levels[:wet])
+    total, count = (np.bincount(corners.ravel(), weights=np.repeat(a, corners.shape[1]), minlength=mesh.n_nodes)
+                    for a in (floor, np.ones(wet)))
+    return total / np.maximum(count, 1.0)
+
+
+def _column(mesh, lon, lat, sel, least: float, node_top, node_bed=None) -> Tuple[np.ndarray, np.ndarray]:
+    """The base of the ice (``node_top``; None: 0) and the water below it down to ``node_bed`` (None:
+    ``mesh.depth``), m, at the selected points: linear in the element that holds a point, the water of a node at
+    least ``least``; NaN outside the mesh.  The sampler
     of scalars will not do: it knows the triangles around the nearest node only, and beside the long side of an
     obtuse triangle the nearest node is no corner of it."""
     from ..core.mesh import find_containing_elements, find_nearest_nodes
@@ -247,12 +274,13 @@ def _column(mesh, lon, lat, sel, least: float, node_top) -> Tuple[np.ndarray, np
     lon, lat = lon[at], lat[at]
     near = find_nearest_nodes(mesh, lon, lat)
     _, inside = find_containing_elements(mesh, lon, lat, near)
-    none = np.zeros(mesh.depth.size)
+    # the kernel adds what it is given to mesh.depth
+    more = np.zeros(mesh.depth.size) if node_bed is None else node_bed - np.asarray(mesh.depth, dtype=np.float64)
 
     def linear(eta, least):
         height = sigma_column_height(mesh, lon, lat, near, eta, inside, "barycentric", least)
         return np.where(inside, height, np.nan)
-    water[at] = linear(none if node_top is None else -node_top, least)
+    water[at] = linear(more if node_top is None else more - node_top, least)
     tops[at] = 0.0 if node_top is None else linear(node_top - np.asarray(mesh.depth, dtype=np.float64), 0.0)
     return tops, water
 
@@ -305,9 +333,11 @@ def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource
     if CALENDAR_MAPPINGS.get(str(epoch[1]).lower(), "day_of_year") == "day_of_year":
         raise ValueError(f"{head}the tide needs real dates, and the time axis of the data has the calendar "
                          f"{epoch[1]}; valid: {valid}")
-    if config.mode.Fdrift3D and not np.any(np.asarray(mesh.depth) > 0.0):
-        raise ValueError(f"{head}a 3-D run needs the depth of the nodes, which the mesh file does not "
-                         "give; valid: a mesh diagnostic with zbar_n_bottom, or mode.Fdrift3D: false")
+    beds = node_beds(mesh) if config.mode.Fdrift3D else None
+    if config.mode.Fdrift3D and not np.any((mesh.depth if beds is None else beds) > 0.0):
+        raise ValueError(f"{head}a 3-D run needs the depth of the water, which the mesh file does not "
+                         "give; valid: a mesh file with it (FESOM2: a mesh diagnostic with zbar_n_bottom), or "
+                         "mode.Fdrift3D: false")
     lon, lat = np.asarray(mesh.nodes_lon), np.asarray(mesh.nodes_lat)
     if getattr(mesh, "rotation_angles", None) is not None:
         lon, lat = unrotate_lonlat(lon, lat, euler_matrix(*mesh.rotation_angles))
@@ -329,6 +359,7 @@ def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource
         raise ValueError(f"{head}path: the atlas {use.atlas} has no value at any node of the mesh (land there, or "
                          "waters it does not resolve); valid: an atlas with currents there"
                          + ("" if nearest else ", or on_missing: nearest"))
+    source.node_bed = beds
     ceiling = ceiling_of(mesh) if config.mode.Fdrift3D else None
     if ceiling is not None:
         def below_ice(lon, lat):
