@@ -157,6 +157,7 @@ def test_a_bed_in_single_precision(level):
     levels = np.array([0.0, 1000.0, level, 2000.0])
     s = stair([2000.0, 2000.0, 20.0, 20.0], layout="node", levels=levels)
     shallow = s.bed == 20.0
+    del s.mesh.metadata["elem_last_layer"]             # of the beds that are replaced here
     for bed, want in ((np.float64(np.float32(level)), level), (level * (1 - 3e-6),) * 2,
                       (level * (1 + 3e-6),) * 2):
         assert bed != level
@@ -176,6 +177,7 @@ def test_a_million_partial_cells():
     mesh = stair([40.0, 20.0], layout="node", levels=np.linspace(0.0, 6000.0, 81)).mesh
     declared = rng.uniform(1.0, 6000.0, 1_000_000)
     mesh.metadata["elem_bed"] = kept = declared.copy()
+    mesh.metadata["elem_last_layer"] = np.searchsorted(mesh.sigma, declared) - 1
     tracemalloc.start()
     start = time.perf_counter()
     bed = bed_of(mesh).depth
