@@ -21,7 +21,8 @@ that moves with it over a sloping bed keeps its share of the depth: in a 3-D run
 the matching vertical speed (:func:`keep_share`), so that a particle does not run into the slope.
 
 Where the atlas has no value (land in the atlas, sea in the model) the tide is 0 and the step is
-counted in ``tides_missing_steps``.  Below an ice shelf there is no tide.
+counted in ``tides_missing_steps``.  Below an ice shelf a particle keeps its share of the water between
+the ice and the bed.
 """
 from __future__ import annotations
 

@@ -34,6 +34,7 @@ The run and `kelp info` refuse, before any output:
 | `path: the folder ... does not exist` | the folder that holds the two subfolders (FES2014) or the `u_*.nc` files (TPXO) |
 | `path: ... holds 2 files of currents` | one version of TPXO10 in the folder |
 | `constituents: no file for ... valid here: ...` | take the names given after `valid here`, or leave the key out, or get the file |
+| `path: ... has only land over the mesh`, `... has no value at any node of the mesh` | an atlas that resolves these waters |
 | `atlas: ...; valid: ...`, `constituents: ... is not known` | a name of the tables above |
 | `the tide needs the date of every record` | a time axis with units `seconds since <date>` |
 | `the time axis of the data has the calendar 360_day` | a run with real dates; `noleap` is accepted |

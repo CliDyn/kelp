@@ -236,8 +236,8 @@ def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource
     ------
     ValueError
         ``modules.<name>: ...``: a clock without dates or with a calendar whose days are not those
-        of the sky, a 3-D run without the depth of the nodes, and the refusals of
-        :func:`kelp.readers.tides.read_atlas`.
+        of the sky, a 3-D run without the depth of the nodes, an atlas without a value at any node, and the
+        refusals of :func:`kelp.readers.tides.read_atlas`.
     """
     use = getattr(resolved, "harmonics", None)
     if use is None:
@@ -262,6 +262,9 @@ def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource
     atlas = read_atlas(use.atlas, use.path, use.constituents, box_of(lon, lat),
                        box_of(lon, lat, margin=0.0))
     source = HarmonicSource(use, atlas, epoch, resolved.harmonic_fields)
+    if not source.has_value(np.ravel(lon), np.ravel(lat), np.ones(np.size(lon), dtype=bool), None).any():
+        raise ValueError(f"{head}path: the atlas {use.atlas} has no value at any node of the mesh (land there, or "
+                         "waters it does not resolve); valid: an atlas with currents there")
     ceiling = ceiling_of(mesh) if config.mode.Fdrift3D else None
     if ceiling is not None:
         def below_ice(lon, lat):

@@ -143,6 +143,11 @@ def test_share_of_the_water_below_the_ice(tmp_path):
     assert (np.ptp(t["z"], axis=1) > [15.0, 7.0, 1.0]).all()
     got = (t["z"] - top(t["lon"])) / (400.0 - top(t["lon"]))
     assert np.abs(got - share[:, None]).max() < 0.002
+    # backward the same; mutant: ``tide_sink`` without the direction of time -> red
+    _, t, _ = below_the_ice(tmp_path / "back", cavity.RAMP, seeds, mode={"time_dir": -1.0}, time={"start_time_idx": 3})
+    assert (t["status"] == 1).all() and (np.ptp(t["z"], axis=1) > [15.0, 7.0, 1.0]).all()
+    got = (t["z"] - top(t["lon"])) / (400.0 - top(t["lon"]))
+    assert np.abs(got - share[:, None]).max() < 0.002
 
 
 def test_the_wind_stays_above_the_ice(tmp_path):

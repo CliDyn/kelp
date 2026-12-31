@@ -287,6 +287,24 @@ def test_all_constituents_by_default(tmp_path):
     assert np.array_equal(sd.traj(out)["lon"], sd.traj(same)["lon"])
 
 
+def test_every_constituent_reaches_the_current(tmp_path):
+    """All that KELP knows, each with a current of its own: the first velocity of a run is the sum of all.
+    Mutant: a sum that stops after some of them -> red."""
+    from kelp.numerics.tides import CONSTITUENTS, time_factors
+    names = tuple(CONSTITUENTS)
+    size = {c: 0.01 + 0.002 * k for k, c in enumerate(names)}
+    module = tides(write_fes(tmp_path / "all", names, lambda c, x, y: size[c] + 0j, lambda c, x, y: 0j))
+    del module["tides"]["constituents"]
+    cfg = sd.config(tmp_path / "a", *patch(tmp_path), modules=module, streams=None, dt=300.0, n_steps=1,
+                    seeds=[(10.0, 40.0)], integrator="euler")
+    out = sd.run(cfg)["traj"]
+    assert sd.attrs(out)["tides_constituents"].split() == list(names)
+    parts = np.array([size[c] for c in names]) * time_factors(
+        names, float(days_since_j2000([0.0], sd.EPOCH, "standard")[0])).real
+    assert sd.traj(out)["vel_u"][0, 0] == pytest.approx(parts.sum(), abs=1e-6)
+    assert np.abs(parts[-6:]).min() > 1e-4
+
+
 def test_resumed_run(tmp_path):
     """A run cut in three jobs gives the bytes of one run; it does not go on with another file of the
     atlas, and does with the same files in another folder."""
@@ -316,12 +334,16 @@ def test_resumed_run(tmp_path):
 @pytest.mark.parametrize("change,text", [
     ({"path": "nowhere"}, "path: the folder"),
     ({"constituents": ["m2", "s2"]}, "constituents: no file for s2"), ("dry", "only land"),
+    ("beside", "no value at any node of the mesh"),
     ("calendar", "calendar 360_day"), ("epoch", "has no epoch"), ("healpix", "tides_other")])
 def test_refused_before_any_output(tmp_path, change, text):
     """The run and ``kelp info`` refuse the same, and no file is written."""
     import xarray as xr
     mesh, data = patch(tmp_path, hours=6)
-    folder = atlas(tmp_path / "atlas", dry=(lambda x, y: x < 100.0) if change == "dry" else None)
+    beside = dict(lon=np.arange(8.0, 12.1, 0.25), lat=np.arange(38.0, 42.1, 0.25),         # water around the mesh, none in it
+                  dry=lambda x, y: (abs(x - 10.0) < 0.9) & (abs(y - 40.0) < 0.9))
+    folder = atlas(tmp_path / "atlas", **{"dry": dict(dry=lambda x, y: x < 100.0), "beside": beside}.get(
+        change if isinstance(change, str) else "", {}))
     cfg = sd.config(tmp_path / "a", mesh, data, modules=tides(folder, **(change if isinstance(change, dict) else {})),
                     streams=None, n_steps=3, seeds=[(10.0, 40.0)])
     if change == "healpix":
