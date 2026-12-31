@@ -282,14 +282,17 @@ def test_a_hooked_speed_is_not_divided():
 
 
 def test_a_push_ends_on_the_bed_of_the_end():
-    """A step with terms that ends over a shallower cell puts the particle on the bed that cell has
-    at the end of the step.  Mutant: that bed at rest, or with the ``J`` of the start."""
+    """A step with terms puts a particle below the floor of its cell on the bed that cell has at the
+    end of the step.  Mutant: that bed at rest, or with the ``J`` of the start.  The one that comes to
+    the closed side of that cell from deeper water stays there, on its level."""
     mesh = _box(*_uneven())[0]                 # T(2, 3): 3 levels, the lowest 4 m thick: 24 m
     J0, J1 = np.full(mesh.n_elements, 1.1), np.full(mesh.n_elements, 0.9)
-    seed = make_state([0.19], [0.15], [40.0])
+    seed = make_state([0.21, 0.19], [0.15, 0.15], [40.0, 40.0])
     s = _march(mesh, _still(mesh, J0), _still(mesh, J1), seed, "rk2", 1,
                stage_hook=lambda n, lon, lat, z, U, V, ok, mask: (U + 0.5, V, ok))
-    assert s.lon[0] > 0.2 and s.z[0] == 0.9 * 24.0 - BED_GAP
+    assert s.lon[0] > 0.22 and s.z[0] == 0.9 * 24.0 - BED_GAP
+    assert s.lon[1] == 0.19
+    np.testing.assert_allclose(s.z[1], 40.0 / 1.1 * 0.9, rtol=1e-12)
 
 
 def test_the_written_w():

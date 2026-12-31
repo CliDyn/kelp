@@ -166,16 +166,16 @@ def _bottom_step(folder, monkeypatch):
 def test_the_depth_in_the_cell_of_the_stage(tmp_path, monkeypatch):
     """The term carries three particles a fifth of a cell, over a bottom step from the second
     stage on.  There the second layer is 10 m thick, not 20 m: a particle six tenths down in it
-    is at 16 m, not at 22 m.  One below the floor keeps its depth at the trial points and ends
-    on the bed.  Mutant: the depth measured in the start cell -> red."""
+    is at 16 m, not at 22 m.  One below the floor keeps its depth at the trial points; the closed
+    side stops it, it stays where it was.  Mutant: the depth measured in the start cell -> red."""
     mesh, vel, *_ = _bottom_step(tmp_path, monkeypatch)
     start = make_state(np.full(3, 0.95 * H), np.full(3, 0.5 * H), np.array([22.0, 60.0, 5.0]))
     terms = Recorder("rk4", add=0.2 * M / 600.0)
     end = _step("rk4", start, vel, mesh, terms)
     np.testing.assert_array_equal(terms.depths[0], start.z)
     np.testing.assert_allclose(terms.depths[1:], [[16.0, 60.0, 5.0]] * 3, rtol=1e-12)
-    np.testing.assert_allclose(end.z, [16.0, 20.0 - BED_GAP, 5.0], rtol=1e-12)
-    np.testing.assert_allclose(end.lon / H, 1.15, rtol=1e-6)
+    np.testing.assert_allclose(end.z, [16.0, 60.0, 5.0], rtol=1e-12)
+    np.testing.assert_allclose(end.lon / H, [1.15, 0.95, 1.15], rtol=1e-6)
     assert (end.status == ALIVE).all()
 
 
@@ -186,9 +186,9 @@ def test_the_depth_in_the_cell_of_the_stage(tmp_path, monkeypatch):
 def test_over_a_bottom_step(tmp_path, monkeypatch):
     """Long waves over still water carry particles from 80 m of water over a ledge three cells
     wide with the floor at 20 m.  There the one of 5 m stays at 5 m, the one of 22 m is at 16 m
-    (six tenths down its layer) and the one of 60 m lies on the bed, 1 mm above the floor.  All
-    three go on, with the drift of the depth they have now.
-    Mutants, each red: no projection (60 m, below the floor); the floor in place of the bed."""
+    (six tenths down its layer), and both go on with the drift of the depth they have now.  The one
+    of 60 m comes to the closed side and waits in front of it, at 60 m.
+    Mutant: the particle put on the bed of the ledge."""
     lev = np.full((2 * N, 2 * N), 4)
     lev[N + 3:N + 6] = 2
     _case(tmp_path, monkeypatch, REST, levels=lev, bottom=0.5 * contract.DZ[lev - 1],
@@ -199,8 +199,10 @@ def test_over_a_bottom_step(tmp_path, monkeypatch):
     assert (out["status"] == ALIVE).all()
     z = np.column_stack([seeds[:, 2], out["z"]])
     ledge = (x > 3.0) & (x < 6.0)
-    assert (ledge.sum(axis=1) >= 8).all() and not ledge[:, 0].any()
-    for p, (deep, shallow) in enumerate([(5.0, 5.0), (22.0, 16.0), (60.0, 20.0 - BED_GAP)]):
+    assert (ledge.sum(axis=1)[:2] >= 8).all() and not ledge[:, 0].any()
+    assert 2.7 < x[2, -1] < 3.0 and not ledge[2].any()
+    np.testing.assert_allclose(z[2], 60.0, rtol=0, atol=1e-10)
+    for p, (deep, shallow) in enumerate([(5.0, 5.0), (22.0, 16.0)]):
         np.testing.assert_allclose(z[p, ledge[p]], shallow, rtol=0, atol=1e-10)
         np.testing.assert_allclose(z[p, x[p] < 3.0], deep, rtol=0, atol=1e-10)
     inside = ledge[:, :-1] & ledge[:, 1:]
@@ -462,14 +464,15 @@ def test_beside_other_modules(tmp_path, monkeypatch):
 
 
 def test_beside_mixing(tmp_path, monkeypatch):
-    """One step with ``Kh`` and a constant ``A_z``: the drift with the term, the depth put on
-    the bed of the cell it ends in, then the horizontal kick from there and the vertical kick
-    in the cell of its end, each from its draw.  ``buoyancy`` of speed 0, whose column step
-    makes the vertical kick, changes no byte.  Mutant: the projection after the kicks -> red."""
+    """One step with ``Kh`` and a constant ``A_z``: the drift with the term, over the bottom step in the
+    second layer and as far as the closed side in the fourth, then the horizontal kick from there and
+    the vertical kick in the cell of its end, each from its draw.  ``buoyancy`` of speed 0, whose
+    column step makes the vertical kick, changes no byte.
+    Mutant: the kicks in the cell the drift would have ended in."""
     _bottom_step(tmp_path, monkeypatch)
     more = _waves(tmp_path, 0.3, 0.0, 20.0, 14.0, "monochromatic")
-    P = 300
-    seeds = _xyz(np.full(P, 0.97), np.linspace(-5.0, 5.0, P), np.tile([5.0, 60.0], P // 2))
+    P = 600
+    seeds = _xyz(np.full(P, 0.97), np.linspace(-5.0, 5.0, P), np.tile([28.0, 60.0], P // 2))
     kh, az = 10.0, 1e-2
     mixing = {"diffusion": {"enabled": True, "scheme": "uniform", "kh_zonal": kh,
                             "kh_meridional": kh, "seed": 0, "az_enabled": True, "az_const": az}}
@@ -483,8 +486,8 @@ def test_beside_mixing(tmp_path, monkeypatch):
     lon, lat, z = xd[:, 1] * H, yd[:, 1] * H, drift["z"][:, 0]
     shallow = xd[:, 1] > 1.0
     deep_seed = seeds[:, 2] == 60.0
-    assert shallow[deep_seed].all()
-    np.testing.assert_allclose(z[deep_seed], 20.0 - BED_GAP, rtol=1e-12)
+    assert (shallow != deep_seed).all()
+    np.testing.assert_allclose(z, np.where(deep_seed, 60.0, 19.0), rtol=1e-12)
 
     lon_k, lat_k = _draws(make_state(lon, lat), kh, DT)
     there = lon_k > H                                   # east of the step: the floor at 20 m
