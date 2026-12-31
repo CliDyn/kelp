@@ -87,6 +87,11 @@ def test_share_of_the_depth_over_a_slope(tmp_path, mesh):
     assert off[:2].max() < 0.004 and off[2].max() < 0.1
     back = 50 + np.abs(t["lon"][2, 50:] - seeds[2][0]).argmin()
     assert mesh == "healpix" or off[2, back] < 0.004
+    # and in time from the end: the two higher ones are again where they were released
+    ends = [(float(t["lon"][i, -1]), float(t["lat"][i, -1]), float(t["z"][i, -1])) for i in range(2)]
+    b = go(tmp_path / "b", ocean, module, ends, mode={"time_dir": -1.0}, time={"start_time_idx": 4})
+    assert np.hypot(*sd.local_m(LON0 + 0.02, LAT0 + 0.1, b["lon"][:, -1], b["lat"][:, -1])).max() < 5.0
+    np.testing.assert_allclose(b["z"][:, -1], [s[2] for s in seeds[:2]], atol=0.6)
 
 
 def test_near_a_step_of_the_bed(tmp_path):
@@ -158,13 +163,20 @@ def test_an_iceberg_on_cell_sides_moves_with_the_tide(tmp_path):
 
 @pytest.mark.filterwarnings("ignore::RuntimeWarning", "ignore::UserWarning")
 def test_fesom14(tmp_path, monkeypatch):
-    """Currents on the levels: a uniform tide over still water, and the depth kept over the flat bed."""
+    """Currents on the levels: a uniform tide over still water, by the dates of the files, and the depth kept over
+    the flat bed.  Mutant: the clock a day late."""
+    import netCDF4
     from tests import test_fesom14_column_runs as fc
     from tests import test_fesom14_tracking as ft
     out = fc._run(tmp_path, monkeypatch, ft._zero, [(11.3, 41.2, 20.0)], tides(tmp_path / "atlas"))
-    t0 = float((np.datetime64("2000-01-01") - np.datetime64("2005-01-01")) / np.timedelta64(1, "s"))
+    with netCDF4.Dataset(tmp_path / "tracks.nc") as d:
+        first = netCDF4.num2date(d["time"][0] - 3600.0, d["time"].units, d["time"].calendar)
+    t0 = float((np.datetime64(first.isoformat()) - np.datetime64("2005-01-01")) / np.timedelta64(1, "s"))
+    lon, lat = sd.rk4_geo([11.3], [41.2], lambda t, x, y: tide(t0 + t), 60.0, 60 * HOURS)
     way = np.hypot(*sd.local_m(11.3, 41.2, out["lon"][0], out["lat"][0]))
-    assert way.max() > 3000.0 and (out["status"] == 1).all() and t0 < 0.0
+    off = np.hypot(*sd.local_m(float(lon[0]), float(lat[0]), out["lon"][0, -1], out["lat"][0, -1]))
+    assert way.max() > 3000.0 and (out["status"] == 1).all() and off < 100.0
+    assert np.abs(out["z"] - 20.0).max() < 1e-6
     assert out["tides_missing_steps"][0] == 0
 
 
