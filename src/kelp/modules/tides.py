@@ -10,9 +10,9 @@ the water through the ``velocity_add`` hook::
 
 Configuration (``modules.tides``)::
 
-    atlas: fes2014                # fes2014 | tpxo9_atlas
+    atlas: fes2014                # fes2014 | tpxo9_atlas | tpxo10
     path: path/to/the/atlas       # the folder of the atlas; the files are the user's
-    constituents: [m2, s2, n2, k2, k1, o1, p1, q1]   # the default
+    constituents: [m2, s2, k1, o1]   # default: all constituents of the folder
 
 The model must not have had tides of its own: with them the tide would count twice.  KELP cannot see that.
 
@@ -30,13 +30,11 @@ from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, PropertySpec, Resources, ids,
                       ops)
 
-__all__ = ["DEFAULT_CONSTITUENTS", "KERNEL_FUNCTIONS", "KEYS", "MODULE_ID", "Tides"]
+__all__ = ["KERNEL_FUNCTIONS", "KEYS", "MODULE_ID", "Tides"]
 
 MODULE_ID = ids.BUILTIN_MODULE_IDS["tides"]
 #: the keys of ``modules.tides``
 KEYS = ("atlas", "path", "constituents")
-#: the largest eight in most seas
-DEFAULT_CONSTITUENTS = ("m2", "s2", "n2", "k2", "k1", "o1", "p1", "q1")
 #: ParticleStatus.SURFACED and StatusReason.FROZEN_IN: a particle that moves with the ice
 SURFACED = 6
 FROZEN_IN = 11
@@ -104,11 +102,12 @@ class Tides:
     #: the keys whose value is a path (relative to the folder of the configuration file)
     PATH_KEYS = ("path",)
 
-    def __init__(self, atlas: str, path: str, constituents: Sequence[str],
+    def __init__(self, atlas: str, path: str, constituents: Optional[Sequence[str]],
                  deep: Optional[bool] = None) -> None:
         self.atlas = atlas
         self.path = path
-        self.constituents = tuple(constituents)
+        #: None: all constituents of the folder
+        self.constituents = None if constituents is None else tuple(constituents)
         #: a 3-D run, set by for_run; None before it
         self.deep = deep
 
@@ -123,18 +122,19 @@ class Tides:
         given = raw.get("constituents")
         return cls(_text(raw, "atlas", "the name of an atlas, e.g. fes2014"),
                    _text(raw, "path", "the folder of the atlas"),
-                   DEFAULT_CONSTITUENTS if given is None else _constituents(given))
+                   None if given is None else _constituents(given))
 
     def canonical_config(self) -> Dict[str, Any]:
         """The settings without the folder: a run may go on with the same files in another place."""
-        return {"atlas": self.atlas, "constituents": list(self.constituents)}
+        return {"atlas": self.atlas,
+                "constituents": "all" if self.constituents is None else list(self.constituents)}
 
     def for_run(self, shape) -> "Tides":
         """A copy for the shape of the run."""
         return type(self)(self.atlas, self.path, self.constituents, shape.vertical != "2d")
 
-    def harmonics(self) -> Tuple[str, str, Tuple[str, ...]]:
-        """The atlas, its folder and the constituents."""
+    def harmonics(self) -> Tuple[str, str, Optional[Tuple[str, ...]]]:
+        """The atlas, its folder and the constituents (None: all of the folder)."""
         return self.atlas, self.path, self.constituents
 
     # --- the declaration -----------------------------------------------------------------------
@@ -172,6 +172,6 @@ class Tides:
                                         "field_ok.tide_stretch"), ("dw",)))
 
     def attributes(self, preflight, run) -> Dict[str, Any]:
-        """The global attributes of the trajectory store; those of the atlas come from its source."""
-        return {"tides_atlas": self.atlas, "tides_constituents": " ".join(self.constituents),
-                "tides_velocity_caveat": CAVEAT}
+        """The global attributes of the trajectory store; the constituents and the reference of the atlas
+        come from its source."""
+        return {"tides_atlas": self.atlas, "tides_velocity_caveat": CAVEAT}

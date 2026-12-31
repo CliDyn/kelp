@@ -30,8 +30,8 @@ def test_settings():
     """The defaults; names in any case; the folder is no part of the record (a run may go on with the
     atlas in another place).  Mutant: ``path`` in the canonical configuration -> red."""
     m = Tides.parse_config(RAW)
-    assert m.canonical_config() == {
-        "atlas": "fes2014", "constituents": ["m2", "s2", "n2", "k2", "k1", "o1", "p1", "q1"]}
+    assert m.canonical_config() == {"atlas": "fes2014", "constituents": "all"}
+    assert m.harmonics() == ("fes2014", "/atlas", None)
     m = Tides.parse_config({**RAW, "constituents": ["M2", "k1"]})
     assert m.canonical_config()["constituents"] == ["m2", "k1"]
     assert m.harmonics() == ("fes2014", "/atlas", ("m2", "k1"))
@@ -56,7 +56,7 @@ def test_settings_refused(raw, text):
 # --- the resolution ------------------------------------------------------------------------
 
 @pytest.mark.parametrize("raw,text", [
-    ({**RAW, "atlas": "atlas9"}, "modules.tides: atlas: 'atlas9'; valid: fes2014, tpxo9_atlas"),
+    ({**RAW, "atlas": "atlas9"}, "modules.tides: atlas: 'atlas9'; valid: fes2014, tpxo9_atlas, tpxo10"),
     ({**RAW, "constituents": ["m2", "zz9"]}, "modules.tides: constituents: 'zz9' is not known; valid: "),
 ])
 def test_names_refused(raw, text):
@@ -74,7 +74,7 @@ def test_declaration():
         assert [(f.stream, f.role, f.north, f.kind) for f in r.harmonic_fields] == [
             ("harmonic constants", "u_tide", "v_tide", "active_stage"), ("harmonic constants", "tide_stretch", None, "passive_step")]
         use = r.harmonics
-        assert (use.module, use.atlas, use.path, use.constituents[:2]) == ("tides", "fes2014", "/atlas", ("m2", "s2"))
+        assert (use.module, use.atlas, use.path, use.constituents) == ("tides", "fes2014", "/atlas", None)
         assert {w for w in r.modules[0].writes if not w.startswith("extras.")} == writes
         assert [(p.name, p.dtype, p.scope) for p in r.properties] == [
             ("tides_missing_steps", "int32", "trajectory")]

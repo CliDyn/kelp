@@ -1914,11 +1914,11 @@ def _check_bed_map(names: Sequence[str], parts: Mapping[str, Dict[str, Any]],
 @dataclass(frozen=True)
 class HarmonicUse:
     """The atlas of harmonic constants a module asks for (its ``harmonics()``): the module, the name of
-    the atlas, its folder and the constituents."""
+    the atlas, its folder and the constituents (None: all of the folder)."""
     module: str
     atlas: str
     path: str
-    constituents: Tuple[str, ...]
+    constituents: Optional[Tuple[str, ...]]
 
 
 def _check_harmonics(names: Sequence[str], parts: Mapping[str, Dict[str, Any]]
@@ -1940,7 +1940,7 @@ def _check_harmonics(names: Sequence[str], parts: Mapping[str, Dict[str, Any]]
         from ..readers.tides import ATLASES
         if use.atlas not in ATLASES:
             raise ValueError(f"modules.{name}: atlas: {use.atlas!r}; valid: {', '.join(ATLASES)}")
-        for c in use.constituents:
+        for c in use.constituents or ():
             if c not in CONSTITUENTS:
                 raise ValueError(f"modules.{name}: constituents: {c!r} is not known; valid: "
                                  f"{', '.join(CONSTITUENTS)}")

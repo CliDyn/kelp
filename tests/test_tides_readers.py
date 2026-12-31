@@ -6,7 +6,7 @@ import pytest
 from kelp.readers.maps import Box, box_of
 from kelp.readers.tides import ATLASES, read_atlas
 
-from ._tides_files import write_fes, write_tpxo
+from ._tides_files import write_fes, write_tpxo, write_tpxo10
 
 GLOBE = Box(-180.0, 360.0, -90.0, 90.0)
 
@@ -23,9 +23,9 @@ def constants(grid, k=0):
     return grid.z[..., 2 * k] + 1j * grid.z[..., 2 * k + 1]
 
 
-@pytest.fixture(params=["fes2014", "tpxo9_atlas"])
+@pytest.fixture(params=["fes2014", "tpxo9_atlas", "tpxo10"])
 def atlas(request, tmp_path):
-    write = {"fes2014": write_fes, "tpxo9_atlas": write_tpxo}[request.param]
+    write = {"fes2014": write_fes, "tpxo9_atlas": write_tpxo, "tpxo10": write_tpxo10}[request.param]
     return request.param, write
 
 
@@ -72,10 +72,26 @@ def test_transport_is_divided_by_the_depth_of_its_own_node(tmp_path):
 
 def test_a_missing_constituent_names_those_there(atlas, tmp_path):
     name, write = atlas
-    """The names it can use, not every file: KELP does not know ``s1``."""
-    write(tmp_path / "a", ("m2", "k1", "s1"), lambda c, x, y: 0.1, lambda c, x, y: 0.1)
+    """The names it can use, not every file: KELP does not know ``m1``."""
+    write(tmp_path / "a", ("m2", "k1", "m1"), lambda c, x, y: 0.1, lambda c, x, y: 0.1)
     with pytest.raises(ValueError, match=r"modules\.tides: constituents: no file for p1, k2 .*valid here: k1, m2$"):
         read_atlas(name, tmp_path / "a", ("m2", "p1", "k2"), GLOBE, GLOBE)
+
+
+def test_all_constituents_of_the_folder(atlas, tmp_path):
+    """Without a list every constituent KELP knows is read, the others are named, and each file is listed once.
+    Mutant: a fixed list -> red."""
+    from kelp.readers.tides import atlas_files
+    name, write = atlas
+    write(tmp_path / "a", ("m1", "s1", "m6", "m2"), lambda c, x, y: 0.1 + 0j, lambda c, x, y: 0.2j)
+    got = read_atlas(name, tmp_path / "a", None, GLOBE, GLOBE)
+    assert got.constituents == ("m2", "m6", "s1") and got.unknown == ("m1",)
+    assert got.east.z.shape[2] == 6
+    files = atlas_files(name, tmp_path / "a", None)
+    assert files == got.files and len(set(files)) == len(files)
+    write(tmp_path / "b", ("m1",), lambda c, x, y: 0.1 + 0j, lambda c, x, y: 0.2j)
+    with pytest.raises(ValueError, match="no file for any constituent KELP knows"):
+        read_atlas(name, tmp_path / "b", None, GLOBE, GLOBE)
 
 
 def test_a_folder_that_is_not_the_atlas(atlas, tmp_path):
@@ -107,7 +123,7 @@ def test_a_cut_out_that_does_not_reach_the_mesh(tmp_path):
 
 
 def test_the_atlases_state_their_source():
-    assert set(ATLASES) == {"fes2014", "tpxo9_atlas"}
+    assert set(ATLASES) == {"fes2014", "tpxo9_atlas", "tpxo10"}
     for info in ATLASES.values():
         assert "doi:" in info.citation and info.title
 

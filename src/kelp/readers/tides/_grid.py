@@ -38,11 +38,13 @@ class Window(NamedTuple):
     lat: np.ndarray
     periodic: bool
 
-    def read(self, variable, lon_first: bool = False) -> np.ndarray:
-        """``(lat, lon)`` values of an opened netCDF4 variable, NaN where it has none, float64."""
+    def read(self, variable, lon_first: bool = False, of: Optional[int] = None) -> np.ndarray:
+        """``(lat, lon)`` values of an opened netCDF4 variable, NaN where it has none, float64; ``of``: the index
+        in a dimension before the two."""
+        lead = () if of is None else (of,)
         parts = []
         for cols in self.columns:
-            a = variable[cols, self.rows] if lon_first else variable[self.rows, cols]
+            a = variable[lead + ((cols, self.rows) if lon_first else (self.rows, cols))]
             a = np.ma.filled(np.ma.asarray(a, dtype=np.float64), np.nan)
             parts.append(a.T if lon_first else a)
         return parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)

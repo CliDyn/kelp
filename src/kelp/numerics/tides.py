@@ -86,6 +86,24 @@ CONSTITUENTS: Mapping[str, Constituent] = MappingProxyType({
     "t2": Constituent((2, 0, -1, 0, 1), 0.0, "none"),
     "mf": Constituent((0, 2, 0, 0, 0), 0.0, "mf"),
     "mm": Constituent((0, 1, 0, -1, 0), 0.0, "mm"),
+    "m6": Constituent((6, -6, 6, 0, 0), 0.0, "m6"),
+    "m8": Constituent((8, -8, 8, 0, 0), 0.0, "m8"),
+    "n4": Constituent((4, -6, 4, 2, 0), 0.0, "m4"),
+    "mks2": Constituent((2, -2, 4, 0, 0), 0.0, "mk"),
+    "eps2": Constituent((2, -5, 4, 1, 0), 0.0, "m2"),
+    "la2": Constituent((2, -1, 0, 1, 0), 180.0, "m2"),
+    "j1": Constituent((1, 1, 1, -1, 0), 90.0, "j1"),
+    "s1": Constituent((1, 0, 0, 0, 0), 180.0, "none"),
+    "r2": Constituent((2, 0, 1, 0, -1), 180.0, "none"),
+    "s4": Constituent((4, 0, 0, 0, 0), 0.0, "none"),
+    "ssa": Constituent((0, 0, 2, 0, 0), 0.0, "none"),
+    "sa": Constituent((0, 0, 1, 0, -1), 0.0, "none"),
+    "msf": Constituent((0, 2, -2, 0, 0), 0.0, "msf"),
+    "mtm": Constituent((0, 3, 0, -1, 0), 0.0, "mf"),
+    "msqm": Constituent((0, 4, -2, 0, 0), 0.0, "mf"),
+    "m3": Constituent((3, -3, 3, 0, 0), 180.0, "m3"),
+    "2q1": Constituent((1, -4, 1, 2, 0), -90.0, "o1"),
+    "oo1": Constituent((1, 2, 1, 0, 0), 90.0, "oo1"),
 })
 
 
@@ -102,7 +120,7 @@ def _mean_longitudes(n_j2000: float) -> Tuple[float, float, float, float, float]
 
 def _nodal(node: float, perigee: float) -> Dict[str, Tuple[float, float]]:
     """rule -> ``(f, u)``, ``u`` in radians, for the longitudes of the lunar node and perigee in
-    degrees (Schureman 1958: Eqs. 73-75, 78, 213-215, 224, 227, 232, 235)."""
+    degrees (Schureman 1958: Eqs. 73-78, 149, 213-215, 224, 227, 232, 235)."""
     n = math.radians(node)
     n = math.atan2(math.sin(n), math.cos(n))                # -pi to pi: tan(N/2) below
     # the inclination I of the Moon's orbit to the equator, nu and xi
@@ -119,17 +137,24 @@ def _nodal(node: float, perigee: float) -> Dict[str, Tuple[float, float]]:
     turn, tan2 = 2.0 * (math.radians(perigee) - xi), math.tan(0.5 * incl) ** 2
     beat = math.sqrt(1.0 - 12.0 * tan2 * math.cos(turn) + 36.0 * tan2 ** 2)
     lag = math.atan2(math.sin(turn), 1.0 / (6.0 * tan2) - math.cos(turn))
+    k2 = (math.sqrt(19.0444 * sin_i ** 4 + 2.7702 * sin_i ** 2 * math.cos(2.0 * nu) + 0.0981), -2.0 * nu_2)
     return {
         "none": (1.0, 0.0),
         "m2": m2,
+        "m3": (math.cos(0.5 * incl) ** 6 / 0.8758, 1.5 * m2[1]),
         "m4": (m2[0] ** 2, 2.0 * m2[1]),
+        "m6": (m2[0] ** 3, 3.0 * m2[1]),
+        "m8": (m2[0] ** 4, 4.0 * m2[1]),
+        "mk": (m2[0] * k2[0], m2[1] + k2[1]),
+        "msf": (m2[0], -m2[1]),
+        "j1": (sin_2i / 0.7214, -nu),
+        "oo1": (sin_i * math.sin(0.5 * incl) ** 2 / 0.01640, -2.0 * xi - nu),
         "l2": (m2[0] * beat, m2[1] - lag),
         "mm": ((2.0 / 3.0 - sin_i ** 2) / 0.5021, 0.0),
         "mf": (sin_i ** 2 / 0.1578, -2.0 * xi),
         "o1": (sin_i * math.cos(0.5 * incl) ** 2 / 0.3800, 2.0 * xi - nu),
         "k1": (math.sqrt(0.8965 * sin_2i ** 2 + 0.6001 * sin_2i * math.cos(nu) + 0.1006), -nu_1),
-        "k2": (math.sqrt(19.0444 * sin_i ** 4 + 2.7702 * sin_i ** 2 * math.cos(2.0 * nu)
-                         + 0.0981), -2.0 * nu_2),
+        "k2": k2,
     }
 
 

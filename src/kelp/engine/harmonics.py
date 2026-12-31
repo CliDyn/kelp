@@ -30,6 +30,8 @@ __all__ = ["HarmonicSource", "harmonic_attributes", "info_lines", "load_run_harm
 
 #: a step longer than this share of the shortest period gets a warning
 _SHARE_OF_PERIOD = 1.0 / 12.0
+#: a constituent counts for it from this share of the strongest one on
+_COUNTS = 0.1
 #: the weights of the stages of an integrator, at the instants ``streams.STAGE_C``
 _WEIGHTS = {"euler": (1.0,), "rk2": (0.0, 1.0), "rk4": (1.0 / 6.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0)}
 #: the instants whose factors are kept: a step of RK4 has three, the start of the next is the last of them
@@ -213,10 +215,25 @@ def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource
     return source
 
 
+def _sizes(atlas) -> np.ndarray:
+    """The root mean square of the current of every constituent over the part of the atlas that is held."""
+    total = 0.0
+    for grid in (atlas.east, atlas.north):
+        by = tuple(slice(None, None, max(1, n // 200)) for n in grid.z.shape[:2])
+        z = grid.z[by].astype(np.float64).reshape(-1, len(atlas.constituents), 2)
+        z = z[np.isfinite(z[:, 0, 0])]
+        total = total + (z ** 2).sum(axis=(0, 2)) / max(1, len(z))
+    return np.sqrt(total)
+
+
 def _long_step(source: HarmonicSource, dt: Optional[float]) -> Optional[str]:
-    """The warning about a step that follows the shortest tide badly, or None."""
+    """The warning about a step that follows the shortest tide badly, or None.  A constituent counts when its
+    current over the mesh is at least a tenth of that of the strongest: an atlas has tides of three hours
+    that are nearly nothing."""
     from ..numerics.tides import CONSTITUENTS
-    name = max(source.atlas.constituents, key=lambda c: CONSTITUENTS[c].speed)
+    size = _sizes(source.atlas)
+    name = max((c for c, s in zip(source.atlas.constituents, size) if s >= _COUNTS * size.max()),
+               key=lambda c: CONSTITUENTS[c].speed)
     period = 360.0 / CONSTITUENTS[name].speed * 3600.0
     # in full minutes: 1/12 of the period of K2 is 3590 s
     most = 60.0 * round(_SHARE_OF_PERIOD * period / 60.0)
@@ -241,7 +258,9 @@ def info_lines(source: Optional[HarmonicSource], particles=None, *, dt: Optional
     size = (a.east.z.nbytes + a.north.z.nbytes) / 1e6
     lines = [f"Tides (modules.{source.use.module}):",
              f"  atlas:         {info.title}, folder {Path(source.use.path).name}, {size:.1f} MB over the mesh",
-             f"  constituents:  {' '.join(a.constituents)}",
+             f"  constituents:  {' '.join(a.constituents)}"
+             + (" (all of the folder)" if source.use.constituents is None else ""),
+             *([f"  left out:      {' '.join(a.unknown)} (KELP does not know them)"] if a.unknown else []),
              "  note:          the model must not contain tides of its own; the permission to use the "
              "atlas and its terms are the user's matter",
              f"  cite:          {info.citation}"]
@@ -264,4 +283,5 @@ def harmonic_attributes(source: Optional[HarmonicSource]) -> Mapping[str, Any]:
     if source is None:
         return {}
     from ..readers.tides import ATLASES
-    return {f"{source.use.module}_reference": ATLASES[source.atlas.name].citation}
+    return {f"{source.use.module}_constituents": " ".join(source.atlas.constituents),
+            f"{source.use.module}_reference": ATLASES[source.atlas.name].citation}

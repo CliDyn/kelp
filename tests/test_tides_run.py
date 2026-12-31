@@ -268,6 +268,25 @@ def test_attributes_and_info(tmp_path):
     assert not any(str(folder) in str(v) for v in a.values())
 
 
+def test_all_constituents_by_default(tmp_path):
+    """Without a list a run takes the whole folder, and says what it took and left out.  The step is judged by
+    the tides that matter: M8, a hundredth of M2, asks for none of 15 minutes."""
+    size = {"m2": 0.5, "m8": 0.005, "m1": 0.3}
+    write = lambda names, folder: write_fes(folder, names, lambda c, x, y: size[c] + 0j, lambda c, x, y: 0j)
+    case, module = patch(tmp_path), tides(write(("m2", "m8", "m1"), tmp_path / "all"))
+    del module["tides"]["constituents"]
+    cfg = sd.config(tmp_path / "a", *case, modules=module, streams=None, dt=3600.0, n_steps=5, seeds=[(10.0, 40.0)])
+    text = _info(cfg)
+    assert "constituents:  m2 m8 (all of the folder)" in text and "left out:      m1 (KELP does not know them)" in text
+    assert "follows the tide well" not in text
+    out = sd.run(cfg)["traj"]
+    assert sd.attrs(out)["tides_constituents"] == "m2 m8"
+    named = {"tides": {**module["tides"], "constituents": ["m2", "m8"]}}
+    same = sd.run(sd.config(tmp_path / "b", *case, modules=named, streams=None, dt=3600.0, n_steps=5,
+                            seeds=[(10.0, 40.0)]))["traj"]
+    assert np.array_equal(sd.traj(out)["lon"], sd.traj(same)["lon"])
+
+
 def test_resumed_run(tmp_path):
     """A run cut in three jobs gives the bytes of one run; it does not go on with another file of the
     atlas, and does with the same files in another folder."""
