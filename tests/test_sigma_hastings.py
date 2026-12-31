@@ -150,6 +150,7 @@ def test_the_factor_makes_the_kicks_shorter(tmp_path, scheme):
                    three_d=three_d, **_kick(scheme=scheme, var_kh_factor=factor, **keys))
         ways.append(np.stack(_ways(out)))
         config = load_config(str(tmp_path / f"{tag}.yaml"))
+        config.numerics.shared_fields_generation = "one"          # a tag needs one; no job number stands in for it
         text.append((run_sections(config, skip={})["run"]["numerics"]["diffusion"]["var_kh_factor"],
                      _shared_fields_tag(config)))
         with xr.open_dataset(tmp_path / f"{tag}.nc", decode_times=False) as ds:
