@@ -79,11 +79,13 @@ class Module(Protocol):
       of the map where it has a value, with ``"footprint"`` the least one within half of the
       length that the float64 ``property`` of the module holds (m) at the step start; ground
       above 1 m counts as 1 m.  ``depth_map_ok`` tells the kernels of this module where.
-    - ``harmonics() -> Optional[Tuple[str, str, Tuple[str, ...]]]``: the atlas of tidal currents the
-      module asks for, ``(name, folder, constituents)``, or None (the default).  Its requirements on
-      the stream ``"harmonic constants"`` are then the vector ``u_tide``/``v_tide`` (``active_stage``, m/s) and
+    - ``harmonics() -> Optional[Tuple[str, str, Tuple[str, ...], str]]``: the atlas of tidal currents the
+      module asks for, ``(name, folder, constituents, "zero" | "nearest")`` (the last: the tide where the atlas has no
+      value), or None (the default).  Its requirements on
+      the stream ``"harmonic constants"`` are then the vector ``u_tide``/``v_tide`` (``active_stage``, m/s),
+      ``tide_own`` (``passive_step``; its ``field_ok`` says whether the atlas itself has a value at the step start) and in 3-D
       ``tide_stretch`` (``passive_step``, 1/s: the change of ``ln H`` along the way of the tide during
-      the step, 0 in 2-D; its ``field_ok`` says whether the atlas has a value at the step start).
+      the step) and ``tide_sink`` (``passive_step``, m/s: the part of the base of the ice).
 
     - ``boundaries() -> Boundaries``: the outcomes at the sea surface and the bed, checked
       against ``boundary.surface`` and ``boundary.bottom`` in ``resources().writes``; default

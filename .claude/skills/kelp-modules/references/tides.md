@@ -17,11 +17,13 @@ modules:
     atlas: fes2014            # or tpxo9_atlas, tpxo10
     path: atlases/fes2014
     # constituents: [m2, s2, k1, o1]
+    # on_missing: nearest     # default zero: no tide where the atlas has land
 ```
 
 4. `numerics.temporal_interp: true`, `numerics.dt` 3600 s or less (600 to 1200 s in shelf seas; it must hit the records), `integrator: rk4` or `rk2`.
 5. `kelp info`: the block `Tides` says how much memory the atlas takes and how many release points have no value. Many such points
-   mean a coast the atlas does not resolve: tell the owner.
+   mean a coast the atlas does not resolve: tell the owner, and offer `on_missing: nearest` (the tide of the nearest water of the
+   atlas; a guess in fjords, wrong in lakes).
 6. Compare with the same run without the section. For a mean drift take positions 24.84 h apart (or a
    multiple), else the ellipse is taken for drift. 12.42 h is not enough: the daily tide is then half-way round.
 7. A configuration to copy: `examples/config_tides.yaml`.

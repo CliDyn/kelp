@@ -82,6 +82,18 @@ def test_share_of_the_depth(tmp_path, integrator, dt, rule):
         assert b["z"][k, -1] == pytest.approx(seeds[k][2], abs=0.1)
 
 
+def test_share_of_the_depth_with_the_tide_of_the_nearest_water(tmp_path):
+    """Over land of the atlas, with ``on_missing: nearest``, the depth follows the tide too.
+    Mutant: the vertical part asks whether the atlas itself has a value -> red."""
+    case, module = slope(tmp_path), tides(tmp_path / "atlas")
+    write_fes(tmp_path / "atlas", ("m2",), lambda c, x, y: M2 + 0j, lambda c, x, y: 0j, lon=np.arange(8.0, 12.1, 0.25),
+              lat=np.arange(38.0, 42.1, 0.25), dry=lambda x, y: (abs(x - 10.0) < 0.9) & (abs(y - 40.0) < 0.9))
+    module["tides"]["on_missing"] = "nearest"
+    t = go(tmp_path / "a", case, module, [(10.0, 40.0, float(0.5 * depth(10.0)))], steps=72)
+    assert np.ptp(t["lon"]) > 0.07 and list(t["tides_missing_steps"]) == [72]
+    assert np.abs(t["z"] / depth(t["lon"]) - 0.5).max() < 0.002
+
+
 def test_a_triangle_whose_corners_are_not_the_nearest_node(tmp_path):
     """Beside the long side of an obtuse triangle the nearest node is no corner of it; the depth is still that
     of the triangle.  Mutant: the depth of the nearest node there -> red (jumps of z / H)."""

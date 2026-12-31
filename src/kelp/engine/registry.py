@@ -1914,11 +1914,13 @@ def _check_bed_map(names: Sequence[str], parts: Mapping[str, Dict[str, Any]],
 @dataclass(frozen=True)
 class HarmonicUse:
     """The atlas of harmonic constants a module asks for (its ``harmonics()``): the module, the name of
-    the atlas, its folder and the constituents (None: all of the folder)."""
+    the atlas, its folder, the constituents (None: all of the folder) and what holds where the atlas has no
+    value (``zero`` or ``nearest``)."""
     module: str
     atlas: str
     path: str
     constituents: Optional[Tuple[str, ...]]
+    on_missing: str = "zero"
 
 
 def _check_harmonics(names: Sequence[str], parts: Mapping[str, Dict[str, Any]]

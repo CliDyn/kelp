@@ -151,6 +151,24 @@ def test_land_of_the_atlas(tmp_path):
     assert (t["lat"][0] == 40.0).all() and abs(t["lat"][1, -1] - 40.0) > 1e-4
 
 
+def test_the_tide_of_the_nearest_water(tmp_path):
+    """``on_missing: nearest``: a tide that is the same everywhere moves a particle over the land of the atlas as in open
+    water; the steps are counted all the same, and the run says from how far the values come.  A mesh all over that land runs too."""
+    axes = dict(lon=np.arange(0.0, 360.0, 0.25), lat=np.arange(30.0, 50.1, 0.25))
+    case = patch(tmp_path, 0.01)
+    wet = go(tmp_path / "wet", case, tides(atlas(tmp_path / "all", **axes)), seeds=[(10.2, 40.0)], steps=24)
+    land = atlas(tmp_path / "some", dry=lambda x, y: (abs(x - 10.0) < 0.9) & (abs(y - 40.0) < 0.9), **axes)
+    cfg = sd.config(tmp_path / "near", *case, modules=tides(land, on_missing="nearest"), streams=None, dt=300.0, n_steps=24,
+                    seeds=[(10.2, 40.0)])
+    # from 10.25 E 40 N to 11 E 40 N; at the corner 10.25 E 40 N of the atlas
+    assert "1 of 1 points without a value (there the tide of the nearest one, up to 68 km away)" in _info(cfg)
+    out = sd.run(cfg)["traj"]
+    near = sd.traj(out)
+    assert list(near["tides_missing_steps"]) == [24] and sd.attrs(out)["tides_on_missing"] == "nearest"
+    for name in ("lon", "lat"):
+        np.testing.assert_allclose(near[name], wet[name], atol=1e-9)
+
+
 # --- with the older options ------------------------------------------------------------------
 
 def test_with_wind_waves_and_diffusion(tmp_path):

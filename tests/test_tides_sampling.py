@@ -3,9 +3,10 @@ import numpy as np
 import pytest
 
 from kelp.core.rotation import euler_matrix, rotate_lonlat, rotate_vectors
-from kelp.numerics.tides import harmonic_has_value, harmonic_vector_stage
+from kelp.numerics.tides import harmonic_has_value, harmonic_vector_stage, nearest_with_value
 
 NO_R = np.zeros((3, 3))
+NONE = np.zeros((0, 0), dtype=np.int32)
 
 
 def pack(z):
@@ -22,13 +23,14 @@ def grid(nlon=9, nlat=7, nc=3, seed=1, shift=0.0):
     return lon, lat, pack(z), z
 
 
-def stage(east, north, f, lon, lat, sel=None, R=None, periodic=False):
+def stage(east, north, f, lon, lat, sel=None, R=None, periodic=False, near=False):
     f = np.asarray(f, dtype=np.complex128)
     lon, lat = np.asarray(lon, dtype=np.float64), np.asarray(lat, dtype=np.float64)
     sel = np.ones(lon.size, dtype=bool) if sel is None else np.asarray(sel)
+    near = [nearest_with_value(g[2], g[0], g[1]) if near else NONE for g in (east, north)]
     return harmonic_vector_stage(east[2], east[0], east[1], periodic, north[2], north[0], north[1],
                                  periodic, f.real.copy(), f.imag.copy(), lon, lat, sel,
-                                 NO_R if R is None else np.ascontiguousarray(R), R is not None)
+                                 NO_R if R is None else np.ascontiguousarray(R), R is not None, *near)
 
 
 def by_hand(g, f, lon, lat):
@@ -67,6 +69,25 @@ def test_corners_on_land_are_left_out():
     np.testing.assert_allclose(u, [1.5, 1.5, 0.0], atol=1e-6)      # 0.75 * 1 + 0.25 * 3
     np.testing.assert_array_equal(ok, [1.0, 1.0, 0.0])             # on the line of the dry corners: none
     np.testing.assert_array_equal(v[2], 0.0)
+
+
+def test_the_nearest_node_with_a_value():
+    """At 60 N one degree of longitude is half as long as one of latitude: the nearest node is chosen by the distance,
+    also over the seam of the circle of longitude.  Where a corner has a value nothing changes.
+    Mutants: the nearest by the number of nodes -> red; the nearest in cells with a value too -> red."""
+    lon, lat = np.arange(0.0, 360.0, 1.0), np.arange(55.0, 66.0, 1.0)
+    z = np.full((lat.size, lon.size, 1), np.nan, dtype=complex)
+    z[5, 13], z[8, 10], z[5, 358] = 1.0, 2.0, 3.0                # 60 N: 13 E, 358 E; 63 N: 10 E
+    g = (lon, lat, pack(z))
+    at = [10.0, 1.0, 13.5, 10.3], [60.0, 60.0, 60.0, 62.8]
+    u, v, ok = stage(g, g, [1.0], *at, periodic=True, near=True)
+    np.testing.assert_allclose(u, [1.0, 3.0, 1.0, 2.0], atol=1e-6)
+    np.testing.assert_array_equal(ok, 1.0)
+    np.testing.assert_array_equal(stage(g, g, [1.0], *at, periodic=True)[2], [0.0, 0.0, 1.0, 1.0])
+    # beside the coast: the corners with a value alone, with and without
+    g = (lat[:2], lat[:2], pack(np.array([[1.0, 3.0], [np.nan, np.nan]], dtype=complex)[..., None]))
+    for near in (False, True):
+        assert stage(g, g, [1.0], [55.25], [55.9], near=near)[0][0] == pytest.approx(1.5, abs=1e-6)
 
 
 def test_one_component_on_land_gives_no_value():

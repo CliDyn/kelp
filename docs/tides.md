@@ -105,6 +105,7 @@ modules:
     atlas: fes2014
     path: atlases/fes2014         # your folder
     # constituents: [m2, s2, k1, o1]   # without it all of the folder
+    # on_missing: nearest              # without it no tide where the atlas has land
 time:
   start_time_idx: 0
   n_steps: 2160
@@ -136,8 +137,10 @@ Tides (modules.tides):
 - **MB over the mesh**: only the part of the atlas over the mesh is read, and it is held once. On a global mesh `fes2014` takes
   9 GB and two minutes to read with all 34 constituents, 2 GB with the largest eight; `tpxo10` takes 1 GB. The sum over 34 constituents
   costs about twice the time of that over eight. For a region cut the mesh and the output first (`utils/extract_fesom_region.py`).
-- **release**: near the coast the atlas can have land where the mesh has water. There the tide is 0. The run goes on and
-  counts such steps per particle in `tides_missing_steps`. Many steps there mean that the atlas does not know the
+- **release**: near the coast the atlas can have land where the mesh has water. There the tide is 0, and the run goes on. A particle that the
+  tide carries to such a place can stay there, since no tide brings it back. With `on_missing: nearest` it gets the tide of the nearest point of the atlas with a value. That
+  keeps it moving, but in a narrow fjord the true tide can be quite different, and in a lake or an inland sea that the atlas leaves out there is no such tide: `kelp info` prints
+  how far away the values come from. Both ways count such steps per particle in `tides_missing_steps`. Many steps there mean that the atlas does not know the
   region. In 3-D the line also counts the points below an ice shelf, where atlases are least sure.
 - **warning**: a step longer than 1/12 of the shortest period follows the tide badly (about 3600 s for the half-daily tides, 1800 s for `m4`). A
   constituent counts here when its current over the mesh is at least a tenth of that of the strongest. The
@@ -204,7 +207,8 @@ are those of Meeus (1998). The programs of the TPXO authors use shorter formulas
 up to 0.7 % for Q1, 0.2 % for O1 and less than 0.15 % for the other six of the largest eight.
 
 - **In space**: linear between the four nodes of the atlas, on the real and the imaginary part and not on amplitude and
-  phase, which jump. Near land the nodes with water share the weight. The files of `tpxo9_atlas` hold transports; they are divided
+  phase, which jump. Near land the nodes with water share the weight. Where none of the four has water, `on_missing` decides; the nearest
+  point is found by the distance on the sphere, for east and north each on their own nodes, within one degree around the mesh. The files of `tpxo9_atlas` hold transports; they are divided
   by the depth of the same node, east and north each on their own nodes.
 - **In time**: at the instant of every stage. Nothing is stored between steps.
 - **The slope** (§5): the rate is `ln(H(x + d) / H(x)) / dt`, with `H` the water from the surface or the ice to the bed and `d` the way of the tide alone during the step,

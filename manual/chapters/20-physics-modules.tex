@@ -118,7 +118,7 @@ Member & Kind / Return type & Role and contract \\
 \texttt{refuses\_resuspension()} & \fn{OPTIONAL\_METHODS} & Reason string refusing beaching with a resuspension other than \texttt{never} (used by \texttt{oil}); default \texttt{None}. \\
 \texttt{backward\_refusal()} & \fn{OPTIONAL\_METHODS} & Refusal text of a backward run under policy \texttt{REFUSE}, before the outcome and proposal rules; default \texttt{None}. \\
 \texttt{bed\_map()} & \fn{OPTIONAL\_METHODS} & Which map of \texttt{data.maps} gives the sea bed, how it is read (\texttt{footprint} or \texttt{centre}) and which property holds the length (used by \texttt{iceberg}); default \texttt{None}. \\
-\texttt{harmonics()} & \fn{OPTIONAL\_METHODS} & The atlas of tidal currents, its folder and the constituents (used by \texttt{tides}); default \texttt{None}. \\
+\texttt{harmonics()} & \fn{OPTIONAL\_METHODS} & The atlas of tidal currents, its folder, the constituents and the rule for places without a value (used by \texttt{tides}); default \texttt{None}. \\
 \texttt{preflight(ctx)} & optional $\to$ \texttt{Preflight} & Data-aware checks, sub-step/outer guards, run constants, notes, and metadata from \texttt{PreflightContext}; default \texttt{Preflight()}. \\
 \texttt{attributes(pf, sub)} & optional $\to$ \texttt{Mapping[str, Any]} & Global trajectory attributes, each named \texttt{<name>\_...} (str, int, finite float, or tuple of finite floats); default none. \\
 \texttt{leg\_summary(arrays)} & optional $\to$ \texttt{Optional[str]} & One run-log line from the property arrays and the final \texttt{status} at leg end; default none. \\

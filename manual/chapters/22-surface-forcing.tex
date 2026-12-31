@@ -1280,8 +1280,8 @@ where $V_k$ is the astronomical argument and $f_k$, $u_k$ are the corrections fo
 known. The run takes all that the folder holds, or those of the list \conf{constituents}; a name on the list without a file stops the run.
 
 $Z_k$ is interpolated linearly between the four nodes of the atlas. Amplitude and phase themselves are not, since the
-phase jumps. Nodes on land are left out and the others share the weight; without any node in the water the tide is 0 and the
-step is counted in \code{tides\_missing\_steps}. Three formats are read: FES2014 \citep{lyard2021fes2014} and TPXO10, with currents
+phase jumps. Nodes on land are left out and the others share the weight; without any node in the water the tide is 0, or that of the nearest node in the
+water with \conf{on\_missing: nearest}, and the step is counted in \code{tides\_missing\_steps}. Three formats are read: FES2014 \citep{lyard2021fes2014} and TPXO10, with currents
 in \si{\centi\metre\per\second}, and the TPXO9 atlas \citep{egbert2002efficient}, with transports that are divided by the depth of
 the same node. On a mesh in the rotated frame (\cref{ch:frame}) the vector is turned into it. KELP brings no atlas; the terms
 of each atlas bind whoever uses it.

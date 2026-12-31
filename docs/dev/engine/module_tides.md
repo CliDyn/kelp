@@ -11,19 +11,20 @@ streams: a source of its own, asked by the same places.
 | Layer | What |
 |---|---|
 | `src/kelp/readers/tides/` | one file per format, `_READERS[name]` gives `Found(files, shared, read)` for a folder; `read_atlas(name, path, constituents, box, over) -> HarmonicAtlas(name, constituents, east, north, files)`; `HarmonicGrid(lon, lat, periodic, z)` with `z` float32 `(nlat, nlon, 2 nc)`, real and imaginary part, NaN = no value (a node without one constituent has none: some files of FES2014 differ in one node), `Z = A exp(-iG)` in m/s. `constituents=None`: all of the folder that `CONSTITUENTS` has, in its order; the rest in `HarmonicAtlas.unknown`. `atlas_files` gives the files that are read (fingerprints of a resumed run). Names of atlases stand here only |
-| `numerics/tides.py` | `CONSTITUENTS` (multiples of the astronomical longitudes, offset, nodal functions), `time_factors(names, n_j2000) -> F_k = f_k exp(i (V_k + u_k))`, the kernels `harmonic_vector_stage` (sum at the points, vector turned into the frame of the mesh) and `harmonic_has_value`; `power_law_share` |
+| `numerics/tides.py` | `CONSTITUENTS` (multiples of the astronomical longitudes, offset, nodal functions), `time_factors(names, n_j2000) -> F_k = f_k exp(i (V_k + u_k))`, the kernels `harmonic_vector_stage` (sum at the points, vector turned into the frame of the mesh) and `harmonic_has_value`; `nearest_with_value` (which node stands for one without a value, `on_missing: nearest`; over the globe 134 MB for both components); `power_law_share` |
 | `engine/harmonics.py` | `load_run_harmonics(config, mesh, resolved, epoch)` reads once per run over the box of the nodes; `HarmonicSource.sample` (a stage), `.sample_step` and `.add_to_columns` (a step); `info_lines` (block `Tides`), `harmonic_attributes` |
 | `modules/tides.py` | id 42, version `"1"`, imports `kelp.api` only: `add_tide` (`velocity_add`), `count_missing` (`update_state`), `keep_share` (`vertical_velocity`, 3-D) |
 
-**Resolution** (`engine/registry.py`): the optional method `harmonics() -> (atlas, folder, constituents)` gives
+**Resolution** (`engine/registry.py`): the optional method `harmonics() -> (atlas, folder, constituents, on_missing)` gives
 `ResolvedModules.harmonics` (`HarmonicUse`), checked by `_check_harmonics`: known names, one atlas per run. Requirements with `stream == HARMONIC` (`"harmonic constants"`, which no name in `data.aux_streams` can be) go to
 `ResolvedModules.harmonic_fields`, never to `stream_fields`: no stream plan, no cadence check, no units check.
 
 **The run** (`tracking.py`): `run_tracking` loads the source and hands it to `run_single_realization(harmonics=...)`, which
 refuses a run without it. Three places ask it:
 
-- Stage 2: `step_samples.update(harmonics.sample_step(...))`, the fields `tide_stretch` (1/s) and, in 3-D, `tide_sink` (m/s). Their `field_ok` says whether the atlas
-  has a value at the step start; the counter reads this one, also in 2-D, where the rate is 0.
+- Stage 2: `step_samples.update(harmonics.sample_step(...))`, the field `tide_own` and, in 3-D, `tide_stretch` (1/s) and `tide_sink` (m/s). The `field_ok` of `tide_own` says whether the atlas
+  has a value at the step start; the counter reads this one. That of the other two is 1 everywhere with `on_missing: nearest`: the depth follows
+  the borrowed tide too.
 - Stage 2, before that: `add_to_columns` adds the tide to the velocities of `sample_columns` (evaluators `column_*` without a `source_var`), from which
   `buoyancy.resuspend` and `iceberg` compute stress and melt. A field with a depth below every bed (the probe of `resuspend`) gets the share of
   `power_law_share`. `column_anomaly` stays: the tide is even over the draft, and its `velocity_add` moves the berg.

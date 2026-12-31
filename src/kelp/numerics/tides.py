@@ -37,7 +37,7 @@ import numpy as np
 from .stream_sampling import _locate_point, _rotate_vector_point, _unrotate_point
 
 try:
-    from numba import njit, prange
+    from numba import get_num_threads, njit, prange
 except ImportError:  # pragma: no cover
     def njit(*args, **kwargs):
         def decorator(func):
@@ -45,8 +45,11 @@ except ImportError:  # pragma: no cover
         return decorator
     prange = range
 
-__all__ = ["CONSTITUENTS", "Constituent", "harmonic_has_value", "harmonic_vector_stage", "power_law_share",
-           "time_factors"]
+    def get_num_threads():
+        return 1
+
+__all__ = ["CONSTITUENTS", "Constituent", "harmonic_has_value", "harmonic_vector_stage", "nearest_with_value",
+           "power_law_share", "time_factors"]
 
 #: degrees per day of the mean solar hour angle and of the mean longitudes s, h, p, p1
 _RATES = (360.0, 481267.88123421 / 36525.0, (481267.88123421 - 445267.1114034) / 36525.0,
@@ -217,14 +220,49 @@ def _corner_sum(z, j, i, fr, fi):
     return out
 
 
+def nearest_with_value(z, grid_lon, grid_lat) -> np.ndarray:
+    """For every node of a grid the flat index (int32, ``(nlat, nlon)``) of the nearest one that has a value: itself where
+    it has one, else by the distance on the sphere.  At least one node must have a value."""
+    from scipy.spatial import cKDTree
+    wet = np.isfinite(z[:, :, 0])
+    out = np.arange(wet.size, dtype=np.int32).reshape(wet.shape)
+    dry = np.flatnonzero(~wet)
+    if not dry.size:
+        return out
+    # the nearest one lies beside a node without a value (or at the edge of the grid, where the circle of longitude may close)
+    beside = np.zeros(wet.shape, dtype=bool)
+    beside[:, [0, -1]] = beside[[0, -1]] = True
+    beside[1:] |= ~wet[:-1]
+    beside[:-1] |= ~wet[1:]
+    beside[:, 1:] |= ~wet[:, :-1]
+    beside[:, :-1] |= ~wet[:, 1:]
+    coast = np.flatnonzero(wet & beside)
+    lon, lat = np.radians(grid_lon), np.radians(grid_lat)
+
+    def place(k):
+        j, i = np.unravel_index(k, wet.shape)
+        return np.stack([np.cos(lat[j]) * np.cos(lon[i]), np.cos(lat[j]) * np.sin(lon[i]), np.sin(lat[j])], axis=1)
+    out.ravel()[dry] = coast[cKDTree(place(coast)).query(place(dry), workers=get_num_threads())[1]]
+    return out
+
+
 @njit(cache=True)
-def _component_point(z, grid_lon, grid_lat, periodic, lo, la, fr, fi):
-    """One component of the current at one geographic position: ``(value, ok)``."""
+def _component_point(z, near, grid_lon, grid_lat, periodic, lo, la, fr, fi):
+    """One component of the current at one geographic position: ``(value, ok)``.  ``near``: the node that
+    stands for each corner where no corner has a value (:func:`nearest_with_value`), or of size 0."""
     i, i1, j, j1, wx, wy, ok = _locate_point(lo, la, grid_lon, grid_lat, periodic)
     if ok == 0:
         return 0.0, 0
     w00, w01, w10, w11, ok = _wet_weights(z, i, i1, j, j1, wx, wy)
     out = 0.0
+    if ok == 0 and near.size > 0:
+        nlon = z.shape[1]
+        for jj, ii, w in ((j, i, (1.0 - wy) * (1.0 - wx)), (j, i1, (1.0 - wy) * wx),
+                          (j1, i, wy * (1.0 - wx)), (j1, i1, wy * wx)):
+            if w > 0.0:
+                k = near[jj, ii]
+                out += w * _corner_sum(z, k // nlon, k % nlon, fr, fi)
+        return out, 1
     if w00 > 0.0:
         out += w00 * _corner_sum(z, j, i, fr, fi)
     if w01 > 0.0:
@@ -238,7 +276,7 @@ def _component_point(z, grid_lon, grid_lat, periodic, lo, la, fr, fi):
 
 @njit(parallel=True, cache=True)
 def harmonic_vector_stage(z_u, lon_u, lat_u, periodic_u, z_v, lon_v, lat_v, periodic_v,
-                          fr, fi, lon, lat, sel, R, rotated):
+                          fr, fi, lon, lat, sel, R, rotated, near_u, near_v):
     """The tidal current at the selected positions, in the tracking frame.
 
     Parameters
@@ -259,6 +297,9 @@ def harmonic_vector_stage(z_u, lon_u, lat_u, periodic_u, z_v, lon_v, lat_v, peri
     R : np.ndarray
         ``(3, 3)`` float64 Euler matrix (read when ``rotated``).
     rotated : bool
+    near_u, near_v : np.ndarray
+        int32 ``(nlat, nlon)`` of :func:`nearest_with_value`: which node stands for one without a value where
+        none of the four around the position has one; of size 0: no value there.
 
     Returns
     -------
@@ -277,8 +318,8 @@ def harmonic_vector_stage(z_u, lon_u, lat_u, periodic_u, z_v, lon_v, lat_v, peri
         la = lat[p]
         if rotated:
             lo, la = _unrotate_point(lo, la, R)
-        ue, ok_e = _component_point(z_u, lon_u, lat_u, periodic_u, lo, la, fr, fi)
-        vn, ok_n = _component_point(z_v, lon_v, lat_v, periodic_v, lo, la, fr, fi)
+        ue, ok_e = _component_point(z_u, near_u, lon_u, lat_u, periodic_u, lo, la, fr, fi)
+        vn, ok_n = _component_point(z_v, near_v, lon_v, lat_v, periodic_v, lo, la, fr, fi)
         if ok_e == 0 or ok_n == 0:
             continue
         if rotated:
@@ -300,7 +341,8 @@ def _has_value_point(z, grid_lon, grid_lat, periodic, lo, la):
 @njit(parallel=True, cache=True)
 def harmonic_has_value(z_u, lon_u, lat_u, periodic_u, z_v, lon_v, lat_v, periodic_v,
                        lon, lat, sel, R, rotated):
-    """The ``ok`` of :func:`harmonic_vector_stage` alone (float64), without the sum."""
+    """Whether the atlas itself has a value (float64), without the sum: the ``ok`` of :func:`harmonic_vector_stage` with
+    ``near_u``, ``near_v`` of size 0."""
     n = lon.shape[0]
     ok_out = np.zeros(n, dtype=np.float64)
     for p in prange(n):

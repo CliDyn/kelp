@@ -30,11 +30,12 @@ def test_settings():
     """The defaults; names in any case; the folder is no part of the record (a run may go on with the
     atlas in another place).  Mutant: ``path`` in the canonical configuration -> red."""
     m = Tides.parse_config(RAW)
-    assert m.canonical_config() == {"atlas": "fes2014", "constituents": "all"}
-    assert m.harmonics() == ("fes2014", "/atlas", None)
-    m = Tides.parse_config({**RAW, "constituents": ["M2", "k1"]})
+    assert m.canonical_config() == {"atlas": "fes2014", "constituents": "all", "on_missing": "zero"}
+    assert m.harmonics() == ("fes2014", "/atlas", None, "zero")
+    m = Tides.parse_config({**RAW, "constituents": ["M2", "k1"], "on_missing": "nearest"})
     assert m.canonical_config()["constituents"] == ["m2", "k1"]
-    assert m.harmonics() == ("fes2014", "/atlas", ("m2", "k1"))
+    assert m.canonical_config()["on_missing"] == "nearest"
+    assert m.harmonics() == ("fes2014", "/atlas", ("m2", "k1"), "nearest")
     assert Tides.PATH_KEYS == ("path",)
 
 
@@ -45,6 +46,7 @@ def test_settings():
     ({**RAW, "constituents": []}, "constituents: []"),
     ({**RAW, "constituents": "m2"}, "constituents: 'm2'"),
     ({**RAW, "constituents": ["m2", "M2"]}, "'m2' is given twice"),
+    ({**RAW, "on_missing": "fail"}, "on_missing: 'fail'; valid: zero, nearest"),
     ({**RAW, "amplitude": 1.0}, "unknown key amplitude"),
 ])
 def test_settings_refused(raw, text):
@@ -72,10 +74,12 @@ def test_declaration():
         r = _resolve(vertical=vertical)
         assert r.stream_fields == ()
         assert [(f.stream, f.role, f.north, f.kind) for f in r.harmonic_fields] == [
-            ("harmonic constants", "u_tide", "v_tide", "active_stage"), ("harmonic constants", "tide_stretch", None, "passive_step"),
-            ("harmonic constants", "tide_sink", None, "passive_step")][:2 if vertical == "2d" else 3]
+            ("harmonic constants", "u_tide", "v_tide", "active_stage"), ("harmonic constants", "tide_own", None, "passive_step"),
+            ("harmonic constants", "tide_stretch", None, "passive_step"),
+            ("harmonic constants", "tide_sink", None, "passive_step")][:2 if vertical == "2d" else 4]
         use = r.harmonics
-        assert (use.module, use.atlas, use.path, use.constituents) == ("tides", "fes2014", "/atlas", None)
+        assert (use.module, use.atlas, use.path, use.constituents, use.on_missing) == (
+            "tides", "fes2014", "/atlas", None, "zero")
         assert {w for w in r.modules[0].writes if not w.startswith("extras.")} == writes
         assert [(p.name, p.dtype, p.scope) for p in r.properties] == [
             ("tides_missing_steps", "int32", "trajectory")]

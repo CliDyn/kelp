@@ -64,6 +64,11 @@ class HarmonicSource:
         #: (module id, role) of the fields of a step
         self.step_fields = tuple((int(f.module_id), f.role) for f in fields
                                  if f.kind == "passive_step")
+        #: per component the node that stands for one without a value (``on_missing: nearest``), else of size 0
+        self.near = (np.zeros((0, 0), dtype=np.int32),) * 2
+        if use.on_missing == "nearest":
+            from ..numerics.tides import nearest_with_value
+            self.near = tuple(nearest_with_value(g.z, g.lon, g.lat) for g in (atlas.east, atlas.north))
         self._bed_share: Optional[np.ndarray] = None
         self._factors: Dict[float, Tuple[np.ndarray, np.ndarray]] = {}
         #: the base of the ice at every node, m, 0 in the open sea (3-D runs with cavities, else None)
@@ -87,14 +92,33 @@ class HarmonicSource:
 
     def current(self, t: float, lon, lat, sel, angles) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """``(u, v, ok)`` at the positions ``sel`` selects, in the tracking frame (its Euler angles
-        ``angles``, or None); 0 in all three elsewhere and where the atlas has no value."""
+        ``angles``, or None); 0 in all three elsewhere and where the atlas has no value (with
+        ``on_missing: nearest`` that of its nearest node with one)."""
         from ..numerics.tides import harmonic_vector_stage
-        return harmonic_vector_stage(*self._grids(), *self.factors(t), *_points(lon, lat, sel), *_frame(angles))
+        return harmonic_vector_stage(*self._grids(), *self.factors(t), *_points(lon, lat, sel), *_frame(angles),
+                                     *self.near)
 
     def has_value(self, lon, lat, sel, angles) -> np.ndarray:
-        """The ``ok`` of :meth:`current`."""
+        """Where the atlas itself has a value."""
         from ..numerics.tides import harmonic_has_value
         return harmonic_has_value(*self._grids(), *_points(lon, lat, sel), *_frame(angles))
+
+    def reach(self, lon, lat) -> float:
+        """The largest distance (km) from the geographic points without a value to the node that gives them one."""
+        far = 0.0
+        own = self.has_value(lon, lat, np.ones(np.size(lon), dtype=bool), None) != 0
+        x, y = (np.asarray(a, dtype=np.float64)[~own] for a in (lon, lat))
+        for g, near in zip((self.atlas.east, self.atlas.north), self.near):
+            if not near.size or not x.size:
+                continue
+            i = np.rint((x - g.lon[0]) % 360.0 / (g.lon[1] - g.lon[0])).astype(int) % g.lon.size
+            j = np.clip(np.rint((y - g.lat[0]) / (g.lat[1] - g.lat[0])).astype(int), 0, g.lat.size - 1)
+            k = near[j, i]
+            a, b = np.radians(y), np.radians(g.lat[k // g.lon.size])
+            turn = np.radians(g.lon[k % g.lon.size] - x)
+            chord = np.sin(0.5 * (b - a)) ** 2 + np.cos(a) * np.cos(b) * np.sin(0.5 * turn) ** 2
+            far = max(far, float(2.0 * 180.0 / np.pi * METERS_PER_DEG_LAT / 1e3 * np.arcsin(np.sqrt(chord.max()))))
+        return far
 
     def sample(self, t: float, lon, lat, sel, angles) -> Dict[Tuple[str, Optional[str]], tuple]:
         """The fields of a stage, as ``velocity_terms._sample_source`` gives those of a stream."""
@@ -104,7 +128,7 @@ class HarmonicSource:
     def sample_step(self, mesh, state, t_start: float, dt: float, time_dir: float, *, deep: bool,
                     least: float, integrator: str
                     ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
-        """The fields of a step, and whether the atlas has a value at the start.
+        """The fields of a step.  ``tide_own``: whether the atlas itself has a value at the start.
 
         ``tide_stretch`` is the rate ``r`` (1/s) at which ``ln H`` grows along the way of the tide, ``H`` the
         water from the base of the ice (or the surface) to the bed: both linear in the triangle between
@@ -136,8 +160,9 @@ class HarmonicSource:
                 small = np.abs(grown) < 1e-9
                 part = np.where(small, 1.0, grown / np.where(small, 1.0, np.expm1(grown)))
                 sink = np.where(on, (top1 - top0 * np.exp(grown)) * part * (time_dir / dt), 0.0)
-        got = {"tide_stretch": rate, "tide_sink": sink}
-        return {(HARMONIC, mid, role): (got[role], ok) for mid, role in self.step_fields}
+        given = ok if self.use.on_missing == "zero" else sel.astype(np.float64)
+        got = {"tide_own": (ok, ok), "tide_stretch": (rate, given), "tide_sink": (sink, given)}
+        return {(HARMONIC, mid, role): got[role] for mid, role in self.step_fields}
 
 
     def add_to_columns(self, samples, fields, mesh, state, t_start: float) -> None:
@@ -262,9 +287,9 @@ def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource
     atlas = read_atlas(use.atlas, use.path, use.constituents, box_of(lon, lat),
                        box_of(lon, lat, margin=0.0))
     source = HarmonicSource(use, atlas, epoch, resolved.harmonic_fields)
-    if not source.has_value(np.ravel(lon), np.ravel(lat), np.ones(np.size(lon), dtype=bool), None).any():
+    if use.on_missing == "zero" and not source.has_value(np.ravel(lon), np.ravel(lat), np.ones(np.size(lon), dtype=bool), None).any():
         raise ValueError(f"{head}path: the atlas {use.atlas} has no value at any node of the mesh (land there, or "
-                         "waters it does not resolve); valid: an atlas with currents there")
+                         "waters it does not resolve); valid: an atlas with currents there, or on_missing: nearest")
     ceiling = ceiling_of(mesh) if config.mode.Fdrift3D else None
     if ceiling is not None:
         def below_ice(lon, lat):
@@ -328,7 +353,9 @@ def info_lines(source: Optional[HarmonicSource], particles=None, *, dt: Optional
         lon, lat = (np.asarray(x, dtype=np.float64) for x in particles)
         none = int(np.count_nonzero(source.has_value(lon, lat, np.ones(lon.size, dtype=bool), None) == 0))
         ice = 0 if source.below_ice is None else int(np.count_nonzero(source.below_ice(lon, lat)))
-        lines.append(f"  release:       {none} of {lon.size} points without a value (no tide there)"
+        lines.append(f"  release:       {none} of {lon.size} points without a value ("
+                     + ("no tide there)" if source.use.on_missing == "zero" else
+                        f"there the tide of the nearest one, up to {source.reach(lon, lat):.0f} km away)")
                      + (f", {ice} below an ice shelf" if ice else ""))
     text = _long_step(source, dt)
     if text is not None and warn:

@@ -13,6 +13,7 @@ Configuration (``modules.tides``)::
     atlas: fes2014                # fes2014 | tpxo9_atlas | tpxo10
     path: path/to/the/atlas       # the folder of the atlas; the files are the user's
     constituents: [m2, s2, k1, o1]   # default: all constituents of the folder
+    on_missing: zero              # zero | nearest, where the atlas has no value
 
 The model must not have had tides of its own: with them the tide would count twice.  KELP cannot see that.
 
@@ -20,8 +21,8 @@ The tide of an atlas is the mean over the depth, and every particle gets it, wha
 that moves with it over a sloping bed keeps its share of the depth: in a 3-D run the module gives
 the matching vertical speed (:func:`keep_share`), so that a particle does not run into the slope.
 
-Where the atlas has no value (land in the atlas, sea in the model) the tide is 0 and the step is
-counted in ``tides_missing_steps``.  Below an ice shelf a particle keeps its share of the water between
+Where the atlas has no value (land in the atlas, sea in the model) the tide is 0, or with ``on_missing: nearest``
+that of the nearest point of the atlas with a value.  Such steps are counted in ``tides_missing_steps`` either way.  Below an ice shelf a particle keeps its share of the water between
 the ice and the bed.
 """
 from __future__ import annotations
@@ -35,7 +36,9 @@ __all__ = ["KERNEL_FUNCTIONS", "KEYS", "MODULE_ID", "Tides"]
 
 MODULE_ID = ids.BUILTIN_MODULE_IDS["tides"]
 #: the keys of ``modules.tides``
-KEYS = ("atlas", "path", "constituents")
+KEYS = ("atlas", "path", "constituents", "on_missing")
+#: where the atlas has no value: no tide, or that of its nearest point with one
+ON_MISSING = ("zero", "nearest")
 #: ParticleStatus.SURFACED and StatusReason.FROZEN_IN: a particle that moves with the ice
 SURFACED = 6
 FROZEN_IN = 11
@@ -110,11 +113,12 @@ class Tides:
     PATH_KEYS = ("path",)
 
     def __init__(self, atlas: str, path: str, constituents: Optional[Sequence[str]],
-                 deep: Optional[bool] = None) -> None:
+                 on_missing: str = "zero", deep: Optional[bool] = None) -> None:
         self.atlas = atlas
         self.path = path
         #: None: all constituents of the folder
         self.constituents = None if constituents is None else tuple(constituents)
+        self.on_missing = on_missing
         #: a 3-D run, set by for_run; None before it
         self.deep = deep
 
@@ -126,36 +130,41 @@ class Tides:
         if unknown:
             raise ValueError(f"unknown key{'s' if len(unknown) > 1 else ''} {', '.join(unknown)}; "
                              f"valid: {', '.join(KEYS)}")
-        given = raw.get("constituents")
+        given, missing = raw.get("constituents"), raw.get("on_missing", "zero")
+        if missing not in ON_MISSING:
+            raise ValueError(f"on_missing: {missing!r}; valid: {', '.join(ON_MISSING)}")
         return cls(_text(raw, "atlas", "the name of an atlas, e.g. fes2014"),
                    _text(raw, "path", "the folder of the atlas"),
-                   None if given is None else _constituents(given))
+                   None if given is None else _constituents(given), missing)
 
     def canonical_config(self) -> Dict[str, Any]:
         """The settings without the folder: a run may go on with the same files in another place."""
         return {"atlas": self.atlas,
-                "constituents": "all" if self.constituents is None else list(self.constituents)}
+                "constituents": "all" if self.constituents is None else list(self.constituents),
+                "on_missing": self.on_missing}
 
     def for_run(self, shape) -> "Tides":
         """A copy for the shape of the run."""
-        return type(self)(self.atlas, self.path, self.constituents, shape.vertical != "2d")
+        return type(self)(self.atlas, self.path, self.constituents, self.on_missing, shape.vertical != "2d")
 
-    def harmonics(self) -> Tuple[str, str, Optional[Tuple[str, ...]]]:
-        """The atlas, its folder and the constituents (None: all of the folder)."""
-        return self.atlas, self.path, self.constituents
+    def harmonics(self) -> Tuple[str, str, Optional[Tuple[str, ...]], str]:
+        """The atlas, its folder and the constituents (None: all of the folder) and what holds where the atlas
+        has no value."""
+        return self.atlas, self.path, self.constituents, self.on_missing
 
     # --- the declaration -----------------------------------------------------------------------
 
     def properties(self):
         return (PropertySpec(_PROPERTY, "int32", initial=0, scope="trajectory", to_write=True,
                              units="1", long_name="steps without a value of the tidal atlas (tide "
-                             "set to zero)"),)
+                             + ("set to zero)" if self.on_missing == "zero" else "of its nearest point with one)")),)
 
     def required_fields(self):
         wanted = (FieldRequirement("harmonic constants", "u_tide", "active_stage", north="v_tide", units="m s-1"),
-                  FieldRequirement("harmonic constants", "tide_stretch", "passive_step"))
+                  FieldRequirement("harmonic constants", "tide_own", "passive_step"))
         if self.deep:
-            wanted += (FieldRequirement("harmonic constants", "tide_sink", "passive_step"),)
+            wanted += tuple(FieldRequirement("harmonic constants", role, "passive_step")
+                            for role in ("tide_stretch", "tide_sink"))
         return wanted
 
     def resources(self) -> Resources:
@@ -173,7 +182,7 @@ class Tides:
                          ("time_dir", "field.u_tide", "field.v_tide", "field_ok.u_tide",
                           "field_ok.v_tide"), ("du", "dv"))
         count = KernelSpec("update_state", count_missing,
-                           (_PROPERTY, "status", "reason", "field_ok.tide_stretch"), (_PROPERTY,),
+                           (_PROPERTY, "status", "reason", "field_ok.tide_own"), (_PROPERTY,),
                            statuses=("ALIVE", "SURFACED"))
         if not self.deep:
             return (add, count)
@@ -185,4 +194,4 @@ class Tides:
     def attributes(self, preflight, run) -> Dict[str, Any]:
         """The global attributes of the trajectory store; the constituents and the reference of the atlas
         come from its source."""
-        return {"tides_atlas": self.atlas, "tides_velocity_caveat": CAVEAT}
+        return {"tides_atlas": self.atlas, "tides_on_missing": self.on_missing, "tides_velocity_caveat": CAVEAT}
