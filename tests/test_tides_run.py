@@ -156,17 +156,29 @@ def test_the_tide_of_the_nearest_water(tmp_path):
     water; the steps are counted all the same, and the run says from how far the values come.  A mesh all over that land runs too."""
     axes = dict(lon=np.arange(0.0, 360.0, 0.25), lat=np.arange(30.0, 50.1, 0.25))
     case = patch(tmp_path, 0.01)
-    wet = go(tmp_path / "wet", case, tides(atlas(tmp_path / "all", **axes)), seeds=[(10.2, 40.0)], steps=24)
+    wet = go(tmp_path / "wet", case, tides(atlas(tmp_path / "all", **axes)), seeds=[(10.3, 40.0)], steps=24)
     land = atlas(tmp_path / "some", dry=lambda x, y: (abs(x - 10.0) < 0.9) & (abs(y - 40.0) < 0.9), **axes)
     cfg = sd.config(tmp_path / "near", *case, modules=tides(land, on_missing="nearest"), streams=None, dt=300.0, n_steps=24,
-                    seeds=[(10.2, 40.0)])
-    # from 10.25 E 40 N to 11 E 40 N; at the corner 10.25 E 40 N of the atlas
-    assert "1 of 1 points without a value (there the tide of the nearest one, up to 68 km away)" in _info(cfg)
+                    seeds=[(10.3, 40.0)])
+    # from 10.3 E to 11 E on 40 N, the nearest water of both corners
+    assert "1 of 1 points without a value (there the tide of the nearest one, up to 60 km away)" in _info(cfg)
     out = sd.run(cfg)["traj"]
     near = sd.traj(out)
     assert list(near["tides_missing_steps"]) == [24] and sd.attrs(out)["tides_on_missing"] == "nearest"
     for name in ("lon", "lat"):
         np.testing.assert_allclose(near[name], wet[name], atol=1e-9)
+
+
+def test_nearer_water_beyond_the_part_of_the_atlas(tmp_path):
+    """The part of the atlas around the mesh has water in one corner only, and nearer water lies beyond its edge: that
+    one is taken.  Mutant: the atlas read once, with the usual margin -> red."""
+    def dry(x, y):
+        corner = (abs(x - 8.5) < 0.1) & (abs(y - 38.5) < 0.1)
+        return (abs(x - 10.0) < 2.2) & (abs(y - 40.0) < 2.2) & ~corner
+    folder = atlas(tmp_path / "atlas", lon=np.arange(0.0, 360.0, 0.25), lat=np.arange(30.0, 50.1, 0.25), dry=dry)
+    cfg = sd.config(tmp_path / "a", *patch(tmp_path, 0.01), modules=tides(folder, on_missing="nearest"), streams=None,
+                    dt=300.0, n_steps=3, seeds=[(10.3, 40.0)])
+    assert "up to 166 km away" in _info(cfg)            # 12.25 E 40 N; the corner is 227 km away
 
 
 # --- with the older options ------------------------------------------------------------------
@@ -344,6 +356,12 @@ def test_resumed_run(tmp_path):
         assert np.array_equal(ends[0][name], ends[1][name], equal_nan=True), name
     cfg = config("other")
     assert oc.kelp("run", cfg, "--resume", "--stop-every", 12)[0] == 75
+    before, doc = cfg.read_text(), yaml.safe_load(cfg.read_text())
+    doc["modules"]["tides"]["on_missing"] = "nearest"
+    cfg.write_text(yaml.safe_dump(doc))
+    with run_refusal(ValueError, match="modules"):
+        oc.kelp("run", cfg, "--resume")
+    cfg.write_text(before)
     atlas(folder, 1.1)
     with run_refusal(ValueError, match=r"data_stat\.modules\.tides"):
         oc.kelp("run", cfg, "--resume")

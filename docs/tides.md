@@ -208,7 +208,7 @@ up to 0.7 % for Q1, 0.2 % for O1 and less than 0.15 % for the other six of the l
 
 - **In space**: linear between the four nodes of the atlas, on the real and the imaginary part and not on amplitude and
   phase, which jump. Near land the nodes with water share the weight. Where none of the four has water, `on_missing` decides; the nearest
-  point is found by the distance on the sphere, for east and north each on their own nodes, within one degree around the mesh. The files of `tpxo9_atlas` hold transports; they are divided
+  point is found by the distance on the sphere, for east and north each on their own nodes, also beyond the mesh. The files of `tpxo9_atlas` hold transports; they are divided
   by the depth of the same node, east and north each on their own nodes.
 - **In time**: at the instant of every stage. Nothing is stored between steps.
 - **The slope** (§5): the rate is `ln(H(x + d) / H(x)) / dt`, with `H` the water from the surface or the ice to the bed and `d` the way of the tide alone during the step,

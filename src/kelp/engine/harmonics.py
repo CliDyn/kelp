@@ -103,22 +103,32 @@ class HarmonicSource:
         from ..numerics.tides import harmonic_has_value
         return harmonic_has_value(*self._grids(), *_points(lon, lat, sel), *_frame(angles))
 
-    def reach(self, lon, lat) -> float:
-        """The largest distance (km) from the geographic points without a value to the node that gives them one."""
-        far = 0.0
-        own = self.has_value(lon, lat, np.ones(np.size(lon), dtype=bool), None) != 0
-        x, y = (np.asarray(a, dtype=np.float64)[~own] for a in (lon, lat))
+    def borrowed_from(self, lon, lat) -> np.ndarray:
+        """How far away (m) the farthest node lies that gives each geographic point its tide where the atlas has none of
+        its own; 0 where it has one, and with ``on_missing: zero``."""
+        lon, lat = (np.ravel(np.asarray(a, dtype=np.float64)) for a in (lon, lat))
+        out = np.zeros(lon.size)
         for g, near in zip((self.atlas.east, self.atlas.north), self.near):
-            if not near.size or not x.size:
+            if not near.size:
                 continue
-            i = np.rint((x - g.lon[0]) % 360.0 / (g.lon[1] - g.lon[0])).astype(int) % g.lon.size
-            j = np.clip(np.rint((y - g.lat[0]) / (g.lat[1] - g.lat[0])).astype(int), 0, g.lat.size - 1)
-            k = near[j, i]
-            a, b = np.radians(y), np.radians(g.lat[k // g.lon.size])
-            turn = np.radians(g.lon[k % g.lon.size] - x)
-            chord = np.sin(0.5 * (b - a)) ** 2 + np.cos(a) * np.cos(b) * np.sin(0.5 * turn) ** 2
-            far = max(far, float(2.0 * 180.0 / np.pi * METERS_PER_DEG_LAT / 1e3 * np.arcsin(np.sqrt(chord.max()))))
-        return far
+            nlat, nlon = near.shape
+            x = (lon - g.lon[0]) % 360.0 / (g.lon[1] - g.lon[0])
+            y = (lat - g.lat[0]) / (g.lat[1] - g.lat[0])
+            i, j = np.floor(x).astype(np.int64), np.floor(y).astype(np.int64)
+            far, dry = np.zeros(lon.size), np.ones(lon.size, dtype=bool)
+            for dj, di in ((0, 0), (0, 1), (1, 0), (1, 1)):
+                used = np.abs(1 - di - (x - i)) * np.abs(1 - dj - (y - j)) > 1e-9
+                jj = np.clip(j + dj, 0, nlat - 1)
+                ii = (i + di) % nlon if g.periodic else np.clip(i + di, 0, nlon - 1)
+                k = near[jj, ii]
+                dry &= ~used | (k != jj * nlon + ii)
+                a, b = np.radians(lat), np.radians(g.lat[k // nlon])
+                turn = np.radians(g.lon[k % nlon] - lon)
+                chord = np.sin(0.5 * (b - a)) ** 2 + np.cos(a) * np.cos(b) * np.sin(0.5 * turn) ** 2
+                way = np.degrees(2.0 * np.arcsin(np.sqrt(np.minimum(chord, 1.0)))) * METERS_PER_DEG_LAT
+                far = np.where(used, np.maximum(far, way), far)
+            out = np.maximum(out, np.where(dry, far, 0.0))
+        return out
 
     def sample(self, t: float, lon, lat, sel, angles) -> Dict[Tuple[str, Optional[str]], tuple]:
         """The fields of a stage, as ``velocity_terms._sample_source`` gives those of a stream."""
@@ -245,6 +255,21 @@ def _column(mesh, lon, lat, sel, least: float, node_top) -> Tuple[np.ndarray, np
     return tops, water
 
 
+def _to_the_edge(box, lon, lat) -> np.ndarray:
+    """The distance (m) from geographic points in a box to its nearest edge; the poles and the full circle have none."""
+    lon, lat = np.ravel(lon), np.ravel(lat)
+    out = np.full(lon.size, np.inf)
+    if box.south > -90.0:
+        out = np.minimum(out, lat - box.south)
+    if box.north < 90.0:
+        out = np.minimum(out, box.north - lat)
+    if box.width < 360.0:
+        east = (lon - box.west) % 360.0
+        turn = np.radians(np.minimum(np.minimum(east, box.width - east), 90.0))
+        out = np.minimum(out, np.degrees(np.arcsin(np.cos(np.radians(lat)) * np.sin(turn))))
+    return out * METERS_PER_DEG_LAT
+
+
 def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource]:
     """Read the atlas the modules of a run ask for; None when they ask for none.
 
@@ -284,9 +309,20 @@ def load_run_harmonics(config, mesh, resolved, epoch) -> Optional[HarmonicSource
     lon, lat = np.asarray(mesh.nodes_lon), np.asarray(mesh.nodes_lat)
     if getattr(mesh, "rotation_angles", None) is not None:
         lon, lat = unrotate_lonlat(lon, lat, euler_matrix(*mesh.rotation_angles))
-    atlas = read_atlas(use.atlas, use.path, use.constituents, box_of(lon, lat),
-                       box_of(lon, lat, margin=0.0))
-    source = HarmonicSource(use, atlas, epoch, resolved.harmonic_fields)
+
+    def read(box):
+        atlas = read_atlas(use.atlas, use.path, use.constituents, box, box_of(lon, lat, margin=0.0))
+        return HarmonicSource(use, atlas, epoch, resolved.harmonic_fields)
+    nearest = use.on_missing == "nearest"
+    box = box_of(lon, lat, reach=METERS_PER_DEG_LAT if nearest else 0.0)
+    source = read(box)
+    if nearest:
+        # where the water found is farther away than the edge of the part that was read, nearer water may lie beyond it
+        far = source.borrowed_from(lon, lat)
+        beyond = far > _to_the_edge(box, lon, lat)
+        if beyond.any():
+            source = None                       # its memory, before the larger part is read
+            source = read(box_of(lon, lat, reach=float(far[beyond].max()) + METERS_PER_DEG_LAT))
     if use.on_missing == "zero" and not source.has_value(np.ravel(lon), np.ravel(lat), np.ones(np.size(lon), dtype=bool), None).any():
         raise ValueError(f"{head}path: the atlas {use.atlas} has no value at any node of the mesh (land there, or "
                          "waters it does not resolve); valid: an atlas with currents there, or on_missing: nearest")
@@ -340,7 +376,7 @@ def info_lines(source: Optional[HarmonicSource], particles=None, *, dt: Optional
         return []
     from ..readers.tides import ATLASES
     info, a = ATLASES[source.atlas.name], source.atlas
-    size = (a.east.z.nbytes + a.north.z.nbytes) / 1e6
+    size = (a.east.z.nbytes + a.north.z.nbytes + sum(k.nbytes for k in source.near)) / 1e6
     lines = [f"Tides (modules.{source.use.module}):",
              f"  atlas:         {info.title}, folder {Path(source.use.path).name}, {size:.1f} MB over the mesh",
              f"  constituents:  {' '.join(a.constituents)}"
@@ -355,7 +391,7 @@ def info_lines(source: Optional[HarmonicSource], particles=None, *, dt: Optional
         ice = 0 if source.below_ice is None else int(np.count_nonzero(source.below_ice(lon, lat)))
         lines.append(f"  release:       {none} of {lon.size} points without a value ("
                      + ("no tide there)" if source.use.on_missing == "zero" else
-                        f"there the tide of the nearest one, up to {source.reach(lon, lat):.0f} km away)")
+                        f"there the tide of the nearest one, up to {source.borrowed_from(lon, lat).max() / 1e3:.0f} km away)")
                      + (f", {ice} below an ice shelf" if ice else ""))
     text = _long_step(source, dt)
     if text is not None and warn:
