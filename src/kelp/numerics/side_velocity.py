@@ -806,6 +806,8 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
         lon, lat, s = (np.where(held, o, n_) for o, n_ in
                        ((state.lon, lon), (state.lat, lat), (s0, s)))
     e1, in_dom, _ = locate_cells(mesh, lon, lat, e if walk else None)   # end cell: the domain check and s -> z
+    if held.any():
+        e1 = np.where(held, e0, e1)          # it has not moved, and its level is one of this cell
     interp_failed = alive & ~ok
     domain_failed = ok & ~in_dom
     failed = interp_failed | domain_failed
@@ -819,10 +821,12 @@ def side_step_3d(state: ParticleState, vel, mesh, dt: float, time_dir: float,
     status[failed] = ParticleStatus.OUTSIDE
     z = np.where(~alive | failed, state.z, metres(e1, in_dom, s, end_stretch))
     # who began in the water does not come to rest at a floor, where the velocity is zero; in the
-    # flow alone a seed below its floor stays where it is, a step with terms lifts it onto the bed
+    # flow alone a seed below its floor stays where it is, a step with terms lifts it onto the bed.
+    # A level above the floor can be the depth of the floor: 1e-9 m is more than any rounding
     low = made
     if hook is None:
-        low = made & (s0 < _layers_of(mesh, e0, made)[2]) & (s >= _layers_of(mesh, e1, made)[2])
+        low = made & (s0 < _layers_of(mesh, e0, made)[2])
+        low &= (s >= _layers_of(mesh, e1, made)[2]) | (z > cell_floor(mesh, e1, made, end_stretch) - 1e-9)
     if low.any():
         z_top = float(mesh.sides.vertical.nominal[0])
         z = into_column(z, side_column(mesh, e1, low, z_top, end_stretch), z_top)

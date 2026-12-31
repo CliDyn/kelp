@@ -103,6 +103,23 @@ def _deepest(lon, lat, elem, bed, node_to_elems, node_to_elems_count, elem_nodes
         elem[i] = best
 
 
+@njit(parallel=True, cache=True)
+def _look_up(mask, elem, z, bed, beds, cells):
+    """Write the cells ``elem`` and their beds where ``mask``; which points are to be searched (1: no
+    cell) and which to be looked at for a deeper one (2: on or below the bed)."""
+    todo = np.zeros(mask.shape[0], dtype=np.int8)
+    for i in prange(mask.shape[0]):
+        if mask[i]:
+            e = elem[i]
+            if e < 0:
+                todo[i] = 1
+            else:
+                cells[i], beds[i] = e, bed[e]
+                if z[i] >= bed[e]:
+                    todo[i] = 2
+    return todo
+
+
 def beds_at(mesh: Mesh, bed: CellBed, lon: np.ndarray, lat: np.ndarray, nearest: np.ndarray,
             mask: np.ndarray, *, z: Optional[np.ndarray] = None,
             elem: Optional[np.ndarray] = None) -> Tuple[np.ndarray, np.ndarray]:
@@ -137,22 +154,20 @@ def beds_at(mesh: Mesh, bed: CellBed, lon: np.ndarray, lat: np.ndarray, nearest:
         Metres, positive down, and the cells whose beds these are: elements, or nodes with
         ``bed.of_node``.  Outside ``mask`` or in no cell: infinite and -1.
     """
-    beds = np.full(mask.shape[0], np.inf)
-    cells = np.full(mask.shape[0], -1, dtype=np.int32)
-    if bed.of_node:
-        cells[mask] = nearest[mask]
-    else:
-        if elem is not None:
-            cells[mask] = elem[mask]
-        i = np.flatnonzero(mask & (cells < 0))
-        if i.size:
-            cells[i] = find_containing_elements(mesh, lon[i], lat[i], nearest[i])[0]
-    i = np.flatnonzero(cells >= 0)
-    beds[i] = bed.depth[cells[i]]
-    if bed.of_node:
+    n = mask.shape[0]
+    beds, cells = np.full(n, np.inf), np.full(n, -1, dtype=np.int32)
+    if z is None:
+        z = np.full(n, np.inf)
+    known = nearest if bed.of_node else elem if elem is not None else cells.copy()
+    todo = _look_up(mask, known, z, bed.depth, beds, cells)
+    if bed.of_node or not todo.any():
         return beds, cells
-    if z is not None:
-        i = i[z[i] >= beds[i]]
+    i = np.flatnonzero(todo == 1)
+    if i.size:
+        at = np.asarray(find_containing_elements(mesh, lon[i], lat[i], nearest[i])[0], dtype=np.int32)
+        cells[i], beds[i] = at, np.where(at >= 0, bed.depth[at], np.inf)
+        todo[i] = np.where((at >= 0) & (z[i] >= beds[i]), 2, 0)
+    i = np.flatnonzero(todo == 2)
     if i.size:
         at = cells[i]
         _deepest(lon[i], lat[i], at, bed.depth, mesh.node_to_elems, mesh.node_to_elems_count,

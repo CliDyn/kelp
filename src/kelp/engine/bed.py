@@ -189,9 +189,13 @@ class BedRule:
         self.ever[0, at_wall] = True
         self.ever[1, on_bed] = True
 
-        for name in ("lon", "lat", "z", "nearest_node"):
+        out["z"] = after.z.copy()
+        out["z"][on_bed] = bed1[~wall]
+        if not at_wall.size:
+            return after.replace(**out)
+        for name in ("lon", "lat", "nearest_node"):
             out[name] = getattr(after, name).copy()
-        out["z"][on_bed], out["z"][at_wall] = bed1[~wall], own
+        out["z"][at_wall] = own
         out["lon"][at_wall], out["lat"][at_wall] = lon0, lat0
         out["nearest_node"][at_wall] = node0
         self.end_elem[at_wall] = elem0

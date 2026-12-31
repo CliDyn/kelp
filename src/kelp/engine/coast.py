@@ -535,7 +535,7 @@ def slide_along_edge(lon, lat, elem, u, v, seconds, elem_nodes, nodes_lon, nodes
     return lon1, lat1, u1, v1, slid, leaves
 
 
-@njit(cache=True)
+@njit(parallel=True, cache=True)
 def along_the_ice(lon, lat, lon1, lat1, elem, depth, top, elem_nodes, nodes_lon, nodes_lat,
                   neighbors, through):
     """Where particles come to whose straight way ends at a wall: the face of the ice, or a step
@@ -577,10 +577,10 @@ def along_the_ice(lon, lat, lon1, lat1, elem, depth, top, elem_nodes, nodes_lon,
     to_lon, to_lat, found = lon.copy(), lat.copy(), np.full(n, NO_WAY, dtype=np.int8)
     off = OFF_EDGE_M / METERS_PER_DEG_LAT
     width = elem_nodes.shape[1]
-    room = np.empty(width, dtype=np.int64), np.empty(width), np.empty(width)
-    for i in range(n):
+    for i in prange(n):
         if elem[i] < 0:
             continue
+        room = np.empty(width, dtype=np.int64), np.empty(width), np.empty(width)
         c = max(math.cos(lat[i] * DEG2RAD), 1.0 / METERS_PER_DEG_LAT)
         dx = (((lon1[i] - lon[i] + 180.0) % 360.0) - 180.0) * c
         dy = lat1[i] - lat[i]
@@ -663,7 +663,7 @@ def _first_pixel(a, x, y, z, dx, dy, dz, depth, bed, node_to_elems, node_to_elem
     return 0.0, 0.0, 0.0, 0.0, 0.0
 
 
-@njit(cache=True)
+@njit(parallel=True, cache=True)
 def along_the_pixels(lon, lat, lon1, lat1, node, elem, depth, bed, node_to_elems,
                      node_to_elems_count, elem_nodes, nodes_lon, nodes_lat, neighbors):
     """:func:`along_the_ice` for a step of the bed on a mesh whose nodes are the cells: the pixels
@@ -697,11 +697,11 @@ def along_the_pixels(lon, lat, lon1, lat1, node, elem, depth, bed, node_to_elems
     to_lon, to_lat, found = lon.copy(), lat.copy(), np.full(n, NO_WAY, dtype=np.int8)
     off = OFF_EDGE_M / METERS_PER_DEG_LAT * DEG2RAD
     width = elem_nodes.shape[1]
-    room = np.empty(width, dtype=np.int64), np.empty(width), np.empty(width)
     closed = np.zeros(elem_nodes.shape[0], dtype=np.bool_)       # no element is: land only
-    for i in range(n):
+    for i in prange(n):
         if elem[i] < 0:
             continue
+        room = np.empty(width, dtype=np.int64), np.empty(width), np.empty(width)
         mesh = (bed, node_to_elems, node_to_elems_count, elem_nodes, nodes_lon, nodes_lat)
         land = (lon[i], lat[i], 1.0, elem_nodes, nodes_lon, nodes_lat, neighbors, closed, *room, 0.0)
         x, y, z = _unit(lon[i], lat[i])

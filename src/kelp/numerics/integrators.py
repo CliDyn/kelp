@@ -939,7 +939,7 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
         status=new_status, nearest_node=nn_final, elem=elem_new,
         failure_reason=new_failure_reason,
     )
-    if refused is None:
+    if refused is None or not refused.any():
         return kicked
     return _restore_locked_kick(post_det, kicked, np.where(refused, 0.0, 1.0))
 
@@ -1216,15 +1216,15 @@ def _apply_split_az_kick(pre_state: ParticleState,
             # with tops or bed also for one kick: the loop takes the column of each particle
             z_levels = _get_z_levels(mesh)
             top = float(z_levels[0])
-            floor = (np.full(post_det.n_particles, top) if tops is None
-                     else np.array(tops, dtype=np.float64))
-            if bed is None:
-                beds = np.asarray(mesh.depth, dtype=np.float64)[post_det.nearest_node[alive]]
+            if bed is not None:
+                floor = bed.beds(post_det, alive, elem=bed.end_elem)
+                alive = alive & np.isfinite(floor)
+                np.maximum(floor, top if tops is None else tops, out=floor)
             else:
-                beds = bed.beds(post_det, alive, elem=bed.end_elem)
-                alive = alive & np.isfinite(beds)
-                beds = beds[alive]
-            floor[alive] = np.maximum(beds, floor[alive])
+                floor = (np.full(post_det.n_particles, top) if tops is None
+                         else np.array(tops, dtype=np.float64))
+                beds = np.asarray(mesh.depth, dtype=np.float64)[post_det.nearest_node[alive]]
+                floor[alive] = np.maximum(beds, floor[alive])
             return post_det.replace(z=_az_sub_steps(
                 post_det.z, alive, floor, top, post_det.nearest_node, az_field, az_const, z_levels,
                 abs(sdt), n_sub, diffusion, z_out, tops=tops))

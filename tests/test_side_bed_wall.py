@@ -20,6 +20,7 @@ from kelp.numerics.diffusion import DiffusionStepArgs
 from kelp.numerics.side_velocity import BED_GAP, level_coord, locate_cells, side_step_3d
 from kelp.readers._sides import w_from_side_fluxes
 from kelp.readers.nemo import NemoReader
+from kelp.seedcheck import check_seeds, count_at_rest
 from tests import test_nemo_cgrid3d as box
 from tests import test_side_reader_contract as contract
 from tests.test_nemo_cgrid import _field, _grid
@@ -368,6 +369,23 @@ def test_through_its_own_floor_it_goes_on(scheme, walk, moving):
     assert (state.lon[0] - before.lon[0]) * METERS_PER_DEG_LAT > 0.9 * 60.0        # 0.1 m/s, 600 s
 
 
+def test_a_level_that_rounds_onto_the_floor():
+    """The water sinks at 41 speeds that bring a particle to within some last digits of the floor of 41 m; the
+    lowest layer is 1 m thick.  A level just above the floor can be the depth of the floor in metres, where a
+    particle would rest for good.  All go on in the next step.
+    Mutant: only the level looked at at the end of the step."""
+    mesh = _box(None, np.full((NY, NX), 1.0))[0]
+    u = np.where(np.arange(mesh.sides.n_sides) < mesh.reader_data.u_faces.size, 0.1, 0.0) * np.ones((K, 1))
+    start = _seeds(mesh, False, [4.2 * D], [2.5 * D], [40.5])
+
+    def step(state, ds):
+        vel = dataclasses.replace(_still(mesh, ds=ds), u=u)
+        return side_step_3d(state, vel, mesh, 600.0, 1.0, "euler", {})
+    ds = 6e-5 * 0.5 / (step(start, 6e-5).z[0] - 40.5)                          # to the floor
+    ends = [step(start, ds * (1.0 + k * 2.0 ** -52)) for k in range(-20, 21)]
+    assert all(step(end, 0.0).lon[0] > end.lon[0] for end in ends)
+
+
 @pytest.mark.parametrize("deep", ["east", "west"])
 @pytest.mark.parametrize("walk", [False, True])
 @pytest.mark.parametrize("scheme", SCHEMES)
@@ -415,6 +433,35 @@ def test_a_push_from_the_side_itself(monkeypatch, walk):
     x, y = turn.T @ np.concatenate([end.lon, end.lat]) / D
     np.testing.assert_allclose([x, y], [3.0, 2.7], atol=1e-3)
     assert end.z[0] == 25.0
+
+
+@pytest.mark.parametrize("walk", [False, True])
+def test_a_held_particle_stays_in_its_cell(monkeypatch, walk):
+    """The same particle, held by a velocity lock, under layers that move: its level is that of the deep
+    cell, whose layers are stretched by 1.1, not that of the shallow one, which the search finds and
+    whose layers shrink to 0.9.  Mutant: the cell of the search at the end of the step."""
+    monkeypatch.setattr(box, "_grid", lambda ny, nx: _grid(ny, nx, 30.0))
+    levels = np.where(np.arange(NX) <= 3, 2, K) * np.ones((NY, 1), int)
+    mesh = _box(levels)[0]
+    a, x, y = np.deg2rad(30.0), (3.0 + 1e-8) * D, 2.3 * D
+    start = _seeds(mesh, walk, [x * np.cos(a) - y * np.sin(a)], [x * np.sin(a) + y * np.cos(a)], [25.0])
+    end = side_step_3d(start, _still(mesh, np.ones(mesh.n_elements)), mesh, 600.0, 1.0, "euler", {
+        "final_hook": lambda lon, lat, s, failed: np.array([True]),
+        "stretch_end": np.where(mesh.sides.cell_levels == 2, 0.9, 1.1)})
+    assert end.lon[0] == start.lon[0] and end.z[0] == pytest.approx(27.5, rel=1e-12)
+
+
+def test_a_seed_at_a_closed_side_is_in_the_water(monkeypatch):
+    """A seed on the line between a cell of 20 m and one of 50 m is where the first step has it: at 25 m in
+    the water, at 55 m below the floor.  Mutant: the cell of the search, the shallow one."""
+    monkeypatch.setattr(box, "_grid", lambda ny, nx: _grid(ny, nx, 30.0))
+    mesh = _box(np.where(np.arange(NX) <= 3, 2, K) * np.ones((NY, 1), int))[0]
+    a, x, y = np.deg2rad(30.0), (3.0 + 1e-8) * D, 2.3 * D
+    seeds = _seeds(mesh, False, [x * np.cos(a) - y * np.sin(a)] * 2, [x * np.sin(a) + y * np.cos(a)] * 2, [25.0, 55.0])
+    seeds = seeds.replace(nearest_node=find_nearest_nodes(mesh, seeds.lon, seeds.lat))
+    check = check_seeds(mesh, seeds.lon, seeds.lat, seeds.z, three_d=True)
+    assert (check.below, check.first_below, check.excess_m) == (1, 1, 5.0)
+    assert count_at_rest(mesh, seeds, three_d=True) == 1
 
 
 @pytest.mark.parametrize("stretch", [False, True])

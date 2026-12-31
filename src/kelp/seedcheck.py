@@ -83,6 +83,15 @@ def _in_mesh_frame(mesh: Mesh, lon, lat, periodic_lon, periodic_lat):
     return lon, lat
 
 
+def _cells(mesh: Mesh, lon, lat, z, nearest, three_d: bool, stretch=None):
+    """The cells that contain the points, and which points have one.  In 3-D on a mesh with ``sides``
+    those in which a step has them (:func:`kelp.numerics.side_velocity._cells_at`)."""
+    if three_d and mesh.sides is not None:
+        from .numerics.side_velocity import _cells_at
+        return _cells_at(mesh, lon, lat, z, nearest, stretch)[:2]
+    return find_containing_elements(mesh, lon, lat, nearest)
+
+
 def _at_rest(mesh: Mesh, elem, inside, z, three_d: bool,
              stretch=None) -> Tuple[np.ndarray, np.ndarray]:
     """On a mesh with ``sides``: how far (m) the points lie below the floor of their cells
@@ -102,8 +111,8 @@ def count_at_rest(mesh: Mesh, state: ParticleState, *, three_d: bool, stretch=No
     i = np.flatnonzero(state.status == ParticleStatus.ALIVE)
     if not i.size:
         return 0
-    elem, inside = find_containing_elements(mesh, state.lon[i], state.lat[i],
-                                            state.nearest_node[i])
+    elem, inside = _cells(mesh, state.lon[i], state.lat[i], state.z[i], state.nearest_node[i],
+                          three_d, stretch)
     return int(np.count_nonzero(_at_rest(mesh, elem, np.asarray(inside, dtype=bool), state.z[i],
                                          three_d, stretch)[1]))
 
@@ -159,7 +168,7 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
     z = np.asarray(z, dtype=np.float64)
     lon, lat = _in_mesh_frame(mesh, lon, lat, periodic_lon, periodic_lat)
     nearest = find_nearest_nodes(mesh, lon, lat)
-    elem, inside = find_containing_elements(mesh, lon, lat, nearest)
+    elem, inside = _cells(mesh, lon, lat, z, nearest, three_d, stretch)
     inside = np.asarray(inside, dtype=bool)
     out = np.flatnonzero(~inside)
     lowered = None
