@@ -46,9 +46,10 @@ script (`--vertical sigma`: the unfused 3-D RK2 step on a FESOM-C-like sigma mes
 `barycentric` 1.03 and 1.04.
 
 **The bed as a wall** (3-D on z-levels with velocities on nodes or elements, `vertical/bounds.md` §4) adds up to 1 % to a step
-in open water, up to 3 % with random kicks. Where 1 % of all particles meet a step of the bed in every step it is 1 to 5 %, with
-kicks 4 to 6 %; vertical modules are faster than without it, since the element is known. Measured with 1,000,000 particles on a synthetic mesh of
-130,321 nodes and 32 threads (`benchmarks/single_node/bed_wall_cost.py`).
+in open water and up to 3 % with random kicks. Where 1 % of all particles meet a step of the bed in every step it adds 1 to 5 %,
+with kicks 4 to 9 %; at 10 % up to 25 % (particles sinking slowly along the bed for 14 days reached 4 %). With a vertical module a step takes
+as long as with the clamp to the nearest node, within the spread of the measurement (10 %). Measured with 1,000,000 particles
+on a synthetic mesh of 130,321 nodes and 32 threads (`benchmarks/single_node/bed_wall_cost.py`).
 
 **Run-time rule of thumb** (global, 1-day step, ≥16 threads, rk2): `T ≈ n_days × (1.0 s + 6.6 µs × N)`.
 Below ~130k tracers the run is **I/O-bound** (tracer count barely matters); above, it grows linearly

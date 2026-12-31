@@ -145,8 +145,8 @@ that particles sit in corners of the bed.
   https://doi.org/10.5194/gmd-7-663-2014); KELP closes that space.
 
 In 14-day tests on real global FESOM2, AWI-CM-1-1-LR (FESOM 1.4), and HEALPix
-output, no particle was lifted by more than 100 m within an hour and 0 to
-0.03 % of records lay below the cell bed; the full measured table and C-grid
+output, no particle was lifted by more than 100 m within an hour and none lay
+below the bed of its cell; the full measured table and C-grid
 checks stand in [validation_and_performance.md](../validation_and_performance.md) §3.
 
 ## 5. What is called when

@@ -329,10 +329,15 @@ No particle of the columns was lost, and none passed the sea floor. This checks 
 
 | Output | Particles | Lifted > 100 m within an hour (nearest-node clamp / cell-bed wall) | Records below the bed of the cell (nearest-node clamp / cell-bed wall) |
 |---|---|---|---|
-| global FESOM2 run | 2000 near the bed | 16 / 0 | 7.1 % / 0.03 % |
-| global FESOM2 run | 40,000 everywhere | 9 / 0 | 0.36 % / 0.02 % |
+| global FESOM2 run | 2000 near the bed | 16 / 0 | 7.1 % / 0 |
+| the same, with random kicks (`Kh` 10 m² s⁻¹, `A_z` 10⁻³ m² s⁻¹) | the same 2000 | 21 / 0 | 7.7 % / 0 |
+| the same, sinking at 0.2 mm/s, `bed_outcome: to_settled` | the same 2000 | 13 / 0 | 11.8 % / 0 |
+| the same, sinking at 0.2 mm/s, `bed_outcome: clamp_alive` | the same 2000 | 32 / 0 | 23.9 % / 0 |
+| global FESOM2 run | 40,000 everywhere | 9 / 0 | 0.36 % / 0 |
 | AWI-CM-1-1-LR (FESOM 1.4, CMIP6 `hist-1950`) | 5000 within 50 m of the bed | 4 / 0 | 2.8 % / 0 |
 | the FESOM2 run on HEALPix pixels | 5000 within 50 m of the bed | 34 / 0 | 3.6 % / 0 |
+
+With the clamp to the nearest node 402 of the 1186 settled particles lay below the bed of their cell, the deepest by 1420 m; with the wall all 1271 lie on it. A particle on the line between two cells is counted with the deeper one, as the run does.
 
 In the run with 40,000 particles, 99 % ended at the same place under both rules. At the end of 14 days, 1 of 5000 particles on HEALPix and 5 of 5000 on FESOM 1.4 rested in a corner of the bed for more than a day (none of 42,000 on FESOM2). On NEMO, MITgcm, Oceananigans, ICON-O, and Copernicus Marine products every track was unchanged; on MOM6 one of 3000 changed (a particle that had lain below the floor for good).
 
