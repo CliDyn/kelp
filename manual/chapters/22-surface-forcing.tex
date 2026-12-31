@@ -1276,12 +1276,12 @@ time $t$ is
   Z_k=A_k\,\mathrm{e}^{-\mathrm{i}G_k},\qquad F_k=f_k(t)\,\mathrm{e}^{\mathrm{i}\left(V_k(t)+u_k(t)\right)},
 \end{equation}
 where $V_k$ is the astronomical argument and $f_k$, $u_k$ are the corrections for the 18.6-year cycle of the moon
-\citep{schureman1958manual}. The longitudes of sun and moon follow \citet{meeus1998astronomical}. Eighteen constituents are
-known; the default are M2, S2, N2, K2, K1, O1, P1 and Q1. A constituent without a file stops the run.
+\citep{schureman1958manual}. The longitudes of sun and moon follow \citet{meeus1998astronomical}. 36 constituents are
+known. The run takes all that the folder holds, or those of the list \conf{constituents}; a name on the list without a file stops the run.
 
 $Z_k$ is interpolated linearly between the four nodes of the atlas. Amplitude and phase themselves are not, since the
 phase jumps. Nodes on land are left out and the others share the weight; without any node in the water the tide is 0 and the
-step is counted in \code{tides\_missing\_steps}. Two formats are read: FES2014 \citep{lyard2021fes2014}, with currents
+step is counted in \code{tides\_missing\_steps}. Three formats are read: FES2014 \citep{lyard2021fes2014} and TPXO10, with currents
 in \si{\centi\metre\per\second}, and the TPXO9 atlas \citep{egbert2002efficient}, with transports that are divided by the depth of
 the same node. On a mesh in the rotated frame (\cref{ch:frame}) the vector is turned into it. KELP brings no atlas; the terms
 of each atlas bind whoever uses it.
@@ -1298,16 +1298,27 @@ with the depth $H$ of the nodes, linear in the triangle, the way $\mathbf{d}$ of
 with the integrator of the run), and the vertical sub-step $\delta t$. A run with the tide alone then keeps $z/H$ for every number of
 sub-steps, forward and backward.
 
-\paragraph{What is left out.} The change of the sea level, the friction layer at the bed, internal tides, tidal mixing, and the
-difference between the depths of the atlas and of the mesh. Below ice shelves the tide is 0. In-run statistics of $u$ and $v$ are
+Below an ice shelf $H$ is the water between the base $B$ of the ice and the bed, both linear between the nodes, and the particle keeps $(z-B)/H$. The
+module solves $\mathrm{d}z/\mathrm{d}t=a+rz$ exactly over a sub-step, with
+\begin{equation}\label{eq:surf-tide-ice}
+  a=\frac{\tdir}{\Delta t}\,\bigl(B_1-g\,B_0\bigr)\,\frac{\ln g}{g-1},\qquad g=\frac{H_1}{H_0},
+\end{equation}
+where 0 and 1 stand for the two ends of $\mathbf{d}$. Wind and waves do not reach there, the tide does.
+
+\paragraph{Bed and icebergs.} The stress that lifts grains (\conf{buoyancy.resuspend}) is computed from the sum of the model current and the tide in the
+lowest wet layer. There the tide is weaker than its mean over the depth, by the power law of \citet{soulsby1997dynamics}:
+$(\zeta/0.32H)^{1/7}$ at the height $\zeta<H/2$ above the bed, 1.07 higher up. An iceberg drifts with the tide, and the tide flows past one that is aground.
+
+\paragraph{What is left out.} The change of the sea level, the friction layer at the bed for the motion of the particles, internal tides and tidal mixing. The current is
+\emph{not adapted to the depth of the mesh}: where the mesh is half as deep as the atlas the true current is about twice as fast. In-run statistics of $u$ and $v$ are
 refused, as with every added velocity.
 
 \begin{lstlisting}[style=cfg,caption={The section \conf{modules.tides}.},label={lst:surf-tides-cfg}]
 modules:
   tides:
-    atlas: fes2014                # or tpxo9_atlas
+    atlas: fes2014                # or tpxo9_atlas, tpxo10
     path: path/to/the/atlas
-    constituents: [m2, s2, n2, k2, k1, o1, p1, q1]
+    constituents: [m2, s2, k1, o1]   # without it all of the folder
 \end{lstlisting}
 
 \codeanchor{\fn{Tides}, \fn{add\_tide}, \fn{keep\_share}, \fn{count\_missing} (\srcfile{modules/tides.py});

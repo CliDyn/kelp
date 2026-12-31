@@ -74,7 +74,7 @@
   `ALIVE` on the base (not an iceberg).
 - `kernels_under_ice()` of a module replaces `kernels()` in `engine/preflight.py:_under_ice`; only `dvm` has it. The
   input `under_ice` is `covered` as 0/1 ([module_api.md](module_api.md)).
-- `VelocityTerms.covered`: these particles are left out of every added velocity. `VelocityTerms.below_ice` is asked
+- `VelocityTerms.covered`: these particles are left out of every velocity added from a stream, but not of a source that samples itself (`HarmonicSource`, [module_tides.md](module_tides.md)). `VelocityTerms.below_ice` is asked
   only where a term failed at a stage: below the ice the term is 0 and the particle goes on. A stage of a step that
   began in the open sea takes a value that the file has there.
 - `sample_passive(..., covered=)`: fields without a depth (`(N,)` records, every stream on a grid of its own) become 0

@@ -116,7 +116,7 @@ modules:
 - **`basal_factor`, `side_factor`, `erosion_factor`** multiply the three rates; 0 switches a
   process off. `docs/iceberg.md` §3.1 has a table of all choices and three ready blocks.
 - **`slip_background`** is the speed of the water at the base that the ocean output does not
-  have, such as tides. Both laws add it in quadrature to the slip, before `slip_floor`.
+  have, such as tides (not those of `modules.tides`, which are in the current). Both laws add it in quadrature to the slip, before `slip_floor`.
 - **`breakup`** is `none` (default), `england2020` (Poisson draw with `breakup_rate_per_day`,
   `breakup_youngs_modulus` default `1.0e+8` Pa, and `seed`; refused if mean pieces per step
   exceeds `8`; active while drifting, `L > 3 l`, and step-end ice concentration `<= 0.5`),
@@ -136,7 +136,7 @@ modules:
   grounding once per step); wind, ocean or ice records further apart than the three `*_interval_*` keys (plus
   `60` s), where the run goes on with linear interpolation in time
   ([iceberg/inputs.md](../iceberg/inputs.md) §4).
-- **Refused:** diffusion, `data.eddy_velocity`, every other physics module, backward runs, a release depth
+- **Refused:** diffusion, `data.eddy_velocity`, every other physics module but `tides`, backward runs, a release depth
   other than `0`. `numerics.beaching` has no effect on icebergs.
 - **Output:** the sizes, the depth of the water (`berg_water_depth`, using the map depth where
   `bed_map` has a value), the mass, the melt by process, and

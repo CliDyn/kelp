@@ -34,9 +34,9 @@ data:
 
 modules:
   tides:
-    atlas: fes2014              # or tpxo9_atlas
+    atlas: fes2014              # or tpxo9_atlas, tpxo10
     path: path/to/fes2014       # holds eastward_velocity/ and northward_velocity/
-    constituents: [m2, s2, n2, k2, k1, o1, p1, q1]   # shallow seas: add m4, mn4, ms4
+    # constituents: [m2, s2, k1, o1]   # these alone; without the key all of the folder
 
 time:
   start_date: "2005-01-02"

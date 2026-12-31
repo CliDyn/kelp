@@ -250,7 +250,9 @@ It is a root mean square speed. Both laws use
 
 In a run a giant iceberg moves almost with the water, so this speed decides much of its
 melt. No value holds for all regions: take it from tides or currents that are known there.
-It enters the melt at the base alone, not the drift, the sides or the waves. An example:
+With [`modules.tides`](../tides.md) the current holds the tide: the iceberg drifts with it, and the tide flows past
+one that is aground. Then leave the tides out of this speed. The grounding knows no water level of the tide.
+The speed enters the melt at the base alone, not the drift, the sides or the waves. An example:
 
 | Water 2 °C above its freezing point at a draft of 200 m, `S_b = 34.5` | slip 0.01 m s-1 | slip 0.05 m s-1 |
 |---|---|---|

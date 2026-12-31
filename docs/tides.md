@@ -36,8 +36,9 @@ the current of the model.
 
 - **The model has no tides.** Look into the settings of the model run, not into the output. In FESOM2 the switch is
   `use_global_tides` (tidal potential) in `namelist.oce`.
-- **The model has tides, but its output holds daily means.** Such means hold 4 % of M2 and 8 % of O1, so the default list of constituents can be added as an approximation. Leave out `mf` and `mm`: a daily mean keeps
-  tides of two and four weeks almost whole, and they would count twice. What the tide leaves behind after averaging (a mean
+- **The model has tides, but its output holds daily means.** Such means hold 4 % of M2 and 8 % of O1, so the daily and shorter tides can be added as an approximation. Then write the list of
+  constituents out, without `mf`, `mm`, `msf`, `mtm`, `msqm`, `ssa` and `sa`: a daily mean keeps
+  tides of a week and longer almost whole, and they would count twice. What the tide leaves behind after averaging (a mean
   current over banks, stronger mixing) is in such output already. Means over a few hours or snapshots of a model with tides
   still hold the tide: do not use the section with them.
 - **The question is about shelf seas, straits, coasts or days.** In the open ocean the tidal current is some centimetres
@@ -54,23 +55,28 @@ the mesh near the coast.
 | `atlas` | Files in `path` | Grid | Constituents | Terms |
 |---|---|---|---|---|
 | `fes2014` | `eastward_velocity/<name>.nc`, `northward_velocity/<name>.nc` | 1/16° | 34 | registration with AVISO+; read the licence there |
-| `tpxo9_atlas` | `u_<name>_tpxo9_atlas_30_v<n>.nc` and `grid_tpxo9_atlas_30_v<n>.nc` | 1/30° | as in your folder; often without `k2`, `p1`, `q1`: write the list out, e.g. `[m2, s2, n2, k1, o1]` | registration with the authors; free for academic use only |
+| `tpxo9_atlas` | `u_<name>_tpxo9_atlas_30_v<n>.nc` and `grid_tpxo9_atlas_30_v<n>.nc` | 1/30° | as in your folder; often without `k2`, `p1`, `q1` | registration with the authors; free for academic use only |
+| `tpxo10` | `u_tpxo10*.nc` and `grid_tpxo10*.nc`, all constituents in one file | 1/6° | 25, of which KELP uses 24 (not `m1`) | as `tpxo9_atlas` |
 
 - **The permission is your own matter.** KELP reads the files where they are and copies nothing. Do not pass the files
   on, and cite the source in your work: `kelp info` prints it, and the output holds it in `tides_reference`.
 - **The currents are needed, not only the heights.** Files with elevations (`ocean_tide`, `h_*`) cannot be used.
+- **Which one?** `fes2014` has the most constituents. The current of a second atlas shows how sure the tide is: `tpxo10` against `fes2014`
+  gave a correlation of 0.997 in the open Atlantic, 0.95 in the North Sea and on the Patagonian shelf, and 0.74 in the Weddell Sea with its ice shelves.
 - Data of FES2014: "FES2014 was produced by Noveltis, Legos and CLS and distributed by Aviso+, with support from Cnes".
 
 | Name in `constituents` | Kind |
 |---|---|
 | `m2` `s2` `n2` `k2` | half-daily, the largest |
 | `k1` `o1` `p1` `q1` | daily |
-| `2n2` `mu2` `nu2` `l2` `t2` | half-daily, small |
-| `m4` `mn4` `ms4` | quarter-daily, in shallow water |
-| `mf` `mm` | two weeks and a month |
+| `2n2` `mu2` `nu2` `l2` `t2` `r2` `la2` `eps2` `mks2` | half-daily, small |
+| `2q1` `j1` `oo1` `s1` | daily, small |
+| `m4` `mn4` `ms4` `n4` `s4` `m6` `m8` `m3` | six, four, three and eight hours, in shallow water |
+| `msqm` `mtm` `mf` `msf` `mm` `ssa` `sa` | a week to a year |
 
-The default are the first eight. A constituent that the folder does not hold stops the run, with a list of those it holds.
-In shallow seas take `m4`, `mn4` and `ms4` too.
+**Without `constituents` the run takes every constituent of the folder.** With a list it takes these alone, so you can see what one of
+them does: run with `[m2]`, then with `[m2, s2]`. A name on the list that the folder does not hold stops the run, with the names of those it holds.
+Constituents that KELP does not know are left out, and `kelp info` names them.
 
 ## 3. The configuration
 
@@ -98,7 +104,7 @@ modules:
   tides:
     atlas: fes2014
     path: atlases/fes2014         # your folder
-    constituents: [m2, s2, n2, k2, k1, o1, p1, q1]
+    # constituents: [m2, s2, k1, o1]   # without it all of the folder
 time:
   start_time_idx: 0
   n_steps: 2160
@@ -120,20 +126,21 @@ time:
 
 ```text
 Tides (modules.tides):
-  atlas:         FES2014, folder fes2014, 2123.4 MB over the mesh
-  constituents:  m2 s2 n2 k2 k1 o1 p1 q1
+  atlas:         FES2014, folder fes2014, 9026.0 MB over the mesh
+  constituents:  m2 s2 n2 k2 k1 o1 p1 q1 m4 ... (all of the folder)
   note:          the model must not contain tides of its own; the permission to use the atlas and its terms are the user's matter
   cite:          Lyard et al. (2021), ...
   release:       12 of 2000 points without a value (no tide there)
 ```
 
-- **MB over the mesh**: only the part of the atlas over the mesh is read, and it is held once. A global mesh with eight
-  constituents takes about 2 GB with `fes2014` and three to four times as much with `tpxo9_atlas`. For a region cut the mesh
-  and the output first (`utils/extract_fesom_region.py`).
+- **MB over the mesh**: only the part of the atlas over the mesh is read, and it is held once. On a global mesh `fes2014` takes
+  9 GB and two minutes to read with all 34 constituents, 2 GB with the largest eight; `tpxo10` takes 1 GB. The sum over 34 constituents
+  costs about twice the time of that over eight. For a region cut the mesh and the output first (`utils/extract_fesom_region.py`).
 - **release**: near the coast the atlas can have land where the mesh has water. There the tide is 0. The run goes on and
   counts such steps per particle in `tides_missing_steps`. Many steps there mean that the atlas does not know the
-  region. In 3-D the line also counts the points below an ice shelf.
-- **warning**: a step longer than 1/12 of the shortest period of the list (about 3600 s with the default list, 1800 s with `m4`) follows the tide badly. The
+  region. In 3-D the line also counts the points below an ice shelf, where atlases are least sure.
+- **warning**: a step longer than 1/12 of the shortest period follows the tide badly (about 3600 s for the half-daily tides, 1800 s for `m4`). A
+  constituent counts here when its current over the mesh is at least a tenth of that of the strongest. The
   run goes on.
 
 In the output `vel_u` and `vel_v` hold the current plus the tide. In 3-D `vel_w` stays the vertical velocity of the model;
@@ -154,8 +161,9 @@ the triangle.
   the triangle at the particle, which is then lifted to that bed and keeps the smaller share of the depth. The tide carries
   particles to such places more often: on the European slope 5 of 150 particles, released half-way down, were lifted by
   more than 20 m in three days, without tides none. Look at `z` along the track before you use depths at a steep slope.
-- **KELP adds no tide below an ice shelf in 3-D**, although the atlas may have one there: all added velocities follow this rule. These steps
-  are not counted as missing. The place at the start of a step decides. A 2-D run knows no ice shelves and adds the tide.
+- **Below an ice shelf** the tide moves the particles too, while wind and waves do not. There a particle keeps its share of the water between
+  the base of the ice and the bed. Both are linear in the triangle between the nodes; the base at a node is that of the
+  shallowest triangle around it. The front of the ice and its steps stay walls, as without tides ([vertical/ice_shelves.md](vertical/ice_shelves.md)).
 
 ## 6. What is not in it
 
@@ -163,8 +171,10 @@ the triangle.
 - **No friction at the bed.** The real tidal current gets weaker and turns in the last metres to tens of metres above the bed.
 - **No internal tides**, which move water at depth in the opposite direction to the water above.
 - **No tidal mixing.** Add it with [diffusion.md](diffusion.md) when it matters.
-- **The current of the atlas is used as it is**, also where the depth of the atlas and that of the mesh differ. Near coasts and
-  over banks the flow across the mesh is then not closed: particles can come closer to the coast than water would, and
+- **Warning: the current of the atlas is not adapted to the depth of the mesh.** The same tide moves the same water, so its current is faster where the
+  water is shallower: where the mesh has 50 m and the atlas 100 m, the current should be twice that of the atlas, and KELP takes that of the atlas. Such places are
+  narrow straits, banks, the shelf edge, a smoothed or coarse mesh, and the water below ice shelves. Compare the depths there before you trust the
+  speed. Near coasts the flow across the mesh is then not closed: particles can come closer to the coast than water would, and
   the coast rule of the run decides ([beaching.md](beaching.md)).
 
 ## 7. With other parts of KELP
@@ -176,8 +186,8 @@ The module runs on `mesh.type: fesom2`, in 2-D and 3-D, forward and backward, wi
 | `windage`, `stokes`, `oil`, `dvm`, `buoyancy`, `bgc_traits`, random walk, `data.eddy_velocity` | runs, the velocities add up |
 | `sea_ice` in two states | runs; a particle that is frozen in moves with the ice and gets no tide |
 | `sea_ice` with pure ice | refused: the particles follow the ice, not the water |
-| `iceberg` | refused: the drag of the water is computed from the current of the model alone |
-| `buoyancy` with `resuspend` | refused: the stress at the bed is computed from the current of the model alone, and the tide is a large part of it |
+| `buoyancy` with `resuspend` | runs; the stress on the bed is that of the model current and the tide together. Near the bed the tide is weaker than its mean over the depth, by the power law of Soulsby (1997) at the middle of the lowest wet layer (§8) |
+| `iceberg` | runs; the berg drifts with the tide, and the tide flows past one that is aground and melts it. Give `slip_background` for eddies alone then, not for tides. The tide moves no sea ice: a berg held by it follows the ice of the model |
 | `biofouling`, `regulated_sinking` in 3-D | refused: they need to be the only ones that move a particle up and down |
 | in-run statistics of `u`, `v` | refused, as with every added velocity: they would show the current without the tide |
 | `rk45`, other meshes | refused in this version |
@@ -191,24 +201,26 @@ $$u(x,t)=\sum_k f_k(t)\,A_k(x)\,\cos\bigl(V_k(t)+u_k(t)-G_k(x)\bigr)$$
 with the amplitude `A` and the phase lag `G` (Greenwich) of the atlas, the astronomical argument `V`, and the slow corrections `f` and
 `u` for the 18.6-year cycle of the moon after Schureman (1958), as the makers of FES do. The longitudes of sun and moon
 are those of Meeus (1998). The programs of the TPXO authors use shorter formulas for `f` and `u`. Over the 18.6 years the two differ by
-up to 0.7 % for Q1, 0.2 % for O1 and less than 0.15 % for the others of the default list.
+up to 0.7 % for Q1, 0.2 % for O1 and less than 0.15 % for the other six of the largest eight.
 
 - **In space**: linear between the four nodes of the atlas, on the real and the imaginary part and not on amplitude and
-  phase, which jump. Near land the nodes with water share the weight. The files of TPXO9 hold transports; they are divided
+  phase, which jump. Near land the nodes with water share the weight. The files of `tpxo9_atlas` hold transports; they are divided
   by the depth of the same node, east and north each on their own nodes.
 - **In time**: at the instant of every stage. Nothing is stored between steps.
-- **The slope** (§5): the rate is `ln(H(x + d) / H(x)) / dt`, with `d` the way of the tide alone during the step,
-  computed with the integrator of the run.
+- **The slope** (§5): the rate is `ln(H(x + d) / H(x)) / dt`, with `H` the water from the surface or the ice to the bed and `d` the way of the tide alone during the step,
+  computed with the integrator of the run. Below the ice the change of its base is added.
+- **At the bed**, for `resuspend`: the tide times `(z / (0.32 H))^(1/7)` for `z < H/2`, else times 1.07 (Soulsby 1997), with `z` the height of the middle of the lowest wet
+  layer at the nearest node. With a layer of 5 m in 40 m of water this is 0.79. In the deep sea a layer is thicker than the part where friction slows
+  the tide, and the law makes the current there somewhat too weak.
 - **On a mesh with `mesh.rotation`** the vector is turned into the frame of the mesh.
 
 Compared:
 
 - the arguments and corrections with two other programs, UTide 0.4 and pyTMD 3.1, at four dates: with the latter to
-  0.03° and 0.0002 for all 18 constituents;
+  0.03° and 0.0002 for all 36 constituents, but for `m3`: pyTMD has it half a turn away from Schureman (1958) and from the files of the atlases, and KELP follows these;
 - the current from FES2014 with the hourly tidal current that the Copernicus Marine Service computes from the same atlas
-  (product GLOBAL_ANALYSISFORECAST_PHY_001_024), over 15 days in seven seas. With all 18 constituents the correlation is
-  0.996 to 0.9997 and the rms difference 0.04 cm/s (open Atlantic) to 1.6 cm/s (North Sea, at 30 cm/s). With the
-  default eight the correlation is 0.988 to 0.998. The rest is what the service adds: more constituents.
+  (product GLOBAL_ANALYSISFORECAST_PHY_001_024), over 15 days in January 2026. With all 34 constituents the rms difference is 0.2 cm/s (Bay of Biscay) to
+  0.6 cm/s (Yellow Sea, at 31 cm/s), with 18 of them 0.6 to 1.6 cm/s. With the largest eight the correlation is 0.988 to 0.998.
 
 ## 9. References
 
@@ -216,3 +228,4 @@ Compared:
 - Lyard, F. H., Allain, D. J., Cancet, M., Carrère, L., & Picot, N. (2021). FES2014 global ocean tide atlas: design and performance. *Ocean Science*, 17(3), 615-649. https://doi.org/10.5194/os-17-615-2021
 - Meeus, J. (1998). *Astronomical Algorithms* (2nd ed.). Willmann-Bell.
 - Schureman, P. (1958). *Manual of Harmonic Analysis and Prediction of Tides*. U.S. Coast and Geodetic Survey, Special Publication 98.
+- Soulsby, R. (1997). *Dynamics of Marine Sands*. Thomas Telford.

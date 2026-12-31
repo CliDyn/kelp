@@ -18,7 +18,7 @@ data:
       positive: up                         # up = heights (ETOPO/GEBCO, sea bed negative); down = depths
 
 modules:
-  iceberg:                      # 2-D or 3-D, forward (fesom2, fesom14, healpix dual, fvcom, fesomc, C-grid); seeds at depth 0; alone, no diffusion
+  iceberg:                      # 2-D or 3-D, forward (fesom2, fesom14, healpix dual, fvcom, fesomc, C-grid); seeds at depth 0; no other module but tides, no diffusion
     length_m: {source: seed_column, column: 7}     # m, or one number; length and width in either order
     width_m: {source: seed_column, column: 8}      # m
     thickness_m: {source: seed_column, column: 9}  # m, the whole thickness, not the draft

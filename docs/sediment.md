@@ -91,7 +91,7 @@ The effect falls fast with depth. Over sand of 0.2 mm (critical stress 0.18 N m�
 
 ## 6. Records and time step
 
-- **Currents:** use hourly records in tidal seas. The stress grows with the square of the speed, and a daily mean loses the peaks of the tide, so that far too few grains are lifted. KELP warns when the records of the current or the waves are more than 3 h apart, and the run goes on.
+- **Currents:** use hourly records in tidal seas. The stress grows with the square of the speed, and a daily mean loses the peaks of the tide, so that far too few grains are lifted. KELP warns when the records of the current or the waves are more than 3 h apart, and the run goes on. For a FESOM2 run without tides, or with daily means, [`modules.tides`](tides.md) adds the tide of an atlas to the stress at every step; the warning comes all the same, for the rest of the current.
 - **Time step against `height`:** choose `dt` so that a grain falls at most a third of `height` in one step (`w_sink · dt ≤ height / 3`). For a `height` of 1 m this is 20 s for sand of 0.2 mm (15 mm/s) and 180 s for silt of 63 µm (1.8 mm/s). With longer steps the time in the water comes out too short. KELP warns from half of `height` on and names a step that is short enough (not with `law`). The numbers for sand of 0.2 mm, a current of 0.6 m/s and a `height` of 1 m, as the mean speed at which all grains move, with the hand calculation in the last row:
 
   | `dt` | fall in a step | `az_const` 0.01 m²/s | without mixing |

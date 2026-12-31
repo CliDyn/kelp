@@ -56,8 +56,8 @@ None runs with `integrator: rk45`. The table that decides is in `docs/capabiliti
 - `windage` + `stokes` (`source: waves`) needs `windage.stokes_attribution`; not with `source: wind_fraction`.
 - `sea_ice` `pure`: not with `windage` or `stokes`.
 - `oil`: only with `stokes` (`source: waves`); it has wind drag and ice of its own.
-- `iceberg`: alone, and without diffusion.
-- `tides`: with `windage`, `stokes`, `oil`, `dvm`, `bgc_traits`, `buoyancy` without `resuspend`, and `sea_ice` `two_state`; not with
+- `iceberg`: alone or with `tides`, and without diffusion.
+- `tides`: with `windage`, `stokes`, `oil`, `dvm`, `bgc_traits`, `buoyancy`, `iceberg`, and `sea_ice` `two_state`; not with
   the others.
 - With `data.eddy_velocity` (FESOM2, 3-D): no `iceberg`, no `buoyancy` with `resuspend`; `oil`, `windage` and `stokes`
   run with a warning (`docs/eddy_velocity.md` §6).

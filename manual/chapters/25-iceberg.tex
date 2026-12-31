@@ -440,7 +440,7 @@ the base melts only where the water of the top layer is warmer than its freezing
 
 $U_t$ is \conf{slip\_background}, 0 by default. It stands for the root mean square speed of the motion that the ocean
 output does not have, such as tides and eddies in daily means. In a run a giant iceberg moves almost with the water, so
-this speed decides much of its melt. No value holds for all regions. It enters the melt at the base alone.
+this speed decides much of its melt. No value holds for all regions; the tide of \conf{modules.tides} (\cref{sec:surf-tides}) is in the current already. It enters the melt at the base alone.
 For giant icebergs, tens of kilometres long, take \conf{basal\_law: three\_equation} with \conf{slip\_background: 0.03}
 by default: along the observed tracks of B30 and A68A this comes much closer to the thinning seen by satellites than the
 other law (the table is in \srcfile{docs/iceberg.md}, section 3.1).
@@ -1172,7 +1172,7 @@ needs no setting, and cutting \conf{mode.max\_levels} in 3-D is refused. C-grid 
     The thickness is seldom known, and the module knows no fast ice. Check \code{berg\_water\_depth} against a real
     relief before reading grounding places or melt on the shelf from a run, or supply a finer relief via
     \conf{data.maps} and \conf{bed\_map} (\cref{sec:berg-bed-map}).
-  \item \emph{Only icebergs in a run.} Diffusion and all other physics modules are refused. The fragments
+  \item \emph{Only icebergs in a run.} Diffusion and all other physics modules but \conf{tides} are refused. The fragments
     and the meltwater are followed in runs of their own (\cref{sec:berg-meltwater}).
   \item \emph{Forward runs only}, because melt and grounding cannot be undone.
   \item \emph{A 3-D run on FESOM2, on FESOM~1.4, on HEALPix, on FVCOM, on FESOM-C or with currents at cell centres needs the vertical velocity,} although icebergs do

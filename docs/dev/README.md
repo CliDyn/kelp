@@ -157,7 +157,7 @@ Entries: [modules/readers_statistics.md](modules/readers_statistics.md).
 | `readers/streams.py` | protocol of auxiliary streams | [readers/streams](readers/streams.md) |
 | `readers/_lonlat.py` | shared rectilinear lon-lat grid rules (streams and maps) | [readers/streams](readers/streams.md) |
 | `readers/maps.py` | static user maps (`data.maps`): box slicing, bed units and sign | [readers/streams](readers/streams.md) |
-| `readers/tides/` | harmonic constants of FES2014 and TPXO9 atlases | [engine/module_tides](engine/module_tides.md) |
+| `readers/tides/` | harmonic constants of FES2014, TPXO9 and TPXO10 atlases | [engine/module_tides](engine/module_tides.md) |
 | `readers/cf_latlon.py` | auxiliary streams on a lon-lat grid | [readers/streams](readers/streams.md) |
 | `readers/_velocities.py` | the lines of a run on its velocity variables, a warning when u and v are exchanged | [readers/interface](readers/interface.md) |
 | `readers/_declare.py`, `_fesom2_declare.py`, `_fesom14_declare.py`, `_fesomc_declare.py`, `_healpix_declare.py` | options and layout a reader declares | [readers/interface](readers/interface.md), [config](config.md) |
