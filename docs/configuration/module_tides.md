@@ -22,11 +22,12 @@ modules:
 | `constituents` | all of the folder | names in any case, each once: `m2 s2 n2 k2 k1 o1 p1 q1 m4 mn4 ms4 2n2 mu2 nu2 l2 t2 mf mm m6 m8 n4 mks2 eps2 la2 j1 s1 r2 s4 ssa sa msf mtm msqm m3 2q1 oo1` |
 | `on_missing` | `zero` | what holds where the atlas has no value (land there, sea in the mesh): `zero`, no tide, or `nearest`, the tide of its nearest point with one ([tides.md](../tides.md) §4) |
 
-The current of the atlas is used as it is, also where the mesh has another depth than the atlas: see the warning in [tides.md](../tides.md) §6.
+The current of the atlas is used as it is, also where the mesh has another depth than the atlas: see the warning in
+[tides.md](../tides.md) §6.
 
-Module id 42. Output: `tides_missing_steps` (`int32`, one number per trajectory: steps that started where the atlas has no
-value, with either `on_missing`) and the global attributes `tides_atlas`, `tides_on_missing`, `tides_constituents` (those the run took), `tides_reference`, `tides_velocity_caveat`. The folder
-is not in the output.
+Module id 42. Output: `tides_missing_steps` (`int32`, one number per trajectory: steps that started where the atlas has
+no value, with either `on_missing`) and the global attributes `tides_atlas`, `tides_on_missing`, `tides_constituents`
+(those the run took), `tides_reference`, `tides_velocity_caveat`. The folder is not in the output.
 
 The run and `kelp info` refuse, before any output:
 

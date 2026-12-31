@@ -1319,6 +1319,7 @@ modules:
     atlas: fes2014                # or tpxo9_atlas, tpxo10
     path: path/to/the/atlas
     constituents: [m2, s2, k1, o1]   # without it all of the folder
+    on_missing: zero              # or nearest: the tide of the nearest water of the atlas
 \end{lstlisting}
 
 \codeanchor{\fn{Tides}, \fn{add\_tide}, \fn{keep\_share}, \fn{count\_missing} (\srcfile{modules/tides.py});
