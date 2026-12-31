@@ -345,6 +345,8 @@ def build_healpix_dual_mesh(nside: int, *,
                   "healpix_nside": nside,
                   "healpix_npix": npix,
                   "healpix_order": "nest",
+                  # a pixel ends at the depth of its node (kelp.numerics.bed)
+                  "node_is_cell": True,
                   # read_scalar_fields fills every 3-D scalar downward
                   "scalars_filled_down": True},
         **kw)
