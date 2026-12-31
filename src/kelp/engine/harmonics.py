@@ -3,8 +3,9 @@
 An auxiliary stream has records in time; the constants of an atlas have none, their sum is
 known at every instant.  :class:`HarmonicSource` therefore stands beside the streams: it gives the
 fields ``u_tide``, ``v_tide`` at the position and the time of an integrator stage
-(:meth:`HarmonicSource.sample`, called by :mod:`kelp.engine.velocity_terms`) and, once per step, how
-fast the depth of the water changes along the way of the tide (:meth:`HarmonicSource.sample_step`).
+(:meth:`HarmonicSource.sample`, called by :mod:`kelp.engine.velocity_terms`), once per step how
+fast the depth of the water changes along the way of the tide (:meth:`HarmonicSource.sample_step`), and it
+adds the tide to the currents that lift grains and melt icebergs (:meth:`HarmonicSource.add_to_columns`).
 
 A module asks for an atlas by its method ``harmonics()``
 (:class:`kelp.engine.registry.HarmonicUse`); :func:`load_run_harmonics` reads the part over the
@@ -63,6 +64,7 @@ class HarmonicSource:
         #: (module id, role) of the fields of a step
         self.step_fields = tuple((int(f.module_id), f.role) for f in fields
                                  if f.kind == "passive_step")
+        self._bed_share: Optional[np.ndarray] = None
         self._factors: Dict[float, Tuple[np.ndarray, np.ndarray]] = {}
         #: the base of the ice at every node, m, 0 in the open sea (3-D runs with cavities, else None)
         self.node_top: Optional[np.ndarray] = None
@@ -136,6 +138,48 @@ class HarmonicSource:
                 sink = np.where(on, (top1 - top0 * np.exp(grown)) * part * (time_dir / dt), 0.0)
         got = {"tide_stretch": rate, "tide_sink": sink}
         return {(HARMONIC, mid, role): (got[role], ok) for mid, role in self.step_fields}
+
+
+    def add_to_columns(self, samples, fields, mesh, state, t_start: float) -> None:
+        """Add the tide to the velocities of the model in ``samples`` that a module computes a force or a melt
+        from (:func:`kelp.engine.velocity_terms.sample_columns`; new arrays, same keys).
+
+        The tide is the same at every depth, but at the bed, which a field asks for by a depth below every bed: there
+        it is weaker by :func:`kelp.numerics.tides.power_law_share` at the middle of the lowest wet layer of the
+        nearest node.  Nothing is added where the model or the atlas has no value."""
+        from ..core.mesh import find_nearest_nodes
+        from ..numerics.stream_sampling import _BELOW_EVERY_BED
+        from .velocity_terms import passive_mask
+        fields = [f for f in fields if f.source_var is None]
+        sel = passive_mask(state.status)
+        if not fields or not sel.any():
+            return
+        u, v, _ok = self.current(t_start, state.lon, state.lat, sel, getattr(mesh, "rotation_angles", None))
+        for f in fields:
+            share = 1.0
+            at_bed = (np.zeros(sel.size, dtype=bool) if f.depth_from is None
+                      else sel & (np.asarray(state.extras[f.depth_from]) >= _BELOW_EVERY_BED))
+            if at_bed.any():
+                share = np.ones(sel.size)
+                share[at_bed] = self._share_at_bed(mesh)[
+                    find_nearest_nodes(mesh, state.lon[at_bed], state.lat[at_bed])]
+            for role, tide in ((f.role, u), (f.north, v)):
+                key = ("primary", int(f.module_id), role)
+                value, ok = samples[key]
+                samples[key] = (np.where(ok != 0, value + share * tide, value), ok)
+
+    def _share_at_bed(self, mesh) -> np.ndarray:
+        """:func:`~kelp.numerics.tides.power_law_share` in the lowest wet layer of every node."""
+        if self._bed_share is None:
+            from ..numerics.column_mean import column_table
+            from ..numerics.tides import power_law_share
+            table = column_table(mesh, "node", len(mesh.z_levels) - 1)
+            wet = table.last >= 0
+            above = 0.5 * (table.bed - table.z[np.maximum(table.last, 0)])
+            water = table.bed - (0.0 if self.node_top is None else self.node_top)
+            wet &= (above > 0.0) & (water > 0.0)
+            self._bed_share = np.where(wet, power_law_share(np.where(wet, above, 1.0), np.where(wet, water, 1.0)), 1.0)
+        return self._bed_share
 
 
 def _points(lon, lat, sel) -> tuple:

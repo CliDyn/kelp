@@ -112,8 +112,6 @@ _WITH_ICEBERG: Mapping[str, str] = MappingProxyType({
     **{name: "every particle of a run with icebergs is a berg; a run carries one particle type"
        for name in ("oil", "sea_ice", "buoyancy", "dvm", "biofouling", "regulated_sinking",
                     "bgc_traits")},
-    "tides": "the drag on a berg is computed from the current of the run, which does not hold the tide; "
-             "valid: no tides section",
 })
 
 PAIR_RULES: Tuple[PairRule, ...] = (

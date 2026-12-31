@@ -96,14 +96,12 @@ def test_runs_refused(kw, text):
     assert text in str(exc.value)
 
 
-def test_bodies_that_do_not_see_the_tide():
-    """Forces computed from the current of the run would miss the tide: icebergs and lifted grains."""
+def test_bodies_in_the_tide():
+    """Icebergs and grains that are lifted off the bed run with a tide."""
     from tests.test_iceberg_config import resolve, section
-    with pytest.raises(ValueError, match="iceberg_tides"):
-        resolve(section(), others={"tides": dict(RAW)})
+    assert "tides" in {m.name for m in resolve(section(), others={"tides": dict(RAW)}).modules}
     from tests.test_buoyancy_resuspend import _resuspend, _section as sand
-    with pytest.raises(ValueError, match="modules.tides: .*buoyancy.resuspend"):
-        _resolve(others={"buoyancy": sand(resuspend=_resuspend())}, vertical="z_level")
+    assert "tides" in {m.name for m in _resolve(others={"buoyancy": sand(resuspend=_resuspend())}, vertical="z_level").modules}
 
 
 def _others(name):

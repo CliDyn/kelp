@@ -1924,8 +1924,7 @@ class HarmonicUse:
 def _check_harmonics(names: Sequence[str], parts: Mapping[str, Dict[str, Any]]
                      ) -> Optional[HarmonicUse]:
     """The one atlas the modules ask for, or None; refuses (ValueError) an atlas or a constituent
-    KELP does not know, a second module with one, fields of an atlas without one, and a module that
-    computes a force from the current of the run alone."""
+    KELP does not know, a second module with one, and fields of an atlas without one."""
     use = None
     for name in names:
         asked = parts[name]["optional"].get("harmonics")
@@ -1944,10 +1943,6 @@ def _check_harmonics(names: Sequence[str], parts: Mapping[str, Dict[str, Any]]
             if c not in CONSTITUENTS:
                 raise ValueError(f"modules.{name}: constituents: {c!r} is not known; valid: "
                                  f"{', '.join(CONSTITUENTS)}")
-    if use is not None and any(parts[n]["capability_name"] == "buoyancy/resuspend" for n in names):
-        raise ValueError(f"modules.{use.module}: refused with buoyancy.resuspend: the stress on the bed "
-                         "is computed from the current of the run, which does not hold the tide; valid: "
-                         "buoyancy without resuspend")
     return use
 
 

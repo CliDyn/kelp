@@ -4186,6 +4186,7 @@ def _run_single_realization(
                 column_fields, vel, mesh, state, tables=column_tables,
                 constants=module_plan.constants, sample_interp=sample_interp))
         if harmonics is not None:
+            harmonics.add_to_columns(step_samples, column_fields, mesh, state, _step_start())
             step_samples.update(harmonics.sample_step(
                 mesh, state, _step_start(), dt, float(direction), deep=bool(mode.Fdrift3D),
                 least=numerics.Dmin, integrator=numerics.integrator))

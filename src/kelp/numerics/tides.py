@@ -45,7 +45,7 @@ except ImportError:  # pragma: no cover
         return decorator
     prange = range
 
-__all__ = ["CONSTITUENTS", "Constituent", "harmonic_has_value", "harmonic_vector_stage",
+__all__ = ["CONSTITUENTS", "Constituent", "harmonic_has_value", "harmonic_vector_stage", "power_law_share",
            "time_factors"]
 
 #: degrees per day of the mean solar hour angle and of the mean longitudes s, h, p, p1
@@ -156,6 +156,13 @@ def _nodal(node: float, perigee: float) -> Dict[str, Tuple[float, float]]:
         "k1": (math.sqrt(0.8965 * sin_2i ** 2 + 0.6001 * sin_2i * math.cos(nu) + 0.1006), -nu_1),
         "k2": k2,
     }
+
+
+def power_law_share(height, depth):
+    """The speed of a tidal current ``height`` m above the bed over its mean over the ``depth``, by the power law of
+    Soulsby (1997): ``(height / (0.32 depth))**(1/7)`` in the lower half of the water, 1.07 above it."""
+    x = np.asarray(height, dtype=np.float64) / np.asarray(depth, dtype=np.float64)
+    return np.where(x < 0.5, (np.minimum(x, 0.5) / 0.32) ** (1.0 / 7.0), 1.07)
 
 
 def time_factors(names: Sequence[str], n_j2000: float) -> np.ndarray:
