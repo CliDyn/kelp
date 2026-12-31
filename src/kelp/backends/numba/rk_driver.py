@@ -392,9 +392,11 @@ def _final(kind, n, alive, failed, flagged, three_d, rk2_3d, lon0, lat0, zs, sta
            node_to_elems_count, node_to_elems, elem_nodes, nodes_lon, nodes_lat, node_xyz,
            node_depths, z_levels, exact, ov_new,
            lon_out, lat_out, z_out, status_out, nn_out, fr_out,
-           need_exact, flag_lon, flag_lat, flag_site):
+           need_exact, flag_lon, flag_lat, flag_site, end_elem):
     """The end of the step of integrator ``kind``: the end position, its
-    anchor, the arrival check, the failure codes, the 3-D clamp."""
+    anchor, the arrival check, the failure codes, the 3-D clamp (``end_elem``
+    of the block's length: at the surface only, and the element of the end is
+    written; empty: to the bed of the nearest node too)."""
     ALIVE = 1
     OUTSIDE = 3
     for i in prange(n):
@@ -460,7 +462,7 @@ def _final(kind, n, alive, failed, flagged, three_d, rk2_3d, lon0, lat0, zs, sta
                 gh_lon_min, gh_lat_min, gh_nx, gh_ny, gh_wrap_lon,
                 nodes_lon, nodes_lat, node_xyz, exact, gh_far_rows,
             )
-        _, in_dom = _find_containing_element_local(
+        e_new, in_dom = _find_containing_element_local(
             lon_new, lat_new, nn_new,
             node_to_elems, node_to_elems_count,
             elem_nodes, nodes_lon, nodes_lat,
@@ -480,9 +482,12 @@ def _final(kind, n, alive, failed, flagged, three_d, rk2_3d, lon0, lat0, zs, sta
                 z_new = z_c[i]
                 if z_new < z_levels[0]:
                     z_new = z_levels[0]
-                bottom = node_depths[nn_new]
-                if z_new > bottom:
-                    z_new = bottom
+                if end_elem.shape[0] > 0:
+                    end_elem[i] = e_new
+                else:
+                    bottom = node_depths[nn_new]
+                    if z_new > bottom:
+                        z_new = bottom
                 z_out[i] = z_new
             status_out[i] = ALIVE
             nn_out[i] = nn_new
@@ -557,8 +562,9 @@ def _blocks(P, block):
 
 
 def _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, alive, block, kw,
-              outs, nn1=None, ov_mid=None, ov_new=None):
-    """Run the fused twin of ``family`` over ``alive`` in blocks, writing ``outs``."""
+              outs, nn1=None, ov_mid=None, ov_new=None, end_elem=_ig._NO_ELEM):
+    """Run the fused twin of ``family`` over ``alive`` in blocks, writing ``outs`` and, unless
+    it is empty, ``end_elem``."""
     kind, geometry, core = FAMILIES[family]
     C = _C[kind]
     n_stage = len(C)
@@ -633,15 +639,17 @@ def _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, alive, block
                _NO_INT if ov_new is None else np.ascontiguousarray(ov_new[sl]),
                outs["lon"][sl], outs["lat"][sl], outs["z"][sl], outs["status"][sl],
                outs["nn"][sl], outs["fr"][sl], outs["need_exact"][sl], outs["flag_lon"][sl],
-               outs["flag_lat"][sl], outs["flag_site"][sl])
+               outs["flag_lat"][sl], outs["flag_site"][sl], end_elem[sl])
         if lock is not None:
-            _hold_block(outs, sl, am, al, sc, lon0, lat0, zs, state.status[sl], nn0, three_d)
+            _hold_block(outs, sl, am, al, sc, lon0, lat0, zs, state.status[sl], nn0, three_d,
+                        end_elem)
 
 
-def _hold_block(outs, sl, am, al, sc, lon0, lat0, zs, status_in, nn0, three_d):
+def _hold_block(outs, sl, am, al, sc, lon0, lat0, zs, status_in, nn0, three_d, end_elem):
     """The lock's hold of one block after the final pass: a slot with an all-masked stage,
     no failed stage and no flag gets its step-start position (and depth), status and anchor
-    back, no failure code and no end-anchor flag; ``outs["am"]`` is 1 there."""
+    back, no failure code, no element of the end and no end-anchor flag; ``outs["am"]`` is 1
+    there."""
     hold = (am != 0) & al & (sc["failed"] == 0) & (sc["flagged"] == 0)
     if hold.any():
         outs["lon"][sl][hold] = lon0[hold]
@@ -651,6 +659,8 @@ def _hold_block(outs, sl, am, al, sc, lon0, lat0, zs, status_in, nn0, three_d):
         outs["status"][sl][hold] = status_in[hold]
         outs["nn"][sl][hold] = nn0[hold]
         outs["fr"][sl][hold] = 0
+        if end_elem.size:
+            end_elem[sl][hold] = -1
         end_flag = hold & (outs["flag_site"][sl] == 2)
         outs["need_exact"][sl][end_flag] = 0
         outs["flag_site"][sl][end_flag] = 0
@@ -704,13 +714,14 @@ def _fused_2d(family, state, vel, mesh, dt, time_dir, layer, terms, block, kwarg
     )
 
 
-def _fused_euler_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block, kwargs):
+def _fused_euler_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block, end_elem,
+                    kwargs):
     w_interp = kwargs.get("w_interp", "leastsq")
     kw = {"u": vel.u, "v": vel.v, "w": vel.w,
           "w_method": _ig._W_METHOD_MAP.get(w_interp, _ig.W_LEASTSQ)}
     outs = _fresh_outs(state, _lock_of(terms))
     _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, state.alive_mask, block,
-              kw, outs)
+              kw, outs, end_elem=end_elem)
     _set_all_masked(terms, outs)
     return state.replace(
         lon=outs["lon"], lat=outs["lat"], z=outs["z"],
@@ -782,7 +793,8 @@ def _rk2_3d_inputs(vel, vel_next, dt_to_next, mesh, dt, w_code):
             "r_earth": float(mesh.r_earth), "w_code": int(w_code)}
 
 
-def _fused_rk2_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block, kwargs):
+def _fused_rk2_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block, end_elem,
+                  kwargs):
     w_interp = kwargs.get("w_interp", "leastsq")
     w_code = _ig.W_NEAREST if w_interp == "nearest" else _ig.W_BARYCENTRIC
     vel_next = kwargs.get("vel_next")
@@ -798,7 +810,7 @@ def _fused_rk2_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block, k
     def run_kernel(alive_arr, ov_mid, ov_new):
         outs = _fresh_outs(state, _lock_of(terms))
         _run_twin(family, state, vel, mesh, dt, time_dir, layer, terms, alive_arr, block, kw,
-                  outs, nn1=nn1, ov_mid=ov_mid, ov_new=ov_new)
+                  outs, nn1=nn1, ov_mid=ov_mid, ov_new=ov_new, end_elem=end_elem)
         return outs
 
     outs, flagged = _ig._run_fused_3d_with_heal(run_kernel, state, mesh, state.n_particles)
@@ -822,7 +834,7 @@ def _fused_rk2_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block, k
                 sub, vel, mesh, dt, time_dir, 0, True,
                 w_interp=_ig._W_CODE_NAME[int(w_code)],
                 vel_next=vel_next, dt_to_next=dt_to_next,
-                uv_interp="barycentric", stage_hook=hook, **lock_kw))
+                uv_interp="barycentric", stage_hook=hook, end_elem=end_elem, **lock_kw))
     return result
 
 
@@ -858,7 +870,7 @@ class _LockHooks:
         return {"final_hook": self.final, "w_hold": self.lock.alpha == 1.0}
 
 
-def _unfused(kind, state, vel, mesh, dt, time_dir, layer, terms, kwargs):
+def _unfused(kind, state, vel, mesh, dt, time_dir, layer, terms, end_elem, kwargs):
     """The unfused function of ``kind`` with the terms as its stage hook, called with
     the step function's own arguments."""
     hook = functools.partial(terms.stage, step_len=dt, time_dir=time_dir)
@@ -890,14 +902,14 @@ def _unfused(kind, state, vel, mesh, dt, time_dir, layer, terms, kwargs):
                                        uv_interp=uv_interp, edge_leastsq_bc=edge_leastsq_bc,
                                        sigma_eta_end=sigma_eta_end,
                                        sigma_eta_start=sigma_eta_start, stage_hook=hook,
-                                       **lock_kw)
+                                       end_elem=end_elem, **lock_kw)
     fn = _ig._rk2_step_unfused if kind == _RK2 else _ig._rk4_step_unfused
     return fn(state, vel, mesh, dt, time_dir, layer, is3d,
               w_interp=w_interp, vel_next=vel_next, dt_to_next=dt_to_next,
               Dmin=Dmin, z0b_min=z0b_min, uv_interp=uv_interp,
               recon=kwargs.get("recon", None), edge_leastsq_bc=edge_leastsq_bc,
               sigma_eta_end=sigma_eta_end, sigma_eta_start=sigma_eta_start,
-              stage_hook=hook, **lock_kw)
+              stage_hook=hook, end_elem=end_elem, **lock_kw)
 
 
 def _kind_of_terms(terms):
@@ -910,7 +922,7 @@ def _kind_of_terms(terms):
 
 
 def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, layer: int,
-                 terms, *, block: int = DEFAULT_BLOCK, **kwargs):
+                 terms, *, block: int = DEFAULT_BLOCK, end_elem=_ig._NO_ELEM, **kwargs):
     """One integrator step of ``family`` with the velocity terms ``terms``.
 
     Parameters
@@ -930,6 +942,10 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
     block : int
         Particle slots per block of a fused twin (> 0); the result does not
         depend on it.
+    end_elem : np.ndarray
+        3-D on z-levels, as in :func:`kelp.numerics.integrators._rk4_step_unfused`:
+        of length ``P``, the element where each particle ended is written and the
+        depth is not clamped to the bed; empty: it is.
     **kwargs
         The step function's keyword arguments (``w_interp``, ``uv_interp``,
         ``vel_next``, ``dt_to_next``, ``recon``, ...), ``diffusion`` excluded
@@ -983,7 +999,7 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
             kwargs.update(hooks.keywords(), stage_hook=hooks.stage, kh_scale=lock.kh_scale)
         return side_step_3d(state, vel, mesh, dt, time_dir, _NAMES[kind], kwargs)
     if family == "unfused" or family in _ig.UNFUSED_WITH_TERMS:
-        return _unfused(kind, state, vel, mesh, dt, time_dir, layer, terms, kwargs)
+        return _unfused(kind, state, vel, mesh, dt, time_dir, layer, terms, end_elem, kwargs)
     if family not in FAMILIES:
         raise ValueError(f"unknown integrator family {family!r}; valid: "
                          f"{', '.join(sorted((*FAMILIES, *_ig.UNFUSED_WITH_TERMS)))}, "
@@ -996,5 +1012,6 @@ def generic_step(family: str, state, vel, mesh, dt: float, time_dir: float, laye
         return _fused_2d(family, state, vel, mesh, dt, time_dir, layer, terms, block, kwargs)
     if geometry == "euler_3d":
         return _fused_euler_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block,
-                               kwargs)
-    return _fused_rk2_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block, kwargs)
+                               end_elem, kwargs)
+    return _fused_rk2_3d(family, state, vel, mesh, dt, time_dir, layer, terms, block, end_elem,
+                         kwargs)
