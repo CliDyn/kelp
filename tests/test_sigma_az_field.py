@@ -165,8 +165,9 @@ def test_an_even_column_stays_even_over_a_slope_in_a_tide(tmp_path, time_dir):
 
 def test_the_bits_of_a_run_on_z_levels(tmp_path):
     """Over a flat bed at rest the run gives the depths of one on z-levels at the depths of the
-    sigma interfaces, bit for bit: 32 m, a power of two, so that the division by the height
-    loses nothing.  Three sub-steps in each of eight steps.
+    sigma interfaces: 32 m, a power of two, so that the division by the height loses nothing.
+    The bed of the z-levels is the last number above 32 m, so a kick back from it differs in the
+    last digits.  Three sub-steps in each of eight steps.
     Mutants: ``h`` not divided by the square of the height; another draw; the first level only."""
     from tests import _column_mesh as cm
     data = _file(tmp_path / "sigma.nc", depth=32.0)
@@ -178,7 +179,7 @@ def test_the_bits_of_a_run_on_z_levels(tmp_path):
         tmp_path / "z", mesh, zdata, seeds=[(cm.SEED_LON, cm.SEED_LAT, d) for d in z], n_steps=4,
         numerics={"dt": 900.0, "output_freq": 1}, diffusion={**FIELD, "var_az": "Av"}))["traj"])
     assert sigma["attrs"]["diffusion_az_n_sub"] == 3
-    np.testing.assert_array_equal(sigma["z"], level["z"])
+    np.testing.assert_allclose(sigma["z"], level["z"], rtol=0, atol=1e-12)
     assert np.median(np.abs(sigma["z"][:, -1] - z)) > 1.0
 
 

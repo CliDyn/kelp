@@ -42,6 +42,10 @@ def sandbox(monkeypatch):
     return monkeypatch
 
 
+#: a particle on the bed of 40 m lies at the last number above it
+BED = float(np.nextafter(40.0, 0.0))
+
+
 def settle_at(status0, bound, reason):
     """``SETTLED`` (7) at the depth ``bound`` for a particle ``ALIVE`` at the step start."""
     return ops.select(status0 == 1, 7, 0), reason, bound + 0.0
@@ -85,7 +89,7 @@ def _register(function, bound, proposals):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("function, bound, pair, depth", [
-    (ground_at_top, "z_top", GROUNDED, 0.0), (bottom_at_bed, "z_bot", ON_THE_BED, 40.0),
+    (ground_at_top, "z_top", GROUNDED, 0.0), (bottom_at_bed, "z_bot", ON_THE_BED, BED),
 ], ids=["grounded at z_top", "bottom_hit at z_bot"])
 def test_settled_at_its_bound(function, bound, pair, depth, sandbox, tmp_path):
     """3-D: (7, 10) with the depth ``z_top`` and (7, 4) with ``z_bot`` are accepted, and the
@@ -105,10 +109,10 @@ def test_settled_at_its_bound(function, bound, pair, depth, sandbox, tmp_path):
 
 @pytest.mark.parametrize("function, bound, pair, text", [
     (ground_at_bed, "z_bot", GROUNDED,
-     "proposed settled (grounded) at the depth 40.0 m, not at the sea surface z_top = 0.0 m; "
+     f"proposed settled (grounded) at the depth {BED} m, not at the sea surface z_top = 0.0 m; "
      "valid: a grounded proposal returns the input z_top as its depth"),
     (bottom_at_top, "z_top", ON_THE_BED,
-     "proposed settled at the depth 0.0 m, not at the bed z_bot = 40.0 m of the particle; "
+     f"proposed settled at the depth 0.0 m, not at the bed z_bot = {BED} m of the particle; "
      "valid: a settled proposal returns the input z_bot as its depth"),
 ], ids=["grounded at z_bot", "bottom_hit at z_top"])
 def test_settled_at_the_other_bound_refused(function, bound, pair, text, sandbox, tmp_path):

@@ -70,7 +70,7 @@ class BedRule:
     ----------
     end_elem : int32 (n,)
         The element of every particle after the last thing that moved it, -1 where it is not known.
-        Valid from the step function to the end of the column step.
+        Valid from the step function to the ``post_step`` kernels.
     steps : int64 (3,)
         Steps of particles so far: along the wall, back to the start, put on the bed.
     ever : bool (2, n)

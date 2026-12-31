@@ -275,14 +275,16 @@ def test_on_bed_of_a_held_particle(tmp_path, modules):
     """Grains that sink onto an uneven bed (another depth at every node) and are carried along it:
     a grain the column step holds on the bed at the end of a step is on it at the start of the
     next one, whichever column it has moved into; one that came over a deeper column and has not
-    reached its bed yet is not.  The bed is that of the node nearest in a brute-force search.
+    reached its bed yet is not.  The bed is that of the element (the shallowest of its nodes, the
+    mesh gives none), searched from the node nearest in a brute-force search.
 
-    Mutant: the bed of the node the grain had one step earlier -> red."""
+    Mutant: the bed of the element the grain had one step earlier -> red."""
+    from kelp.core.mesh import find_containing_elements
     from tests._gen_golden_3d import _run_mesh
 
     def depth(lon, lat):
         return 45.0 + 22.0 * np.sin(5.0 * np.asarray(lon)) * np.cos(7.0 * np.asarray(lat))
-    seeds = [(x, y, 20.0) for x in np.linspace(4.4, 5.6, 7) for y in np.linspace(4.4, 5.6, 7)]
+    seeds = [(x, y, 20.0) for x in np.linspace(4.4, 5.6, 10) for y in np.linspace(4.4, 5.6, 10)]
     sink = {"w_sink": {"source": "constant", "value": 0.0012}, "surface_outcome": "clamp_alive",
             "bed_outcome": "clamp_alive"}
     cfg = _case(tmp_path, modules_cfg={"bed_probe": {}, "buoyancy": sink}, seeds=seeds,
@@ -295,9 +297,12 @@ def test_on_bed_of_a_held_particle(tmp_path, modules):
     node = np.argmax(np.sin(b) * np.sin(y) + np.cos(b) * np.cos(y) * np.cos(a - x), axis=-1)
     alive = np.asarray(traj["status"])[:, 1:] == 1
     on = np.asarray(traj["bp_on_bed"])[:, 1:]
-    held = z == d[node]
+    elem, found = find_containing_elements(mesh, lon.ravel(), lat.ravel(), node.ravel().astype(np.int32))
+    assert found.all()
+    elem = elem.reshape(lon.shape)
+    held = z == np.nextafter(d[mesh.elem_nodes[elem]].min(axis=-1), 0.0)
     np.testing.assert_array_equal(on[alive], held[:, :-1][alive])
-    change = (node[:, 1:-1] != node[:, :-2]) & alive[:, 1:]
+    change = (elem[:, 1:-1] != elem[:, :-2]) & alive[:, 1:]
     assert (change & held[:, 1:-1]).sum() > 5 and (change & held[:, :-2] & ~held[:, 1:-1]).sum() > 5
 
 

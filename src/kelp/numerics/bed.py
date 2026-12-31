@@ -159,3 +159,21 @@ def beds_at(mesh: Mesh, bed: CellBed, lon: np.ndarray, lat: np.ndarray, nearest:
                  mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat)
         cells[i], beds[i] = at, bed.depth[at]
     return beds, cells
+
+
+def shallowest_around(mesh: Mesh, bed: CellBed) -> np.ndarray:
+    """Float64 ``(N,)``: the shallowest bed among the elements in which the search from this nearest
+    node (:func:`kelp.core.mesh.find_containing_elements`) can find a point: those that touch the
+    node, and the elements around these.  A particle above it lies on no bed, whichever its element
+    is.  Where the node is the cell, the bed of the node."""
+    if bed.of_node:
+        return bed.depth
+    nodes = np.asarray(mesh.elem_nodes)
+    valid = nodes >= 0
+    of_elem = bed.depth
+    for _ in range(2):
+        out = np.full(mesh.n_nodes, np.inf)
+        for corner, there in zip(nodes.T, valid.T):
+            np.minimum.at(out, corner[there], of_elem[there])
+        of_elem = np.where(valid, out[nodes], np.inf).min(axis=1)
+    return out

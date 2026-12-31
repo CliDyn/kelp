@@ -4419,15 +4419,19 @@ def _run_single_realization(
                 sigma_eta_end=sigma_eta_end, diff_args=diff_args, t_n=_step_start(),
                 g=global_step_i, time_dir=direction, real_id=realization_id,
                 particle_offset=particle_offset, stretch_end=stretch_end, tops=_tops,
-                under_ice=covered,
+                under_ice=covered, elem=None if bed_rule is None else bed_rule.end_elem,
                 **({"samples": step_samples} if step_samples is not None else {}))
             module_proposals = (_proposal,)
         state_pre = None
 
         # Periodic fold BEFORE beaching/record: those consumers must see
         # in-window positions.  No-op (same object) when off.
+        _flown = state
         state = _apply_periodic_wrap(state, mesh, periodic_lon,
                                      periodic_lat)
+        if bed_rule is not None:
+            bed_rule.moved(_flown, state)
+        _flown = None
         _t_step_end = _time.perf_counter() if verbose else 0.0
 
         # -- Beaching post-step hook (TODO 2.2) --
@@ -4534,6 +4538,7 @@ def _run_single_realization(
                 t_n=_step_start(), g=global_step_i, time_dir=direction,
                 real_id=realization_id, particle_offset=particle_offset, ice=ice_in,
                 stretch_end=stretch_end, tops=_tops,
+                elem=None if bed_rule is None else bed_rule.end_elem,
                 **({"samples": step_samples} if step_samples is not None else {}),
                 **({"step_inputs": step_inputs} if step_inputs else {}))
             module_proposals = module_proposals + post_proposals
