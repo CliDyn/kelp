@@ -47,7 +47,7 @@ numerics/column_mean.py ← core.mesh, numerics.{ice_drift,integrators,interpola
     lazy: numerics.{sigma_nodes,vertical_uv}
 numerics/diffusion.py ← core.{geometry,mesh}, numerics.interpolate
 numerics/healpix_sampling.py ← numerics.stream_sampling
-numerics/ice_drift.py ← core.{geometry,mesh,particles}, numerics.integrators; lazy: numerics.side_ice
+numerics/ice_drift.py ← core.{mesh,particles}, numerics.integrators; lazy: numerics.side_ice
 numerics/integrators.py ← core.{geometry,io,mesh,particles},
     numerics.{az_substeps,diffusion,interpolate,read_columns,vertical,vertical_uv}; lazy: backends.numba.rk_driver,
     numerics.{ice_drift,side_velocity,sigma_nodes,temporal_reconstruct,varying_kh,vertical_sigma}
@@ -132,9 +132,9 @@ readers/fesom14/_streams.py ← readers.{fesom2,streams}, readers.fesom14.{_layo
 readers/fesom14/_timeaxis.py ← lazy: readers
 readers/fesom14/reader.py ← core.{config,io,mesh,rotation}, readers, readers.{_w_source,fesom2},
     readers.fesom14.{_ascii_mesh,_diffusivity,_layout,_polygons,_timeaxis}; lazy: readers.fesom14._streams
-readers/fesom2.py ← core.{config,io,mesh}, numerics.ceiling, readers, readers._w_source; lazy: core.rotation,
+readers/fesom2.py ← core.{io,mesh}, numerics.ceiling, readers, readers._w_source; lazy: core.rotation,
     numerics.sampling, readers.{_eddy,streams}
-readers/fesomc.py ← core.{config,io,mesh}, readers, readers.{_sigma,_w_source}
+readers/fesomc.py ← core.{io,mesh}, readers, readers.{_sigma,_w_source}
 readers/fvcom/_continuity.py ← core.geometry
 readers/fvcom/_declare.py ← readers._declare
 readers/fvcom/_ice.py ← nothing of KELP

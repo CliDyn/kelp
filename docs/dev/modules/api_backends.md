@@ -34,7 +34,7 @@
 - **`api/preflight.py`** — `Outcome` (`CLAMP_ALIVE`, `TO_SURFACED`,
   `TO_SETTLED`, `TO_RETIRED`), frozen `Boundaries(surface, bottom)`, and
   preflight types (`RunSubsteps`, `SubstepGuard`, `OuterGuard`, `Preflight`,
-  `PreflightContext` incl. `ts_convention`, `release_z`,
+  `StreamFieldInfo`, `PreflightContext` incl. `ts_convention`, `release_z`,
   `statistics_weights()`, `field_units`, `field_has_depth`, `mesh_cut`,
   `beaching_enabled`, `z_levels_full`, `bed_stepped`, `depth_is_water`,
   `bed_layer`, and `mesh_share()`);
@@ -98,9 +98,10 @@
   `n_j` solar time and `lon_geo`/`lat_geo` geographic arrays rendered only when
   read), `post_step` status proposals with property writes (cast to the
   property dtype, under a `mask.<name>` output when `write_when` gives one;
-  calendar scalars and write arrays rendered only when used, so the older
-  drivers keep their text), `velocity_add` drivers, the `velocity_lock` driver
-  (returning `(alpha, kh_scale)` per particle), and the `post_resolve` driver
+  calendar scalars and write arrays rendered only when used, so other drivers
+  keep their text), `velocity_add` drivers, the `velocity_lock` drivers
+  (state-kind returning `(alpha, kh_scale)` per particle, or field-kind
+  returning `alpha` per stage), and the `post_resolve` driver
   (post-resolution property writes with pre-activation baseline inputs).
   Notes: [backends.md](../backends.md).
 - **`backends/numba/rk_driver.py`** — the generic RK driver (`generic_step`,

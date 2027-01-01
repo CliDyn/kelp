@@ -120,7 +120,8 @@
   [numerics/diffusion_and_beaching.md](../numerics/diffusion_and_beaching.md); user guide
   [../diffusion/varying_in_3d.md](../../diffusion/varying_in_3d.md).
 - **`readers/_az.py`** — shared `diffusion.var_az` helper for side-velocity readers
-  (`mitgcm`, `mom6`, `icon`, `oceananigans`, `lonlat_centre`, `roms`): `wanted`,
+  (`mitgcm`, `mom6`, `icon`, `oceananigans`, `lonlat_centre`, `roms`; `nemo` uses
+  `off_interfaces`): `wanted`,
   `off_interfaces`, `off_levels`, `AzField`, `with_az`, `read_az`, `record_az`,
   and `check_az`. Notes: [readers/cgrid.md](../readers/cgrid.md); reader guide
   [../writing_a_cgrid_reader/records.md](../../writing_a_cgrid_reader/records.md).
@@ -141,12 +142,12 @@
   [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/_tiles.py`** — grids stored as several tiles: `corners_from_sw`,
   `join_corners`, `sides_across`, `without_corner`, `tile_dim`, `tiles_first`. Used by
-  `readers/_records.py` and `readers/mitgcm/`. Notes:
+  `readers/_records.py`, `readers/mitgcm/` and `readers/icon/`. Notes:
   [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/_records.py`** — files and records of readers with speeds on the cell
   sides: `files`, `open_raw_file`, `is_time`, `decode`, `join`, `held`, `holders`,
-  `with_dims`, `open_scalars`, `side_speeds`, `cell_scalars`. Used by all C-grid readers and
-  `readers/lonlat_centre/`. Notes: [readers/cgrid.md](../readers/cgrid.md).
+  `with_dims`, `open_scalars`, `side_speeds`, `cell_scalars`. Used by all C-grid readers,
+  `readers/lonlat_centre/` and `readers/fvcom/`. Notes: [readers/cgrid.md](../readers/cgrid.md).
 - **`readers/structured.py`** — maps a logically rectangular grid onto a quad
   `Mesh` (a quad of four neighbouring cell centres is kept only when all four are
   wet; the nodes are the wet cell centres that belong to at least one such quad).
