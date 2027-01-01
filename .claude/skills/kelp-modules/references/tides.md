@@ -40,5 +40,8 @@ modules:
    the ratio of the depths. Compare the depths where the result hangs on it.
 10. With `buoyancy.resuspend` and `iceberg` the tide is in the stress on the bed and in the water around the berg. Set
    `slip_background` of a berg without the tides then.
-11. Say in the result: the atlas and its citation (`tides_reference` in the output), one current for the whole depth, no
+11. **Say what the sum cannot do.** A model with tides has another slow current too, in shallow seas above all. There the
+    section gives the speed, the length of the way and the place within hours, not a better place after days: for that the
+    owner needs a model run with tides (`docs/tides.md` §6, numbers in §8).
+12. Say in the result: the atlas and its citation (`tides_reference` in the output), one current for the whole depth, no
     friction at the bed, no tidal mixing, the speed as in the atlas, `tides_missing_steps`.

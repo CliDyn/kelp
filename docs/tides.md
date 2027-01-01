@@ -229,6 +229,10 @@ On the other meshes:
 - **No friction at the bed.** The real tidal current gets weaker and turns in the last metres to tens of metres above
   the bed.
 - **No internal tides**, which move water at depth in the opposite direction to the water above.
+- **What the tide does to the slow current of the model.** A model run with tides also has another current between the
+  tides, in shallow water above all. In the test of §8 it was weaker than without tides, with a steady part of about
+  1 cm/s that the tide leaves behind. The sum cannot give this. Use the section for the speed of the water, the length of the way and the place within the first
+  hours. For the place after days in a shallow sea with strong tides, take a model run with tides (numbers in §8).
 - **No tidal mixing.** Add it with [diffusion.md](diffusion.md) when it matters.
 - **Warning: the current of the atlas is not adapted to the depth of the mesh.** The same tide moves the same water, so
   its current is faster where the water is shallower: where the mesh has 50 m and the atlas 100 m, the current should be
@@ -302,7 +306,22 @@ Compared:
 - the current from FES2014 with the hourly tidal current that the Copernicus Marine Service computes from the same atlas
   (product GLOBAL_ANALYSISFORECAST_PHY_001_024), over 15 days in January 2026. With all 34 constituents the rms
   difference is 0.2 cm/s (Bay of Biscay) to 0.6 cm/s (Yellow Sea, at 31 cm/s), with 18 of them 0.6 to 1.6 cm/s. With the
-  largest eight the correlation is 0.988 to 0.998.
+  largest eight the correlation is 0.988 to 0.998;
+- two runs of FESOM-C for the southern North Sea over 15 days in February, one with the tide at its open boundary and one
+  without, where the water is deeper than 10 m. The tide of the model is 32 cm/s (rms), and 11 cm/s of it are left when
+  that of FES2014 is taken off. 3000 particles over 12 days, the median distance to those in the run with tides:
+
+| Current | 6 hours | 1 day | 6 days | 12 days | Way in 12 days |
+|---|---|---|---|---|---|
+| run with tides | | | | | 301 km |
+| run without tides | 2.7 km | 2.3 km | 10.9 km | 7.1 km | 65 km |
+| run without tides + FES2014 | 1.5 km | 2.1 km | 11.6 km | 7.9 km | 291 km |
+| slow current of the run with tides | 2.5 km | 1.1 km | 2.6 km | 4.8 km | 40 km |
+| the same + FES2014 | 1.1 km | 0.4 km | 1.9 km | 2.7 km | 283 km |
+| the same + the tide of the model itself | 0.0 km | 0.0 km | 0.1 km | 0.2 km | 308 km |
+
+  The last row is the error of the sum itself. The table is for depth-mean currents in 2-D; in 3-D all distances are the
+  same to 0.1 km. The slow current of the two model runs differs, and no tide that is added can change that.
 
 ## 9. References
 

@@ -1314,7 +1314,8 @@ particle ends as \code{outside}. With \conf{numerics.beaching}, \conf{criteria: 
 \conf{min\_wet\_steps: 1} such a step is taken back and the particle stays in the water.
 
 \paragraph{What is left out.} The change of the sea level, the friction layer at the bed for the motion of the particles, internal tides and tidal mixing. The current is
-\emph{not adapted to the depth of the mesh}: where the mesh is half as deep as the atlas the true current is about twice as fast. In-run statistics of $u$ and $v$ are
+\emph{not adapted to the depth of the mesh}: where the mesh is half as deep as the atlas the true current is about twice as fast. A model run with tides
+also has another slow current, in shallow water above all, which the sum cannot give: the place of a particle after days is then no better than without the tide. In-run statistics of $u$ and $v$ are
 refused, as with every added velocity.
 
 \begin{lstlisting}[style=cfg,caption={The section \conf{modules.tides}.},label={lst:surf-tides-cfg}]
