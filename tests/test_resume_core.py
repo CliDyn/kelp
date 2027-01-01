@@ -146,6 +146,7 @@ def test_compat_record_unchanged(tmp_path):
             d.pop(key, None)
         d.pop("resume", None)
         d.pop("max_wall_minutes", None)
+        d.pop("fill_gaps", None)
         d.pop("stop_every", None)
         d.pop("prefetch_background", None)     # a later operational key, skipped too
         d.pop("output_float32", None)          # a later output key, skipped too

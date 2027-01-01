@@ -237,7 +237,7 @@ def test_stop_start_date_check_follows_an_irregular_axis(tmp_path):
                                 temporal_interp=True),
         mesh=MeshConfig(type="fesomc", meshpath=str(nc)),
         data=DataConfig(ncinput=str(nc), inicloud=str(seeds), output_path="",
-                        time_averaging="instant"),
+                        time_averaging="instant", fill_gaps=True),
         time=TimeConfig(start_time_idx=0, n_steps=1, num_runs=3,
                         run_interval=1, on_exhausted="stop",
                         start_date="2020-01-01T00:30"))
