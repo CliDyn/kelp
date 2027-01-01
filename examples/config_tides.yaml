@@ -21,6 +21,9 @@ numerics:
   temporal_interp: true         # the tide itself is computed for the instant of every stage
   output_freq: 6                # a record every 2 hours; one a day would jump from phase to phase
   checkpoint_freq: 720
+  # Released near a coast, particles can be pushed onto land by the tide and are lost there. These lines
+  # take such a step back (on regional FESOM and HEALPix meshes also at the open edge): docs/tides.md §4
+  # beaching: {enabled: true, criteria: [on_failure], resuspension: auto, min_wet_steps: 1}
 
 mesh:
   type: fesom2                  # other models: docs/tides.md §7

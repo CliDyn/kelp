@@ -57,8 +57,9 @@ None runs with `integrator: rk45`. The table that decides is in `docs/capabiliti
 - `sea_ice` `pure`: not with `windage` or `stokes`.
 - `oil`: only with `stokes` (`source: waves`); it has wind drag and ice of its own.
 - `iceberg`: alone or with `tides`, and without diffusion.
-- `tides`: with `windage`, `stokes`, `oil`, `dvm`, `bgc_traits`, `buoyancy`, `iceberg`, and `sea_ice` `two_state`; not with
-  the others.
+- `tides`: with `windage`, `stokes`, `oil`, `dvm`, `bgc_traits`, `buoyancy`, `biofouling`, `regulated_sinking`, `iceberg`, and `sea_ice`
+  `two_state`; not with `sea_ice` `pure`. **Released near a coast, particles can be pushed onto land and lost: tell the
+  owner and let them choose the coast setting before the run** (`references/tides.md`, *Near a coast*).
 - With `data.eddy_velocity` (FESOM2, 3-D): no `iceberg`, no `buoyancy` with `resuspend`; `oil`, `windage` and `stokes`
   run with a warning (`docs/eddy_velocity.md` §6).
 

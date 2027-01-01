@@ -29,9 +29,8 @@ modules:
 5. `kelp info`: the block `Tides` says how much memory the atlas takes and how many release points have no value. Many
    such points mean a coast the atlas does not resolve: tell the owner, and offer `on_missing: nearest` (the tide of the
    nearest water of the atlas; a guess in fjords, wrong in lakes).
-6. On a C-grid the tide can push particles onto land, where they end as `outside`: a fifth to a third within a month of
-   those released closer than 25 km to it. For such releases propose the closed coast: `numerics.beaching` with `enabled:
-   true`, `criteria: [on_failure]`, `resuspension: auto`, `min_wet_steps: 1` (`docs/tides.md` §4).
+6. **Near a coast: explain the risk and let the owner choose** (next section). Do it when any release point lies within
+   about 25 km of land, or the question is about straits, bays, strandings or how many particles stay in a region.
 7. Compare with the same run without the section. For a mean drift take positions 24.84 h apart (or a multiple), else
    the ellipse is taken for drift. 12.42 h is not enough: the daily tide is then half-way round.
 8. A configuration to copy: `examples/config_tides.yaml`.
@@ -45,3 +44,33 @@ modules:
     owner needs a model run with tides (`docs/tides.md` §6, numbers in §8).
 12. Say in the result: the atlas and its citation (`tides_reference` in the output), one current for the whole depth, no
     friction at the bed, no tidal mixing, the speed as in the atlas, `tides_missing_steps`.
+
+## Near a coast: what the owner has to know and choose
+
+KELP does not change the coast rule by itself when `tides` is on, and prints nothing about it. So say it before the run.
+
+**What to tell the owner, in plain words:** "The atlas does not know the coastline of your model. Near land its current
+can push a particle onto land. KELP then ends that particle there, and it is missing in everything after. On real grids
+of NEMO, MITgcm, MOM6 and ICON-O this was a fifth to a third of the particles released within 25 km of land, in 28 days;
+without the tide none was lost. Released anywhere on the shelf it was 0 to 2 % in 10 days. Such a loss comes from the
+atlas and the coastline not fitting together. It is not a count of what washes ashore."
+
+| The owner wants | Setting under `numerics.beaching` | What happens to a particle that is pushed onto land |
+|---|---|---|
+| to follow the water (the usual case: transport, connectivity, residence times) | `{enabled: true, criteria: [on_failure], resuspension: auto, min_wet_steps: 1}` | its step is taken back and it goes on from where the step began: none was lost in the runs above where this was tried |
+| to see where they reach land | `{enabled: true, criteria: [on_failure], resuspension: never}` | it stays there as `beached`; an upper limit, not a forecast of strandings |
+| to leave it as it is | no section | it ends as `outside`; the share of them belongs in the result |
+
+Advise the first one for releases near a coast, show the lines in the configuration, and wait for the choice. An owner
+who has already set `numerics.beaching` keeps that.
+
+- **A regional mesh of triangles or HEALPix pixels** (`fesom2`, `fesom14`, `fesomc`, `healpix`): KELP cannot tell its cut
+  edge from a coast there, and the first two settings hold particles at the open edge too. In a test, 80 of 83 released
+  within 4 km of the open edge left the region in 2 days; with the first setting none left, with the second the 80 were
+  counted as `beached`. Say so, and keep the region so large that few reach its edge. On C-grids the open edge stays open.
+- **On these meshes the current alone loses particles at the coast as well.** With the setting those stay too, so give
+  the run without tides the same setting, or the two cannot be compared.
+- A step longer than a cell can still end as `outside`: make `numerics.dt` smaller.
+- `on_missing` is another question: it says which tide holds where the atlas has land, not what happens at the coast.
+- **After the run** count `outside` and `beached` by the distance of the release from land, and give the numbers with the
+  setting used.

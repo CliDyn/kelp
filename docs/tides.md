@@ -173,7 +173,10 @@ Tides (modules.tides):
   ICON-O, and none without the tide. Released anywhere on the same shelves it was 0 to 2 % in 10 days. To keep them in
   the water, close the coast: such a step is then taken back and the particle goes on from where it began. In the same
   runs on grids of MITgcm, FESOM2, FESOM 1.4 and HEALPix no particle was lost then, and the paths of the others did not
-  change. On FESOM2 and HEALPix the setting also stops the losses that the current alone has near the coast
+  change. KELP does not close the coast by itself. With `resuspension: never` the particle stays where it met the land, as
+  `beached`; that is an upper limit and no forecast of strandings. On regional meshes of triangles or pixels (FESOM2, FESOM 1.4,
+  FESOM-C, HEALPix) both hold particles at the open edge of the mesh too, which KELP cannot tell from a coast there. Give
+  a run without tides that you compare with the same setting. On FESOM2 and HEALPix the setting also stops the losses that the current alone has near the coast
   ([beaching.md](beaching.md) §3, §6):
 
 ```yaml
