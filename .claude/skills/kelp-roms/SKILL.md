@@ -22,7 +22,7 @@ Look at the header of one file (`ncdump -h FILE`):
 6. **History or averages, how often?** With a tide take hourly history files. A daily mean cost 1.2 km (median) and 5.4 km (90 %) after a day in a tidal fjord. If the user has only daily means, say this.
 7. **`CPP_options`**: an ice shelf (`zice`), a moving bed (`SED_MORPH`) or non-hydrostatic CROCO (`NBQ_MASS`) are refused in 3-D.
 
-Real files of ROMS (Rutgers) and of one idealised CROCO run (flat bottom, no coast) were tried. Tell the user of UCLA files, or of CROCO files with a slope and a coast, that theirs would be the first, and check depths and `temp` along the tracks against the files.
+Real files of ROMS (Rutgers) and of CROCO (an idealised box; the Alboran Sea with a coast and a steep bottom) were tried. Tell the user of UCLA files that theirs would be the first, and check depths and `temp` along the tracks against the files.
 
 ## Minimal configuration (3-D)
 

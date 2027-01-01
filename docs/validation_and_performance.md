@@ -176,6 +176,7 @@ step 60 s, positions every hour. A particle moved 1.5 km (median).
 - The computed flow through the layers plus the motion of the layers gives `w` of the files to 1 to 3 % (rms).
 - Vertical mixing with `AKs` of the files keeps an evenly mixed water column even within chance (5000 particles, 23 hours).
 - One idealised CROCO run (flat bottom, no coast; https://doi.org/10.5281/zenodo.3988614): 0.02 m (median) and 3.4 m (largest) from the second program after up to 9 hours.
+- CROCO in the Alboran Sea (cells of 500 m, coast, steep bottom; https://doi.org/10.5281/zenodo.6827621): temperature along the tracks within 0.00006 °C (median) of the file, no record below the bottom in 20 hours.
 - Files of the UCLA version and of ROMS-AGRIF were tried as synthetic files only.
 
 The other checks, the errors against the time step and what was not tried: [roms/validation.md](roms/validation.md) §10, [roms/time_step.md](roms/time_step.md) §5.

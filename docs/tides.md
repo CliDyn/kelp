@@ -313,7 +313,7 @@ the largest eight.
 Compared:
 
 - the tide of the first step with a sum computed apart from KELP, on real output of FESOM2, FESOM 1.4, HEALPix, NEMO,
-  MITgcm, MOM6, ICON-O, Oceananigans, FVCOM, ROMS and a global Copernicus Marine product, in 2-D and 3-D: equal to 0.1 mm/s (MOM6,
+  MITgcm, MOM6, ICON-O, Oceananigans, FVCOM, ROMS, CROCO and a global Copernicus Marine product, in 2-D and 3-D: equal to 0.1 mm/s (MOM6,
   with dates of the year 151: 1 mm/s);
 
 - the arguments and corrections with two other programs, UTide 0.4 and pyTMD 3.1, at four dates: with the latter to

@@ -407,7 +407,7 @@ mesh in two and three dimensions. The cells are those around the interior rho po
 The lengths of the sides come from \code{pm} and \code{pn}. A side at the edge of the grid with water behind it is open. A river that enters through a side
 between land and water is found by the speed on that side in up to six records; a later flow through another such side stops the run. Layers, depth and the vertical velocity are described in
 \cref{sec:vert-moving}. The files must hold longitudes and latitudes. Runs with ice shelves or a moving bed are refused in three
-dimensions. Cells that fall dry (\code{WET\_DRY}) are read: a particle waits in the film of water the model keeps there. The reader was tried on real output of ROMS (Rutgers) and of one idealised CROCO run without slope and coast; files of the UCLA version were tried as synthetic files only.
+dimensions. Cells that fall dry (\code{WET\_DRY}) are read: a particle waits in the film of water the model keeps there. The reader was tried on real output of ROMS (Rutgers) and of CROCO (an idealised box, and the Alboran Sea with a coast and a steep bottom); files of the UCLA version were tried as synthetic files only.
 History files of CROCO may hold no coordinates: \conf{mesh.meshpath} is then the grid file. The
 guide \srcfile{docs/roms.md} leads from the files to a run.
 
