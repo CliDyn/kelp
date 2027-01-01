@@ -197,8 +197,8 @@ numerics:
 - **warning**: with more than one record a day a tide of the model itself would be in the files, and KELP says so; do the
   look of §1. This line comes for every such file, also when the model has no tides.
 - **warning**: a step longer than 1/12 of the shortest period follows the tide badly (about 3600 s for the half-daily
-  tides, 1800 s for `m4`). A constituent counts here when its current over the mesh is at least a tenth of that of the
-  strongest. The run goes on.
+  tides, 1800 s for `m4`). A constituent counts here when its current in the part of the atlas around the mesh is at least a
+  tenth of that of the strongest. The run goes on.
 
 In the output `vel_u` and `vel_v` hold the current plus the tide. In 3-D `vel_w` stays the vertical velocity of the
 model; the up and down of §5 shows in `z` alone. The tide by itself is not written. The attributes `tides_atlas`,
@@ -296,8 +296,9 @@ the largest eight.
 
 - **In space**: linear between the four nodes of the atlas, on the real and the imaginary part and not on amplitude and
   phase, which jump. Near land the nodes with water share the weight. Where none of the four has water, `on_missing`
-  decides; the nearest point is found by the distance on the sphere, for east and north each on their own nodes, also
-  beyond the mesh. The files of `tpxo9_atlas` hold transports; they are divided by the depth of the same node, east and
+  decides. With `nearest` each of the four takes the value of the node with water nearest to it, and these are weighted
+  as before, so the current does not jump between them. The distance is that on the sphere, for east and north each on
+  their own nodes, also beyond the mesh. The files of `tpxo9_atlas` hold transports; they are divided by the depth of the same node, east and
   north each on their own nodes.
 - **In time**: at the instant of every stage, without interpolation in time.
 - **The slope** (§5): the rate is `ln(H(x + d) / H(x)) / dt`, with `H` the water from the surface or the ice to the bed
