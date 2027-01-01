@@ -307,9 +307,6 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
                     warnings.warn(centred_mean_text(f"{spec.prefix.removesuffix(': ')}.",
                                                     config.mesh.type, True),
                                   RuntimeWarning, stacklevel=2)
-            elif gap := missing_records(axis.source_seconds, axis.source_labels.__getitem__):
-                warnings.warn(gap_verdict(spec.prefix.removesuffix(": "), gap, fill=spec.fill_gaps),
-                              RuntimeWarning, stacklevel=2)
         except ValueError as exc:
             text = _own_keys(str(exc))
             if text == str(exc):
@@ -319,8 +316,14 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
                                    time_averaging=resolved_time_averaging(config)[0],
                                    file_dt=config.numerics.file_dt, window=declared_window(ds))
         source = EddySource(spec, eddy, axis, covered_span(axis, var, spec.time_averaging), reader)
-        out = ds.assign_coords({EDDY_POSITION: (
-            "time", record_positions(axis.seconds, source.covered, times))})
+        positions = record_positions(axis.seconds, source.covered, times)
+        if spec.time_averaging == "instant" and np.isfinite(positions).any():
+            read = int(np.floor(np.nanmin(positions))), int(np.ceil(np.nanmax(positions)))
+            gap = missing_records(axis.source_seconds, axis.source_labels.__getitem__, read)
+            if gap is not None:
+                warnings.warn(gap_verdict(spec.prefix.removesuffix(": "), gap, fill=spec.fill_gaps),
+                              RuntimeWarning, stacklevel=2)
+        out = ds.assign_coords({EDDY_POSITION: ("time", positions)})
     except BaseException:
         if eddy is not None:
             eddy.close()

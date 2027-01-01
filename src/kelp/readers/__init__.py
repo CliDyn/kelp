@@ -1416,17 +1416,22 @@ def exact_cycle(ds, file_times,
         only when (1) ``ds`` carries ``TIME_WINDOWS``; (2) ``n_time_total
         >= 2``; (3) ``file_times`` is given with at least ``n_time_total``
         entries and the coordinate has at least ``n_time_total`` rows; (4)
-        the window lengths of those records differ by more than 1 ms.
+        the window lengths of those records differ by more than 1 ms or the
+        windows leave a gap.  Without windows: only when a record is missing
+        before the last one (the usual interval is then the seam).
         Otherwise None.  The selection is by window equality, never by
         comparing the two periods: a caller keeps its legacy arithmetic
         verbatim for ``None``.
     """
     coords = getattr(ds, "coords", None)
-    if coords is None or TIME_WINDOWS not in coords:
-        return None
     n = int(n_time_total)
     if n < 2 or file_times is None or len(file_times) < n:
         return None
+    if coords is None or TIME_WINDOWS not in coords:
+        gaps = np.diff(np.asarray(file_times[:n], dtype=np.float64))
+        usual = _usual_interval(gaps)
+        # a gap before the last record is not repeated between two passes
+        return (float(gaps.sum()) + usual, usual) if gaps[-1] > 1.5 * usual else None
     win = np.asarray(coords[TIME_WINDOWS].values)
     if win.shape[0] < n:
         return None
@@ -1441,7 +1446,8 @@ def exact_cycle(ds, file_times,
                    / np.timedelta64(1, "s")).astype(np.float64)
         period = float((win[-1, 1].astype("datetime64[us]") - win[0, 0].astype("datetime64[us]"))
                        / np.timedelta64(1, "s"))
-    if lengths.max() - lengths.min() <= 1e-3:    # equal windows: legacy rule
+    # equal windows without a gap between them: legacy rule
+    if lengths.max() - lengths.min() <= 1e-3 and abs(period - lengths.sum()) <= 1e-3:
         return None
     return period, period - float(file_times[n - 1] - file_times[0])
 
@@ -1603,16 +1609,21 @@ def _stamps_centred(config, ds) -> Optional[bool]:
         return None
 
 
+def _usual_interval(gaps: np.ndarray) -> float:
+    """The median of the intervals, of two in the middle the shorter."""
+    return float(np.sort(gaps)[(gaps.size - 1) // 2])
+
+
 def missing_records(seconds, label: Callable[[int], str],
                     read: Optional[Tuple[int, int]] = None) -> Optional[str]:
     """Where an otherwise even series of records lacks one: the first interval of more than 1.5
-    times the usual one (of two the shorter; months and years differ by less), in words; None
+    times the usual one (months and years differ by less), in words; None
     without one.  ``seconds``: the stamps as the files hold them; ``label(k)``: the stamp of
     record ``k`` in words; ``read``: only between these two records."""
     if seconds is None or len(seconds) < 3:
         return None
     gaps = np.diff(np.asarray(seconds, dtype=np.float64))
-    usual = float(np.sort(gaps)[(gaps.size - 1) // 2])
+    usual = _usual_interval(gaps)
     wide = np.flatnonzero(gaps > 1.5 * usual)
     if read is not None:
         wide = wide[(wide >= read[0]) & (wide < read[1])]
@@ -1636,7 +1647,7 @@ def gap_verdict(where: str, text: str, *, fill: bool, mean: bool = False) -> str
         of the record behind the gap from the stamp that is missing.
     """
     if fill and not mean:
-        return f"{where}: data.fill_gaps: {text}; the run takes a straight line in time across the gap"
+        return f"{where}: data.fill_gaps: {text}; the run interpolates in time across the gap"
     head = f"{where}: a record is missing: {text}; "
     beside = "valid: complete files, a run on one side of the gap, or "
     if mean:
@@ -1644,13 +1655,14 @@ def gap_verdict(where: str, text: str, *, fill: bool, mean: bool = False) -> str
                          f"stamp before it, which is not there; {beside}data.time_stamp: end and "
                          "data.time_window (the length of the window) in place of "
                          "data.time_averaging, with data.fill_gaps: true")
-    raise ValueError(f"{head}{beside}data.fill_gaps: true (a straight line in time across the gap)")
+    raise ValueError(f"{head}{beside}data.fill_gaps: true (interpolation in time across the gap)")
 
 
 def check_missing_records(config, ds, *, starts: Optional[Sequence[tuple]] = None,
                           **clock) -> Optional[str]:
     """The rule on a record missing in the run's own currents, over the records that the
-    realizations from ``starts`` read.
+    realizations from ``starts`` read.  Nothing for record times that the reader or the stamp
+    options resolved: there every gap was found when the files were opened.
 
     ``clock``: ``file_times``, ``n_time_total``, ``n_steps``, ``dt``, ``time_dir``,
     ``temporal_interp``, ``on_exhausted`` and ``cyc`` of the run
@@ -1667,6 +1679,8 @@ def check_missing_records(config, ds, *, starts: Optional[Sequence[tuple]] = Non
     ValueError
         :func:`gap_verdict`.
     """
+    if _record_time_mode(config) is not None:
+        return None
     times = extract_time_info(ds)[0]
     epoch = time_axis_epoch(ds)
 
@@ -1677,12 +1691,12 @@ def check_missing_records(config, ds, *, starts: Optional[Sequence[tuple]] = Non
     if text is None:
         return None
     fill = bool(config.data.fill_gaps)
-    if starts is None:
-        return (f"data.ncinput: {text}; a run that reads both "
-                + ("fills the gap (data.fill_gaps: true)" if fill else
-                   "stops (data.fill_gaps: true fills the gap)"))
-    from ..engine.primary_cadence import records_of_start
     mean = resolved_time_averaging(config)[0] == "mean" and declared_window(ds) is None
+    if starts is None:
+        return f"data.ncinput: {text}; a run that reads both " + (
+            "interpolates across the gap (data.fill_gaps: true)" if fill and not mean else
+            "stops (docs/io_and_time/time_axis.md section 3, \"Missing records\")")
+    from ..engine.primary_cadence import records_of_start
     for start in starts:
         records, _ = records_of_start(start, n_records=len(times), mean=mean,
                                       integrator=config.numerics.integrator, **clock)

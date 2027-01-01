@@ -1697,8 +1697,8 @@ class DataConfig:
     time_stamp: Optional[str] = None
     time_window: Optional[str] = None
     time_offset: Optional[str] = None
-    # a record missing in an otherwise even series stops the run; true: a straight line in
-    # time across the gap, for the currents, the streams and the eddy-induced velocity (not
+    # a record missing in an otherwise even series stops the run; true: interpolation
+    # in time across the gap, for the currents, the streams and the eddy-induced velocity (not
     # recorded: what a run computes does not depend on it)
     fill_gaps: bool = False
     # eos80 | teos10: what the model's temperature and salinity are (only the

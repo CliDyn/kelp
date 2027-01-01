@@ -10,7 +10,7 @@ the tracker was developed privately from 2026-06.
 ### Added
 
 - **`data.fill_gaps`** (default `false`; `docs/io_and_time/time_axis.md` §3): `true` lets a run go on over a record that is missing in the
-  forcing, with one warning and a straight line in time across the gap. It holds for the currents, the auxiliary streams and the eddy-induced velocity.
+  forcing, with one warning and interpolation in time across the gap. It holds for the currents, the auxiliary streams and the eddy-induced velocity.
 
 ### Changed
 

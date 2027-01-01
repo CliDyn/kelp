@@ -297,7 +297,7 @@ second, \conf{instant} with \conf{1 h} for hourly instantaneous values.
 \paragraph{Missing records.} Where two neighbouring records lie more than 1.5 times the usual interval of the series
 apart, a record is missing, and a run that reads both is refused before any output (\fn{check\_missing\_records}); \code{kelp info} says the same. An even series of records
 far apart has no gap. The same rule holds for the auxiliary streams and the eddy-induced velocity.
-With \conf{data.fill\_gaps: true} the run goes on with one warning, and the fields are a straight line in time across
+With \conf{data.fill\_gaps: true} the run goes on with one warning, and the fields are interpolated in time across
 the gap. Under \conf{time\_averaging: mean} it is refused all the same, because the averaging window of the record behind the gap
 begins at the stamp that is missing; \conf{time\_stamp: end} with \conf{time\_window} states the window instead.
 

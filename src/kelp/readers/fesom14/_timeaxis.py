@@ -578,7 +578,17 @@ class _Rec:
 
 
 #: the last way out of the refusals of a gap
-_FILL_FIX = ", or set data.fill_gaps: true (a straight line in time across the gap)"
+_FILL_FIX = ", or set data.fill_gaps: true (interpolation in time across the gap)"
+
+
+def _warn_filled(gaps: list, recs: List[_Rec], variable: Optional[str]) -> None:
+    """One warning on the gaps ``[(from, to), ...]`` that ``data.fill_gaps`` lets pass."""
+    if gaps:
+        head = recs[0].path if variable is None else f"variable {variable!r}"
+        more = f" ({len(gaps)} gaps, this is the first)" if len(gaps) > 1 else ""
+        warnings.warn(f"{head}: data.fill_gaps: no record covers {_iso(gaps[0][0])} to "
+                      f"{_iso(gaps[0][1])}{more}; the run interpolates in time across the gap",
+                      RuntimeWarning, stacklevel=2)
 
 
 def _regular_gap(recs: List[_Rec], window: Optional[str], gap) -> str:
@@ -608,6 +618,7 @@ def _check_tiling(recs: List[_Rec], variable: Optional[str],
     :func:`resolve_stamps`): the messages name only the records' path, the
     dataset's label.
     """
+    filled = []
     for r, n in zip(recs[:-1], recs[1:]):
         if _same(r.end, n.start):
             continue
@@ -616,6 +627,7 @@ def _check_tiling(recs: List[_Rec], variable: Optional[str],
         if n.start > r.end:
             regular = _regular_gap(recs, window, lambda a, b: b.start - a.end)
             if fill and not regular:
+                filled.append((r.end, n.start))
                 continue
             note = (short_gap_note
                     if n.start - r.end < timedelta(days=1) else "")
@@ -650,6 +662,7 @@ def _check_tiling(recs: List[_Rec], variable: Optional[str],
             f"record at {_iso(r.instant)} (window {_iso(r.start)} – "
             f"{_iso(r.end)}, {r.path}) and the record at {_iso(n.instant)} "
             f"(window {_iso(n.start)} – {_iso(n.end)}, {n.path}); {fix}")
+    _warn_filled(filled, recs, variable)
 
 
 def _check_cadence(recs: List[_Rec], step, variable: Optional[str],
@@ -659,6 +672,7 @@ def _check_cadence(recs: List[_Rec], step, variable: Optional[str],
     ``variable=None``: the single-axis wording of :func:`_check_tiling`;
     ``window``: as for :func:`_regular_gap`.
     """
+    filled = []
     for r, n in zip(recs[:-1], recs[1:]):
         expected = step(r.instant)
         if _same(n.instant, expected):
@@ -668,6 +682,7 @@ def _check_cadence(recs: List[_Rec], step, variable: Optional[str],
         if n.instant > expected:
             regular = _regular_gap(recs, window, lambda a, b: b.instant - step(a.instant))
             if fill and not regular:
+                filled.append((r.instant, n.instant))
                 continue
             if variable is None:
                 head = f"{r.path}: gap"
@@ -695,6 +710,7 @@ def _check_cadence(recs: List[_Rec], step, variable: Optional[str],
             f"expected at {_iso(expected)} (data.time_window cadence); "
             "check data.time_window, or leave one of the overlapping files "
             "out")
+    _warn_filled(filled, recs, variable)
 
 
 def _to_axis(recs: List[_Rec], means: bool, source: str) -> ResolvedAxis:

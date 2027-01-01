@@ -240,7 +240,7 @@ interpolation mode and the end record of the last step in discrete mode):
   interpolated linearly in time. The module has no key for this limit.
 - The records must be evenly spaced: `max(Δt) − min(Δt) <= 60 s`, or all one
   calendar month apart, or all one calendar year apart. A missing record is
-  refused, and so is a change of the interval.
+  refused, also with `data.fill_gaps: true`, and so is a change of the interval.
 
 Calendar months differ in length, so they need `numerics.temporal_interp: true`;
 with RK2 and RK4, `dt` must land on every record

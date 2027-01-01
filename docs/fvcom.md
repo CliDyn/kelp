@@ -163,7 +163,7 @@ modules:
 | `omega is not in the files` | `mode.w_source: continuity` computes it, `zero` goes without, §3 |
 | `viscofh ... var_kh_factor` | the coefficient of the model's namelist, §6 |
 | `km is a viscosity, the mixing of momentum` (warning) | `var_az: kh`, §6 |
-| `... days lie between the stamps ... Where a record is missing` (warning) | a file of the period is missing: add it, §4 |
+| `a record is missing: ... lie between the stamps ...` | a file of the period is missing: add it, §4 |
 | `ww is the vertical velocity in space` | remove `mode.var_w` |
 | `set mode.var_u and mode.var_v together`, `... lie along other axes` | a whole pair: `u`, `v`, or `u_EAST`, `v_NORTH`, or `ua`, `va` |
 | `... asks for a layer below the surface, and ... has no layers`, `... the mean over the layers, and ...` | files with `u`, `v` on the layers, or remove the key, §2 |

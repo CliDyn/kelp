@@ -1302,7 +1302,7 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                     texts.append(check_mean_stamps(axis.source_seconds, axis.months,
                                                    axis.source_labels, rng, name=name,
                                                    n_records=n_rec))
-                elif rng.size and (gap := missing_records(
+                elif spec.time_averaging == "instant" and rng.size and (gap := missing_records(
                         axis.source_seconds, axis.source_labels.__getitem__,
                         (int(rng[0]), int(rng[-1])))):
                     texts.append(gap_verdict(where, gap, fill=spec_run.fill_gaps))

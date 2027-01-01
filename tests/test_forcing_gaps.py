@@ -96,7 +96,7 @@ def test_filled_it_is_a_straight_line_in_time(tmp_path):
     assert info.code == ran.code == kelp("run", whole).code == 0, info.err
     text, = [t for t in ran.warned if "lie between" in t]
     assert text.startswith("data.ncinput: data.fill_gaps: 2 days lie between the stamps 2010-01-04")
-    assert "straight line in time" in text
+    assert "interpolates in time" in text
     assert info.err.splitlines() == [f"warning: {text}"]
     lon = _lon(whole)
     assert np.ptp(lon) > 0.2
@@ -120,7 +120,9 @@ def test_a_mean_behind_the_gap_needs_its_window(tmp_path):
     filled = _config(tmp_path / "fill", case, fill_gaps=True, **clock)
     info, ran = _both(filled)
     assert info.code == ran.code == kelp("run", whole).code == 0, info.err + ran.err
-    assert len([t for t in ran.warned if "lie between" in t]) == 1
+    text, = {t for t in ran.warned if "data.fill_gaps" in t}
+    assert "no record covers 2010-01-04T00:00:00 to 2010-01-05T00:00:00; the run interp" in text
+    assert text in info.warned
     np.testing.assert_allclose(_lon(filled), _lon(whole), atol=1e-9)
     plain = kelp("info", _config(tmp_path / "plain", case, **clock))
     assert plain.code == 1 and "gap — no record covers" in plain.err
@@ -213,8 +215,9 @@ def test_a_gap_in_a_stream(tmp_path, clock):
     assert "data.fill_gaps: true" in info.err
     _, ran = _both(_windy(tmp_path, gap, out="filled.nc", fill_gaps=True))
     assert ran.code == 0, ran.err
-    text, = [t for t in ran.warned if "lie between" in t]
-    assert text.startswith("data.aux_streams.atmos: data.fill_gaps: 2 hours lie between ")
+    texts = {t for t in ran.warned if "data.fill_gaps" in t}
+    assert all("data.fill_gaps: " + ("2 hours lie between " if "time_averaging" in clock and
+               clock["time_averaging"] else "no record covers ") in t for t in texts) and texts
     whole = _wind(tmp_path / "all.nc", missing=(), **clock)
     assert kelp("run", _windy(tmp_path, whole, out="whole.nc")).code == 0
     got, want = (cyc._tracks(tmp_path / f"{n}.nc")["lon"] for n in ("filled", "whole"))
@@ -243,23 +246,27 @@ def test_what_a_gap_is(days, usual):
 # ---------------------------------------------------------------------------
 
 def test_a_gap_in_the_eddy_velocity():
-    """Snapshots and windows, refused and filled.  Mutant: the line drawn without a word."""
+    """Snapshots and windows, refused and filled; snapshots that the currents do not reach go.
+    Mutants: the line drawn without a word; the whole series of snapshots checked."""
     from tests import test_eddy_velocity_time as eddies
     stamps = np.delete(eddies.every_day("2005-02-01", 7), 3)
     want = eddies.every_day("2005-02-02", 3)
 
-    def attach(clock, fill):
+    def attach(clock, fill, want=want):
         from kelp.readers._eddy import attach_eddy_velocity
         config = eddies._config("instant", eddies.eddy(**clock))
         config.data.fill_gaps = fill
-        ds = xr.Dataset({"unod": ("time", np.zeros(3))}, {"time": ("time", want)})
+        ds = xr.Dataset({"unod": ("time", np.zeros(want.size))}, {"time": ("time", want)})
         attach_eddy_velocity(ds, eddies.Memory(stamps, np.arange(6.0)), eddies.MESH, config)
 
     for clock in ({"time_averaging": "instant"}, {"time_stamp": "instant", "time_window": "1 d"}):
         with pytest.raises(ValueError, match=f"^{eddies.HEAD}.*data.fill_gaps: true"):
             attach(clock, False)
-        with pytest.warns(RuntimeWarning, match="data.fill_gaps: 2 days lie between"):
+        with pytest.warns(RuntimeWarning, match="data.fill_gaps: (2 days lie|no record covers)"):
             attach(clock, True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        attach({"time_averaging": "instant"}, False, eddies.every_day("2005-02-01", 2))
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +292,29 @@ def test_windows_of_an_output_schedule(split):
         ("1948-04-01T00:00:00", "1948-05-01T00:00:00")]
 
 
+@pytest.mark.parametrize("days", [(0, 2), (0, 2, 4, 5)])
+def test_a_declared_gap_is_told_whatever_the_intervals(days):
+    """Two records, or more wide intervals than usual ones.  Mutant: told by the median only."""
+    from tests.test_fesom14_timeaxis import plain
+    days = plain("a.nc", "days since 1950-01-01", list(days))
+    for stamp in ("start", "instant"):
+        with pytest.warns(RuntimeWarning, match="data.fill_gaps: no record covers"):
+            _axis([days], True, stamp, "1 d")
+
+
+def test_a_long_first_window_is_no_gap(tmp_path):
+    """Windows that touch hold every record, whatever their lengths.  Mutant: the intervals of
+    resolved records looked at."""
+    from kelp.core.config import AppConfig, DataConfig, MeshConfig
+    from kelp.readers import check_missing_records
+    ds = xr.Dataset(coords={"time": np.datetime64("2001-01-01", "s")
+                            + (86400 * np.array([45, 105, 135.5])).astype("timedelta64[s]")})
+    for kind, told in (("fesom14", False), ("fesom2", True)):
+        config = AppConfig(mesh=MeshConfig(type=kind),
+                           data=DataConfig(time_averaging=None if kind == "fesom14" else "instant"))
+        assert bool(check_missing_records(config, ds)) == told
+
+
 def test_a_wrong_window_is_no_gap():
     """Daily records and a window of an hour: refused with the key too.  Mutant: accepted."""
     from tests.test_fesom14_timeaxis import plain
@@ -304,6 +334,22 @@ def test_the_cycle_of_months_with_one_missing():
     ds = apply_time_options(ds, data, "fesom2")
     period, seam = exact_cycle(ds, extract_time_info(ds)[0], 11)
     assert period == 365 * DAY and seam == 31 * DAY
+
+
+@pytest.mark.parametrize("window", ["1 d", None])
+def test_a_gap_before_the_last_record_is_not_repeated(window):
+    """Days 1, 2, 3 and 5 of a cycle of five days, as means and as snapshots.  Mutant: the last
+    interval repeated between two passes (six days)."""
+    from kelp.core.config import DataConfig
+    from kelp.readers import apply_time_options, exact_cycle, extract_time_info
+    ds = xr.Dataset(coords={"time": np.array(["2001-01-01", "2001-01-02", "2001-01-03",
+                                              "2001-01-05"], dtype="datetime64[ns]")})
+    if window:
+        ds = apply_time_options(ds, DataConfig(ncinput="a", time_stamp="start", time_window=window,
+                                               fill_gaps=True), "fesom2")
+    assert exact_cycle(ds, extract_time_info(ds)[0], 4) == (5 * DAY, DAY)
+    even = ds.isel(time=slice(3))
+    assert exact_cycle(even, extract_time_info(even)[0], 3) is None
 
 
 def test_a_flow_sampler_refuses_what_the_run_refuses(tmp_path):
