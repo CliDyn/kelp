@@ -18,8 +18,9 @@ Configuration (``modules.tides``)::
 The model must not have had tides of its own: with them the tide would count twice.  KELP cannot see that.
 
 The tide of an atlas is the mean over the depth, and every particle gets it, whatever its depth.  Water
-that moves with it over a sloping bed keeps its share of the depth: in a 3-D run the module gives
-the matching vertical speed (:func:`keep_share`), so that a particle does not run into the slope.
+that moves with it over a sloping bed keeps its share of the depth: in a 3-D run on z-levels the module gives
+the matching vertical speed (:func:`keep_share`), so that a particle does not run into the slope.  On sigma
+layers the steps of the run keep that share themselves.
 
 Where the atlas has no value (land in the atlas, sea in the model) the tide is 0, or with ``on_missing: nearest``
 that of the nearest point of the atlas with a value.  Such steps are counted in ``tides_missing_steps`` either way.
@@ -119,7 +120,7 @@ class Tides:
         #: None: all constituents of the folder
         self.constituents = None if constituents is None else tuple(constituents)
         self.on_missing = on_missing
-        #: a 3-D run, set by for_run; None before it
+        #: a 3-D run on z-levels, where the module gives a vertical speed; set by for_run, None before it
         self.deep = deep
 
     @classmethod
@@ -145,7 +146,7 @@ class Tides:
 
     def for_run(self, shape) -> "Tides":
         """A copy for the shape of the run."""
-        return type(self)(self.atlas, self.path, self.constituents, self.on_missing, shape.vertical != "2d")
+        return type(self)(self.atlas, self.path, self.constituents, self.on_missing, shape.vertical not in ("2d", "sigma"))
 
     def harmonics(self) -> Tuple[str, str, Optional[Tuple[str, ...]], str]:
         """The atlas, its folder and the constituents (None: all of the folder) and what holds where the atlas

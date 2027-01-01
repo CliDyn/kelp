@@ -87,7 +87,7 @@ modules:
     (checked even when `algae_units` or `npp_units` is set).
   - Refused with `modules.oil` (rule `oil_biofouling`, regardless of
     `oil.vertical`) and with any other writer of `velocity.vertical`
-    (`buoyancy`, `dvm`, `regulated_sinking`; rule `vertical_biofouling`).
+    (`buoyancy`, `dvm`, `regulated_sinking`; not `tides`; rule `vertical_biofouling`).
     Refused with `iceberg`, as every module. Allowed with `bgc_traits`,
     `windage`, `stokes` and `sea_ice` with `mode: two_state`.
   - Declares `reads_ts_convention() = True`: setting `data.ts_convention:

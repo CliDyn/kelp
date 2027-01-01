@@ -68,7 +68,7 @@ modules:
     `cf_latlon` stream fields are refused).
   - Refused with `modules.oil` (rule `oil_regulated`, regardless of
     `oil.vertical`), with `modules.iceberg` and with any other writer of `velocity.vertical`
-    (`buoyancy`, `dvm`, `biofouling`; rule `vertical_regulated`). Allowed with
+    (`buoyancy`, `dvm`, `biofouling`; not `tides`; rule `vertical_regulated`). Allowed with
     `bgc_traits`, `sea_ice` with `mode: two_state` and the modules `windage` and `stokes`.
   - Does not read `data.ts_convention`.
   - Automatically emits `OuterGuard("layer crossing", ...)` and (with `A_z`

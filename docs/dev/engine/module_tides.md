@@ -41,7 +41,9 @@ bed of the nodes linear in the element (at least `Dmin`): `mesh.depth`, and on c
 mean of the floors of the wet cells around a corner, at rest. Readers of C-grids write the deepest neighbour or zeros
 into `mesh.depth`. It is measured from the start of the step, not centred on
 it: then a run of the tide alone keeps `z / H` exactly, and backward too. `keep_share` returns `z (exp(rate dt_sub) - 1)
-/ dt_sub`, so the number of sub-steps does not matter.
+/ dt_sub`, so the number of sub-steps does not matter. On sigma layers (`fesomc`) the steps carry `s = z / H` to the end of
+the way themselves (`integrators._sigma_carry`): there `Tides.deep` is False, the module writes no `velocity.vertical`, and
+`sample_step` is called with `deep=False`. The same rate on top would count the slope twice.
 
 **Below the ice** (`HarmonicSource.node_top`, from `numerics/ceiling.py:node_tops`; None without cavities) `H` is the
 water from the base `B` of the ice to the bed, and the kernel solves `dz/dt = a + r z` exactly over a sub-step.

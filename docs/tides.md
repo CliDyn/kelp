@@ -44,6 +44,7 @@ the current of the model.
 | MITgcm | `useOBCStides = .TRUE.` in `data.obcs` (open boundaries), or a `tidePotFile` in `data.exf` (potential) |
 | MOM6 | `TIDES = True`, or `OBC_TIDE_N_CONSTITUENTS` above 0 (open boundaries), in `MOM_parameter_doc` |
 | ICON-O | `use_tides = .TRUE.` in `&ocean_forcing_nml` |
+| FESOM-C | `key_obc = T` in `fv_run.dat` with the constituents in `Harmonics_tf` (open boundaries), or `T_potential = T` |
 | Oceananigans | the script of the run: a tidal forcing or a tidal speed at its open boundaries |
 | Copernicus Marine | the manual of the product. In the merged surface currents (SMOC) `uo` and `vo` are without tides, `utotal` and `vtotal` hold them. Products for one shelf sea often hold the tide |
 | HEALPix stores | the settings of the model the store was made from |
@@ -201,7 +202,9 @@ The atlas gives one current for the whole depth. Every particle gets it, whateve
 The water that moves up a slope with the tide is squeezed, and it moves down again when the tide turns. A particle that
 only went sideways would run into the slope. The module therefore keeps the share of the depth: a particle half-way
 between surface and bed stays half-way while the tide carries it. The depth comes from the nodes of the mesh, linear in
-the element. On a C-grid the depth at the corner of a cell is the mean of the floors of the wet cells around it.
+the element. On a C-grid the depth at the corner of a cell is the mean of the floors of the wet cells around it. On the sigma
+layers of FESOM-C the step itself keeps that share, with the sea level of the model; the module adds the sideways current
+alone, and of the points below only the first holds.
 
 - Only the way of the tide counts. The current of the model has its own vertical velocity.
 - The depth used here is smooth, the bed of a run is a staircase: every cell has its own flat bed, and a step of it is a
@@ -242,9 +245,11 @@ The module runs forward and backward, with `euler`, `rk2` and `rk4`:
 | FESOM2, FESOM 1.4, HEALPix (`mesh.healpix_geometry: dual`) | yes | yes |
 | C-grids on z-levels: NEMO (`cgrid`), MITgcm, MOM6, ICON-O, Oceananigans, and `lonlat_centre` | yes | yes |
 | ROMS, CROCO | yes, for a run without tides of its own | refused |
-| FVCOM, FESOM-C, NEMO at the T-points | refused | refused |
+| FESOM-C | yes, for a run without tides of its own | yes, for a run without tides of its own |
+| FVCOM, NEMO at the T-points | refused | refused |
 
-ROMS, FVCOM and FESOM-C are used for coasts, where the model has the tide itself as a rule.
+ROMS, FVCOM and FESOM-C are used for coasts, where the model has the tide itself as a rule. On tidal flats a run without
+tides never falls dry, and the atlas knows no flats: do not use the sum there.
 
 | Together with | |
 |---|---|
@@ -253,7 +258,7 @@ ROMS, FVCOM and FESOM-C are used for coasts, where the model has the tide itself
 | `sea_ice` with pure ice | refused: the particles follow the ice, not the water |
 | `buoyancy` with `resuspend` | runs; the stress on the bed is that of the model current and the tide together. Near the bed the tide is weaker than its mean over the depth, by the power law of Soulsby (1997) at the middle of the lowest wet layer (§8) |
 | `iceberg` | runs; the berg drifts with the tide, and the tide flows past one that is aground and melts it. Give `slip_background` for eddies alone then, not for tides. The tide moves no sea ice: a berg held by it follows the ice of the model |
-| `biofouling`, `regulated_sinking` in 3-D | refused: they need to be the only ones that move a particle up and down |
+| `biofouling`, `regulated_sinking` | runs; the particle sinks or rises through the water, and the tide carries the water with it |
 | in-run statistics of `u`, `v` | refused, as with every added velocity: they would show the current without the tide |
 | `rk45` | refused in this version |
 

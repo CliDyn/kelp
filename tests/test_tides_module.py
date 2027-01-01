@@ -92,7 +92,7 @@ def test_declaration():
 
 @pytest.mark.parametrize("kw,text", [
     (dict(mesh="fvcom"), "tides_other"),
-    (dict(mesh="side", vertical="terrain"), "tides_other"), (dict(mesh="fesomc", vertical="sigma"), "tides_other"),
+    (dict(mesh="side", vertical="terrain"), "tides_other"), (dict(mesh="fvcom", vertical="sigma"), "tides_other"),
     (dict(integrator="rk45"), "rk45")])
 def test_runs_refused(kw, text):
     with pytest.raises(ValueError) as exc:
@@ -124,7 +124,7 @@ def _others(name):
             "sea_ice": {"mode": "pure", "conc_var": "a_ice"}}[name]
 
 
-@pytest.mark.parametrize("name", ["dvm", "buoyancy"])
+@pytest.mark.parametrize("name", ["dvm", "buoyancy", "biofouling", "regulated_sinking"])
 def test_runs_with(name):
     """The vertical speeds of the two modules add up."""
     r = _resolve(others={name: _others(name)}, vertical="z_level")
@@ -132,10 +132,9 @@ def test_runs_with(name):
 
 
 @pytest.mark.parametrize("name,vertical,text", [
-    ("biofouling", "z_level", "biofouling"), ("regulated_sinking", "z_level", "regulated_sinking"),
     ("sea_ice", "2d", "velocity")])
 def test_modules_refused(name, vertical, text):
-    """Modules that set the whole vertical speed, and particles that are ice."""
+    """Particles that are ice."""
     with pytest.raises(ValueError) as exc:
         _resolve(others={name: _others(name)}, vertical=vertical, uv_interp="barycentric",
                  sample_interp="barycentric", var_uv_set=True, clock_declared=True)

@@ -230,9 +230,10 @@ ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("tides_healpix", "numba", "healpix", "*", "*", "*", "tides", True, _TIDES),
     CapabilityRow("tides_side_2d", "numba", "side", "2d", "*", "*", "tides", True, _TIDES),
     CapabilityRow("tides_side_z", "numba", "side", "z_level", "*", "*", "tides", True, _TIDES),
+    CapabilityRow("tides_fesomc", "numba", "fesomc", "*", "*", "*", "tides", True, _TIDES),
     CapabilityRow("tides_other", "*", "*", "*", "*", "*", "tides", False,
-                  "tidal currents of an atlas are added on the meshes of FESOM2, FESOM 1.4 and HEALPix and, in "
-                  "2-D and on z-levels, on meshes with velocities on the cell sides"),
+                  "tidal currents of an atlas are added on the meshes of FESOM2, FESOM 1.4, FESOM-C and HEALPix "
+                  "and, in 2-D and on z-levels, on meshes with velocities on the cell sides"),
     CapabilityRow("side_terrain", "numba", "side", "terrain", "*", "*",
                   "buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, "
                   "bgc_traits, windage, stokes, oil, sea_ice/two_state", True,

@@ -183,7 +183,8 @@ class HarmonicSource:
         """Add the tide to the velocities of the model in ``samples`` that a module computes a force or a melt
         from (:func:`kelp.engine.velocity_terms.sample_columns`; new arrays, same keys).
 
-        The tide is the same at every depth, but at the bed, which a field asks for by a depth below every bed: there
+        The tide is the same at every depth, but at the bed, which a field asks for by the lowest layer
+        (``column_bottom``) or by a depth below every bed: there
         it is weaker by :func:`kelp.numerics.tides.power_law_share` at the middle of the lowest wet layer of the
         nearest node, or of the cell with velocities on the cell sides.  Nothing is added where the model or the atlas has no value."""
         from ..numerics.stream_sampling import _BELOW_EVERY_BED
@@ -195,8 +196,10 @@ class HarmonicSource:
         u, v, _ok = self.current(t_start, state.lon, state.lat, sel, getattr(mesh, "rotation_angles", None))
         for f in fields:
             share = 1.0
-            at_bed = (np.zeros(sel.size, dtype=bool) if f.depth_from is None
-                      else sel & (np.asarray(state.extras[f.depth_from]) >= _BELOW_EVERY_BED))
+            if f.depth_from is None:
+                at_bed = sel & (f.evaluator == "column_bottom")
+            else:
+                at_bed = sel & (np.asarray(state.extras[f.depth_from]) >= _BELOW_EVERY_BED)
             if at_bed.any():
                 share = np.ones(sel.size)
                 share[at_bed] = self._share_at_bed(mesh, state.lon[at_bed], state.lat[at_bed])
@@ -212,7 +215,7 @@ class HarmonicSource:
         if self._bed_share is None:
             if mesh.sides is None:
                 from ..numerics.column_mean import column_table
-                table = column_table(mesh, "node", len(mesh.z_levels) - 1)
+                table = column_table(mesh, "node", mesh.sigma.size - 1)
                 wet, bed = table.last >= 0, table.bed
                 top = table.z[np.maximum(table.last, 0)]
             else:

@@ -10,7 +10,7 @@ the tracker was developed privately from 2026-06.
 ### Added
 
 - **Tidal currents from an atlas** (`modules.tides`; `docs/tides.md`): the tidal current of FES2014 or TPXO (9, 10) is added to the current of a model run without tides, at the time and
-  the place of every particle, in 2-D and 3-D, forward and backward, also below ice shelves, in the stress that lifts sediment and around icebergs. All constituents of the folder or a list. Where the atlas has land there is no tide, or with `on_missing: nearest` that of its nearest water. It runs on FESOM2, FESOM 1.4 and HEALPix, and on NEMO, MITgcm, MOM6, ICON-O, Oceananigans and Copernicus Marine products on their z-levels. KELP brings no atlas: getting one and the permission to use it is up to you.
+  the place of every particle, in 2-D and 3-D, forward and backward, also below ice shelves, in the stress that lifts sediment and around icebergs. All constituents of the folder or a list. Where the atlas has land there is no tide, or with `on_missing: nearest` that of its nearest water. It runs on FESOM2, FESOM 1.4, FESOM-C and HEALPix, and on NEMO, MITgcm, MOM6, ICON-O, Oceananigans and Copernicus Marine products on their z-levels. KELP brings no atlas: getting one and the permission to use it is up to you.
 
 ## [1.8.0] - 2026-12-31
 

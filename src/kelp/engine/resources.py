@@ -64,8 +64,9 @@ class ModuleSel:
 
 @dataclass(frozen=True)
 class WriterSel:
-    """Selects an active module that writes ``resource``."""
+    """Selects an active module that writes ``resource``, without those named in ``but``."""
     resource: str
+    but: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,9 @@ _WITH_ICEBERG: Mapping[str, str] = MappingProxyType({
                     "bgc_traits")},
 })
 
+#: a module that moves particles up and down through the water; ``tides`` moves the water with them
+_MOVES_ITSELF = WriterSel("velocity.vertical", but=("tides",))
+
 PAIR_RULES: Tuple[PairRule, ...] = (
     PairRule("lock_combined", WriterSel("velocity.lock"), FactSel("composition", ("combined",)),
              "the combined composition adds the diffusion kick inside the Euler step, where a "
@@ -141,10 +145,10 @@ PAIR_RULES: Tuple[PairRule, ...] = (
              "regulated_sinking acts only on particles in the water column"),
     *(PairRule(f"iceberg_{name}", ModuleSel("iceberg"), ModuleSel(name), reason)
       for name, reason in _WITH_ICEBERG.items()),
-    PairRule("vertical_biofouling", ModuleSel("biofouling"), WriterSel("velocity.vertical"),
+    PairRule("vertical_biofouling", ModuleSel("biofouling"), _MOVES_ITSELF,
              "biofouling sets the whole vertical velocity of its particles from their biofilm; "
              "a second vertical velocity would move them without changing the biofilm"),
-    PairRule("vertical_regulated", ModuleSel("regulated_sinking"), WriterSel("velocity.vertical"),
+    PairRule("vertical_regulated", ModuleSel("regulated_sinking"), _MOVES_ITSELF,
              "regulated_sinking sets the whole vertical velocity of its particles from their "
              "nitrate history; a second vertical velocity cannot be added to it"),
     PairRule("masked_primary_add", PrimaryMaskSel(), WriterSel("velocity.add"),
@@ -333,7 +337,7 @@ def _candidates(sel, writes: Mapping[str, FrozenSet[str]], primary_mask=None) ->
     if isinstance(sel, ModuleSel):
         return [sel.name] if sel.name in writes else []
     if isinstance(sel, WriterSel):
-        return sorted(m for m in writes if sel.resource in writes[m])
+        return sorted(m for m in writes if sel.resource in writes[m] and m not in sel.but)
     if isinstance(sel, PrimaryMaskSel):
         return [primary_mask[0]] if primary_mask is not None and primary_mask[0] in writes else []
     raise TypeError(f"modules: a pair-rule selector must be ModuleSel, WriterSel, "

@@ -170,7 +170,7 @@ Total per-particle state is `24` bytes (all carried in restarts; no random draws
   - When reading `din_var` from the primary dataset, `numerics.temporal_reconstruction: pchip` is refused. `time.on_exhausted: cycle` is allowed with either source (checking the cycle seam); `bgc_stream` repeats with the ocean ([aux_streams/repeating.md](aux_streams/repeating.md)).
 - **Incompatible modules:**
   - Refused with **`modules.oil`** (rule `oil_regulated`, regardless of `oil.vertical`): an oil particle starts at the surface as a slick rather than a cell in the water column.
-  - Refused with any other writer of `velocity.vertical` — **`modules.buoyancy`**, **`modules.dvm`**, and **`modules.biofouling`** (rule `vertical_regulated`): `regulated_sinking` sets the complete vertical sinking speed from the nitrate history, so a second vertical velocity cannot be added to it.
+  - Refused with any other writer of `velocity.vertical` — **`modules.buoyancy`**, **`modules.dvm`**, and **`modules.biofouling`** (rule `vertical_regulated`): `regulated_sinking` sets the complete vertical sinking speed from the nitrate history, so a second vertical velocity cannot be added to it. `modules.tides` is allowed: its vertical speed is that of the water, which carries the cell along.
   - Refused with **`modules.iceberg`**: every particle of such a run is a berg.
   - Compatible with `modules.bgc_traits` (writes no vertical velocity) and horizontal `velocity_add` modules (`windage`, `stokes`, subject to their own run scope).
 - **Backward runs (`mode.time_dir < 0`) are refused** before any output and in `kelp info` (`BackwardPolicy.REFUSE`), because `rs_s` integrates the forward nitrate history along the trajectory.

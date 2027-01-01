@@ -85,7 +85,7 @@ def _streams(folder):
 
 
 def _run(folder, tag, kind, mesh, data, seeds, modules, *, steps=12, dt=600.0, integrator="rk2", streams=None,
-         three_d=True, mode=None, **numerics):
+         three_d=True, mode=None, start=0, **numerics):
     """The run: every variable of its trajectory file."""
     np.savetxt(folder / f"{tag}.dat", np.asarray(seeds, float), fmt="%.17g")
     names = {"var_u": "unod", "var_v": "vnod", "var_w": "w", "var_eta": "ssh"} if kind == "fesom2" else {}
@@ -95,7 +95,7 @@ def _run(folder, tag, kind, mesh, data, seeds, modules, *, steps=12, dt=600.0, i
            "mesh": {"type": kind, "meshpath": str(mesh)},
            "data": {"ncinput": str(data), "inicloud": f"{tag}.dat", "time_averaging": "instant",
                     "output_path": f"{tag}.nc"},
-           "time": {"start_time_idx": 0, "n_steps": steps}, "modules": modules}
+           "time": {"start_time_idx": start, "n_steps": steps}, "modules": modules}
     if streams:
         doc["data"]["aux_streams"] = streams
     path = folder / f"{tag}.yaml"

@@ -1187,7 +1187,7 @@ ROMS, which follow the bottom, all four modules run (row \code{side\_terrain}), 
 Two sets of pair rules in \fn{PAIR\_RULES} (\srcfile{engine/resources.py}) enforce physical exclusivity:
 \conf{biofouling} and \conf{regulated\_sinking} are both refused alongside \conf{modules.oil}
 (\code{oil\_biofouling}, \code{oil\_regulated}) and alongside any other writer of \code{velocity.vertical}
---- namely \conf{buoyancy}, \conf{dvm}, and each other (\code{vertical\_biofouling},
+--- namely \conf{buoyancy}, \conf{dvm}, and each other, but not \conf{tides}, which moves the water (\code{vertical\_biofouling},
 \code{vertical\_regulated}) --- because each computes the complete vertical velocity of its particle from
 its own internal state. By contrast, \conf{bgc\_traits} writes no velocity and combines freely with
 \conf{buoyancy}, \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{sea\_ice},
