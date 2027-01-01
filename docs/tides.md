@@ -257,8 +257,8 @@ The module runs forward and backward, with `euler`, `rk2` and `rk4`:
 | FESOM-C, FVCOM, ROMS, CROCO | yes, for a run without tides of its own | yes, for a run without tides of its own |
 | NEMO at the T-points | refused, take `mesh.nemo_grid: cgrid` | |
 
-These four models are used for coasts, where the model has the tide itself as a rule. On tidal flats a run without
-tides never falls dry, and the atlas knows no flats: do not use the sum there.
+These four models are used for coasts, where the model has the tide itself as a rule. The sum does not make
+tidal flats fall dry and flood again, and the atlas knows no flats: do not use it there.
 
 | Together with | |
 |---|---|
@@ -301,7 +301,7 @@ the largest eight.
 Compared:
 
 - the tide of the first step with a sum computed apart from KELP, on real output of FESOM2, FESOM 1.4, HEALPix, NEMO,
-  MITgcm, MOM6, ICON-O, Oceananigans and a global Copernicus Marine product, in 2-D and 3-D: equal to 0.1 mm/s (MOM6,
+  MITgcm, MOM6, ICON-O, Oceananigans, FVCOM, ROMS and a global Copernicus Marine product, in 2-D and 3-D: equal to 0.1 mm/s (MOM6,
   with dates of the year 151: 1 mm/s);
 
 - the arguments and corrections with two other programs, UTide 0.4 and pyTMD 3.1, at four dates: with the latter to
