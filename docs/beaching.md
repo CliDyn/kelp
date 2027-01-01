@@ -392,8 +392,8 @@ single-cell side that is not closed is an open edge of a regional mesh or crop).
 **Who reaches land.** The normal velocity on a closed side is zero, so the exact
 streamline of the ocean current never crosses it; a finite Runge-Kutta step can
 still overshoot into a dry cell, as on any mesh. Wind (`modules.windage`), waves
-(`modules.stokes`), and 2-D horizontal diffusion kicks (`numerics.diffusion`)
-reach land. In 3-D, a horizontal diffusion kick onto or across land is rejected instead
+(`modules.stokes`), the tide of an atlas (`modules.tides`, [tides.md](tides.md) §4),
+and 2-D horizontal diffusion kicks (`numerics.diffusion`) reach land. In 3-D, a horizontal diffusion kick onto or across land is rejected instead
 (`nemo/vertical_and_mixing.md` section 4b), so 3-D mixing alone strands no particle under `on_failure`,
 whereas 2-D mixing does.
 

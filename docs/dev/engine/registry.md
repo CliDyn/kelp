@@ -62,6 +62,6 @@ Imports only the standard library and `kelp.core.config.resolve_composition`.
 - **Generated documentation table (`render_markdown`):** renders `ROWS` as the Markdown table embedded between markers in [../../capabilities.md](../../capabilities.md), pinned against the code by `tests/test_engine_capabilities.py::test_docs_table_is_rendered`.
 
 
-## Built-in modules (`modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/bgc_traits.py`, `modules/oil.py`, `modules/biofouling.py`, `modules/regulated_sinking.py`, `modules/iceberg.py`)
+## Built-in modules (`modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/bgc_traits.py`, `modules/oil.py`, `modules/biofouling.py`, `modules/regulated_sinking.py`, `modules/iceberg.py`, `modules/tides.py`)
 
-Ten built-in physics modules ship under `src/kelp/modules/` (each imports only `kelp.api`, NumPy, and the standard library and is loaded lazily via `BUILTIN_MODULES` when named under `modules:`). See [engine.md](../engine.md) for the per-module notes.
+Eleven built-in physics modules ship under `src/kelp/modules/` (each imports only `kelp.api`, NumPy, and the standard library and is loaded lazily via `BUILTIN_MODULES` when named under `modules:`). See [engine.md](../engine.md) for the per-module notes.
