@@ -23,8 +23,8 @@
   `edge_leastsq` and `barycentric`; a stencil member dry at the particle depth
   is a wall (on a sigma mesh every member is wet: the fields are read in the
   sigma fraction that the integrators hand them). Trap: the
-  depth-linear cores copy blocks of the layer cores on purpose (no layer kernel
-  changed) — change both together (the list is in [numerics.md](../numerics.md)).
+  depth-linear cores copy blocks of the layer cores on purpose — change both
+  together (the list is in [numerics.md](../numerics.md)).
   Notes: [numerics.md](../numerics.md); the time-blending kernel twins the fused
   integrators call: [integrators.md](../integrators.md).
 - **`numerics/vertical_uv.py`** — depth-linear u/v: the data-point table
@@ -88,7 +88,8 @@
   diffusivity (`scheme: hastings1970`; Hastings, 1970): `node_kick` on node meshes
   and `cell_kick` on C-grid meshes (`Mesh.sides`), accepting each kick at constant
   depth with the Hastings ratio and rejecting kicks onto land, across open edges,
-  into ice shelves, or below the bed so the walk ends no particle. Notes:
+  or below the bed so the walk ends no particle (ice-shelf bases are refused outside
+  the kick by `engine/ceiling.py:refuse_kicks`). Notes:
   [numerics/diffusion_and_beaching.md](../numerics/diffusion_and_beaching.md); user guide
   [../diffusion/varying_in_3d.md](../../diffusion/varying_in_3d.md).
 - **`numerics/az_substeps.py`** — the step of the vertical Az kick: `az_columns`

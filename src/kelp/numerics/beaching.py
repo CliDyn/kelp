@@ -256,8 +256,8 @@ def evaluate_beaching(state, mesh, vel, args: BeachingStepArgs, *,
         rewet = h_raw > (args.depth_min + args.rewet_hysteresis)
         # The same wetness the beaching test uses: a node the dry mask
         # marks dry is never wet, and an unknown nearest node (h_raw = inf)
-        # proves nothing (review 2026-09-22, F06: a permanently masked node
-        # with a large nominal depth released its particle every step).
+        # proves nothing (a permanently masked node
+        # with a large nominal depth would release its particle every step).
         rewet &= valid_nn & ~under_dry
         wet_streak[resusp & rewet] += 1
         wet_streak[resusp & ~rewet] = 0

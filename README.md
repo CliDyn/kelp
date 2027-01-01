@@ -260,14 +260,14 @@ annotated template: [`config.yaml`](config.yaml).
 | `Fdrift3D` | `false` | 3D tracking (also set `Fdrift2D: false`) |
 | `time_dir` | `1.0` | `+1.0` forward, `-1.0` backward (anything else is refused) |
 | `Vpuls` | `false` | FESOM-C 2D pulsation velocity |
-| `var_u`, `var_v`, `var_w`, `var_eta` | `null` (auto) | velocity / SSH variable-name overrides (`var_w` 3-D only: FESOM2 tries `w`/`wo`/`wvel`, FESOM-C uses `w` and refuses `w_cart`; both refuse a missing W before any output and in `kelp info`) |
+| `var_u`, `var_v`, `var_w`, `var_eta` | `null` (auto) | velocity / SSH variable-name overrides (`var_w` 3-D only: FESOM2 tries `w`/`wo`/`wvel`, FESOM-C uses `w` and refuses `w_cart`, FVCOM uses `omega` and refuses `ww`; all three refuse a missing W before any output and in `kelp info`) |
 | `sigma_layer` | `null` | 2D-in-3D-data: track this layer index (`0` = surface) |
 | `sigma_mean` | `false` | FESOM-C, FVCOM: thickness-weighted vertical mean instead |
 | `max_levels` | `null` (all) | 3D: keep only the first N vertical interfaces from the surface |
-| `w_positive` | `auto` | sign of the vertical velocity in the FILE: `up` / `down` / `auto` (CF attributes, else the reader default: FESOM2, FESOM-C, FVCOM, HEALPix and `lonlat_centre` `up`) |
+| `w_positive` | `auto` | sign of the vertical velocity in the FILE: `up` / `down` / `auto` (CF attributes, else the reader default: FESOM2, FESOM 1.4, FESOM-C, FVCOM, HEALPix and `lonlat_centre` `up`) |
 | `uv_vertical` | `layer` | 3-D: how u and v vary in depth, `layer` (one value per layer) / `linear` (straight lines between the centres of the layers; `docs/vertical/uv_in_depth.md` §2.1) |
 | `w_source` | `null` | 3-D: `null` = the usual way of the reader (files, or computed from the flow) / `file` / `continuity` = computed from u and v (`fvcom` without `omega`) / `zero` = the water has no vertical motion, no w needed (`docs/vertical/w.md` §3.1, §3.2) |
-| `sample_vars` | `[]` | node scalars sampled along trajectories (e.g. `[temp, salt]`) |
+| `sample_vars` | `[]` | node or cell scalars sampled along trajectories (e.g. `[temp, salt]`) |
 | `track_failure_reason` | `false` | record WHY each particle died (`failure_reason` output variable) |
 
 ### `numerics`
@@ -320,7 +320,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `seed` | `0` | counter-RNG seed (reproducible, thread- and restart-independent) |
 | `composition` | `split` | `split` / `combined` / `split_rk` (auto-resolved; `split_rk` required for `em`/`m1` + RK2/RK4) |
 | `kh_eval_position` | `end` | `split_rk` only: sample Kh at `start` or `end` of the step |
-| `az_enabled` | `false` | vertical Az diffusion (3D only): Itô-drift kick with reflective surface/bottom boundaries |
+| `az_enabled` | `false` | vertical Az diffusion (3D only): Brownian walk (`az_const`) or Metropolis-adjusted Langevin step (`var_az`) with reflective surface/bottom boundaries |
 | `az_const` | `0.0` | constant vertical diffusivity (m²/s), used when `var_az` unset |
 | `az_dt_sub_max` | `null` | longest sub-step of the vertical kick (s); unset: 300 s with `var_az`, one kick per step with `az_const` |
 | `var_az` | `null` | dataset Az variable on vertical interfaces (e.g. FESOM2 `Av`, FESOM 1.4 `Kv`, FESOM-C `snu`, FVCOM `kh`, NEMO `cgrid` `votkeavt`/`avt`/`difvho`, MITgcm `KPPdiffT`/`GGL90Kr`, MOM6 `Kd_interface`/`Kd_heat`, ICON-O `A_tracer_v_to`/`difvho`, Oceananigans `κc`, ROMS `AKs`/`AKt`, HEALPix, `lonlat_centre`; every 3-D reader, [`docs/diffusion.md`](docs/diffusion.md) §7) |
@@ -623,7 +623,7 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   - your own process as a small Python module
     ([`docs/dev/engine.md`](docs/dev/engine.md)).
 - **Forcing from other files** (`data.aux_streams`) — wind, waves, sea ice, light
-  or biogeochemistry on their own grid and time axis, from regular lon-lat files
+  or biogeochemistry on their own grid and time axis, from regular lon-lat files,
   HEALPix stores of any resolution, or stores on the run's mesh; with periodic forcing
   they repeat together with the ocean ([`docs/aux_streams.md`](docs/aux_streams.md)).
 - **Eddy-induced velocity of FESOM2** (`data.eddy_velocity`) — where a coarse
@@ -677,9 +677,14 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   ([`docs/running/resume.md`](docs/running/resume.md)). Standalone numbered
   restart files (`write_restart_file`) remain for custom chain drivers.
 
+## Use of AI models in the development
+
+KELP was developed with the help of large language models of three families, in different versions: Claude
+(Anthropic), GPT (OpenAI) and Gemini (Google). They were used to write and to check code, tests and documentation.
+
 ## Licence and citation
 
-KELP is released under the BSD 3-Clause licence (`LICENSE`).
+KELP is released under the BSD 3-Clause licence ([`LICENSE`](LICENSE)): free for any use, without warranty or liability.
 
 If you use KELP in work you publish, please cite the article that describes it:
 

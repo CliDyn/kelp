@@ -157,8 +157,6 @@ two-state mode one that ended outside or stranded) and ``ice_conc_min``; with a 
 ``thickness_source: volume``; divided by ``max(A, 0.001)``) also
 ``ice_thick_max``.  In pure mode also ``ice_conc_release`` and
 ``ice_thick_release`` at the release and ``ice_thick_end`` at the ice end.
-
-This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
 from __future__ import annotations
 
@@ -172,6 +170,7 @@ import numpy as np
 from kelp.api import ops
 from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, ParticleStatus,
                       Preflight, PropertySpec, Resources, StatusReason)
+from kelp.modules._settings import _flag, _is_bool, _unknown
 
 __all__ = ["KERNEL_FUNCTIONS", "MODULE_ID", "SeaIce", "sea_ice_lock", "sea_ice_post"]
 
@@ -830,10 +829,6 @@ _END_COMMENT = ("step-boundary index on the run's global step grid; the time is 
 _NO_SAMPLE_COMMENT = "-1: no sample in ice"
 
 
-def _is_bool(value) -> bool:
-    return isinstance(value, (bool, np.bool_))
-
-
 def _number(key: str, value, valid: str) -> float:
     """A finite real number (a bool refused) as a float."""
     if _is_bool(value) or not isinstance(value, numbers.Real):
@@ -851,24 +846,11 @@ def _count(key: str, value) -> int:
     return int(value)
 
 
-def _flag(key: str, value) -> bool:
-    if not _is_bool(value):
-        raise ValueError(f"{key}: {value!r}; valid: true or false")
-    return bool(value)
-
-
 def _choice(key: str, value, valid: Tuple[str, ...], note: str = "") -> str:
     """One of the texts ``valid``."""
     if not isinstance(value, str) or value not in valid:
         raise ValueError(f"{key}: {value!r}; valid: {', '.join(valid)}{note}")
     return value
-
-
-def _refuse_unknown(raw: Mapping[str, Any], valid: Tuple[str, ...]) -> None:
-    unknown = sorted(str(k) for k in raw if k not in valid)
-    if unknown:
-        raise ValueError(f"unknown key{'s' if len(unknown) > 1 else ''} "
-                         f"{', '.join(unknown)}; valid: {', '.join(valid)}")
 
 
 def _parse_landfast(raw: Mapping[str, Any], out: Dict[str, Any], low_key: str) -> None:
@@ -902,7 +884,7 @@ def _parse_pure(raw: Mapping[str, Any]) -> Dict[str, Any]:
     if given:
         raise ValueError(f"{given[0]} belongs to mode: two_state; valid: mode: two_state, or "
                          "leave the key out")
-    _refuse_unknown(raw, KEYS + (PURE_UNITS_KEY,) + PURE_DIAGNOSTIC_KEYS)
+    _unknown("", raw, KEYS + (PURE_UNITS_KEY,) + PURE_DIAGNOSTIC_KEYS)
     out: Dict[str, Any] = dict(DEFAULTS)
     if "conc_var" not in raw:
         raise ValueError("conc_var is required: name the concentration variable (e.g. "
@@ -968,7 +950,7 @@ def _parse_two_state(raw: Mapping[str, Any]) -> Dict[str, Any]:
     if given:
         raise ValueError(f"{given[0]} belongs to mode: pure; in mode: two_state the stream's "
                          "roles name the variables")
-    _refuse_unknown(raw, TWO_STATE_KEYS)
+    _unknown("", raw, TWO_STATE_KEYS)
     out: Dict[str, Any] = dict(TWO_STATE_DEFAULTS)
     stream = raw.get("stream")
     if stream is None:

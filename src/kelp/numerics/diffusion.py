@@ -1,14 +1,13 @@
 """Stochastic diffusion kernels for kelp.
 
-numba-cache-bust 2026-07-03: the leastsq drift core this module inlines
-gained the antimeridian gate; touching THIS file invalidates the cached
-combined/split-RK kernels so a warm clone recompiles them after a pull.
+The combined kernel inlines the least-squares core of ``interpolate.py``.
+Numba checks a cached kernel against the file it stands in only: after a
+change of that core, touch this file or clear the cache.
 
-This module hosts the counter-based RNG and (in later phases) the SDE
-step kernels used by the integrators.  Each random draw is fully
-determined by the input key tuple ``(seed, real_id, particle_i,
-step_i, comp_id)`` — there is no global RNG state — which makes the
-stream:
+This module hosts the counter-based RNG and the SDE step kernels used by
+the integrators.  Each random draw is fully determined by the input key
+tuple ``(seed, real_id, particle_i, step_i, comp_id)`` — there is no
+global RNG state — which makes the stream:
 
 * parallel-safe (any number of threads may evaluate any subset of
   particles, in any order, with bit-identical results);
@@ -23,14 +22,14 @@ it is well-tested for Monte Carlo / Quasi-Monte Carlo and is what
 ``numpy.random.SeedSequence`` uses internally.  64-bit precision is
 ample for the per-step normals consumed here.
 
-The variable-Kh stage adds spatial Kh sampling helpers:
+Spatial Kh sampling helpers:
 
 * ``kh_value_at_point`` — interpolate a Kh field at an arbitrary
   particle position, dispatching by ``kh_layout``;
 * ``kh_gradient_at_point`` — central-difference gradient with
   one-sided / least-squares fallbacks (see docs/interpolation.md §5).
 
-These feed the EM and M1 SDE schemes (B4 / B5) and are written as
+These feed the EM and M1 SDE schemes and are written as
 Numba kernels with one thin Python wrapper for tests.
 """
 from __future__ import annotations
@@ -42,20 +41,9 @@ import numpy as np
 
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT
 from ..core.mesh import _local_nearest_node, _find_containing_element_local
+from .interpolate import _interp_leastsq_core
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import HAS_NUMBA, njit, prange
 
 
 # Layout-id constants — Numba kernels take an int instead of the string
@@ -99,7 +87,7 @@ class DiffusionStepArgs(NamedTuple):
 
     ``composition`` and ``dres_m`` have defaults so older constructions
     that omit them keep working (the integrator interprets them as
-    "split"-mode uniform-Kh — the original behaviour).
+    "split"-mode uniform-Kh).
 
     ``kh_eval_position`` selects whether the split-RK kick
     samples Kh at the start-of-step or end-of-step position; default
@@ -115,7 +103,7 @@ class DiffusionStepArgs(NamedTuple):
     composition: str = "split"
     dres_m: float = 0.0
     kh_eval_position: str = "end"
-    # Vertical Az kick (TODO 2.2b).  ``az_enabled`` gates the split-mode
+    # Vertical Az kick.  ``az_enabled`` gates the split-mode
     # vertical kick; the Az source is ``VelocityField.az`` when the run
     # configures ``var_az``, else the scalar ``az_const``.  Appended
     # with defaults so older positional constructions keep working.
@@ -193,7 +181,7 @@ _SQRT2 = math.sqrt(2.0)
 # Box-Muller already produces two independent samples per call, so one
 # slot covers a horizontal (zonal, meridional) pair.
 COMP_HORIZONTAL = 0  # zonal+meridional pair (uniform / EM / M1)
-COMP_VERTICAL = 1    # vertical Az kick (TODO 2.2b)
+COMP_VERTICAL = 1    # vertical Az kick
 COMP_VERTICAL_ACCEPT = 2  # whether the vertical kick of an Az FIELD is done
 COMP_HORIZONTAL_ACCEPT = 3  # whether the horizontal kick of a varying Kh is done
 
@@ -730,7 +718,7 @@ def _fill_uniform_kicks(kh_x: float, kh_y: float, dt: float,
 
 
 # ===========================================================================
-# Kicks on the sphere (review 2026-09-22, M04)
+# Kicks on the sphere
 # ===========================================================================
 #
 # A lon/lat random walk (dlon = dx / (R cos lat), dlat = dy / R) lacks the
@@ -762,8 +750,8 @@ def sphere_displace(lon: float, lat: float, dx_m: float, dy_m: float):
     Cartesian form of the exponential map: position ``r``, local east/north
     unit vectors built from the STORED longitude, ``r' = r cos(d) + t sin(d)/d``.
     At a pole the east/north basis is still defined by that longitude, so a
-    northward kick from 90°N continues down the opposite meridian (the
-    bearing formula degenerated there — review 2026-09-23).
+    northward kick from 90°N continues down the opposite meridian (a
+    bearing formula degenerates there).
     """
     dist = math.sqrt(dx_m * dx_m + dy_m * dy_m)
     if dist == 0.0:
@@ -848,7 +836,7 @@ def anisotropic_metric_drift_m(kx: float, ky: float, lat: float,
 #     gradient's PRIMARY path is central differences at +-dres_m
 #     (``_kh_gradient_at_xy``), falling back to one-sided differences and
 #     finally to the analytic LSQ plane gradient (a1, a2) when offsets
-#     leave the domain — fact-checked against the kernel 2026-06-05.
+#     leave the domain.
 #
 # Shared invariants (mirrors ``_interp_leastsq_core`` in interpolate.py):
 #   * dateline-safe longitude delta via ``((lon - xp + 180) % 360) - 180``;
@@ -857,6 +845,43 @@ def anisotropic_metric_drift_m(kx: float, ky: float, lat: float,
 #     matrix with the two-stage guard ``|det| < 1e-30`` or
 #     ``|det| < 1e-12·|a11·a22·a33|`` (the scale-relative test is the one
 #     that fires on rank-deficient stencils).
+
+
+@njit(cache=True)
+def _solve_plane(a11, a12, a13, a22, a23, a33, fk, f1k, f2k):
+    """Coefficients ``(a0, a1, a2, ok)`` of the least-squares plane from the
+    sums of ``1, x, y`` and their products and of the values times them;
+    ``ok`` False: singular matrix."""
+    a21 = a12
+    a31 = a13
+    a32 = a23
+
+    det = (a11 * a22 * a33
+           + a12 * a23 * a31
+           + a13 * a21 * a32
+           - a13 * a22 * a31
+           - a12 * a21 * a33
+           - a11 * a23 * a32)
+    # scale-relative singularity guard — see interpolate._plane_at_origin
+    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
+        return 0.0, 0.0, 0.0, False
+
+    inv = 1.0 / abs(det)
+
+    b11 = a22 * a33 - a23 * a32
+    b12 = a13 * a32 - a12 * a33
+    b13 = a12 * a23 - a13 * a22
+    b21 = a23 * a31 - a21 * a33
+    b22 = a11 * a33 - a13 * a31
+    b23 = a13 * a21 - a11 * a23
+    b31 = a21 * a32 - a22 * a31
+    b32 = a12 * a31 - a11 * a32
+    b33 = a11 * a22 - a12 * a21
+
+    a0 = (b11 * fk + b12 * f1k + b13 * f2k) * inv
+    a1 = (b21 * fk + b22 * f1k + b23 * f2k) * inv
+    a2 = (b31 * fk + b32 * f1k + b33 * f2k) * inv
+    return a0, a1, a2, True
 
 
 @njit(cache=True)
@@ -939,36 +964,7 @@ def _kh_lsq_node_planar(
         f1k += kv * ex
         f2k += kv * ey
 
-    a21 = a12
-    a31 = a13
-    a32 = a23
-
-    det = (a11 * a22 * a33
-           + a12 * a23 * a31
-           + a13 * a21 * a32
-           - a13 * a22 * a31
-           - a12 * a21 * a33
-           - a11 * a23 * a32)
-    # scale-relative singularity guard — see _interp_leastsq_core
-    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
-        return 0.0, 0.0, 0.0, False
-
-    inv = 1.0 / abs(det)
-
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
-    b21 = a23 * a31 - a21 * a33
-    b22 = a11 * a33 - a13 * a31
-    b23 = a13 * a21 - a11 * a23
-    b31 = a21 * a32 - a22 * a31
-    b32 = a12 * a31 - a11 * a32
-    b33 = a11 * a22 - a12 * a21
-
-    a0 = (b11 * fk + b12 * f1k + b13 * f2k) * inv
-    a1 = (b21 * fk + b22 * f1k + b23 * f2k) * inv
-    a2 = (b31 * fk + b32 * f1k + b33 * f2k) * inv
-    return a0, a1, a2, True
+    return _solve_plane(a11, a12, a13, a22, a23, a33, fk, f1k, f2k)
 
 
 @njit(cache=True)
@@ -1027,36 +1023,7 @@ def _kh_lsq_elem_planar(
     if n_used < 3:
         return 0.0, 0.0, 0.0, False
 
-    a21 = a12
-    a31 = a13
-    a32 = a23
-
-    det = (a11 * a22 * a33
-           + a12 * a23 * a31
-           + a13 * a21 * a32
-           - a13 * a22 * a31
-           - a12 * a21 * a33
-           - a11 * a23 * a32)
-    # scale-relative singularity guard — see _interp_leastsq_core
-    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
-        return 0.0, 0.0, 0.0, False
-
-    inv = 1.0 / abs(det)
-
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
-    b21 = a23 * a31 - a21 * a33
-    b22 = a11 * a33 - a13 * a31
-    b23 = a13 * a21 - a11 * a23
-    b31 = a21 * a32 - a22 * a31
-    b32 = a12 * a31 - a11 * a32
-    b33 = a11 * a22 - a12 * a21
-
-    a0 = (b11 * fk + b12 * f1k + b13 * f2k) * inv
-    a1 = (b21 * fk + b22 * f1k + b23 * f2k) * inv
-    a2 = (b31 * fk + b32 * f1k + b33 * f2k) * inv
-    return a0, a1, a2, True
+    return _solve_plane(a11, a12, a13, a22, a23, a33, fk, f1k, f2k)
 
 
 @njit(cache=True)
@@ -1364,7 +1331,7 @@ def diffusion_m1_step_meters(
     For ``dt > 0`` this is the canonical Milstein form.  Only the
     advection ``u Δt`` changes sign with ``dt``; the ∂K drift, the
     quadratic-variation correction and the noise use ``|dt|`` (the
-    backward process is the adjoint, review 2026-09-22).  Reduces to EM
+    backward process is the adjoint).  Reduces to EM
     when ``∂K = 0``.
 
     Returns ``(dx, dy)`` in metres.
@@ -1400,7 +1367,7 @@ def diffusion_m1_step_meters(
 #
 # Domain re-validation is left to the Python wrapper — the kernel
 # returns tentative new positions plus an ``ok`` flag per particle, and
-# the wrapper runs ``find_nearest_nodes`` + ``_check_in_domain`` once on
+# the wrapper runs ``find_nearest_nodes`` + ``_arrival`` once on
 # the survivors and reverts the failures (mirroring the
 # ``_apply_split_diffusion_kick`` pattern of the uniform kick).
 #
@@ -1409,13 +1376,26 @@ def diffusion_m1_step_meters(
 # A full anisotropic implementation would carry them; that lives in
 # the anisotropic-Kh work, which is not implemented.
 
-# Lazy import below: ``_interp_leastsq_core`` lives in interpolate.py
-# but interpolate imports from diffusion, so we need a local copy of
-# its imports inside the kernel by referencing through a function that
-# defers the import until kernel build.  Numba allows imports inside
-# the kernel body as long as the imported function is itself ``njit``'d.
 
-from .interpolate import _interp_leastsq_core  # noqa: E402
+@njit(cache=True)
+def _kh_kick_m(kh_x, kh_y, gx_x, gy_y, abs_dt, sqrt_abs_dt, scheme_id,
+               seed, real_id, pid, step_i):
+    """Kick ``(dx, dy)`` in metres in a varying Kh: the drift ``∂K |dt|``,
+    the Milstein term (scheme M1 only) and the noise.  The anisotropic
+    metric drift is the caller's."""
+    g1, g2 = _normal_pair(seed, real_id, pid, step_i,
+                          np.uint64(COMP_HORIZONTAL))
+    sigma_x = math.sqrt(2.0 * kh_x) if kh_x > 0.0 else 0.0
+    sigma_y = math.sqrt(2.0 * kh_y) if kh_y > 0.0 else 0.0
+    if scheme_id == SCHEME_M1:
+        qv_x = 0.5 * gx_x * abs_dt * (g1 * g1 - 1.0)
+        qv_y = 0.5 * gy_y * abs_dt * (g2 * g2 - 1.0)
+    else:
+        qv_x = 0.0
+        qv_y = 0.0
+    dx = gx_x * abs_dt + qv_x + sigma_x * sqrt_abs_dt * g1
+    dy = gy_y * abs_dt + qv_y + sigma_y * sqrt_abs_dt * g2
+    return dx, dy
 
 
 @njit(parallel=True, cache=True)
@@ -1446,7 +1426,7 @@ def _loop_em_combined_2d(
     integrator step, backward runs pass the negation.  The kernel uses
     ``dt_signed`` for the advection only and ``|dt_signed|`` for the ∂K
     drift, the noise and the quadratic-variation terms (the backward
-    process is the adjoint: ``-u + ∇K``, review 2026-09-22).
+    process is the adjoint: ``-u + ∇K``).
 
     ``ok_out[i] = True`` if every interp succeeded for particle ``i``;
     the wrapper treats ``False`` slots as failed-this-step (revert +
@@ -1525,31 +1505,13 @@ def _loop_em_combined_2d(
             ok_out[i] = False
             continue
 
-        # 4. Assemble SDE displacement in metres.
-        g1, g2 = _normal_pair(
-            seed, real_id, np.uint64(i) + np.uint64(pid_offset), step_i,
-            np.uint64(COMP_HORIZONTAL),
-        )
-        sigma_x = math.sqrt(2.0 * kh_x) if kh_x > 0.0 else 0.0
-        sigma_y = math.sqrt(2.0 * kh_y) if kh_y > 0.0 else 0.0
-
-        if scheme_id == SCHEME_M1:
-            qv_x = 0.5 * gx_x * abs_dt * (g1 * g1 - 1.0)
-            qv_y = 0.5 * gy_y * abs_dt * (g2 * g2 - 1.0)
-        else:
-            qv_x = 0.0
-            qv_y = 0.0
-
-        # Diffusive part (drift + Milstein + noise), all evaluated at the
-        # start position, moved along the great circle from there (the
-        # chart walk lacks the metric drift, review 2026-09-22); the
-        # advection keeps the chart step of the deterministic Euler update.
-        dxd = (gx_x * abs_dt
-               + qv_x
-               + sigma_x * sqrt_abs_dt * g1)
-        dyd = (gy_y * abs_dt
-               + qv_y
-               + sigma_y * sqrt_abs_dt * g2)
+        # 4. Diffusive part of the displacement in metres.
+        # Evaluated at the start position and moved along the great circle
+        # from there (the chart walk lacks the metric drift); the advection
+        # keeps the chart step of the deterministic Euler update.
+        dxd, dyd = _kh_kick_m(
+            kh_x, kh_y, gx_x, gy_y, abs_dt, sqrt_abs_dt, scheme_id,
+            seed, real_id, np.uint64(i) + np.uint64(pid_offset), step_i)
         dyd += anisotropic_metric_drift_m(kh_x, kh_y, yp, abs_dt)
         lon_d, lat_d = sphere_displace(xp, yp, dxd, dyd)
 
@@ -1686,29 +1648,12 @@ def _loop_em_split_rk_2d(
             continue
 
         # 3. SDE kick (advection already done by caller).
-        g1, g2 = _normal_pair(
-            seed, real_id, np.uint64(i) + np.uint64(pid_offset), step_i,
-            np.uint64(COMP_HORIZONTAL),
-        )
-        sigma_x = math.sqrt(2.0 * kh_x) if kh_x > 0.0 else 0.0
-        sigma_y = math.sqrt(2.0 * kh_y) if kh_y > 0.0 else 0.0
-
-        if scheme_id == SCHEME_M1:
-            qv_x = 0.5 * gx_x * abs_dt * (g1 * g1 - 1.0)
-            qv_y = 0.5 * gy_y * abs_dt * (g2 * g2 - 1.0)
-        else:
-            qv_x = 0.0
-            qv_y = 0.0
-
-        dx_m = (gx_x * abs_dt
-                + qv_x
-                + sigma_x * sqrt_abs_dt * g1)
-        dy_m = (gy_y * abs_dt
-                + qv_y
-                + sigma_y * sqrt_abs_dt * g2)
+        dx_m, dy_m = _kh_kick_m(
+            kh_x, kh_y, gx_x, gy_y, abs_dt, sqrt_abs_dt, scheme_id,
+            seed, real_id, np.uint64(i) + np.uint64(pid_offset), step_i)
 
         # 4. Apply at the post-RK position along the great circle (the
-        # chart walk lacks the metric drift, review 2026-09-22).
+        # chart walk lacks the metric drift).
         dy_m += anisotropic_metric_drift_m(kh_x, kh_y, yp_apply, abs_dt)
         lon_new, lat_new = sphere_displace(xp_apply, yp_apply, dx_m, dy_m)
 
@@ -1717,7 +1662,7 @@ def _loop_em_split_rk_2d(
         ok_out[i] = True
 
 
-# --- Python wrappers (used by tests; integrator B5 calls Numba kernels
+# --- Python wrappers (used by tests; the integrators call the Numba kernels
 # directly to avoid object dispatch in the hot loop). -------------------
 
 def kh_value_at_point(

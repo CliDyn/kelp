@@ -37,7 +37,6 @@ Nothing of the tracking loop is imported.
 """
 from __future__ import annotations
 
-import math
 from typing import Any, Optional, Tuple
 
 import numpy as np
@@ -49,18 +48,7 @@ from .grids import (REL_TOL, _centres_of, _check_nest_ids, _coords_equal, _head,
                     point_major_into)
 from .quantities import Quantity, integer_samples
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    prange = range
+from .._numba import njit, prange
 
 __all__ = ["REFERENCE_INVALID", "FieldInput", "ReferenceInput", "bilinear", "field_shape",
            "load_field", "reference_shape", "load_reference"]

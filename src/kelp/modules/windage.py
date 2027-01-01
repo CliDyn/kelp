@@ -52,8 +52,6 @@ this one.
 The kernels are pure scalar functions of :mod:`kelp.api.ops`
 (:data:`KERNEL_FUNCTIONS`); the variant (2-D surface, taper or surface only;
 absolute or relative) is chosen once, by :meth:`Windage.for_run`.
-
-This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
 from __future__ import annotations
 
@@ -67,6 +65,7 @@ import numpy as np
 from kelp.api import ops
 from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, Preflight, PropertySpec,
                       Resources, RunShape)
+from kelp.modules._settings import _is_bool, _unknown
 
 __all__ = ["KERNEL_FUNCTIONS", "MODULE_ID", "Windage", "init_wind_factor",
            "windage_2d_absolute", "windage_2d_relative", "windage_surface_only_absolute",
@@ -195,10 +194,6 @@ _WIND_FRACTION_PAIR = ("the stokes module with source wind_fraction adds a fixed
                        "two")
 
 
-def _is_bool(value) -> bool:
-    return isinstance(value, (bool, np.bool_))
-
-
 def _real(value) -> Optional[float]:
     """A finite real number (int or float, NumPy's included) as a float; None for a boolean, a
     value that is not a real number, or a value that is not finite."""
@@ -213,13 +208,6 @@ def _integer(value) -> Optional[int]:
     if _is_bool(value) or not isinstance(value, numbers.Integral):
         return None
     return int(value)
-
-
-def _unknown(where: str, raw: Mapping, valid) -> None:
-    unknown = sorted(str(k) for k in raw if k not in valid)
-    if unknown:
-        raise ValueError(f"{where}unknown key{'s' if len(unknown) > 1 else ''} "
-                         f"{', '.join(unknown)}; valid: {', '.join(valid)}")
 
 
 def _parse_wind_factor(raw) -> Tuple[str, Any]:

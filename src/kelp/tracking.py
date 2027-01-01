@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from .core.config import (
-    AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
+    AppConfig, ModeConfig, NumericsConfig, DiffusionConfig,
     az_kick_runs, check_az_dt_sub_max, eddy_velocity_paths,
     kh_factor, kh_field, kh_kick_runs, refuse_unread_streams, resolve_composition, resolve_n_steps,
     resolve_time_params,
@@ -354,7 +354,7 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     # (criteria + zone-OR), BEACHED (resuspension), and newly-failed
     # (on_failure remap); with on_failure alone for the newly failed only.
     # Skipping the dead-and-settled majority avoids the measured ~8.8x
-    # containment waste at high mortality (reviewer perf gate).  Non-subset
+    # containment waste at high mortality.  Non-subset
     # rows stay -1 so the downstream ``inside`` guards treat them as
     # out-of-domain.
     # With velocities on the cell sides the dry mask has one value per cell.
@@ -1657,8 +1657,8 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
         if getattr(diff, "var_kh_factor", None) is not None:
             ident["diffusion"]["var_kh_factor"] = diff.var_kh_factor
     # beaching's dry mask rides the scalar payload (run_tracking appends
-    # it to the read set) — it must namespace the cache too (review
-    # review 2026-08: a shared snapshot without it would silently
+    # it to the read set) — it must namespace the cache too
+    # (a shared snapshot without it would silently
     # degrade beaching to dry_mask=None)
     beach = getattr(config.numerics, "beaching", None)
     if beach is not None and getattr(beach, "enabled", False):
@@ -1688,7 +1688,7 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
         ident["ice_as_read"] = 1
     # Identity of what is READ, not just where: a store rewritten at the
     # same path, a changed file set in a data directory, or a new engine
-    # must get a fresh namespace (review 2026-09-22, F08).  Stat-based —
+    # must get a fresh namespace.  Stat-based —
     # size + mtime of files and of a directory's top-level entries — so it
     # is cheap on multi-TB archives; shards of one run see the same stats.
     # A rewrite that preserves every stat needs a new shared_fields_dir.
@@ -1707,10 +1707,10 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
             list(eddy_velocity_paths(config.data)))
     ident["engine"] = _kelp_version()
     # The run GENERATION: stats cannot see an in-place rewrite of a nested
-    # Zarr chunk (review 2026-09-23), so a namespace is also private to one
+    # Zarr chunk, so a namespace is also private to one
     # run.  Without one there is no namespace (the caller falls back to
-    # local reads with a warning — review round 2: a local run had
-    # generation None and shared stale snapshots with the next one).
+    # local reads with a warning: otherwise a local run with
+    # generation None would share stale snapshots with the next one).
     gen = _shared_fields_generation(config.numerics)
     if gen is None:
         raise ValueError(
@@ -2170,7 +2170,7 @@ def _record_clock_origin(*, use_tinterp, sim_time, start_time_idx, axis,
     (the UNWRAPPED index a resume passes; a single record is that record) —
     anchoring on the resumed segment's own start record instead made the
     labels depend on the chain cuts wherever the record spacing differs from
-    ``dt`` within ``_check_discrete_dt``'s tolerance (review 2026-10-13);
+    ``dt`` within ``_check_discrete_dt``'s tolerance;
     ``sim_time_start`` does not decide the label (the reads follow the start
     index).  Without an axis, records are taken ``dt`` apart from record 0.
     ``on_axis`` says whether the clock is measured on the forcing axis —
@@ -2898,7 +2898,6 @@ def _run_single_realization(
     if n_steps is None:
         if end_time_idx is not None:
             # one rule with config.resolve_time_params: end - start steps
-            # (this path added one more step until 2026-10-04)
             n_steps = end_time_idx - start_time_idx
             # Legacy: backward tracking started from end_time_idx
             if mode.time_dir < 0:
@@ -3089,8 +3088,7 @@ def _run_single_realization(
 
     # Temporal interpolation setup — file_dt is not required, file_times suffice.
     # Requested interpolation WITHOUT a physical axis is an error: the old
-    # silent fallback advanced one snapshot per step instead (review
-    # 2026-09-22).
+    # silent fallback would advance one snapshot per step instead.
     if temporal_interp and file_times is None and file_dt is None:
         # a direct caller passed no record times: read them from the dataset
         # (run_tracking always passes them, midpoint-shifted when averaged)
@@ -3098,7 +3096,7 @@ def _run_single_realization(
     declared_axis = False
     if temporal_interp and file_times is None and file_dt:
         # the caller declared the snapshot interval (as run_tracking does
-        # with numerics.file_dt): synthesise the axis (review 2026-09-23)
+        # with numerics.file_dt): synthesise the axis
         file_times = np.arange(n_time_total, dtype=np.float64) * float(file_dt)
         declared_axis = True
     if temporal_interp and file_times is None:
@@ -3110,7 +3108,7 @@ def _run_single_realization(
     if file_times is not None and len(file_times) > n_time_total:
         # the run reads records 0..n_time_total-1 only: ONE active axis for
         # the brackets, the exhaustion checks, the cycle period and the
-        # record clock (PR review 2026-10-14)
+        # record clock
         file_times = np.asarray(file_times)[:n_time_total]
     # direct callers (track_particles, chain drivers) often pass no record
     # times: read the axis from the dataset for this check only (passing it
@@ -3118,7 +3116,7 @@ def _run_single_realization(
     _chk_times, _chk_dt = file_times, file_dt
     if not temporal_interp and file_times is None:
         # the dataset's own axis decides when it has one (a direct caller's
-        # file_dt let monthly records pass; review 2026-10-04)
+        # file_dt would let monthly records pass)
         _ax_times, _ax_dt = extract_time_info(ds)
         if _ax_times is not None:
             _chk_times, _chk_dt = _ax_times, (_ax_dt if file_dt is None else file_dt)
@@ -3557,7 +3555,7 @@ def _run_single_realization(
         writer.set_global_attr("rotation_angles", list(angles))
     # Provenance: stamped here too, so outputs written through this function
     # with a caller's writer (resumable-chain drivers, track_particles) carry
-    # the engine and the W contract (review 2026-09-23); run_tracking's
+    # the engine and the W contract; run_tracking's
     # construction metadata sets the same values.
     if writer is not None:
         writer.set_global_attr("kelp_version", _kelp_version())
@@ -3605,7 +3603,7 @@ def _run_single_realization(
     _axis = file_times if file_times is not None else _chk_times
     if _axis is not None and len(_axis) > n_time_total:
         # the run uses records 0..n_time_total-1 only: the cycle period of
-        # the reads, so of the clock too (round 2 review)
+        # the reads, so of the clock too
         _axis = _axis[:n_time_total]
     t_g0, on_axis = _record_clock_origin(
         use_tinterp=use_tinterp, sim_time=(sim_time if use_tinterp else None),
@@ -3884,8 +3882,8 @@ def _run_single_realization(
             file_idx = start_time_idx + step_i * direction
             # the checkpoint keeps the UNWRAPPED index: a cycle-mode resume
             # from ``file_idx + 1`` then labels like the uncut run (the
-            # wrapped one shifted the record clock by whole forcing periods;
-            # review 2026-10-13)
+            # wrapped one would shift the record clock by whole forcing
+            # periods)
             ckpt_file_idx = file_idx
 
             if on_exhausted == "cycle":
@@ -4035,7 +4033,7 @@ def _run_single_realization(
         # of the next are bit-identical — s is continuous across steps even
         # where consecutive steps interpolate differently (a steady-fallback
         # step between PCHIP steps), and a resumed run reproduces the
-        # continuous one (review of PR #102 / fix/sigma-step).
+        # continuous one.
         sigma_eta_start = sigma_eta_end = None
         if _sigma3d:
             if use_tinterp:
@@ -4608,7 +4606,7 @@ def _run_single_realization(
         # chunks (start_step_i > 0) records exactly the steps the
         # uninterrupted run records.  A per-call counter restarted the phase
         # at every chunk: 91-step chunks with output_freq=5 wrote a 6-step
-        # gap at each boundary (review 2026-09-22, F04).  statistics.
+        # gap at each boundary.  statistics.
         # trajectories: none skips the whole block (no sampling, no record).
         if (not no_records
                 and (global_step_i + 1) % max(int(output_freq), 1) == 0):
@@ -5713,11 +5711,11 @@ def _step_clock(sim_time, bracket, dt_to_next, dt, direction, *, rk_snap, snap,
     ``snap`` (the clock's roundoff, or decoded stamps) ends exactly ON it:
     its length is the distance to the snapshot, so the last stage takes
     vel_next (and PCHIP's last stage time is the snapshot), and the clock is
-    set to the snapshot after the step.  Before 2026-11-18 the tolerance was
-    an absolute 1 ns, below the clock's resolution, and such a step fell back
-    about half the time; then a relative band without the clock reset, which
-    the clock's roundoff outgrew on long runs with a dt that is not a whole
-    number of seconds.  Otherwise a step that passes the snapshot by no more
+    set to the snapshot after the step.  An absolute tolerance of 1 ns is
+    below the clock's resolution (such a step would fall back about half the
+    time), and a relative band without the clock reset is outgrown by the
+    clock's roundoff on long runs with a dt that is not a whole number of
+    seconds.  Otherwise a step that passes the snapshot by no more
     than ``snap`` takes ``dt_to_next = dt``.
 
     Called by the run loop and by the planned walk of the auxiliary streams
@@ -5756,7 +5754,7 @@ def _interp_velocity_at_time(
     New code should use _resolve_time_bracket + _build_vel_payload to get
     vel_next and dt_to_next as well.  ``direction`` is forwarded so an
     on-snapshot backward query brackets downward like the main loop
-    (review follow-up: the accepted-but-ignored parameter was an API trap).
+    (an accepted but ignored parameter would be an API trap).
     Under ``on_exhausted == "cycle"`` the cycle rule is read from ``ds``
     (:func:`~kelp.readers.exact_cycle`; ``ds`` may be None: the legacy
     rule).
@@ -6762,7 +6760,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             print(f"  Time averaging:    mean → shifted to window midpoints "
                   f"(~{shift_s / 86400:.1f} d back)")
     elif verbose and time_avg == "instant":
-        print(f"  Time averaging:    instant (no shift)")
+        print("  Time averaging:    instant (no shift)")
     if config.numerics.file_dt is not None and verbose:
         print(f"Using configured file_dt = {file_dt:.1f} s")
     # fail before any output exists (run_single_realization backstops)
@@ -6916,7 +6914,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         print(line)
     print(f"  Integrator:        {config.numerics.integrator}")
     if temporal_interp:
-        print(f"  Temporal interp:   on")
+        print("  Temporal interp:   on")
 
     # -- Build the initial particle state (delayed/staggered release, TODO 2.5).
     # n_pulses=1 + no release column => trivial schedule => plain seed load
@@ -6924,8 +6922,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # the mesh frame happens here, on the (possibly replicated) state — one of
     # exactly two user/geographic entry points (run_single_realization treats
     # its init_state as already in-frame).
-    from .core.release import (build_release_state, release_clock_origin,
-                               release_date_offsets, release_schedule_rows,
+    from .core.release import (build_release_state, release_schedule_rows,
                                resolve_max_age_steps)
     # Maximum particle age (time.max_age_days): a whole number of steps of
     # dt, resolved once, refused off the step grid before any output.
@@ -6998,7 +6995,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 f">= n_steps ({n_steps}); they never activate in this run "
                 f"(all-NaN output).", RuntimeWarning, stacklevel=2)
 
-    # Review finding #5: surface the diffusion configuration in
+    # Surface the diffusion configuration in
     # the run summary so users can sanity-check it without parsing the
     # output NetCDF metadata.
     if config.numerics.diffusion.enabled:
@@ -7295,7 +7292,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                                             False))),
                 # trajectory-defining settings, ALWAYS stamped so that the
                 # sharding concat refuses shards that differ in them
-                # (review 2026-09-22, F07) and an output names its engine
+                # and an output names its engine
                 "temporal_interp": int(bool(temporal_interp)),
                 "temporal_reconstruction": str(
                     config.numerics.temporal_reconstruction),
@@ -7312,7 +7309,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 meta["partial_cells"] = metres
             if getattr(config.mode, "Fdrift3D", False) and config.numerics.uv_interp != "side":
                 meta["w_interp"] = str(config.numerics.w_interp)
-                # the file-side W convention and the 2026-09-23 reader
+                # the file-side W convention and the reader
                 # contract (readers convert producer W to the internal
                 # positive-down depth rate); an output without it was
                 # written by an engine that used FESOM/HEALPix W unconverted
@@ -7326,7 +7323,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             if config.time.n_pulses > 1:
                 # pulsed release replicates the SEED SET — stamped so the
                 # sharding concat tool can refuse such stores (per-shard
-                # replication reorders particles; 2026-08 review).
+                # replication reorders particles).
                 meta["n_pulses"] = int(config.time.n_pulses)
             # the physics modules in run order, ONLY with a modules: section
             # (runs without one carry no new attribute)
@@ -7380,7 +7377,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             if config.numerics.diffusion.enabled:
                 d = config.numerics.diffusion
                 # Record the *resolved* composition so metadata reflects
-                # what actually ran (review finding #6).  E.g. em+Euler
+                # what actually ran.  E.g. em+Euler
                 # with the user leaving composition at its "split"
                 # default still runs as "combined".
                 composition_meta = _resolve_composition(

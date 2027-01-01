@@ -24,15 +24,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-except ImportError:  # pragma: no cover - the package depends on numba
-    prange = range
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
+from .._numba import njit, prange
 
 from ..core.mesh import Mesh, _polygon_contains_bool, find_containing_elements
 

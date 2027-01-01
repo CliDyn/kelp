@@ -117,10 +117,11 @@ Member & Kind / Return type & Role and contract \\
 \texttt{refuses\_resuspension()} & \fn{OPTIONAL\_METHODS} & Reason string refusing beaching with a resuspension other than \texttt{never} (used by \texttt{oil}); default \texttt{None}. \\
 \texttt{backward\_refusal()} & \fn{OPTIONAL\_METHODS} & Refusal text of a backward run under policy \texttt{REFUSE}, before the outcome and proposal rules; default \texttt{None}. \\
 \texttt{bed\_map()} & \fn{OPTIONAL\_METHODS} & Which map of \texttt{data.maps} gives the sea bed, how it is read (\texttt{footprint} or \texttt{centre}) and which property holds the length (used by \texttt{iceberg}); default \texttt{None}. \\
+\texttt{kernels\_under\_ice()} & optional $\to$ \texttt{Sequence[KernelSpec]} & Replacement kernels for runs with particles below an ice shelf (\texttt{PreflightContext.under\_ice}), allowed to read \texttt{under\_ice} (used by \texttt{dvm}); default \texttt{kernels()}. \\
 \texttt{preflight(ctx)} & optional $\to$ \texttt{Preflight} & Data-aware checks, sub-step/outer guards, run constants, notes, and metadata from \texttt{PreflightContext}; default \texttt{Preflight()}. \\
 \texttt{attributes(pf, sub)} & optional $\to$ \texttt{Mapping[str, Any]} & Global trajectory attributes, each named \texttt{<name>\_...} (str, int, finite float, or tuple of finite floats); default none. \\
 \texttt{leg\_summary(arrays)} & optional $\to$ \texttt{Optional[str]} & One run-log line from the property arrays and the final \texttt{status} at leg end; default none. \\
-\texttt{leg\_monitor(dt)} & optional $\to$ observer or \texttt{None} & Fresh per leg, in memory only: \texttt{update(arrays)} after the \texttt{update\_state} kernels of every step, \texttt{summary()} a line at leg end; default none. \\
+\texttt{leg\_monitor(dt)} & optional $\to$ observer or \texttt{None} & Fresh per leg, in memory only: \texttt{update(arrays)} after the \texttt{post\_step} kernels have written and before \texttt{resolve\_state} settles the statuses, \texttt{summary()} a line at leg end; default none. \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -307,7 +308,7 @@ Single scalar vertical velocity term ($\Delta w$, \si{\metre\per\second}, positi
 \code{post\_step} &
 \code{t}, \code{age}, \code{dt}, \code{time\_dir}, \code{z}, \code{lon}, \code{lat}, \code{pid},
 \code{release\_g}, \code{g}, \code{seed}, \code{real\_id}, \code{module\_id}, \code{z\_top}, \code{z\_bot}
-(3-D), \code{status0}, \code{reason0}, \code{status}, \code{reason}, \code{depth\_nn}, \code{lon\_geo},
+(3-D), \code{bed\_layer\_dz} (3-D side meshes), \code{bed\_layer\_share} (3-D sigma meshes), \code{status0}, \code{reason0}, \code{status}, \code{reason}, \code{depth\_nn}, \code{lon\_geo},
 \code{lat\_geo}, \code{cal\_md0}, \code{cal\_md}, \code{cal\_dyear}, \code{coastal}, \code{ice\_*},
 \code{u\_start}, \code{v\_start}, \code{eta\_nn}, \code{held}, \code{slid}, \code{depth\_map\_ok}; plus
 passive \code{field.<v>}/\code{field\_ok.<v>}. &
@@ -497,8 +498,8 @@ backward-tracking checks (\fn{backward\_refusal} first when \code{REFUSE}, then 
 then \code{post\_step} proposals outside \fn{backward\_proposals()}, then \code{BackwardPolicy.REFUSE});
 (4) cross-module ice source (\fn{\_ice\_source}), stream role consistency, writer/reader checks, topological
 order, combined property checks, and full kernel signature/output/\code{int64}-writer/\code{restart=False}
-checks; (5) capability matrix, the element search of icebergs, primary-mask facts, facts of averages over a depth, primary-passive facts, 2-D \code{post\_step} checks,
-stream-use checks, and \fn{\_check\_velocity\_terms} (which restricts \code{velocity\_add} and
+checks; (5) capability matrix, primary-mask facts, facts of averages over a depth, primary-passive facts, 2-D \code{post\_step} checks,
+stream-use checks, bed-map checks (\fn{\_check\_bed\_map}), and \fn{\_check\_velocity\_terms} (which restricts \code{velocity\_add} and
 \code{velocity\_lock} runs to \code{fesom2}, \code{fesom14}, \code{fesomc}, \code{fvcom}, \code{healpix} dual meshes, and side-velocity
 meshes in 2-D and 3-D on Euler, RK2, and RK4 with linear time reconstruction, no
 \code{combined} diffusion, and no primary mask); and
@@ -606,7 +607,7 @@ evaluates both value arguments of \fn{select(cond, a, b)} eagerly, module kernel
 before selecting: outside its domain a function such as \fn{log} raises an error in Python and returns NaN or an
 infinity in compiled code. \fn{minimum}, \fn{maximum}, and \fn{clip} return NaN when an argument is NaN. Modules requiring in-situ seawater density, dynamic viscosity, or published drag laws import
 the shared scalar library \srcfile{api/seawater.py} (20 kernel functions and 3 constants built strictly on
-\fn{kelp.api.ops}, plus host-only \fn{temp\_offset}; \cref{sec:col-seawater,sec:col-buoyancy}).
+\fn{kelp.api.ops}, plus host-only \fn{temp\_offset} and \fn{check\_salinity}; \cref{sec:col-seawater,sec:col-buoyancy}).
 
 The 5 random-number operations (\fn{RNG\_NAMES}) implement the stateless counter-based SplitMix64 hash chain
 \citep{salmon2011philox,steele2014fast} used by core diffusion and beaching (\cref{sec:diff-rng}):
@@ -718,7 +719,7 @@ Code & Name & Rank & Mobile & Column & Reversibility & Set membership and built-
 (\cref{tab:mod-reasons}): the five base codes 0--4 always declared in every run, plus eight module-declared
 codes 5--12 declared only when an active module lists them in \fn{proposals()} or \fn{initial\_pairs()}.
 Whenever any active module declares non-default boundaries, non-empty proposals, non-zero initial reasons, or a
-kernel reading \code{reason0}, \code{reason}, or \code{reason\_base}, \fn{resolve\_modules} sets
+kernel (other than \code{update\_state}) reading \code{reason0}, \code{reason}, or \code{reason\_base}, \fn{resolve\_modules} sets
 \fn{needs\_reasons = True}, and the engine allocates and tracks \code{failure\_reason} automatically even if
 \conf{mode.track\_failure\_reason} is \code{false}.
 
@@ -1055,13 +1056,6 @@ Reflecting the diffusive kick before adding the unreflected module vertical disp
 strict crossings under $w_{\text{col}}$ map directly onto no-flux (\code{CLAMP\_ALIVE}) or no-diffusive-flux
 (absorbing) boundary conditions, and $w_{\text{col}} = 0$ on a boundary triggers no spurious capture.
 
-\codenote{The docstrings of \srcfile{api/module.py} and \srcfile{api/specs.py} state that a
-\code{vertical\_velocity} kernel returns a physical velocity that the core multiplies by \code{time\_dir}. In
-the actual column driver (\srcfile{backends/numba/hook\_drivers.py:\_render\_column}), \code{w\_col} is added
-directly to \code{z\_refl} without multiplying by \code{time\_dir}; instead, \code{time\_dir} is passed to the
-kernel, and every built-in kernel (\fn{w\_term}, \fn{bf\_w\_term}, \fn{rs\_w\_term}, \fn{oil\_w\_term})
-multiplies by \code{time\_dir} itself.}
-
 \begin{figure}[htbp]
 \centering
 \begin{tikzpicture}[scale=0.88]
@@ -1069,7 +1063,7 @@ multiplies by \code{time\_dir} itself.}
   \draw[interface,line width=1.1pt,lagblue!75!black] (0,0) -- (8.8,0)
     node[right,font=\footnotesize,black] {$z_{\text{top}}$ ($z_{\text{levels}}[0]$ or $0$)};
   \draw[interface,line width=1.1pt,lagelem!80!black] (0,-5.2) -- (8.8,-5.2)
-    node[right,font=\footnotesize,black,align=left] {$z_{\text{bot}}$ ($\max(d_{\text{nn}}, z_{\text{top}})$ or\\$\max(\max(H_p,D_{\min})-z_{0b,\min},0)$)};
+    node[right,font=\footnotesize,black,align=left] {$z_{\text{bot}}$ ($\max(d_{\text{cell}}, z_{\text{top}})$ or\\$\max(\max(H_p,D_{\min})-z_{0b,\min},0)$)};
   \foreach \y in {-1.3,-2.6,-3.9} {
     \draw[interface,dashed,gray!45] (0,\y) -- (8.8,\y);
   }
@@ -1500,7 +1494,7 @@ state enforces one-step minimum residence in \code{SURFACED} (geometric mean res
 
 With \conf{resuspend} a grain of sand, silt or mud that settled can return to the water. The block needs
 \conf{bed\_outcome: to\_settled}, runs forward in 3-D with \conf{w\_sink} and with \conf{law}, on z-level meshes
-(side-velocity meshes included, also where the layers follow the bottom, as in ROMS) and on sigma meshes (FESOM-C, FVCOM), and is refused with PCHIP and with \conf{rk45}
+(side-velocity meshes included, also where the layers follow the bottom, as in ROMS) and on sigma meshes (FESOM-C, FVCOM), and is refused with PCHIP, with \conf{rk45}, with \conf{data.eddy\_velocity}, on HEALPix \code{pixel}, and on node/element meshes with \conf{uv\_interp} other than \conf{barycentric} or \conf{leastsq}
 (\cref{tab:mod-capabilities}, capability key \code{buoyancy/resuspend}). It is a \code{post\_step} kernel
 (\fn{resuspend}, or \fn{resuspend\_waves} with waves; \fn{resuspend\_sigma} and \fn{resuspend\_waves\_sigma} on sigma
 layers; \fn{resuspend\_terrain} and \fn{resuspend\_waves\_terrain} with \conf{roughness} on the layers of ROMS) that proposes \code{ALIVE} for a grain which was
@@ -1523,12 +1517,12 @@ from the logarithmic profile of the current above the bed \citep{soulsby1997dyna
   C_d = \left(\frac{0.4}{\ln(1 + z_b/z_r)}\right)^{2}, \qquad
   z_b = \tfrac{1}{2}\,\lvert\Delta\sigma\rvert\,H_p, \qquad H_p = \max(d+\eta,\, D_{\min}),
 \end{equation}
-where on sigma layers $\lvert\Delta\sigma\rvert$ is the share of the lowest layer and $H_p$ the depth of the water at the grain at the end of
+where on sigma layers $\lvert\Delta\sigma\rvert$ is the share of the lowest layer (blended across the triangle where levels vary per node, \code{Mesh.sigma\_nodes} on FVCOM) and $H_p$ the depth of the water at the grain at the end of
 the step. On the layers of ROMS $z_b$ is half the thickness of the lowest wet layer of the cell at the end of the step. On sigma layers and on those of ROMS one of the two keys has to be given; both together are refused, and \conf{roughness} is refused
 on all other meshes. Table~1 of \citet{whitehouse1994seabed} gives \SI{2.0e-4}{\metre} for mud, \SI{4.0e-4}{\metre} for flat sand and
 \SI{6.0e-3}{\metre} for rippled sand. The value of a rippled bed contains the resistance of the ripples as a whole, which
 lifts no grain, so the value of a flat bed is the better choice there too. The profile holds for a few metres above the bed
-\citep{dalyander2012documentation}: the run warns when $z_b$ is above \SI{5}{\metre} at the median depth of the mesh (ROMS: in the median cell). FESOM-C
+\citep{dalyander2012documentation}: the run warns when $z_b$ is above \SI{5}{\metre} at the median depth of the mesh (in the median cell on ROMS, or in the median wet node where sigma levels vary per node). FESOM-C
 takes its own lowest layer to be at least its smallest water depth thick when it computes the friction, so in very shallow
 water its stress is smaller than this one. On sigma meshes, where the water is no deeper than $D_{\min}$ the bed counts as dry and no
 grain is lifted, with either key, so \conf{numerics.Dmin} and \conf{numerics.z0b\_min} should have the values of the ocean
@@ -1606,12 +1600,12 @@ tracked depth is not the depth of the water there.
 
 \paragraph{Output, warnings and limits.} \code{buoyancy\_n\_lifts} (\code{int32}, one value per particle, kept in
 restarts) counts the lifts. \fn{kelp info} prints the threshold as a current,
-$\sqrt{\tau_{\text{cr}}/(\rho_0 C_d)}$ (with \conf{roughness} at the median depth of the mesh --- ROMS: in the median cell, with the range over cells where thicknesses vary --- together with $C_d$ and
+$\sqrt{\tau_{\text{cr}}/(\rho_0 C_d)}$ (with \conf{roughness} at the median depth of the mesh --- in the median cell on ROMS or median wet node where sigma levels vary per node, with the range over cells or nodes where thicknesses vary --- together with $C_d$ and
 $z_b$ there), and with waves the depth below which a wave of \SI{1}{\metre} and
 \SI{5}{\second} alone lifts nothing. The run warns when records of the current or the waves are more than \SI{3}{\hour}
 apart, since daily means lose the peaks of the stress, when \conf{roughness} is above \SI{0.03}{\metre} (a value in millimetres),
-when the field \conf{var\_az} is too small in the first record to hold a grain in the water (not with \conf{law}), on sigma meshes with
-\conf{w\_interp: leastsq}, and when a grain falls further than half of $h_{\text{lift}}$ in one
+when vertical mixing is off (\conf{az\_enabled: false}), when the field \conf{var\_az} is too small in the first record to hold a grain in the water (not with \conf{law}), on sigma meshes with
+\conf{w\_interp} other than \conf{barycentric}, and when a grain falls further than half of $h_{\text{lift}}$ in one
 step (not with \conf{law}). With \conf{time.max\_age\_days} a grain at rest expires at its age. Waves change only the
 stress on the bed, not the mixing of the water. Grains do not clump, sand that rolls along the bed is not
 described, the stock of the bed is not limited, and the bed does not change. The user guide is
@@ -1772,6 +1766,12 @@ passes it to the capped band-velocity law (\cref{sec:mod-dvm-vel}):
     calendar epoch and refuses \conf{dt\_switch}.
 \end{enumerate}
 
+In a run on a mesh with ice-shelf cavities (\cref{sec:vert-ice-shelf}, \srcfile{docs/configuration/module\_dvm.md}),
+\fn{DielMigration.kernels\_under\_ice()} substitutes kernels that read \code{under\_ice}: below the base of an ice
+shelf it is night, so \conf{solar\_switch} targets the night band (writing \code{dvm\_phase} $= 0$), \conf{isolume}
+sees zero light and swims toward $z_{\min}$ (stopping at the ice base $z_{\text{top}}$ where deeper), and
+\conf{fixed\_band} keeps its band clipped to $[z_{\text{top}}, z_{\text{bot}}]$.
+
 \subsection{Band velocity law, \texorpdfstring{\texttt{GAMMA}}{GAMMA} limiter, and composition with \texorpdfstring{\texttt{buoyancy}}{buoyancy}}\label{sec:mod-dvm-vel}
 
 All rules evaluate \fn{band\_velocity} (\srcfile{modules/dvm.py}) at $z_{\text{refl}}$ with maximum descent and
@@ -1881,7 +1881,7 @@ chase-and-catch times, sigma clipping, reverse migration, and paired \conf{buoya
 and the slow-tier suite \srcfile{tests/\allowbreak test\_\allowbreak dvm\_\allowbreak validation.py} (20\,000 particles against a
 Richardson-extrapolated Eulerian advection--diffusion solution).
 
-\codeanchor{\fn{DielMigration}, \fn{MODULE\_ID}, \fn{GAMMA}, \fn{sin\_solar\_elevation}, \fn{band\_velocity},
+\codeanchor{\fn{DielMigration}, \fn{DielMigration.kernels\_under\_ice}, \fn{MODULE\_ID}, \fn{GAMMA}, \fn{sin\_solar\_elevation}, \fn{band\_velocity},
 \fn{solar\_tau}, \fn{twilight\_tau}, \fn{richards\_tau}, \fn{isolume\_band}, \fn{chl\_attenuation}, \fn{w\_solar\_switch}, \fn{w\_isolume},
 \fn{w\_isolume\_field}, \fn{w\_isolume\_field\_chl}, \fn{w\_isolume\_solar\_chl}, \fn{w\_fixed\_band},
 \fn{dvm\_phase\_of} (\srcfile{modules/dvm.py}); \fn{CALENDAR\_MAPPINGS}, \fn{calendar\_mapping},
@@ -1912,7 +1912,7 @@ three-dimensional runs support beaching (\conf{numerics.beaching} with \conf{on\
 module or \conf{boundaries\_as\_coast: true}, \conf{sea\_ice} (\code{mode: pure}) in 3-D or with diffusion,
 beaching without \conf{on\_failure}, with \conf{depth} but no \conf{dry\_mask\_var}, or with \conf{use\_eta}/\conf{zone\_depth},
 unequal $K_h$ or porous partial cells with 3-D diffusion, \conf{em}/\conf{m1} diffusion, \conf{rk45},
-\conf{pchip}, and plain (non-ice) auxiliary fields on C-grid stream readers (their
+\conf{pchip}, cutting \conf{mode.max\_levels} in 3-D, \conf{mode.w\_source: file} where the reader computes $w$, and plain (non-ice) auxiliary fields on C-grid stream readers (their
 streams carry sea ice on the run's own mesh alone; use \code{cf\_latlon} or \code{healpix} for wind, waves, light, or other
 scalars). Oceananigans gives no sea-ice stream, so \conf{sea\_ice}, the ice options of \conf{oil} and
 \conf{iceberg} with an \conf{ice\_stream} do not run on its mesh. On the layers of ROMS, which follow the bottom, capability rows \code{side\_terrain} and \code{iceberg\_side} admit all ten modules of a
@@ -1950,9 +1950,10 @@ one thin partial bottom cell sets $\Delta z_{\min}$ for the whole run.
 
 \paragraph{The coast rule.}
 No ocean current crosses a closed coastal side, but a long step can cut a corner of the coast, and wind, waves, sea ice, icebergs, and a horizontal diffusion
-kick do not see cell walls. In every run, with or without a physics module, \fn{crossed\_land}
-(\srcfile{engine/coast.py}) and \fn{\_end\_on\_land} (\srcfile{tracking.py}) check both the end point and the
-straight line of the step (including any \code{uniform} diffusion kick; \cref{sec:life-beach}): a particle
+kick do not see cell walls. In every run, \fn{\_end\_on\_land} (\srcfile{tracking.py}) checks the end point, and
+in runs with wind, waves, sea ice, oil, icebergs, or a horizontal diffusion kick, \fn{crossed\_land}
+(\srcfile{engine/coast.py}) also checks the straight line of the step (including any \code{uniform} diffusion kick;
+a run with ocean currents only checks the end point alone; \cref{sec:life-beach}): a particle
 whose step ends in a dry cell (\code{cell\_levels == 0}) or crosses land without a short way round through
 water becomes \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its step-start position when beaching is off, or
 strands as \code{BEACHED} / \code{NONE} when beaching is on (\cref{sec:life-beach}), and a particle released on

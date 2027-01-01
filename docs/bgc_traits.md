@@ -389,8 +389,8 @@ are refused). Unknown keys are refused; keys given as `null` count as unset.
 - **Grids and integrators:** runs in 2-D and 3-D on `fesom2`, `fesom14`, `fesomc`, `fvcom` (row `sigma_nodes` in 3-D),
   `healpix` dual, and C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms` or
   `lonlat_centre`; capability row `side_3d_bgc_traits` in 3-D, with `roms` `side_terrain`, `cgrid_modules.md`), and in 2-D on
-  `nemo` T-point, with `euler`, `rk2`, or `rk4`. Refused with `rk45`. On HEALPix pixel geometry, runs only when no primary scalar
-  is sampled (`q10 == 1` and not a primary `rate_var`).
+  `nemo` T-point, with `euler`, `rk2`, or `rk4`. Refused with `rk45`. On HEALPix pixel geometry (2-D only), runs only when
+  no primary scalar is sampled (neither a primary `temp_var` with `q10 != 1` nor a primary `rate_var`).
 - **Module combinations:** `bgc_traits` writes no velocity (only its own
   properties, plus `status.proposal` when `retire_below` is set), so it
   combines with `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `sea_ice` (both modes), `windage`, and

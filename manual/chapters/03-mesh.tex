@@ -236,8 +236,9 @@ variable --- an ASCII mesh directory, a diagnostic that lacks them, a Zarr store
 a region extracted before the extraction tool kept them --- declares no bottoms, and
 \conf{mode.uv\_vertical: linear} on its element velocities is refused before the output file exists;
 \code{ulevels} alone declares nothing. A mesh with \code{ulevels}${}>1$ anywhere has ice-shelf cavities: a
-three-dimensional run keeps its particles below the ice and needs velocities on the nodes
-(\cref{sec:vert-ice-shelf}). The region-extraction
+three-dimensional run keeps its particles below the ice and needs both \code{ulevels} and
+\code{ulevels\_nod2D} together with velocities on the nodes (except a run of \code{modules.iceberg} alone;
+\cref{sec:vert-ice-shelf}). The region-extraction
 tool \code{utils/extract\_fesom\_region.py} writes \code{nlevels}, \code{ulevels} and
 \code{zbar\_e\_bottom} of the kept elements, and \code{nlevels\_nod2D} and \code{ulevels\_nod2D} of the kept nodes, whenever the
 source has them, with the values and signs of the source; a subset written before it did so must be
@@ -326,7 +327,7 @@ corners, and the velocities stay on the cell faces ($u$ on the east face, $v$ on
 they are interpolated with the flux scheme of \citet{delandmeter2019parcels} (\conf{uv\_interp: side},
 set by the key; \cref{sec:mesh-sides}). The fluxes use the model's face widths \code{e2u}, \code{e1v}, so no flow crosses a
 closed face and the model's discrete continuity carries over; land has zero velocity, and one ring of
-dry cells surrounds the wet region. A particle that ends on land or crosses it without a short way round through water ends \code{OUTSIDE} at its step-start position in every run, or strands as \code{BEACHED} when
+dry cells surrounds the wet region. A particle that ends on land (or crosses it without a short way round through water, in runs that check the step line against the coast) ends \code{OUTSIDE} at its step-start position (except icebergs, which slide along closed sides), or strands as \code{BEACHED} when
 \conf{numerics.beaching} is enabled (\cref{sec:mod-sides,sec:life-beach}). The layout
 of the raster --- east-west halo columns, a T- or F-point-pivot north fold, with or without the halo, or
 a crop with open edges --- is read from the coordinates, and every raster is brought to one canonical
@@ -356,7 +357,7 @@ vertical velocity. The reader validates corner distances against
 \code{dxG} and \code{dyG} (refusing Cartesian grids and index coordinates) and refuses
 single tiles whose size is smaller than \code{Nx} or
 \code{Ny}, pressure coordinates, ice shelves (partial cells above the lowest open level),
-\conf{mesh.crop\_bbox}, and wet cells touching a pole without \conf{mesh.rotation: fesom2}. Vertical
+\conf{mesh.crop\_bbox}, and wet cells touching a pole without \conf{mesh.rotation} (such as \conf{fesom2}). Vertical
 velocity is recomputed from the side fluxes; \conf{data.ncinput\_w} and \conf{mode.var\_w} are refused. The layers are at rest, or
 stretch with the sea surface with \conf{mesh.moving\_layers: rstar} (\cref{sec:vert-moving}).
 Validated on the ECCO v4r4 state estimate (\cref{ch:validation}) and on three other public datasets (a global $4^\circ$ example, an idealised channel converted to
@@ -601,10 +602,10 @@ and \code{cell\_area} of shape $(E,)$ carry the model's face lengths and cell ar
 boolean mask \code{closed\_sides} of shape $(S,)$ marks every side that carries no flow at any level
 (land behind the side, with or without a dry cell in the mesh; a single-cell side that is not closed is
 an open edge of a regional mesh). In three dimensions,
-\code{SideGrid.vertical} holds a \fn{ZLevelSides} with the reference interface depths \code{zw} (matching
+\code{SideGrid.vertical} holds a \fn{SideLayers}: either a \fn{ZLevelSides} with the reference interface depths \code{zw} (matching
 \code{mesh.sigma}), each cell's bottom thickness \code{cell\_bottom\_e3}, the single partial level
 \code{side\_kb} and thickness \code{side\_e3} of each side, and \code{cell\_metres} (\code{"shrunk"} or
-\code{"porous"}, recorded in the trajectory output as \code{partial\_cells}). \code{SideGrid.moving} is set when the layers move with the
+\code{"porous"}, recorded in the trajectory output as \code{partial\_cells}), or a \fn{TerrainSides} with per-cell and per-side layer thicknesses \code{cell\_h} and \code{side\_h} for layers that follow the bottom (ROMS and CROCO). \code{SideGrid.moving} is set when the layers move with the
 sea surface; \code{vertical} is then their state at rest (\cref{sec:vert-moving}).
 
 \paragraph{Seams and folds as interior sides.} Periodic seams, east--west halos, bipolar north folds and
@@ -642,8 +643,8 @@ land (or below the end cell's bed) are rejected (\fn{stopped\_on\_the\_way} in \
 refusals through \fn{check\_run} and its \fn{ReaderDeclaration} (\code{var\_az} and \code{scalar\_files}; for
 example, the NEMO reader refuses three-dimensional T-point runs, mesh files without partial-cell thicknesses,
 and \conf{var\_az} or \conf{data.ncinput\_scalars} on \conf{tpoint}; the MITgcm reader refuses
-\conf{mode.var\_w}, \conf{mode.var\_eta} (read with \conf{mesh.moving\_layers: rstar}), \conf{mode.sigma\_layer},
-\conf{mode.sigma\_mean}, \conf{mode.w\_positive}, \conf{data.ncinput\_w} and \conf{mesh.crop\_bbox}).
+\conf{mode.var\_w}, \conf{mode.var\_eta} (unless \conf{mesh.moving\_layers: rstar} is set), \conf{mode.sigma\_layer} (other than \code{null} or \code{0}),
+\conf{mode.sigma\_mean}, \conf{mode.w\_positive} (other than \code{auto}), \conf{data.ncinput\_w} and \conf{mesh.crop\_bbox}).
 \fn{check\_layout} further verifies that the reader declaration, \code{Mesh.sides} and the probed record
 layout agree, and in three dimensions that \code{mesh.sigma} equals \code{sides.vertical.nominal}, the depths of the interfaces at rest;
 \fn{readers.check\_az\_source} validates \conf{var\_az} (including the reader's optional \fn{check\_var\_az}
@@ -652,9 +653,8 @@ hook on starting records) before any output. Physics modules follow the capabili
 mesh runs \code{buoyancy} (constant speeds, settling laws and \conf{resuspend}), \code{dvm}, \code{biofouling},
 \code{regulated\_sinking}, \code{bgc\_traits}, \code{windage}, \code{stokes} (\code{source: waves}),
 \code{oil}, \code{iceberg}, and \code{sea\_ice} (\code{mode: two\_state} with a sea-ice stream of the run's own reader, which every one but Oceananigans has;
-row \code{side\_3d} refuses all other modules; on layers that follow the bottom the row is \code{side\_terrain}), and in two dimensions \code{windage}, \code{stokes}
-(also with \code{uniform} horizontal diffusion), \code{bgc\_traits}, \code{oil}, \code{iceberg}, and \code{sea\_ice}
-(\code{mode: pure} and \code{mode: two\_state}); icebergs run alone, forward and without diffusion. Plain (non-ice)
+row \code{side\_3d} refuses all other modules on z-levels, and \code{side\_terrain\_other} on layers that follow the bottom, where \code{side\_terrain} allows the list above), and in two dimensions \code{windage}, \code{stokes} (\code{source: waves} or \code{wind\_fraction}, also with \code{uniform} horizontal diffusion), \code{bgc\_traits}, \code{oil}, \code{iceberg}, and \code{sea\_ice}
+(\code{mode: pure} with diffusion off, and \code{mode: two\_state}, except on Oceananigans); icebergs run alone, forward and without diffusion. Plain (non-ice)
 auxiliary fields on C-grid stream readers are refused. The
 seeding helpers \fn{generate\_grid} and \fn{generate\_around\_point} retain only points that fall inside wet
 cells (\code{cell\_levels > 0}).
@@ -666,7 +666,7 @@ C-grid ocean model, with levels or with layers that follow the bottom, requires 
 \srcfile{readers/\_\_init\_\_.py}, with no change to the tracking core, integrators or statistics. The reader
 contract, declaration hooks and helper functions are documented in \code{docs/writing\_a\_cgrid\_reader.md}.
 
-\codeanchor{\raggedright \fn{SideGrid} (with \code{closed\_sides} and \code{az\_columns}), \fn{ZLevelSides},
+\codeanchor{\raggedright \fn{SideGrid} (with \code{closed\_sides} and \code{az\_columns}), \fn{ZLevelSides}, \fn{TerrainSides},
 \fn{coast\_cells} and \fn{check\_side\_grid}
 (\srcfile{core/side\_grid.py}); \fn{compact\_sides}, \fn{gather}, \fn{w\_from\_side\_fluxes},
 \fn{az\_at\_interfaces}, \fn{refuse\_other\_times}, \fn{refuse\_speeds\_on\_land} and \fn{SideStreams}

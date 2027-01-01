@@ -353,6 +353,8 @@ the run reads with the store it comes from, and `wet mask: finite u` when
 prints a `Separate files:` block listing each variable and its files. The stamp-option
 rules (`time_averaging` next to the options, the offset alone, and `on_exhausted: cycle`
 with snapshots on a calendar month or year cadence, the last for `fesom14` too) are
-refused before the mesh is read, as in a run. The refusal of discrete mode on a cycle
-over averaging windows of unequal length, and the warning for a cycle on irregularly
-spaced records without known windows ([§6](time.md), `on_exhausted`), come only when a run starts.
+refused before the mesh is read, as in a run. Discrete mode on a cycle over
+averaging windows of unequal length is refused by `kelp info` as well (when
+`n_steps` and `dt` are known); only the warning for a cycle on irregularly
+spaced records without known windows ([§6](time.md), `on_exhausted`) comes when
+a run starts.

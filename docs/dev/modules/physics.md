@@ -8,6 +8,10 @@
 
 - **`modules/__init__.py`** — package docstring for built-in physics modules;
   imports nothing. Notes: [engine.md](../engine.md).
+- **`modules/_settings.py`** — checks of configuration values shared by the
+  modules (`_is_bool`, `_real`, `_flag`, `_name`, `_choice`, `_unknown`): each
+  returns the value or refuses it with the key, the value and what is valid. No
+  kernels. A module whose refusal has another text keeps its own function.
 - **`modules/buoyancy.py`** — built-in physics module (`Buoyancy`,
   id `32`, version `"1"`): assigns a per-particle settling or rise speed
   `w_sink` (m/s, positive down, written to trajectory output) either once at
@@ -122,7 +126,7 @@
   `oil_rho`, `oil_mu`). Refuses non-zero release depths,
   `beaching.resuspension != "never"`, backward runs with `vertical: true`, and
   incompatible partners (`buoyancy`, `dvm`, `windage`, `sea_ice`, `biofouling`,
-  `regulated_sinking`, `bgc_traits`, `stokes` with `wind_fraction`). Pairs with
+  `regulated_sinking`, `iceberg`, `bgc_traits`, `stokes` with `wind_fraction`). Pairs with
   dynamic `statistics.weights: {property: oil_mass, quantum, max, units: kg}`.
   Notes: [engine.md](../engine.md); user guide [../oil.md](../../oil.md),
   [../configuration/module_oil.md](../../configuration/module_oil.md) §8.7.
@@ -162,7 +166,7 @@
   3-D fields (`field_has_depth`) and warns above 5 days (default) between BGC records and on outer
   steps above 120 / 600 / 3600 s by `r_pl`, and declares
   `reads_ts_convention() = True`. Trap: exclusive vertical writer (refused
-  with `oil`, `buoyancy`, `dvm`, `regulated_sinking`), `surface_outcome` must
+  with `oil`, `buoyancy`, `dvm`, `regulated_sinking`, `iceberg`), `surface_outcome` must
   be `clamp_alive`, `n_ode > 2**31` refused, backward runs refused. Notes:
   [engine.md](../engine.md); user guide [../biofouling.md](../../biofouling.md),
   [../configuration/module_biofouling.md](../../configuration/module_biofouling.md) §8.8.
@@ -175,7 +179,7 @@
   `int32` trajectory counters `rs_invalid_din_steps` and
   `rs_layer_cross_steps` + `leg_summary`, and emits layer-crossing guards from
   `max(|w_min|, |w_max|)`. Trap: exclusive vertical writer (refused with `oil`,
-  `buoyancy`, `dvm`, `biofouling`), `surface_outcome` must be `clamp_alive`,
+  `buoyancy`, `dvm`, `biofouling`, `iceberg`), `surface_outcome` must be `clamp_alive`,
   keys of the other law refused, backward runs refused, `w_min`/`w_max` are
   configured in `m d-1` and `tau`/`tau_r` in `h`. Notes:
   [engine.md](../engine.md); user guide

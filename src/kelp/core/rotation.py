@@ -2,7 +2,7 @@
 
 The Euler matrix below reproduces FESOM2's own rotated frame: with the
 standard angles (50, 15, -90) it reconstructs the model's ``elem_area``
-to machine precision (validated 2026-06-06 against fesom.mesh.diag.nc).
+to machine precision (validated against fesom.mesh.diag.nc).
 Convention: ``v_rot = R @ v_geo`` on 3D unit vectors; inverse via ``R.T``.
 
 All functions are pure vectorised numpy — they run once per mesh load /

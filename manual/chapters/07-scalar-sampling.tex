@@ -19,7 +19,9 @@ velocity. Each requested field is probe-read once at startup, before the output 
 field that is absent, or that is stored at element centres rather than nodes, raises a configuration
 error immediately rather than failing midway through a run. Each reader prepares the fields in its own
 way: the FESOM2 reader recognises mid-layer and interface fields by their vertical dimension and picks
-the tracked level in a two-dimensional run; the FESOM-C and FVCOM readers reduce sigma-layered fields to two
+the tracked level in a two-dimensional run (and on files carrying the attribute \code{mesh = "fesom\_mesh"} reads
+missing open-sea values in two-dimensional fields as zero, except under an ice shelf, in missing records, or for
+scalars read by a physics module; \srcfile{docs/field\_sampling.md}, section~5); the FESOM-C and FVCOM readers reduce sigma-layered fields to two
 dimensions in a two-dimensional run (node-aware on FESOM-C); the FESOM~1.4 reader continues each column below the bed with its last value; the HEALPix reader compacts pixels to nodes and fills each
 column downward from its deepest valid value, so that the bottom clamp reads bottom water, never a
 missing value (pixel geometry does not support sampling); the NEMO reader samples T-point fields
@@ -110,7 +112,9 @@ behaviour with respect to the mesh. As with the vertical velocity, only the
 \conf{barycentric} method depends on the element type, using the Wachspress weights of
 \cref{sec:hvel-quad} on a quadrilateral and the triangular weights on a triangle; the
 other three combine surrounding node values irrespective of element shape. On a FESOM2 mesh with ice-shelf cavities a variable with a
-depth takes \conf{barycentric} or \conf{nearest} in three dimensions (\cref{sec:vert-ice-shelf}). Each method
+depth takes \conf{barycentric} or \conf{nearest} in three dimensions, and layers of a node above its ice base hold the
+value of its first wet layer (except in a run of \code{modules.iceberg} alone; \cref{sec:vert-ice-shelf},
+\srcfile{docs/field\_sampling.md}, section~2). Each method
 falls back to the nearest node's value when its stencil is unusable. A particle that is neither alive nor
 floating at the surface as \code{SURFACED} (a beached, settled or not-yet-released one, for example) and a particle without a nearest node are recorded as
 missing.

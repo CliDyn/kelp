@@ -120,8 +120,8 @@ physics module lists them in its status proposals or initial states: \code{modul
 The field has sticky cause-of-death semantics inside the integrators: once set on removal it is never
 overwritten by later steps, and every integration path records it, fused and unfused alike (\cref{ch:fused}).
 A beaching \conf{on\_failure} remap, stranding of a \code{SURFACED} particle, resuspension, or maximum-age
-expiry of a \code{SURFACED} particle clears the reason to \code{NONE} (an \code{ALIVE} particle that beaches
-under the criteria keeps its reason, and a winning module status proposal replaces it). The array is written to
+expiry of a \code{SURFACED}, \code{LANDFAST} or \code{SETTLED} particle clears the reason to \code{NONE} (an \code{ALIVE} particle that beaches
+under the criteria keeps its reason, and a winning module status proposal replaces it on a status change or raises it via \code{max} when keeping the status). The array is written to
 the trajectory output under the variable name \code{failure\_reason} (flag table 0--4, extended with any
 declared codes from 5--12) and to checkpoints.
 
@@ -225,9 +225,10 @@ flags wet cells with a closed side (\conf{coastal\_element} and \conf{stochastic
 (\conf{on\_failure} for steps leaving the arrays). Whether a step that left the arrays ended on land or left over
 an open edge is decided by the straight line from its start to where it tried to go, with wind, waves, ice, and
 kick (\fn{left\_the\_mesh} in \srcfile{engine/coast.py}): where the line meets an open edge before any coast, the
-particle stays \code{OUTSIDE}, also when the step began in a coastal cell; otherwise a step that began in a
-\code{near} cell is stranded. A step that leaves from a corner cell where a coast and an open crop edge meet stays
-\code{OUTSIDE}. With \conf{resuspension: auto} and
+particle stays \code{OUTSIDE}, also when the step began in a coastal cell; where it meets a coast first, the
+particle is stranded wherever the step began; and where it meets neither, a step that began in a \code{near} cell
+is stranded (so a step from a corner cell where a coast and an open crop edge meet stays \code{OUTSIDE} unless
+its line meets a coast first). With \conf{resuspension: auto} and
 \conf{min\_wet\_steps: 1}, the coast acts as a waiting wall; a particle waiting there can lie a few centimetres
 over the side of its cell because containment accepts points up to $10^{-6}$ of the cell size outside a side.
 
@@ -245,7 +246,7 @@ than about $0.56$ of the step beyond the line. A line that meets an open edge of
 leaving the mesh (\code{OUTSIDE}, reason \code{OUT\_OF\_BOUNDS}), never \code{BEACHED}. A stopped iceberg
 slides along the coast or is held; a three-dimensional C-grid horizontal diffusion kick over land is rejected
 (keeping the end of the flow); every other particle reverts to the step start and ends as at the coast
-(\code{BEACHED} with beaching on, else \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS}). Runs with ocean currents only
+(\code{BEACHED} with beaching on directly on C-grid meshes, or via \conf{on\_failure} on node and element meshes, else \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS}; on node and element meshes a three-dimensional horizontal kick over land that ends below the bed is refused as a kick below the bed and the particle stays \code{ALIVE}). Runs with ocean currents only
 are byte-for-byte unchanged. Keep $\dt$ short relative to the scales of the flow and the coast: a step spanning
 several cells can no longer jump over land, but when stopped it ends at its start position, placing the
 stranding or exit position that far from the coast.
@@ -370,7 +371,7 @@ A long pulsed release would keep every pulse moving to the end of the run. \conf
 particle after a fixed time from its own release. The age is resolved once to a whole number of steps,
 $N=\text{days}\cdot86400/\lvert\dt\rvert$, and refused unless $N$ is whole to the band above and at least one.
 A particle with release step $r$ (zero without a delayed release) moves in the steps $r,\dots,r+N-1$; at the
-start of step $r+N$, after the releases of that step and before the integrator, it becomes \code{EXPIRED}. A mobile particle (\code{ALIVE} or \code{SURFACED}) always expires (an expiring \code{SURFACED} particle clears
+start of step $r+N$, after the releases of that step and before the integrator, it becomes \code{EXPIRED}. A mobile particle (\code{ALIVE} or \code{SURFACED}) always expires (an expiring \code{SURFACED}, \code{LANDFAST} or \code{SETTLED} particle clears
 its failure reason to \code{NONE}); a \code{BEACHED} one expires only when resuspension is possible (under
 \conf{resuspension: never} it stays \code{BEACHED}) or when it is held in landfast ice (reason \code{LANDFAST}); \code{OUTSIDE}, \code{SETTLED} and \code{RETIRED}
 particles never expire in this version, except an iceberg aground (\code{SETTLED} with the reason

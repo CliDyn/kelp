@@ -340,8 +340,8 @@ def test_weighted_derived_band_outside_and_python_fallback(tmp_path):
         ow_j = np.zeros_like(o_j)
         c_p, o_p, w_p, ow_p = c_j.copy(), o_j.copy(), w_j.copy(), ow_j.copy()
         lab_in = segs if use_vals is None else _NO_SEGMENT_LABELS
-        _add_label_layers(c_j, o_j, w_j, ow_j, sel, lab_in, flat, s_lay, 1, q, use_vals, 0.5, 2)
-        py_add(c_p, o_p, w_p, ow_p, sel, lab_in, flat, s_lay, 1, q, use_vals, 0.5, 2)
+        _add_label_layers(c_j, o_j, w_j, ow_j, sel, lab_in, flat, s_lay, 1, q, use_vals, 0.5, 2, True)
+        py_add(c_p, o_p, w_p, ow_p, sel, lab_in, flat, s_lay, 1, q, use_vals, 0.5, 2, True)
         np.testing.assert_array_equal(c_j, c_p)
         np.testing.assert_array_equal(o_j, o_p)
         np.testing.assert_array_equal(w_j, w_p)
@@ -389,3 +389,30 @@ def test_snapshots_with_derived_band_counts_unmatched_in_outside(tmp_path, weigh
         np.testing.assert_array_equal(per_layer_w + per_layer_ow + ended_w,
                                       np.full(3, int(weights.sum()), dtype=np.int64))
         assert int(per_layer_ow.sum()) > 0
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_failures_outside_a_derived_band_are_counted_in_outside(tmp_path, weighted):
+    """A particle that strands where the field is beyond the band is a loss all the same: it goes to
+    ``outside`` of each layer, as with labels from a file. Red when ``failures`` skips it as ``counts`` does."""
+    section = _inputs(tmp_path, combine="side")
+    if weighted:
+        section["weights"] = {"quantum": 1.0}
+    section["items"] = [{"name": "lost", "type": "failures", "by": ["label"], "labels": "band",
+                         "weighted": weighted}]
+    lon = np.array([4.3, 4.9, 5.1, 6.2, 4.8])
+    lat = np.array([4.3, 4.9, 6.3, 6.2, 5.2])
+    weights = np.array([2.0, 3.0, 5.0, 7.0, 11.0])
+    stats, state = synth.hand_set(tmp_path, section, lon, lat, np.zeros(lon.size, dtype=np.int64),
+                                  n_steps=2, particle_weights=weights if weighted else None)
+    after = state.replace(status=np.array([2, 2, 2, 3, 1], dtype=state.status.dtype))
+    stats.update(state, after, 0)
+    dense = {k: v.data for k, v in stats.item("lost").commit().items()}
+    layers = dense["outside"].size
+    per_layer = dense["count"].reshape(layers, -1).sum(axis=1)
+    np.testing.assert_array_equal(per_layer + dense["outside"], np.full(layers, 4))
+    # layer 0 (x - 5): 4.9 and 5.1 lie in the band of 0.5; layer 2 has no value anywhere
+    np.testing.assert_array_equal(dense["outside"], [2, 3, 4])
+    if weighted:
+        per_layer = dense["weight"].reshape(layers, -1).sum(axis=1)
+        np.testing.assert_array_equal(per_layer + dense["outside_weight"], np.full(layers, 17))

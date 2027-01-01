@@ -15,8 +15,8 @@ via `_SharedInputs`, with the startup `statistics.variables` size probe shared u
 cache), every dense array (its bins × 8 bytes; multiplied by the
 number of groups whenever `group` is in `by`, and by `K` whenever `class` is), the per-step scratch (including
 `8·Q·P` for a `sums` item with `Q` quantities, `8·E·P` plus `4·P + 8·C` for a
-`field_events` item's `F1` scratch and pending-buffer lookup, and `20·P` for an
-`age_moments` item with `across` to hold `k0`, `c_r` and `a_r`), the pre-step
+`field_events` item's `F1` scratch and pending-buffer lookup, and `67·P` for an
+`age_moments` item plus `20·P` with `across` to hold `k0`, `c_r` and `a_r`), the pre-step
 state the loop already holds, the sampler scratch (`8 × |sample_needs| × P × 2`
 when any item samples forcing quantities), the resident snapshots of
 `statistics.variables` (two snapshots per variable not already in
@@ -191,13 +191,14 @@ is file-backed), per-particle state bytes (`16 B per particle and layer` plus
 visited-bit and per-particle table terms, "needs the particle count") and row
 bytes (`63 B + 8 per property` when `log: true`); for `age_moments` it prints
 the age count, enabled blocks, bins, array count, bytes, per-particle state
-bytes (`2 B`, `8 B` or `10 B per particle`) and resolved quanta; for
+bytes (`0 B`, `2 B`, `8 B` or `10 B per particle`) and resolved quanta; for
 `horizon_crossings` with `log: true` and any item with `log_properties` it
 prints the row-byte breakdown; and with `statistics.groups` it prints a
 `groups:` line with the file path and the number of groups from the
 `group_values` attribute (or "groups known at run start" without it). With the
 features of [§6.9](per_particle.md)–[§6.13](groups_and_classes.md) it prints the line `classes: K (seed s)`, the bins of an
-item with `class` in `by` `K` times larger, `end record: 38 B per particle`,
+item with `class` in `by` `K` times larger, `end record: 38 B per particle`
+(`37 B` without failure reasons),
 `seed lattice: R x C per pulse` (checked against the seed file, or at run start
 without it), the positions table of a `snapshots` item (`positions table 25 B per
 particle and age`, 17 B in 2-D) and a table-only `along_path` item as `table, n B

@@ -11,17 +11,7 @@ import warnings
 import numpy as np
 from scipy.spatial import cKDTree
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:
-    HAS_NUMBA = False
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import HAS_NUMBA, njit, prange
 
 from .geometry import delta_lon, DEG2RAD, RAD2DEG, R_EARTH_STANDARD
 
@@ -134,7 +124,7 @@ class Mesh:
     # coordinates of every node, (N, 3) float64 in node order, evaluated ONCE
     # with the exact scalar expressions the nearest scans used to evaluate
     # per candidate (a per-node table replaced four trig calls per candidate
-    # per query, 2026-09-22; bit-identical anchors).  Rebuilt with the hash.
+    # per query; bit-identical anchors).  Rebuilt with the hash.
     _node_xyz: Optional[np.ndarray] = field(default=None, repr=False)
     # Internal: populated by apply_grid_hash_cell_rule() — the cell chooser's
     # report (candidates, choice, mode, reason); describe_grid_hash formats it.
@@ -375,7 +365,7 @@ GRID_HASH_CELL_RULES = ("occupancy", "legacy")
 #: scan-cost proxy weights (node distance evaluations = 1): a cell visit of
 #: the widening (offsets read + loop), and one certificate evaluation
 #: (`_anchor_provable_rect` + `_cap_extents`: arcsin/arccos/sin/cos) per
-#: growth iteration.  Calibrated 2026-09-22 against the measured exact batch
+#: growth iteration.  Calibrated against the measured exact batch
 #: search on CORE2 (200k seeds: the proxy's argmin must land on the measured
 #: optimum 0.49-0.69 deg, not one ladder step below it) and on the 80-88 N
 #: structured mesh of benchmarks/exact_nearest_cost.py (every anchor widens
@@ -428,7 +418,7 @@ def _gh_sample_stats(lons, lats, nn, nodes_lon, nodes_lat, cum, cell_size,
     search runs on its first hit; a window that is empty or does not hold
     the true nearest node widens as well) — not the uniform-coverage bound
     ``theta <= cell``, which over-counts the seam cell of a wrap grid and
-    the clipped edge rows (review 2026-09-22: 7.4 % vs 3.8 % real on CORE2).
+    the clipped edge rows (7.4 % vs 3.8 % real on CORE2).
 
     The proxy counts what the exact search touches: node distance
     evaluations plus cell visits.  A provable 3x3 hit costs its occupancy
@@ -516,7 +506,7 @@ def choose_grid_hash_cell(mesh: Mesh, *, exact: Optional[bool] = None,
     while ``_gh_far_rows_for`` <= ``max_far_rows`` and the grid fits
     ``_GRID_HASH_MAX_CELLS``.  In exact mode the choice leaves the legacy
     cell only when the proxy predicts at least ``min_gain`` (2.75×, the
-    mid-gap between the two calibrated classes of 2026-09-22): on
+    mid-gap between the two calibrated classes): on
     quasi-uniform meshes the proxy predicts 2.0–2.2× (HEALPix CORE2 twins
     2.03–2.06, CORE2 2.16), which buys ~1.6× on the search in isolation and
     nothing measurable on the step of a global release, while at high
@@ -532,7 +522,7 @@ def choose_grid_hash_cell(mesh: Mesh, *, exact: Optional[bool] = None,
     search (the proxy's certificate/rectangle terms dominate beyond that
     and their weights are hardware-dependent — on the 11.5 M-node global
     mesh the proxy predicted 5.9× where 1.4–3.1× was measured and the
-    argmin was the cap-limited last candidate, review 2026-09-22) and while
+    argmin was the cap-limited last candidate) and while
     the hash offsets stay within ``max_hash_mb`` per process (4 bytes per
     cell: 128 MB = 32 M cells; that mesh's argmin needed 185 MB).  The
     legacy cell is always eligible.  Returns ``(cell, report)``; the
@@ -605,7 +595,7 @@ def choose_grid_hash_cell(mesh: Mesh, *, exact: Optional[bool] = None,
         # the prefix sum in place (no axis-0 temporary), int32 when the node
         # count allows: the transient per candidate is then counts (int64)
         # + cum (int32) instead of three full-grid int64 arrays (~1.2 GB at
-        # the 50 M-cell cap — review 2026-09-22, 11.5 M-node global mesh)
+        # the 50 M-cell cap, 11.5 M-node global mesh)
         cdt = np.int32 if lat.size < 2 ** 31 - 1 else np.int64
         cum = np.zeros((ny + 1, nx + 1), dtype=cdt)
         np.cumsum(counts, axis=0, dtype=cdt, out=cum[1:, 1:])
@@ -673,7 +663,7 @@ def apply_grid_hash_cell_rule(mesh: Mesh, rule: str = "occupancy", **chooser_kwa
       that pin, rebuilds the reader's cell and decides afresh — the strict
       (guard-off) rule's guarantees do not carry over from a cell chosen in
       exact mode, and ``legacy`` after ``occupancy`` really restores the
-      reader's cell (review 2026-09-22).
+      reader's cell.
     """
     rule = str(rule).lower()
     if rule not in GRID_HASH_CELL_RULES:
@@ -750,8 +740,8 @@ def _node_xyz_fill(nodes_lon: np.ndarray, nodes_lat: np.ndarray,
                    out: np.ndarray) -> None:
     """Unit-sphere Cartesian coordinates of every node into ``out`` (N, 3).
 
-    The VERBATIM scalar expressions the nearest scans evaluated per
-    candidate before 2026-09-22, evaluated by Numba — never by numpy or
+    The VERBATIM scalar expressions the nearest scans would evaluate per
+    candidate without the table, evaluated by Numba — never by numpy or
     ``math``: their cos/sin round differently in ~0.1-0.25 % of values
     (LLVM lowers a sin/cos pair of one argument that sits in one basic
     block to a single ``sincos`` call, and other libraries round the pair
@@ -823,7 +813,7 @@ _NODE_XYZ_SELFCHECK_SAMPLE = 4096
 def _require_node_xyz(mesh: Mesh) -> np.ndarray:
     """The node coordinate table, or a clear error when the hash exists
     without it — reachable only by clearing the private field or through a
-    ``Mesh`` object created before the table existed (2026-09-22)."""
+    ``Mesh`` object created before the table existed."""
     xyz = mesh._node_xyz
     if xyz is None:
         raise RuntimeError(
@@ -1048,7 +1038,7 @@ def _gh_max_edge_for(mesh: Mesh) -> float:
     (last valid slot -> slot 0, the third edge of a -1-padded triangle).
     Chunked over elements (1 M per pass) to bound the transient memory on
     the 23 M-element global mesh; cell-independent, so ``build_grid_hash``
-    caches it on ``mesh._gh_max_edge_deg`` (review round 4)."""
+    caches it on ``mesh._gh_max_edge_deg``."""
     en = mesh.elem_nodes
     if en is None or en.size == 0:
         return 0.0
@@ -1080,8 +1070,8 @@ def _gh_far_rows_for(mesh: Mesh, cell_size: float) -> int:
     the longest element edge (cached, :func:`_gh_max_edge_for`) in cells,
     plus two.  A point inside an element is never farther from its
     nearest vertex than that, so a query whose nearest node lies beyond
-    the budget is outside every element (review round 3: a fixed
-    budget broke the guard on a multi-resolution mesh whose coarse
+    the budget is outside every element (a fixed
+    budget would break the guard on a multi-resolution mesh whose coarse
     elements span 50 cells of the fine patch's pinned cell).  Floored at
     ``_GH_FAR_ROWS_MIN``; capped at ``_GH_FAR_ROWS_MAX`` with a warning,
     because a cell that small for the mesh voids the guarantee."""
@@ -1119,7 +1109,7 @@ def _gh_elements_covered(elem_nodes, nodes_lon, nodes_lat, covered_flat,
     rasterized cell range.  Re-anchoring either bbox (e.g. on the
     centroid) without the other breaks "contained => covered cell" and
     silently resurrects the approximate-anchor blocker the certificate
-    exists to prevent (review 2026-08-16)."""
+    exists to prevent."""
     E, max_v = elem_nodes.shape
     for e in range(E):
         first = -1
@@ -1188,7 +1178,7 @@ def grid_hash_dense_for_elements(mesh: Mesh) -> bool:
     HEALPix dual mesh fails at the polar rows (pixel lon-width grows as
     1/cos(lat) while cells are uniform in degrees) — exactly where the
     widened anchor was measured to diverge from the exact one, killing
-    particles the unfused path keeps (review 2026-08-16).  Consumers gate
+    particles the unfused path keeps.  Consumers gate
     the fused barycentric path on this certificate and fall back to the
     unfused (exact) machinery when it is denied.
 
@@ -1230,7 +1220,7 @@ def _gh_fold_dlon(lon_p: float, cell_size: float, lon_min: float, nx: int,
                   wrap_lon: bool) -> float:
     """Query longitude relative to ``lon_min`` in the grid's own branch — the
     ONE fold rule shared by :func:`_gh_cell_of` and the exactness certificate
-    :func:`_anchor_provable` (review 2026-09-12: the certificate must reason
+    :func:`_anchor_provable` (the certificate must reason
     about the cell the window actually searched)."""
     dlon = (lon_p - lon_min) % 360.0
     if not wrap_lon:
@@ -1251,8 +1241,7 @@ def _gh_cell_of(lon_p: float, lat_p: float, cell_size: float,
 
     The lon-branch fold below was itself a past bugfix
     (TestGridHashLonBranch); the 3x3 core and the ring-widened miss path
-    must share it so a future fix cannot desync their start cells
-    (review 2026-08-16).
+    must share it so a future fix cannot desync their start cells.
     """
     dlon = _gh_fold_dlon(lon_p, cell_size, lon_min, nx, wrap_lon)
     ci = int(dlon / cell_size)
@@ -1268,6 +1257,28 @@ def _gh_cell_of(lon_p: float, lat_p: float, cell_size: float,
     return ci, cj
 
 
+# inline="always": as an ordinary function it costs a whole 3-D step 3 to 5 %.
+@njit(cache=True, inline="always")
+def _gh_scan_cell(cell, gh_offsets, gh_node_ids, node_xyz,
+                  xp, yp, zp, best, best_d2):
+    """Scan one hash cell for the node nearest (unit-sphere chord) to the
+    query ``(xp, yp, zp)``; returns the updated ``(best, best_d2)``.
+    Node coordinates come from the per-node table ``node_xyz`` (built with
+    the hash), not from per-candidate trig."""
+    start = gh_offsets[cell]
+    end = gh_offsets[cell + 1]
+    for k in range(start, end):
+        n = gh_node_ids[k]
+        xn = node_xyz[n, 0]
+        yn = node_xyz[n, 1]
+        zn = node_xyz[n, 2]
+        d2 = (xn - xp) ** 2 + (yn - yp) ** 2 + (zn - zp) ** 2
+        if d2 < best_d2:
+            best_d2 = d2
+            best = n
+    return best, best_d2
+
+
 @njit(cache=True)
 def _grid_hash_nearest_3x3(
     lon_p: float, lat_p: float,
@@ -1280,7 +1291,7 @@ def _grid_hash_nearest_3x3(
 
     The EXACT-contract building block: the vectorized batch path calls
     THIS and leaves misses as -1 so ``find_nearest_nodes`` can heal them
-    with its exact KD-tree fallback (review 2026-08-16 — the widened
+    with its exact KD-tree fallback (the widened
     single kernel below must never shadow that fallback).
 
     Uses Cartesian 3D distance on the unit sphere — the same metric as the
@@ -1323,18 +1334,8 @@ def _grid_hash_nearest_3x3(
             if ci2 < 0:
                 continue
 
-            cell = cj2 * nx + ci2
-            start = gh_offsets[cell]
-            end = gh_offsets[cell + 1]
-            for k in range(start, end):
-                n = gh_node_ids[k]
-                xn = node_xyz[n, 0]
-                yn = node_xyz[n, 1]
-                zn = node_xyz[n, 2]
-                d2 = (xn - xp) ** 2 + (yn - yp) ** 2 + (zn - zp) ** 2
-                if d2 < best_d2:
-                    best_d2 = d2
-                    best = n
+            best, best_d2 = _gh_scan_cell(
+                cj2 * nx + ci2, gh_offsets, gh_node_ids, node_xyz, xp, yp, zp, best, best_d2)
 
     return best
 
@@ -1384,7 +1385,7 @@ def _anchor_provable(
 ) -> bool:
     """Geometry-aware exactness certificate for a 3x3-window hit — the
     ``rx = ry = 1`` case of :func:`_anchor_provable_rect` (one
-    implementation; review round 1 + 2, 2026-09-12): the cap of angular
+    implementation): the cap of angular
     radius theta around the query must fit inside the longitude/latitude
     intervals the window ACTUALLY searched (a wrap grid's seam cell is
     narrower than ``cell_size``; clipped rows/columns reach the grid
@@ -1435,9 +1436,9 @@ def _grid_hash_nearest_widened(
     zp = np.sin(lat_r)
     best_d2 = 1e30
 
-    # Ring-widening on an EMPTY 3x3 window (seam-gap heal,
-    # 2026-08-16): a query inside an empty longitude gap wider than
-    # a cell on a near-global wrap grid returned -1 and made the
+    # Ring-widening on an EMPTY 3x3 window (seam-gap heal):
+    # a query inside an empty longitude gap wider than
+    # a cell on a near-global wrap grid would return -1 and make the
     # fused / RK-stage callers fail for no physical reason (the
     # vectorized ``find_nearest_nodes`` heals via its KD-tree
     # fallback; this single-particle kernel has none).  Scan outward
@@ -1465,18 +1466,8 @@ def _grid_hash_nearest_widened(
                 elif ci2 < 0 or ci2 >= nx:
                     di += di_step
                     continue
-                cell = cj2 * nx + ci2
-                start = gh_offsets[cell]
-                end = gh_offsets[cell + 1]
-                for k in range(start, end):
-                    n = gh_node_ids[k]
-                    xn = node_xyz[n, 0]
-                    yn = node_xyz[n, 1]
-                    zn = node_xyz[n, 2]
-                    d2 = (xn - xp) ** 2 + (yn - yp) ** 2 + (zn - zp) ** 2
-                    if d2 < best_d2:
-                        best_d2 = d2
-                        best = n
+                best, best_d2 = _gh_scan_cell(
+                    cj2 * nx + ci2, gh_offsets, gh_node_ids, node_xyz, xp, yp, zp, best, best_d2)
                 di += di_step
         if best >= 0:
             if found_ring < 0:
@@ -1485,27 +1476,6 @@ def _grid_hash_nearest_widened(
                 break
         r += 1
     return best
-
-
-@njit(cache=True)
-def _gh_scan_cell(cell, gh_offsets, gh_node_ids, node_xyz,
-                  xp, yp, zp, best, best_d2):
-    """Scan one hash cell for the node nearest (unit-sphere chord) to the
-    query ``(xp, yp, zp)``; returns the updated ``(best, best_d2)``.
-    Node coordinates come from the per-node table ``node_xyz`` (built with
-    the hash), not from per-candidate trig."""
-    start = gh_offsets[cell]
-    end = gh_offsets[cell + 1]
-    for k in range(start, end):
-        n = gh_node_ids[k]
-        xn = node_xyz[n, 0]
-        yn = node_xyz[n, 1]
-        zn = node_xyz[n, 2]
-        d2 = (xn - xp) ** 2 + (yn - yp) ** 2 + (zn - zp) ** 2
-        if d2 < best_d2:
-            best_d2 = d2
-            best = n
-    return best, best_d2
 
 
 @njit(cache=True)
@@ -1654,8 +1624,7 @@ def _grid_hash_nearest_exact(
     far_rows: int,
 ) -> int:
     """EXACT nearest node for the single-particle numba callers (the fused
-    kernels under ``mesh.exact_nearest``) AND the batch path in exact mode
-    (2026-09-12).
+    kernels under ``mesh.exact_nearest``) AND the batch path in exact mode.
 
     The 3x3 window first (accepted iff :func:`_anchor_provable`), then the
     searched window is widened as a RECTANGLE driven by the certificate's
@@ -1755,9 +1724,9 @@ def _grid_hash_nearest_exact(
         # outside the scanned rectangle can be closer than this: rows, the
         # band's latitude offset; columns, the longitude offset at the
         # band's poleward edge (none once every column is in) — decides.
-        # Beyond the budget the query is far from every node (review round
-        # 3: waiting for every column made a land-hole seed scan the
-        # whole latitude band).
+        # Beyond the budget the query is far from every node (waiting
+        # for every column would make a land-hole seed scan the whole
+        # latitude band).
         if best < 0 or 2.0 * np.arcsin(0.5 * np.sqrt(best_d2)) * RAD2DEG > far:
             if wrap_lon:
                 cols_full = 2 * rx + 1 >= nx
@@ -1908,8 +1877,8 @@ def _grid_hash_nearest_batch(
     ``exact`` runs the in-kernel exact search instead of the plain 3x3
     lookup — the SAME function the fused kernels anchor with under
     ``mesh.exact_nearest``, so the batch (unfused) and fused paths agree
-    bit for bit, exact ties included (review round 2, 2026-09-12; a
-    KD-tree heal broke ties in a different order)."""
+    bit for bit, exact ties included (a
+    KD-tree heal would break ties in a different order)."""
     for i in prange(P):
         if exact:
             out[i] = _grid_hash_nearest_exact(
@@ -2128,7 +2097,7 @@ def _wachspress_weights_quad(px: float, py: float,
     vertex contributes.
 
     Convexity and non-degeneracy of quads are a MESH CONTRACT (FESOM
-    quads are always convex — reviewer guidance 2026-07): there are no
+    quads are always convex): there are no
     guards and no fallback sentinel here.
     """
     A = np.empty(4)
@@ -2233,7 +2202,7 @@ def _polygon_contains(lon_nodes: np.ndarray, lat_nodes: np.ndarray,
     # polygons; edge semantics inherited from the unchanged fan loop +
     # _BARY_EPS, with the tri machinery pinned by the jitter suite).  The
     # returned WEIGHTS come from the dispatcher: product-form Wachspress,
-    # valid on edges and vertices too (guard chain removed 2026-07).
+    # valid on edges and vertices too (no guard chain is needed).
     for i in range(1, n - 1):
         idx = np.array([0, i, i + 1], dtype=np.int32)
         w = _barycentric_weights_tri(px, py, x_n[idx], y_n[idx])
@@ -2286,7 +2255,7 @@ def _element_contains(
     # bbox — any point this prefilter accepts lies inside the certified
     # cell range.  Re-anchoring this bbox (e.g. on the centroid) without
     # updating the raster breaks the certificate's "contained => covered
-    # cell" theorem (review 2026-08-16; pinned by
+    # cell" theorem (pinned by
     # test_fused_bary_tinterp.py).
     lon_ref = lon_n[0]
     dlon_n = ((lon_n - lon_ref + 180.0) % 360.0) - 180.0
@@ -3016,7 +2985,7 @@ def find_nonconvex_quads(elem_nodes: np.ndarray,
                          nodes_lat: np.ndarray) -> np.ndarray:
     """Ids of quad elements violating the convexity mesh contract.
 
-    The product-form Wachspress weights (guard-free since 2026-07) assume
+    The product-form Wachspress weights (guard-free) assume
     every quad is strictly convex and non-degenerate — a violating quad
     silently produces NaN or garbage vertex weights.  This one-time O(E)
     vectorized check lets readers fail LOUD at load instead.
@@ -3056,7 +3025,7 @@ def find_nonconvex_quads(elem_nodes: np.ndarray,
     v = q[ids]                                  # (Q, 4)
     lon = np.deg2rad(np.asarray(nodes_lon, dtype=np.float64)[v])
     lat = np.deg2rad(np.asarray(nodes_lat, dtype=np.float64)[v])
-    # Tangent-plane projection via 3D unit vectors (review 2026-07-05: a
+    # Tangent-plane projection via 3D unit vectors (a
     # lon/lat chart anchored on vertex 0 is not topology-preserving for
     # cells spanning >180 deg from the anchor — legitimate near the pole,
     # where cos(lat) also collapses the x-scale).  3D is seam- AND

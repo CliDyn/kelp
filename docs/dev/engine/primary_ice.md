@@ -130,7 +130,7 @@ the run reads, before any output and in `kelp info`.
   order; `start` is the position in the file of the first record the run reads there. `conc_var` not in `ds`:
   `ValueError("<conc_var> is not in the dataset; variables present: [...]")`; the files' records not adding up to
   the dataset's: `ValueError`.
-- **`decide_units(reader, ds, mesh, config, conc_var, indices, time_dir, declared=None) -> (scale, text, warning)`** (`declared`: `modules.sea_ice.conc_units`, and in `stream_units` the role's `units:` entry; `units_recheck` takes it only where the first segment holds no ice, or is ambiguous and declared in percent, and holds the later segments to it)**:** per segment
+- **`decide_units(reader, ds, mesh, config, conc_var, indices, time_dir, declared=None) -> (scale, text, warning)`** (`declared`: `modules.sea_ice.conc_units`, and in `stream_units` the role's `units:` entry; `units_recheck` takes it only where the first segment holds no ice, or is ambiguous and declared in percent, and holds the later segments to it): per segment
   the maxima over the run's nodes, read through `reader.read_scalar_fields` with
   `readers.open_water_kwargs(mesh.type, ...)` — so a HEALPix concentration store whose record has no finite value
   (open water in summer) is a record without ice, not the joined-store refusal; `scale` 1.0 or 0.01; `text =

@@ -78,7 +78,7 @@ from __future__ import annotations
 import math
 import os
 import warnings
-from typing import Any, Optional, Tuple
+from typing import Any, Tuple
 
 import numpy as np
 
@@ -321,7 +321,6 @@ class FlowSampler:
         self._n_time = n_time
         self._cycle = cycle
         self._start_idx = int(start_idx)
-        self._t_start = float(t_start)
         # the run's snapshot band and step clock: a multistage step that reaches
         # the record ahead to within the band ends on it, and the clock is set
         # there; any other step advances it by dt

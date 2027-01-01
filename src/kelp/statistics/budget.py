@@ -31,12 +31,11 @@ import numpy as np
 
 from ..core.particles import ParticleStatus, status_to_string
 from . import clock as _clock
-from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StepView,
+from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StepView, _coord_dims,
                    register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec
-from .items import (Counts, _COORD_DIM, _coord_dims, _with_weight_accumulators,
-                    _with_weight_twins)
+from .items import Counts, _COORD_DIM, _with_weight_accumulators, _with_weight_twins
 from .quantities import Quantity
 
 __all__ = ["STATUSES", "STATUSES_EXPIRY", "Budget", "budget_statuses"]
@@ -162,13 +161,8 @@ class Budget(Counts):
         bound.
         """
         del quantities
-        sp = self.spec
-        bounds: List[int] = []
-        if "window" in sp.by and sp.window is not None:
-            bounds.append(_clock.window_step_bound(self.inputs.window_specs[sp.window], clock))
-        if self._every > 1:
-            bounds.append(_clock.every_steps_bound(scope_steps, self._every))
-        sb: Optional[int] = min(bounds) if bounds else None
+        every = [_clock.every_steps_bound(scope_steps, self._every)] if self._every > 1 else []
+        sb = self._step_bound(self.spec.by, clock, every)
         accs: List[Accumulator] = [Accumulator("count", 1, 1, step_bound=sb)]
         if self._by_cohort:
             accs.append(Accumulator("no_cohort", 1, 1, step_bound=sb))

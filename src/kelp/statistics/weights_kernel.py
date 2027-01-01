@@ -10,11 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover
-    HAS_NUMBA = False
+from .._numba import HAS_NUMBA, njit, prange
 
 
 def _quantise_loop(values, quantum, max_abs, q_out, flags):

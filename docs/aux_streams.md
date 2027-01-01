@@ -139,8 +139,8 @@ is refused with guidance naming the common cases:
    centre into `time_counter`, and CMIP6 output):
    - set `time_stamp: centre` and `time_window: <window>` (such as `5 d` or
      `calendar_month`). `time_averaging: mean` would place every record half a
-     window early; KELP warns of that where the time bounds of the files show
-     the centre or, without bounds, where the reader is `nemo`.
+     window early; KELP warns where file time bounds show the centre or, without
+     bounds, for `nemo`, `mom6`, or `roms`.
 3. **Means stamped at the window start** (for example stores written from GRIB
    using the reference time):
    - set `time_stamp: start` and `time_window: <window>` (such as `1 h` or

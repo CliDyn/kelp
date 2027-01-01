@@ -45,24 +45,11 @@ import numpy as np
 from ..core.geometry import METERS_PER_DEG_LAT
 from ..core.particles import ParticleStatus
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
-                   StepView, register_item)
+                   StepView, njit, prange, register_item)
 from .clock import Windows
 from .config import ALONG_PATH_EXTREMA_BUILTINS, ItemSpec
 from .grids import label_layer, wrap180
 from .items import FIRST_LAST_ORDER
-
-try:
-    from numba import njit, prange
-    _HAVE_NUMBA = True
-except ImportError:  # pragma: no cover - the environment ships numba
-    _HAVE_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    prange = range
 
 __all__ = ["AlongPath"]
 
@@ -245,7 +232,6 @@ class AlongPath(Statistic):
             sampled.add(self._contact_mld)
         self._sampled_quantities: FrozenSet[str] = frozenset(sampled)
 
-        self._ctx: Optional[RunContext] = None
         self._three_d: bool = False
         self._path_m: Optional[np.ndarray] = None
         self._path_vertical_m: Optional[np.ndarray] = None

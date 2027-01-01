@@ -5,6 +5,22 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [1.8.1] - 2027-01-01
+
+### Fixed
+
+- **`failures` with a derived band label** (`statistics.labels` with `derived`): a particle that strands or leaves where the
+  field lies beyond the band is now counted in `outside` (and `outside_weight`), as the guide says and as with labels from a
+  file. It was left out of the store without a word. `counts` leaves such particles out on purpose, as before.
+
+### Changed
+
+- **Barycentric sampling of scalars on several threads is faster** (`numerics.sample_interp: barycentric`): the threads no longer
+  write into the same piece of memory. On 4 threads with 100,000 particles it took 61 to 87 % less time; the values are the same.
+- **Shorter source code.** Blocks that stood in several kernels, statistics and modules stand once. Results and speed of a run do not change otherwise.
+- **The documentation was compared with the code** page by page (guides, developer notes, manual, skills) and corrected where the two disagreed.
+- **The manual explains the licence**: KELP comes without warranty, and who uses its results is responsible for that use. The README names the families of AI models that were used in the development.
+
 ## [1.8.0] - 2026-12-31
 
 ### Added

@@ -45,7 +45,7 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   (11) and, when `landfast: true`, `LANDFAST` (9). In both modes, as with every module
   that declares a status of its own (`buoyancy`, `biofouling`, `regulated_sinking` with `to_surfaced`,
   `to_settled`, `to_retired`; `oil`; `iceberg`), the six item
-  types not yet extended for module statuses (`field_events`, `field_excursions`,
+  types that do not handle module statuses (`field_events`, `field_excursions`,
   `regions`, `age_moments`, `along_path`, `pair_separation`) are refused;
   `budget`, `counts`, `snapshots`, `failures`, `crossings`, `horizon_crossings`,
   `face_transports`, `sums`, and `statistics.end_record` run.

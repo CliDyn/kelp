@@ -56,7 +56,8 @@ node, never on the login node (`srun --partition=<CPU partition> --cpus-per-task
   holds the global particle numbers: join a seed row or a pulse by them, never by position.
 - `status`: 1 alive, 2 beached, 3 outside, 4 not released, 5 expired (only with `time.max_age_days`), 6 surfaced,
   7 settled, 8 retired (only when a module of the run declares them). Dead, beached and settled particles keep their last
-  position: take `status == 1` for live paths and maps. Icebergs and drifting oil are 6, never 1.
+  position: take `status == 1` for live paths and maps. Icebergs are 6 (drifting) or 7 (aground), never 1; surface oil
+  slicks are 6, while 3-D entrained oil droplets are 1.
 - `time` decodes to dates at the END of each recorded step; for seconds open with `decode_times=False`. The first record
   is one output interval after the release: the origin is `release_lon`, `release_lat`, `release_z`, `release_time`.
 - No attribute `kelp_output_format` means the old format 1: other `time`, no `release_*`; read

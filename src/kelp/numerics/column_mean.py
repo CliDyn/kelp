@@ -51,16 +51,7 @@ from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-except ImportError:  # pragma: no cover - the package depends on numba
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import njit, prange
 
 from ..core.mesh import _find_containing_element_local, _require_node_xyz, find_nearest_nodes
 from .ice_drift import _stencil

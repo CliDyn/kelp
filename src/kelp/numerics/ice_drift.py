@@ -43,21 +43,8 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover - the package depends on numba
-    HAS_NUMBA = False
+from .._numba import njit, prange
 
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    def prange(*args, **kwargs):
-        return range(*args)
-
-from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT
 from ..core.mesh import (
     _find_containing_element_local,
     _polygon_weights,
@@ -68,22 +55,24 @@ from ..core.particles import ParticleState
 from .integrators import (
     _FR_INTERP,
     _FR_OOB,
+    _degrees,
     _exact_nearest_on,
     _fused_site_anchor,
-    _merge_fused_failure,
+    _lost_2d,
     _mesh_gh_args,
+    _on_sphere,
+    _outputs_2d,
+    _state_2d,
     _validate_time_aware_inputs,
     _validate_time_aware_kwargs,
     _walk_update_elems,
 )
 
-_SLM = METERS_PER_DEG_LAT
-
 #: per-stage time fractions of the step, by integrator order
 _STAGE_C = {1: (0.0,), 2: (0.0, 0.5), 4: (0.0, 0.5, 0.5, 1.0)}
 
 #: the concentration floor of a volume per area turned into a thickness,
-#: ``h = m / max(A, 0.001)`` (FESOM2's own floor, ``ice_setup_step.F90:297``)
+#: ``h = m / max(A, 0.001)`` (the floor of the sea-ice model that writes such a volume)
 VOLUME_CONC_FLOOR = 0.001
 
 
@@ -166,7 +155,7 @@ def _stencil(xp, yp, nn_node, node_to_elems, node_to_elems_count,
         if nd < 0:
             continue
         if nv > 0 and nd == verts[0]:
-            continue          # FESOM-C tri stored as quad repeats vertex 0
+            continue          # a triangle stored as a quad repeats vertex 0
         verts[nv] = nd
         nv += 1
     if nv < 3:
@@ -388,7 +377,6 @@ def _ice_euler_2d(
     """Euler ice step, 2-D, node layout: one masked stage at the start, the
     update with the start latitude's metric, the arrival check."""
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -418,9 +406,7 @@ def _ice_euler_2d(
         U_out[i] = U1
         V_out[i] = V1
         if not ok1:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0, lon_out, lat_out, status_out, fr_out, nn_out)
             outside_out[i] = 1
             continue
         if am1:
@@ -430,16 +416,8 @@ def _ice_euler_2d(
             all_masked_out[i] = 1
             continue
 
-        z0 = math.cos(lat0 * DEG2RAD) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_new = lon0 + dt * U1 / z0
-        lat_new = lat0 + dt * V1 / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(U1, V1, dt, lat0)
+        lon_new, lat_new = _on_sphere(lon0 + dlon, lat0 + dlat)
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -453,9 +431,7 @@ def _ice_euler_2d(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not in_dom:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB; nn_out[i] = node_i
+            _lost_2d(i, _FR_OOB, node_i, lon0, lat0, lon_out, lat_out, status_out, fr_out, nn_out)
             outside_out[i] = 1
         else:
             lon_out[i] = lon_new; lat_out[i] = lat_new
@@ -481,7 +457,6 @@ def _ice_rk2_2d(
     """RK2 (midpoint) ice step, 2-D, node layout; stages, metric, wrap and
     clamp of ``_fused_rk2_step_2d_bary_tinterp``."""
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -512,22 +487,12 @@ def _ice_rk2_2d(
         U_out[i] = U1
         V_out[i] = V1
         if not ok1:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0, lon_out, lat_out, status_out, fr_out, nn_out)
             outside_out[i] = 1
             continue
 
-        z0 = math.cos(lat0 * DEG2RAD) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_mid = lon0 + 0.5 * dt * U1 / z0
-        lat_mid = lat0 + 0.5 * dt * V1 / _SLM
-        lon_mid = ((lon_mid + 180.0) % 360.0) - 180.0
-        if lat_mid > 90.0:
-            lat_mid = 90.0
-        elif lat_mid < -90.0:
-            lat_mid = -90.0
+        dlon, dlat = _degrees(U1, V1, 0.5 * dt, lat0)
+        lon_mid, lat_mid = _on_sphere(lon0 + dlon, lat0 + dlat)
 
         nn_mid = _fused_site_anchor(
             lon_mid, lat_mid,
@@ -543,9 +508,7 @@ def _ice_rk2_2d(
             u_a, v_a, u_b, v_b, u_t, v_t, A_a, A_b, A_t,
             scale, floor, r_earth)
         if not ok2:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0, lon_out, lat_out, status_out, fr_out, nn_out)
             outside_out[i] = 1
             continue
         if am1 or am2:
@@ -555,16 +518,8 @@ def _ice_rk2_2d(
             all_masked_out[i] = 1
             continue
 
-        z0m = math.cos(lat_mid * DEG2RAD) * _SLM
-        if z0m < 1.0:
-            z0m = 1.0
-        lon_new = lon0 + dt * U2 / z0m
-        lat_new = lat0 + dt * V2 / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(U2, V2, dt, lat_mid)
+        lon_new, lat_new = _on_sphere(lon0 + dlon, lat0 + dlat)
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -578,9 +533,7 @@ def _ice_rk2_2d(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not in_dom:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB; nn_out[i] = node_i
+            _lost_2d(i, _FR_OOB, node_i, lon0, lat0, lon_out, lat_out, status_out, fr_out, nn_out)
             outside_out[i] = 1
         else:
             lon_out[i] = lon_new; lat_out[i] = lat_new
@@ -606,7 +559,6 @@ def _ice_rk4_2d(
     """RK4 ice step, 2-D, node layout; stages, metric, wrap and clamp of
     ``_fused_rk4_step_2d_bary_tinterp``."""
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -637,22 +589,13 @@ def _ice_rk4_2d(
         U_out[i] = U1
         V_out[i] = V1
         if not ok1:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0, lon_out, lat_out, status_out, fr_out, nn_out)
             outside_out[i] = 1
             continue
-        z0_1 = math.cos(lat0 * DEG2RAD) * _SLM
-        if z0_1 < 1.0:
-            z0_1 = 1.0
-        dlon1 = dt * U1 / z0_1
-        dlat1 = dt * V1 / _SLM
+        dlon1, dlat1 = _degrees(U1, V1, dt, lat0)
 
         # K2 at (lon0 + dlon1/2, lat0 + dlat1/2), time alpha_k2
-        lon2 = ((lon0 + 0.5 * dlon1) + 180.0) % 360.0 - 180.0
-        lat2 = lat0 + 0.5 * dlat1
-        if lat2 > 90.0: lat2 = 90.0
-        elif lat2 < -90.0: lat2 = -90.0
+        lon2, lat2 = _on_sphere(lon0 + 0.5 * dlon1, lat0 + 0.5 * dlat1)
         nn2 = _fused_site_anchor(
             lon2, lat2,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -666,21 +609,13 @@ def _ice_rk4_2d(
             u_a, v_a, u_b, v_b, u_t, v_t, A_a, A_b, A_t,
             scale, floor, r_earth)
         if not ok2:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0, lon_out, lat_out, status_out, fr_out, nn_out)
             outside_out[i] = 1
             continue
-        z0_2 = math.cos(lat2 * DEG2RAD) * _SLM
-        if z0_2 < 1.0: z0_2 = 1.0
-        dlon2 = dt * U2 / z0_2
-        dlat2 = dt * V2 / _SLM
+        dlon2, dlat2 = _degrees(U2, V2, dt, lat2)
 
         # K3 at (lon0 + dlon2/2, lat0 + dlat2/2), time alpha_k3
-        lon3 = ((lon0 + 0.5 * dlon2) + 180.0) % 360.0 - 180.0
-        lat3 = lat0 + 0.5 * dlat2
-        if lat3 > 90.0: lat3 = 90.0
-        elif lat3 < -90.0: lat3 = -90.0
+        lon3, lat3 = _on_sphere(lon0 + 0.5 * dlon2, lat0 + 0.5 * dlat2)
         nn3 = _fused_site_anchor(
             lon3, lat3,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -694,21 +629,13 @@ def _ice_rk4_2d(
             u_a, v_a, u_b, v_b, u_t, v_t, A_a, A_b, A_t,
             scale, floor, r_earth)
         if not ok3:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0, lon_out, lat_out, status_out, fr_out, nn_out)
             outside_out[i] = 1
             continue
-        z0_3 = math.cos(lat3 * DEG2RAD) * _SLM
-        if z0_3 < 1.0: z0_3 = 1.0
-        dlon3 = dt * U3 / z0_3
-        dlat3 = dt * V3 / _SLM
+        dlon3, dlat3 = _degrees(U3, V3, dt, lat3)
 
         # K4 at (lon0 + dlon3, lat0 + dlat3), time alpha_k4
-        lon4 = ((lon0 + dlon3) + 180.0) % 360.0 - 180.0
-        lat4 = lat0 + dlat3
-        if lat4 > 90.0: lat4 = 90.0
-        elif lat4 < -90.0: lat4 = -90.0
+        lon4, lat4 = _on_sphere(lon0 + dlon3, lat0 + dlat3)
         nn4 = _fused_site_anchor(
             lon4, lat4,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -722,9 +649,7 @@ def _ice_rk4_2d(
             u_a, v_a, u_b, v_b, u_t, v_t, A_a, A_b, A_t,
             scale, floor, r_earth)
         if not ok4:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0, lon_out, lat_out, status_out, fr_out, nn_out)
             outside_out[i] = 1
             continue
         if am1 or am2 or am3 or am4:
@@ -733,18 +658,12 @@ def _ice_rk4_2d(
             nn_out[i] = node_i
             all_masked_out[i] = 1
             continue
-        z0_4 = math.cos(lat4 * DEG2RAD) * _SLM
-        if z0_4 < 1.0: z0_4 = 1.0
-        dlon4 = dt * U4 / z0_4
-        dlat4 = dt * V4 / _SLM
+        dlon4, dlat4 = _degrees(U4, V4, dt, lat4)
 
         # Weighted average
         dlon = (dlon1 + 2.0 * dlon2 + 2.0 * dlon3 + dlon4) / 6.0
         dlat = (dlat1 + 2.0 * dlat2 + 2.0 * dlat3 + dlat4) / 6.0
-        lon_new = ((lon0 + dlon) + 180.0) % 360.0 - 180.0
-        lat_new = lat0 + dlat
-        if lat_new > 90.0: lat_new = 90.0
-        elif lat_new < -90.0: lat_new = -90.0
+        lon_new, lat_new = _on_sphere(lon0 + dlon, lat0 + dlat)
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -758,9 +677,7 @@ def _ice_rk4_2d(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not in_dom:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB; nn_out[i] = node_i
+            _lost_2d(i, _FR_OOB, node_i, lon0, lat0, lon_out, lat_out, status_out, fr_out, nn_out)
             outside_out[i] = 1
         else:
             lon_out[i] = lon_new; lat_out[i] = lat_new
@@ -1650,14 +1567,7 @@ def ice_step_2d(state: ParticleState, vel, vel_next, dt_to_next, mesh,
                     f"{n_nodes} mesh nodes (not node layout?)")
 
     alive = state.alive_mask
-    lon_out = state.lon.copy()
-    lat_out = state.lat.copy()
-    status_out = state.status.copy()
-    nn_out = state.nearest_node.copy()
-    U_out = np.zeros(P, dtype=np.float64)
-    V_out = np.zeros(P, dtype=np.float64)
-    fr_out = np.zeros(P, dtype=np.int8)
-
+    outputs = _outputs_2d(state)
     _KERNELS[order](
         P, state.lon, state.lat, alive, state.status,
         *_mesh_gh_args(mesh),
@@ -1667,8 +1577,7 @@ def ice_step_2d(state: ParticleState, vel, vel_next, dt_to_next, mesh,
         u_a, v_a, u_b, v_b, u_t, v_t, float(alpha0),
         *alphas,
         float(dt), float(time_dir), float(mesh.r_earth),
-        lon_out, lat_out, status_out, nn_out, U_out, V_out, fr_out,
-        _anchor_exact(mesh),
+        *outputs, _anchor_exact(mesh),
         A_a, A_b, A_t, float(ice.scale), float(ice.floor),
         us_a, vs_a, As_a, us_b, vs_b, As_b, float(alpha_s0),
         ice.all_masked, ice.outside, ice.conc0, ice.conc0_ok,
@@ -1687,11 +1596,7 @@ def ice_step_2d(state: ParticleState, vel, vel_next, dt_to_next, mesh,
             float(ice.floor), float(mesh.r_earth),
             ice.thick0, ice.thick0_ok,
         )
-    return state.replace(
-        lon=lon_out, lat=lat_out, z=state.z.copy(),
-        status=status_out, nearest_node=nn_out,
-        u=U_out, v=V_out, w=None,
-        failure_reason=_merge_fused_failure(state.failure_reason, fr_out),
-        elem=(None if state.elem is None else
-              _walk_update_elems(mesh, lon_out, lat_out, state.elem, alive)[0]),
-    )
+    new = _state_2d(state, outputs)
+    if state.elem is not None:
+        new = new.replace(elem=_walk_update_elems(mesh, new.lon, new.lat, state.elem, alive)[0])
+    return new

@@ -98,37 +98,22 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from numpy.typing import ArrayLike
 
 from ..core.particles import ParticleStatus
-from . import clock as _clock
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
-                   StepView, StreamSpec, register_item, scatter_add)
-from .clock import StatsClock, Windows, age_seconds
+                   StepView, StreamSpec, _beyond_bound, _concat_rows, _coord_dims, _scatter_weights,
+                   _strides, get_num_threads, njit, prange, register_item, scatter_add)
+from .base import _HAVE_NUMBA as HAS_NUMBA
+from .clock import StatsClock, Windows
 from .config import ItemSpec, check_label_per_entry
 from .fields import FieldInput
 from .hashing import PURPOSE_STREAM, hash_sampled
 from .lines import segment_points
 from .quantities import Quantity
-
-try:
-    from numba import get_num_threads, njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    prange = range
-
-    def get_num_threads() -> int:
-        return 1
 
 __all__ = [
     "MAX_LEVEL_SET_VALUES",
@@ -271,6 +256,7 @@ class ChangePlan(NamedTuple):
     prod_a: np.ndarray
     prod_b: np.ndarray
 
+
 _COORD_DIM: Dict[str, str] = {
     "value": "value",
     "level": "level",
@@ -319,92 +305,6 @@ _HOLD_TWINS: Tuple[Tuple[str, str], ...] = (
 def _readonly(a: np.ndarray) -> np.ndarray:
     a.flags.writeable = False
     return a
-
-
-def _strides(shape: Sequence[int]) -> List[int]:
-    """C-order element strides of ``shape`` (Python integers)."""
-    out, acc = [], 1
-    for n in reversed(shape):
-        out.append(acc)
-        acc *= int(n)
-    return out[::-1]
-
-
-def _n_cohorts(table: Optional[Dict[str, np.ndarray]], name: str) -> int:
-    if not table:
-        raise ValueError(f"statistics item {name!r}: by: cohort needs statistics.cohorts "
-                         "(no cohort table)")
-    return int(np.asarray(next(iter(table.values()))).shape[0])
-
-
-def _n_groups(inputs: ResolvedInputs, name: str) -> int:
-    vals = (getattr(inputs, "groups", None) or {}).get("values")
-    if vals is None:
-        raise ValueError(f"statistics item {name!r}: by: group needs statistics.groups "
-                         "(no group values)")
-    return int(np.asarray(vals).shape[0])
-
-
-def _group_values(inputs: ResolvedInputs, name: str) -> np.ndarray:
-    vals = (getattr(inputs, "groups", None) or {}).get("values")
-    if vals is None:
-        raise ValueError(f"statistics item {name!r}: by: group needs statistics.groups "
-                         "(no group values)")
-    return np.array(vals, dtype=np.int32, copy=True)
-
-
-def _require_group(name: str, ctx: RunContext) -> np.ndarray:
-    g = ctx.group
-    if g is None or np.shape(g) != (int(ctx.n_particles),):
-        got = "none" if g is None else f"the shape {np.shape(g)}"
-        raise ValueError(f"statistics item {name!r}: by: group needs the group index of the "
-                         f"call's {int(ctx.n_particles)} particles in the run context "
-                         f"(RunContext.group), got {got}; valid: build the set with "
-                         "statistics.groups")
-    return g
-
-
-def _n_classes(inputs: ResolvedInputs, name: str) -> int:
-    k = int(getattr(inputs, "n_classes", 0) or 0)
-    if k < 2:
-        raise ValueError(f"statistics item {name!r}: by: class needs statistics.classes "
-                         "(no class count)")
-    return k
-
-
-def _class_values(inputs: ResolvedInputs, name: str) -> np.ndarray:
-    return np.arange(_n_classes(inputs, name), dtype=np.int32)
-
-
-def _require_hash_class(name: str, ctx: RunContext) -> np.ndarray:
-    c = ctx.hash_class
-    if c is None or np.shape(c) != (int(ctx.n_particles),):
-        got = "none" if c is None else f"the shape {np.shape(c)}"
-        raise ValueError(f"statistics item {name!r}: by: class needs the hash class of the "
-                         f"call's {int(ctx.n_particles)} particles in the run context "
-                         f"(RunContext.hash_class), got {got}; valid: build the set with "
-                         "statistics.classes")
-    return c
-
-
-def _require_weight_q(name: str, ctx: RunContext) -> np.ndarray:
-    q = ctx.weight_q
-    if q is None or np.shape(q) != (int(ctx.n_particles),):
-        got = "none" if q is None else f"the shape {np.shape(q)}"
-        raise ValueError(f"statistics item {name!r}: weighted: true needs the integer weights "
-                         f"of the call's {int(ctx.n_particles)} particles in the run context "
-                         f"(RunContext.weight_q), got {got}; valid: build the set with "
-                         "particle_weights")
-    return q
-
-
-def _scatter_weights(acc: np.ndarray, idx: np.ndarray, q: np.ndarray) -> None:
-    idx = idx.astype(np.int64, copy=False)
-    if idx.ndim == 1:
-        scatter_add(acc, idx, q)
-        return
-    for row in idx:
-        scatter_add(acc, row, q)
 
 
 # ---------------------------------------------------------------------------
@@ -1640,14 +1540,65 @@ def _prop_units(name: str, ctx: RunContext) -> Optional[str]:
     return ctx.variable_units.get(name)
 
 
-def _concat_rows(chunks: List[Dict[str, np.ndarray]],
-                 cols: Mapping[str, np.dtype]) -> Dict[str, np.ndarray]:
-    if not chunks:
-        return {c: np.zeros(0, dtype=dt) for c, dt in cols.items()}
-    if len(chunks) == 1:
-        return {c: chunks[0][c].astype(dt, copy=False) for c, dt in cols.items()}
-    return {c: np.concatenate([r[c] for r in chunks]).astype(dt, copy=False)
-            for c, dt in cols.items()}
+def _step_points(view: StepView, particle: np.ndarray, frac: np.ndarray
+                 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(lon, lat, z)`` of ``particle`` at the fraction ``frac`` of the step of ``view``."""
+    return segment_points(view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1,
+                          particle, frac)
+
+
+def _mark_ends(need_start: np.ndarray, need_end: np.ndarray, particle: np.ndarray,
+               frac: np.ndarray) -> None:
+    """Mark the particles whose value at the fraction ``frac`` of the step needs
+    a sample at its start (``frac < 1``) and at its end (``frac > 0``)."""
+    need_start[particle[frac < 1.0]] = True
+    need_end[particle[frac > 0.0]] = True
+
+
+def _empty_passes(n: int, n_props: int) -> Tuple[np.ndarray, ...]:
+    """Uninitialised buffers of ``n`` passes: particle, field, level, hold,
+    direction, g, frac, ordinal, lon, lat, z and the ``n_props`` properties."""
+    return (np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int16),
+            np.empty(n, dtype=np.int16), np.empty(n, dtype=np.int8),
+            np.empty(n, dtype=np.int8), np.empty(n, dtype=np.int64),
+            np.empty(n, dtype=np.float64), np.empty(n, dtype=np.int32),
+            np.empty(n, dtype=np.float64), np.empty(n, dtype=np.float64),
+            np.empty(n, dtype=np.float64), np.empty((n, n_props), dtype=np.float64))
+
+
+def _at(columns: Sequence[np.ndarray], sel: Any) -> List[np.ndarray]:
+    """The entries ``sel`` (a mask, indices or a slice) of every column."""
+    return [c[sel] for c in columns]
+
+
+def _joined(chunks: Sequence[Tuple[np.ndarray, ...]]) -> List[np.ndarray]:
+    """Column by column, the chunks one after the other."""
+    return [np.concatenate(col) for col in zip(*chunks)]
+
+
+def _status_chunks(e: int, f0: np.ndarray, f1: np.ndarray, release: np.ndarray,
+                   gap: np.ndarray, after_gap: np.ndarray, resuspended: np.ndarray,
+                   beached: np.ndarray, outside: np.ndarray, expired: Optional[np.ndarray],
+                   reason: Optional[np.ndarray]) -> List[Tuple[np.ndarray, ...]]:
+    """Status rows of entry ``e``, one chunk ``(particle, field, frac, kind,
+    reason, f)`` per kind with a particle; the masks select the particles of
+    each kind, ``f0`` and ``f1`` are the field at the step's start and end."""
+    specs = [(release, 0.0, STATUS_RELEASE, f0), (gap, 0.0, STATUS_GAP, f0),
+             (after_gap, 1.0, STATUS_AFTER_GAP, f1), (resuspended, 1.0, STATUS_RESUSPENDED, f1),
+             (beached, 1.0, STATUS_BEACHED, f1), (outside, 1.0, STATUS_OUTSIDE, f1)]
+    if expired is not None:
+        specs.append((expired, 1.0, STATUS_EXPIRED, f1))
+    chunks: List[Tuple[np.ndarray, ...]] = []
+    for mask, frac, kind, f in specs:
+        if not mask.any():
+            continue
+        idx = np.flatnonzero(mask).astype(np.int64)
+        m = int(idx.size)
+        why = (reason[idx].astype(np.int8) if kind == STATUS_OUTSIDE and reason is not None
+               else np.zeros(m, dtype=np.int8))
+        chunks.append((idx, np.full(m, e, dtype=np.int16), np.full(m, frac, dtype=np.float64),
+                       np.full(m, kind, dtype=np.int8), why, f[idx]))
+    return chunks
 
 
 def _capacity_error(name: str, cap: int, pending_capacity: float, n_particles: int,
@@ -1772,7 +1723,6 @@ class FieldEvents(Statistic):
         self._val_hold_count = val_hc
 
         # Runtime state (allocated in start())
-        self._ctx: Optional[RunContext] = None
         self._sampled: Optional[np.ndarray] = None
         self._val_rows: List[Dict[str, np.ndarray]] = []
         self._stat_rows: List[Dict[str, np.ndarray]] = []
@@ -1963,7 +1913,6 @@ class FieldEvents(Statistic):
                  ) -> Tuple[Tuple[str, ...], Tuple[int, ...]]:
         """The dims and shape of an array binned by ``keys`` (a ``layer`` dim
         before ``label`` when ``label_per_entry`` is not set)."""
-        sp, inp = self.spec, self.inputs
         dims: List[str] = []
         shape: List[int] = []
         for key in keys:
@@ -1979,35 +1928,17 @@ class FieldEvents(Statistic):
             elif key == "direction":
                 dims.append("direction")
                 shape.append(2)
-            elif key == "depth":
-                dims.append("depth")
-                shape.append(int(inp.depth_bins[sp.depth_bins].n))
             elif key == "label":
-                lab = inp.labels[sp.labels]
+                lab = self.inputs.labels[self.spec.labels]
                 if self._label_per_entry:
                     dims.append("label")
                     shape.append(int(lab.n_labels))
                 else:
                     dims += ["layer", "label"]
                     shape += [int(lab.n_layers), int(lab.n_labels)]
-            elif key == "window":
-                dims.append("window")
-                shape.append(int(windows[sp.window].keys.size))
-            elif key == "cohort":
-                dims.append("cohort")
-                shape.append(_n_cohorts(cohort_table, self.name))
-            elif key == "age":
-                dims.append("age")
-                shape.append(int(inp.age_bins[sp.age_bins].n))
-            elif key == "group":
-                dims.append("group")
-                shape.append(_n_groups(inp, self.name))
-            elif key == "class":
-                dims.append("class")
-                shape.append(_n_classes(inp, self.name))
             else:
-                raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
-                                 f"available for a {self.type} item")
+                dims.append(key)
+                shape.append(self._by_key_size(key, windows, cohort_table))
         return tuple(dims), tuple(shape)
 
     def _change_props_and_products(self, three_d: bool
@@ -2144,16 +2075,6 @@ class FieldEvents(Statistic):
                                         quantities=qs))
         return accs
 
-    def _step_bound(self, keys: Sequence[str], clock: StatsClock) -> Optional[int]:
-        """The smallest step bound of the ``window`` and ``age`` keys among ``keys``."""
-        sp = self.spec
-        bounds: List[int] = []
-        if "window" in keys and sp.window is not None:
-            bounds.append(_clock.window_step_bound(self.inputs.window_specs[sp.window], clock))
-        if "age" in keys and sp.age_bins is not None:
-            bounds.append(_clock.age_step_bound(self.inputs.age_bins[sp.age_bins], clock.dt))
-        return min(bounds) if bounds else None
-
     def accumulators(self, weight_term: int = 1) -> List[Accumulator]:
         accs = self._build_accumulators(weight_term, None)
         if self._has_change:
@@ -2219,12 +2140,7 @@ class FieldEvents(Statistic):
         self._dims = {name: dims for name, (dims, _shape) in sh.items()}
         self._stride = dict(zip(sh["count"][0], _strides(sh["count"][1])))
         self._unres_stride = dict(zip(sh["unresolved"][0], _strides(sh["unresolved"][1])))
-        if "group" in self.spec.by:
-            _require_group(self.name, ctx)
-        if "class" in self.spec.by:
-            _require_hash_class(self.name, ctx)
-        if self._weighted:
-            _require_weight_q(self.name, ctx)
+        self._require_run_columns(ctx, self._weighted)
         self._arrays = {name: np.zeros(shape, dtype=np.int64)
                         for name, (_dims, shape) in sh.items()}
         self._hold_T_steps = self._hold_days * 86400.0 / float(ctx.clock.dt)
@@ -2394,11 +2310,6 @@ class FieldEvents(Statistic):
         for ip, name in enumerate(self._x_props):
             self._x_prop[ip] = checked(f"x_prop_{name}")
 
-    def _require(self) -> RunContext:
-        if self._ctx is None:
-            raise RuntimeError(f"statistics item {self.name!r}: start() was not called")
-        return self._ctx
-
     # -- streams -----------------------------------------------------------
 
     def _value_columns(self) -> Dict[str, np.dtype]:
@@ -2452,95 +2363,74 @@ class FieldEvents(Statistic):
 
     # -- binning and hold-row emission -------------------------------------
 
+    def _event_index(self, stride: Mapping[str, int], keys: Sequence[str],
+                     particle: np.ndarray, field: np.ndarray, level: np.ndarray,
+                     hold: np.ndarray, direction: np.ndarray, g_p: np.ndarray,
+                     frac_p: np.ndarray, z: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The flat index of each event over ``keys`` other than ``label``
+        (binned at the pass), and whether a key is outside its bins."""
+        n = int(particle.size)
+        flat = np.zeros(n, dtype=np.int64)
+        bad = np.zeros(n, dtype=bool)
+        own = {"hold": hold, "field": field, "level": level, "direction": direction}
+        for key in keys:
+            if key == "label":
+                continue
+            if key in own:
+                idx = own[key].astype(np.int64, copy=False)
+            elif key == "depth":
+                idx = self.inputs.depth_bins[self.spec.depth_bins].index(z).astype(
+                    np.int64, copy=False)
+            else:
+                idx = self._by_key_index(key, g_p, frac_p, particle)
+            flat += idx * stride[key]
+            bad |= idx < 0
+        return flat, bad
+
+    def _bin_index(self, stride: Mapping[str, int], flat: np.ndarray, bad: np.ndarray,
+                   field: np.ndarray, lon: np.ndarray, lat: np.ndarray
+                   ) -> Tuple[np.ndarray, np.ndarray]:
+        """The index of each event in an array and in its ``*_outside`` array
+        (-1: not there), from :meth:`_event_index` and, with ``label`` among
+        the keys, the label at ``(lon, lat)``: ``(n,)``, or ``(L, n)`` with one
+        row per label layer without ``label_per_entry``."""
+        if "label" not in stride:
+            return np.where(bad, -1, flat), np.where(bad, 0, -1).astype(np.int64)
+        lab_def = self.inputs.labels[self.spec.labels]
+        cell = self.inputs.grids[lab_def.grid].cell_of(lon, lat)
+        labels = lab_def.at(cell)                                  # int32 (L, n)
+        if self._label_per_entry:
+            lab = labels[field.astype(np.intp), np.arange(field.size, dtype=np.intp)].astype(
+                np.int64)
+            bad = bad | (lab < 0)
+            return (np.where(bad, -1, flat + lab * stride["label"]),
+                    np.where(bad, 0, -1).astype(np.int64))
+        lab = labels.astype(np.int64)
+        layer = np.arange(lab.shape[0], dtype=np.int64)[:, None]
+        bad = bad[None, :] | (lab < 0)
+        return (np.where(bad, -1, flat[None, :] + layer * stride["layer"] + lab * stride["label"]),
+                np.where(bad, layer, -1))
+
     def _bin_events(self, outcome: str, particle: np.ndarray, field: np.ndarray,
                     level: np.ndarray, hold: np.ndarray, direction: np.ndarray,
                     g_p: np.ndarray, frac_p: np.ndarray,
                     lon: np.ndarray, lat: np.ndarray, z: np.ndarray,
                     cause: Optional[np.ndarray] = None) -> None:
-        n = int(particle.size)
-        if n == 0:
+        if particle.size == 0:
             return
-        ctx, sp, inp = self._ctx, self.spec, self.inputs
         st = self._unres_stride if outcome == "unresolved" else self._stride
-        flat = np.zeros(n, dtype=np.int64)
-        bad = np.zeros(n, dtype=bool)
-        for key in sp.by:
-            if key == "hold":
-                idx = hold.astype(np.int64, copy=False)
-            elif key == "field":
-                idx = field.astype(np.int64, copy=False)
-            elif key == "level":
-                idx = level.astype(np.int64, copy=False)
-            elif key == "direction":
-                idx = direction.astype(np.int64, copy=False)
-            elif key == "depth":
-                idx = inp.depth_bins[sp.depth_bins].index(z).astype(np.int64, copy=False)
-            elif key == "window":
-                idx = ctx.windows[sp.window].index(
-                    ctx.clock.time(g_p, frac_p)).astype(np.int64, copy=False)
-            elif key == "cohort":
-                idx = ctx.cohort[particle].astype(np.int64, copy=False)
-            elif key == "group":
-                idx = ctx.group[particle].astype(np.int64, copy=False)
-            elif key == "class":
-                idx = ctx.hash_class[particle].astype(np.int64, copy=False)
-            elif key == "age":
-                idx = inp.age_bins[sp.age_bins].index(
-                    age_seconds(g_p, frac_p, ctx.release_step[particle], ctx.clock.dt)
-                ).astype(np.int64, copy=False)
-            elif key == "label":
-                continue
-            else:  # pragma: no cover
-                raise ValueError(f"statistics item {self.name!r}: unexpected by key {key!r}")
-            flat += idx * st[key]
-            bad |= idx < 0
+        flat, bad = self._event_index(st, self.spec.by, particle, field, level, hold, direction,
+                                      g_p, frac_p, z)
         if outcome == "unresolved":
             flat += cause.astype(np.int64, copy=False) * st["cause"]
-
-        arr = self._arrays[outcome]
-        out_name = f"{outcome}_outside"
-        out_arr = self._arrays[out_name]
-        w_name = "weight" if outcome == "count" else f"{outcome}_weight"
-        w_out_name = f"{out_name}_weight"
-
-        if not self._labelled:
-            cidx = np.where(bad, -1, flat)
-            oidx = np.where(bad, 0, -1).astype(np.int64)
-            scatter_add(arr, cidx)
-            scatter_add(out_arr, oidx)
-            if self._weighted:
-                q = ctx.weight_q[particle]
-                scatter_add(self._arrays[w_name], cidx, q)
-                scatter_add(self._arrays[w_out_name], oidx, q)
-            return
-
-        lab_def = inp.labels[sp.labels]
-        cell = inp.grids[lab_def.grid].cell_of(lon, lat)
-        all_labs = lab_def.at(cell)                                # int32 (L, n)
-        if self._label_per_entry:
-            ev_lab = all_labs[field.astype(np.intp), np.arange(n, dtype=np.intp)].astype(np.int64)
-            bad_e = bad | (ev_lab < 0)
-            cidx = np.where(bad_e, -1, flat + ev_lab * st["label"])
-            oidx = np.where(bad_e, 0, -1).astype(np.int64)
-            scatter_add(arr, cidx)
-            scatter_add(out_arr, oidx)
-            if self._weighted:
-                q = ctx.weight_q[particle]
-                scatter_add(self._arrays[w_name], cidx, q)
-                scatter_add(self._arrays[w_out_name], oidx, q)
-            return
-
-        labs64 = all_labs.astype(np.int64)
-        layer = np.arange(labs64.shape[0], dtype=np.int64)[:, None]
-        bad_l = bad[None, :] | (labs64 < 0)
-        cidx_l = np.where(bad_l, -1, flat[None, :] + layer * st["layer"] + labs64 * st["label"])
-        oidx_l = np.where(bad_l, layer, -1)
-        scatter_add(arr, cidx_l.reshape(-1))
-        scatter_add(out_arr, oidx_l.reshape(-1))
+        cidx, oidx = self._bin_index(st, flat, bad, field, lon, lat)
+        scatter_add(self._arrays[outcome], cidx)
+        scatter_add(self._arrays[f"{outcome}_outside"], oidx)
         if self._weighted:
-            q = ctx.weight_q[particle]
-            _scatter_weights(self._arrays[w_name], cidx_l, q)
-            _scatter_weights(self._arrays[w_out_name], oidx_l, q)
+            q = self._ctx.weight_q[particle]
+            twin = "weight" if outcome == "count" else f"{outcome}_weight"
+            _scatter_weights(self._arrays[twin], cidx, q)
+            _scatter_weights(self._arrays[f"{outcome}_outside_weight"], oidx, q)
 
     def _emit_hold_rows(self, particle: np.ndarray, field: np.ndarray, level: np.ndarray,
                         hold: np.ndarray, g_p: np.ndarray, frac_p: np.ndarray,
@@ -2664,49 +2554,6 @@ class FieldEvents(Statistic):
                 out[:, j] = _event_property(x0[name][particle], x1[name][particle], at_frac)
         return out
 
-    def _change_index(self, particle: np.ndarray, field: np.ndarray, level: np.ndarray,
-                      hold: np.ndarray, direction: np.ndarray, g_p: np.ndarray,
-                      frac_p: np.ndarray, z: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """The flat index of each event in the ``change_*`` arrays over the
-        keys of ``change_sums.by`` other than ``label``, and whether a key is
-        outside its bins (the keys of ``count`` at the pass)."""
-        ctx, sp, inp = self._ctx, self.spec, self.inputs
-        st = self._change_stride
-        n = int(particle.size)
-        flat = np.zeros(n, dtype=np.int64)
-        bad = np.zeros(n, dtype=bool)
-        for key in self._change_by:
-            if key == "hold":
-                idx = hold.astype(np.int64, copy=False)
-            elif key == "field":
-                idx = field.astype(np.int64, copy=False)
-            elif key == "level":
-                idx = level.astype(np.int64, copy=False)
-            elif key == "direction":
-                idx = direction.astype(np.int64, copy=False)
-            elif key == "depth":
-                idx = inp.depth_bins[sp.depth_bins].index(z).astype(np.int64, copy=False)
-            elif key == "window":
-                idx = ctx.windows[sp.window].index(
-                    ctx.clock.time(g_p, frac_p)).astype(np.int64, copy=False)
-            elif key == "cohort":
-                idx = ctx.cohort[particle].astype(np.int64, copy=False)
-            elif key == "group":
-                idx = ctx.group[particle].astype(np.int64, copy=False)
-            elif key == "class":
-                idx = ctx.hash_class[particle].astype(np.int64, copy=False)
-            elif key == "age":
-                idx = inp.age_bins[sp.age_bins].index(
-                    age_seconds(g_p, frac_p, ctx.release_step[particle], ctx.clock.dt)
-                ).astype(np.int64, copy=False)
-            elif key == "label":
-                continue
-            else:  # pragma: no cover
-                raise ValueError(f"statistics item {self.name!r}: unexpected by key {key!r}")
-            flat += idx * st[key]
-            bad |= idx < 0
-        return flat, bad
-
     def _bin_changes(self, g: int, particle: np.ndarray, field: np.ndarray,
                      level: np.ndarray, hold: np.ndarray, direction: np.ndarray,
                      g_p: np.ndarray, frac_p: np.ndarray,
@@ -2745,52 +2592,21 @@ class FieldEvents(Statistic):
             k = int(np.flatnonzero(big)[0])
             j = int(np.flatnonzero(big_p[k])[0])
             name = f"change_{plan.props[j]}"
-            qq = ctx.quantities[name]
             pid = int(ctx.particle_offset) + int(particle[k])
-            val = float(at_vals[k, j] - x_vals[k, j])
-            raise ValueError(
-                f"statistics item {self.name!r}: quantity {name!r} = {val!r} at step {g} "
-                f"(particle {pid}) is beyond its bound max = {qq.max!r} (i_max {qq.i_max}); "
-                f"valid: a larger statistics.quantities.{name}.max, or "
-                "statistics.beyond_max: count")
+            raise _beyond_bound(self.name, name, float(at_vals[k, j] - x_vals[k, j]), g,
+                                f"particle {pid}", ctx.quantities[name])
 
-        flat, bad_k = self._change_index(particle, field, level, hold, direction,
-                                         g_p, frac_p, z)
+        flat, outside = self._event_index(self._change_stride, self._change_by, particle, field,
+                                          level, hold, direction, g_p, frac_p, z)
+        cidx, oidx = self._bin_index(self._change_stride, flat, outside, field, lon, lat)
         arrs = self._arrays
-        layered = "label" in plan.by and not self._label_per_entry
-        if "label" in plan.by:
-            lab_def = self.inputs.labels[self.spec.labels]
-            cell = self.inputs.grids[lab_def.grid].cell_of(lon, lat)
-            all_labs = lab_def.at(cell)                            # int32 (L, n)
-        if layered:
-            labs64 = all_labs.astype(np.int64)
-            layer = np.arange(labs64.shape[0], dtype=np.int64)[:, None]
-            out_l = bad_k[None, :] | (labs64 < 0)
-            cidx = np.where(out_l, -1, flat[None, :] + layer * self._change_stride["layer"]
-                            + labs64 * self._change_stride["label"])
-            oidx = np.where(out_l, layer, -1)
-        else:
-            if "label" in plan.by:
-                ev_lab = all_labs[field.astype(np.intp),
-                                  np.arange(n, dtype=np.intp)].astype(np.int64)
-                out_e = bad_k | (ev_lab < 0)
-                cidx = np.where(out_e, -1, flat + ev_lab * self._change_stride["label"])
-            else:
-                out_e = bad_k
-                cidx = np.where(out_e, -1, flat)
-            oidx = np.where(out_e, 0, -1).astype(np.int64)
 
-        def put(name: str, sel: Optional[np.ndarray], w: Optional[np.ndarray] = None) -> None:
-            idx = cidx if sel is None else np.where(sel, cidx, -1)
-            if w is not None:
-                w = np.ascontiguousarray(w, dtype=np.int64)
-            if layered:
-                if w is None:
-                    scatter_add(arrs[name], np.ascontiguousarray(idx.reshape(-1)))
-                else:
-                    _scatter_weights(arrs[name], idx, w)
+        def put(name: str, sel: np.ndarray, w: Optional[np.ndarray] = None) -> None:
+            idx = np.where(sel, cidx, -1)
+            if w is None:
+                scatter_add(arrs[name], idx)
             else:
-                scatter_add(arrs[name], idx, w)
+                _scatter_weights(arrs[name], idx, np.ascontiguousarray(w, dtype=np.int64))
 
         put("change_n", ok)
         put("change_invalid", bad)
@@ -2800,10 +2616,7 @@ class FieldEvents(Statistic):
         prods = d[:, plan.prod_a] * d[:, plan.prod_b]              # int64, within headroom
         for m, (a, b) in enumerate(plan.products):
             put(f"change_sum_{a}__{b}", ok, prods[:, m])
-        if layered:
-            scatter_add(arrs["change_outside"], np.ascontiguousarray(oidx.reshape(-1)))
-        else:
-            scatter_add(arrs["change_outside"], oidx)
+        scatter_add(arrs["change_outside"], oidx)
         if self._weighted:
             wq = np.ascontiguousarray(ctx.weight_q[particle], dtype=np.int64)
             put("change_n_weight", ok, wq)
@@ -2813,10 +2626,7 @@ class FieldEvents(Statistic):
                 put(f"change_wsum_{p}", ok, wq * d[:, j])
             for m, (a, b) in enumerate(plan.products):
                 put(f"change_wsum_{a}__{b}", ok, wq * prods[:, m])
-            if layered:
-                _scatter_weights(arrs["change_outside_weight"], oidx, wq)
-            else:
-                scatter_add(arrs["change_outside_weight"], oidx, wq)
+            _scatter_weights(arrs["change_outside_weight"], oidx, wq)
 
     # -- the home rule (hold: home) ------------------------------------------
 
@@ -2844,6 +2654,15 @@ class FieldEvents(Statistic):
                 ).astype(np.int8)                                     # (n, K)
         cur = self._home[idx, int(entry)]                             # (n, K, H_home)
         self._home[idx, int(entry)] = np.where(cur < 0, side[:, :, None], cur)
+
+    def _set_band(self, particles: np.ndarray, entry: Union[int, slice],
+                  band: Union[int, np.ndarray]) -> None:
+        """Put ``particles`` at ``band`` (-1: unknown) on ``entry`` and forget
+        which bands they passed and which holds they have done there."""
+        self._band[particles, entry] = band
+        self._band_lo[particles, entry] = band
+        self._band_hi[particles, entry] = band
+        self._done[particles, entry] = 0
 
     # -- interval state (log_instants, change_sums) --------------------------
 
@@ -2889,8 +2708,7 @@ class FieldEvents(Statistic):
         (``x_g``, ``x_frac`` and ``x_ext`` are set by the crossing kernel)."""
         if particle.size == 0:
             return
-        lon, lat, z = segment_points(
-            view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, particle, frac)
+        lon, lat, z = _step_points(view, particle, frac)
         p = particle.astype(np.intp, copy=False)
         f = field.astype(np.intp, copy=False)
         lv = level.astype(np.intp, copy=False)
@@ -2910,8 +2728,7 @@ class FieldEvents(Statistic):
         """``at_lon``, ``at_lat``, ``at_z`` and ``at_prop_<p>`` at ``(g, at_frac)``
         of step ``g``: :func:`segment_points` and :func:`_event_property` of
         the step's start and end samples ``x0`` / ``x1`` (``(P,)`` per name)."""
-        lon, lat, z = segment_points(
-            view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, particle, at_frac)
+        lon, lat, z = _step_points(view, particle, at_frac)
         out: Dict[str, np.ndarray] = {"at_lon": lon, "at_lat": lat, "at_z": z}
         for name in self._hold_props:
             if x0 is None:
@@ -2943,6 +2760,58 @@ class FieldEvents(Statistic):
         return {name: view.sample(name, where, mask) for name in self._dec_props}
 
     # -- step update -------------------------------------------------------
+
+    def _entry_crossings(self, e: int, g: int, particle: np.ndarray, ev: StepCrossings,
+                         dec_chunks: List[Tuple[np.ndarray, ...]],
+                         imm_chunks: List[Tuple[np.ndarray, ...]],
+                         fs_chunks: List[Tuple[np.ndarray, ...]],
+                         xc_chunks: List[Tuple[np.ndarray, ...]],
+                         new_slots: List[np.ndarray]) -> int:
+        """Run the holds over the crossings ``ev`` of entry ``e`` in step ``g``
+        (``particle``: the local particle of each), and append to the lists: the
+        decided passes, the immediate ones, those from the start, the level
+        crossings and the new pending slots.  Returns the passes the pool had
+        no room for."""
+        n_live = self._pending_cap - int(self._pool_meta[0])
+        max_pass = int(self._val_hold_count[ev.value].sum())
+        max_dec = max(n_live, 0)
+        dec = (*_empty_passes(max_dec, len(self._hold_props)),
+               np.empty(max_dec, dtype=np.float64), np.empty(max_dec, dtype=np.bool_))
+        imm = (np.empty(max_pass, dtype=np.int64), np.empty(max_pass, dtype=np.int16),
+               np.empty(max_pass, dtype=np.int8), np.empty(max_pass, dtype=np.int8),
+               np.empty(max_pass, dtype=np.float64), np.empty(max_pass, dtype=np.int32))
+        fs = (np.empty(max_pass, dtype=np.int64), np.empty(max_pass, dtype=np.int16),
+              np.empty(max_pass, dtype=np.int8), np.empty(max_pass, dtype=np.int8),
+              np.empty(max_pass, dtype=np.float64))
+        slots = np.empty(max_pass, dtype=np.int32)
+        xk = self._x_kernel_buffers(e, max_dec, max_pass, int(ev.particle.size))
+
+        n_dec, n_imm, n_fs, n_new, overflow, n_xc = _process_entry_crossings(
+            particle, ev.value, ev.frac, ev.rising,
+            e, g, self._ctx.clock.direction > 0,
+            self._val_pair_ptr, self._ls.pair_level, self._ls.pair_sign,
+            self._pair_hold_ptr, self._pair_hold_idx,
+            self._ls.level_value, self._hold_T_steps,
+            self._hold_is_offset, self._hold_cand_any,
+            self._bit_on, self._bit_off,
+            self._band_lo, self._band_hi, self._done, self._cand_ord,
+            *self._pending_pool(), *dec, *imm, *fs, slots,
+            self._track_x, self._hold_offset, *xk,
+        )
+        if n_dec:
+            dec_chunks.append(tuple(_at(dec + xk[3:6], slice(n_dec))))
+        if n_imm:
+            part, *rest = _at(imm + xk[6:7], slice(n_imm))
+            imm_chunks.append((part, np.full(n_imm, e, dtype=np.int16), *rest))
+        if n_xc:
+            part, *rest = _at(xk[7:], slice(n_xc))
+            xc_chunks.append((part, np.full(n_xc, e, dtype=np.int16), *rest))
+        if n_fs:
+            part, *rest = _at(fs, slice(n_fs))
+            fs_chunks.append((part, np.full(n_fs, e, dtype=np.int16), *rest))
+        if n_new:
+            new_slots.append(slots[:n_new])
+        return int(overflow)
 
     def _update_stream_only(self, view: StepView) -> None:
         ctx = self._ctx
@@ -2977,19 +2846,10 @@ class FieldEvents(Statistic):
         has_elig = bool(eligible.any())
         reason_arr = view.reason1
 
-        v_parts: List[np.ndarray] = []
-        v_fields: List[np.ndarray] = []
-        v_vals: List[np.ndarray] = []
-        v_fracs: List[np.ndarray] = []
-        v_dirs: List[np.ndarray] = []
-        v_ords: List[np.ndarray] = []
-
-        s_parts: List[np.ndarray] = []
-        s_fields: List[np.ndarray] = []
-        s_fracs: List[np.ndarray] = []
-        s_kinds: List[np.ndarray] = []
-        s_reasons: List[np.ndarray] = []
-        s_fvals: List[np.ndarray] = []
+        # Rows of the two streams: (particle, field, value, frac, direction, ordinal)
+        # and (particle, field, frac, kind, reason, f)
+        v_chunks: List[Tuple[np.ndarray, ...]] = []
+        s_chunks: List[Tuple[np.ndarray, ...]] = []
 
         fwd = ctx.clock.direction > 0
 
@@ -3007,53 +2867,24 @@ class FieldEvents(Statistic):
                     m = ev.particle.size
                     step_dir = np.where(ev.rising, 0, 1).astype(np.int8)
                     phys_dir = step_dir if fwd else (1 - step_dir).astype(np.int8)
-                    v_parts.append(ev.particle)
-                    v_fields.append(np.full(m, e, dtype=np.int16))
-                    v_vals.append(ev.value)
-                    v_fracs.append(ev.frac)
-                    v_dirs.append(phys_dir)
-                    v_ords.append(ev.ordinal)
+                    v_chunks.append((ev.particle, np.full(m, e, dtype=np.int16), ev.value,
+                                     ev.frac, phys_dir, ev.ordinal))
 
             is_gap = (is_release & ~fin0) | (eligible & fin0 & ~fin1)
             is_after_gap = eligible & ~fin0 & fin1
-            status_specs = (
-                (is_release, 0.0, STATUS_RELEASE, f0, False),
-                (is_gap, 0.0, STATUS_GAP, f0, False),
-                (is_after_gap, 1.0, STATUS_AFTER_GAP, f1, False),
-                (is_resusp, 1.0, STATUS_RESUSPENDED, f1, False),
-                (is_beached, 1.0, STATUS_BEACHED, f1, False),
-                (is_outside, 1.0, STATUS_OUTSIDE, f1, True),
-            )
-            if is_expired is not None:
-                status_specs = status_specs + ((is_expired, 1.0, STATUS_EXPIRED, f1, False),)
-            for mask, frac_val, kind_code, src_f, with_reason in status_specs:
-                if not mask.any():
-                    continue
-                idx = np.flatnonzero(mask).astype(np.int64)
-                m = int(idx.size)
-                s_parts.append(idx)
-                s_fields.append(np.full(m, e, dtype=np.int16))
-                s_fracs.append(np.full(m, frac_val, dtype=np.float64))
-                s_kinds.append(np.full(m, kind_code, dtype=np.int8))
-                if with_reason and reason_arr is not None:
-                    s_reasons.append(reason_arr[idx].astype(np.int8))
-                else:
-                    s_reasons.append(np.zeros(m, dtype=np.int8))
-                s_fvals.append(src_f[idx])
+            s_chunks += _status_chunks(e, f0, f1, is_release, is_gap, is_after_gap, is_resusp,
+                                       is_beached, is_outside, is_expired, reason_arr)
 
-        self._flush_stream_batches(
-            view, g, v_parts, v_fields, v_vals, v_fracs, v_dirs, v_ords,
-            s_parts, s_fields, s_fracs, s_kinds, s_reasons, s_fvals, None, None)
+        self._flush_stream_batches(view, g, v_chunks, s_chunks, None, None)
 
     def _flush_stream_batches(
         self, view: StepView, g: int,
-        v_parts, v_fields, v_vals, v_fracs, v_dirs, v_ords,
-        s_parts, s_fields, s_fracs, s_kinds, s_reasons, s_fvals,
+        v_chunks: List[Tuple[np.ndarray, ...]], s_chunks: List[Tuple[np.ndarray, ...]],
         shared_x0: Optional[Dict[str, np.ndarray]],
         shared_x1: Optional[Dict[str, np.ndarray]],
     ) -> None:
-        has_v = bool(v_parts)
-        has_s = bool(s_parts)
+        has_v = bool(v_chunks)
+        has_s = bool(s_chunks)
         if not (has_v or has_s):
             return
         ctx = self._ctx
@@ -3061,36 +2892,23 @@ class FieldEvents(Statistic):
         n_entries = self._field.n_entries
 
         if has_v:
-            vp = np.concatenate(v_parts) if len(v_parts) > 1 else v_parts[0]
-            vf = np.concatenate(v_fields) if len(v_fields) > 1 else v_fields[0]
-            vv = np.concatenate(v_vals) if len(v_vals) > 1 else v_vals[0]
-            vfr = np.concatenate(v_fracs) if len(v_fracs) > 1 else v_fracs[0]
-            vd = np.concatenate(v_dirs) if len(v_dirs) > 1 else v_dirs[0]
-            if n_entries > 1 and len(v_parts) > 1:
+            vp, vf, vv, vfr, vd, vo = _joined(v_chunks)
+            if n_entries > 1 and len(v_chunks) > 1:
                 order = np.argsort(vp, kind="stable")
                 vp, vf, vv, vfr, vd = vp[order], vf[order], vv[order], vfr[order], vd[order]
                 vo = _rank_within_particle(vp)
-            else:
-                vo = v_ords[0]
-            vlon, vlat, vz = segment_points(
-                view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, vp, vfr)
+            vlon, vlat, vz = _step_points(view, vp, vfr)
         else:
             vp = vfr = None
 
         if has_s:
-            sp = np.concatenate(s_parts) if len(s_parts) > 1 else s_parts[0]
-            sf = np.concatenate(s_fields) if len(s_fields) > 1 else s_fields[0]
-            sfr = np.concatenate(s_fracs) if len(s_fracs) > 1 else s_fracs[0]
-            sk = np.concatenate(s_kinds) if len(s_kinds) > 1 else s_kinds[0]
-            sr = np.concatenate(s_reasons) if len(s_reasons) > 1 else s_reasons[0]
-            sv = np.concatenate(s_fvals) if len(s_fvals) > 1 else s_fvals[0]
-            if len(s_parts) > 1:
+            sp, sf, sfr, sk, sr, sv = _joined(s_chunks)
+            if len(s_chunks) > 1:
                 order = np.argsort(sp, kind="stable")
                 sp, sf, sfr, sk, sr, sv = (
                     sp[order], sf[order], sfr[order], sk[order], sr[order], sv[order])
             so = _rank_within_particle(sp)
-            slon, slat, sz = segment_points(
-                view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, sp, sfr)
+            slon, slat, sz = _step_points(view, sp, sfr)
         else:
             sp = sfr = None
 
@@ -3101,11 +2919,9 @@ class FieldEvents(Statistic):
                 need_start = np.zeros(n_particles, dtype=bool)
                 need_end = np.zeros(n_particles, dtype=bool)
                 if has_v:
-                    need_start[vp[vfr < 1.0]] = True
-                    need_end[vp[vfr > 0.0]] = True
+                    _mark_ends(need_start, need_end, vp, vfr)
                 if has_s:
-                    need_start[sp[sfr == 0.0]] = True
-                    need_end[sp[sfr == 1.0]] = True
+                    _mark_ends(need_start, need_end, sp, sfr)
                 has_ns = bool(need_start.any())
                 has_ne = bool(need_end.any())
                 empty_nan = (None if (has_ns and has_ne)
@@ -3175,47 +2991,15 @@ class FieldEvents(Statistic):
         cap_out = min(n_live, int(close_idx.size) * int(self._field.n_entries)
                       * len(self._levels) * len(self._holds))
         n_hp = len(self._hold_props)
-        out_part = np.empty(cap_out, dtype=np.int64)
-        out_field = np.empty(cap_out, dtype=np.int16)
-        out_level = np.empty(cap_out, dtype=np.int16)
-        out_hold = np.empty(cap_out, dtype=np.int8)
-        out_dir = np.empty(cap_out, dtype=np.int8)
-        out_g = np.empty(cap_out, dtype=np.int64)
-        out_frac = np.empty(cap_out, dtype=np.float64)
-        out_ord = np.empty(cap_out, dtype=np.int32)
-        out_lon = np.empty(cap_out, dtype=np.float64)
-        out_lat = np.empty(cap_out, dtype=np.float64)
-        out_z = np.empty(cap_out, dtype=np.float64)
-        out_props = np.empty((cap_out, n_hp), dtype=np.float64)
-        out_conf = np.empty(cap_out, dtype=np.bool_)
-        out_cause = np.empty(cap_out, dtype=np.int8)
-
+        out = (*_empty_passes(cap_out, n_hp), np.empty(cap_out, dtype=np.bool_),
+               np.empty(cap_out, dtype=np.int8))
         n_out = int(_close_pending_particles(
             close_idx, close_cause, entry_filter, int(eval_g), float(eval_f),
-            self._hold_T_steps,
-            self._p_particle, self._p_field, self._p_level, self._p_hold,
-            self._p_direction, self._p_g, self._p_frac, self._p_ordinal,
-            self._p_lon, self._p_lat, self._p_z, self._p_props,
-            self._head, self._nxt, self._free_stack, self._pool_meta,
-            out_part, out_field, out_level, out_hold, out_dir, out_g, out_frac, out_ord,
-            out_lon, out_lat, out_z, out_props, out_conf, out_cause,
-        ))
+            self._hold_T_steps, *self._pending_pool(), *out))
         if n_out == 0:
             return
-        op = out_part[:n_out]
-        of = out_field[:n_out]
-        ol = out_level[:n_out]
-        oh = out_hold[:n_out]
-        od = out_dir[:n_out]
-        og = out_g[:n_out]
-        ofr = out_frac[:n_out]
-        oo = out_ord[:n_out]
-        olon = out_lon[:n_out]
-        olat = out_lat[:n_out]
-        oz = out_z[:n_out]
-        opr = out_props[:n_out] if n_hp else None
-        oc = out_conf[:n_out]
-        oca = out_cause[:n_out]
+        op, of, ol, oh, od, og, ofr, oo, olon, olat, oz, opr, oc, oca = _at(out, slice(n_out))
+        passes = (op, of, ol, oh, od, og, ofr, olon, olat, oz)
 
         # the decision instant: (g, 0.0) at a gap (start samples), (g, 1.0) at a
         # stranding, an exit or an expiry (end samples)
@@ -3227,27 +3011,22 @@ class FieldEvents(Statistic):
             ok[oc] = self._home_keep(op[oc], of[oc], ol[oc], oh[oc], od[oc])
             ret = oc & ~ok
             if ret.any():
-                self._bin_events("returned", op[ret], of[ret], ol[ret], oh[ret], od[ret],
-                                 og[ret], ofr[ret], olon[ret], olat[ret], oz[ret])
+                self._bin_events("returned", *_at(passes, ret))
         smp = None
         if (self._log_instants and self._has_logged_hold) or (self._has_change and ok.any()):
             smp = self._sample_decisions(view, op, oh, where, confirmed=ok)
         if ok.any():
-            self._bin_events("count", op[ok], of[ok], ol[ok], oh[ok], od[ok],
-                             og[ok], ofr[ok], olon[ok], olat[ok], oz[ok])
+            self._bin_events("count", *_at(passes, ok))
             if self._has_change:
                 cp = op[ok]
                 c_at = np.full(cp.size, row_f, dtype=np.float64)
-                _, _, c_z = segment_points(
-                    view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, cp, c_at)
+                _, _, c_z = _step_points(view, cp, c_at)
                 self._bin_changes(
-                    row_g, cp, of[ok], ol[ok], oh[ok], od[ok], og[ok], ofr[ok],
-                    olon[ok], olat[ok], oz[ok], self._change_x(cp, of[ok], ol[ok]),
+                    row_g, *_at(passes, ok), self._change_x(cp, of[ok], ol[ok]),
                     self._change_at(cp, c_at, c_z, smp, smp))
         un = ~oc
         if un.any():
-            self._bin_events("unresolved", op[un], of[un], ol[un], oh[un], od[un],
-                             og[un], ofr[un], olon[un], olat[un], oz[un], cause=oca[un])
+            self._bin_events("unresolved", *_at(passes, un), cause=oca[un])
         if self._has_logged_hold:
             kind = np.where(oc, HOLD_KIND_CONFIRMED, oca + 1).astype(np.int8)
             at_g_a = np.full(n_out, row_g, dtype=np.int64)
@@ -3257,7 +3036,15 @@ class FieldEvents(Statistic):
                 inst = self._x_gather(op, of, ol)
                 inst.update(self._decision_instants(view, op, at_f_a, smp, smp))
             self._emit_hold_rows(op, of, ol, oh, og, ofr, oo, od, kind, at_g_a, at_f_a,
-                                 olon, olat, oz, opr, inst, kept=ok)
+                                 olon, olat, oz, opr if n_hp else None, inst, kept=ok)
+
+    def _pending_pool(self) -> Tuple[np.ndarray, ...]:
+        """The pool of pending passes as every hold kernel takes it: the twelve
+        columns of :func:`_empty_passes`, then the lists of slots."""
+        return (self._p_particle, self._p_field, self._p_level, self._p_hold,
+                self._p_direction, self._p_g, self._p_frac, self._p_ordinal,
+                self._p_lon, self._p_lat, self._p_z, self._p_props,
+                self._head, self._nxt, self._free_stack, self._pool_meta)
 
     def _x_kernel_buffers(self, e: int, max_dec: int, max_pass: int,
                           n_ev: int) -> Tuple[np.ndarray, ...]:
@@ -3359,19 +3146,10 @@ class FieldEvents(Statistic):
         fs_chunks: List[Tuple[np.ndarray, ...]] = []
         dec_chunks: List[Tuple[np.ndarray, ...]] = []
 
-        v_parts: List[np.ndarray] = []
-        v_fields: List[np.ndarray] = []
-        v_vals: List[np.ndarray] = []
-        v_fracs: List[np.ndarray] = []
-        v_dirs: List[np.ndarray] = []
-        v_ords: List[np.ndarray] = []
-
-        s_parts: List[np.ndarray] = []
-        s_fields: List[np.ndarray] = []
-        s_fracs: List[np.ndarray] = []
-        s_kinds: List[np.ndarray] = []
-        s_reasons: List[np.ndarray] = []
-        s_fvals: List[np.ndarray] = []
+        # Rows of the two streams: (particle, field, value, frac, direction, ordinal)
+        # and (particle, field, frac, kind, reason, f)
+        v_chunks: List[Tuple[np.ndarray, ...]] = []
+        s_chunks: List[Tuple[np.ndarray, ...]] = []
 
         total_overflow = 0
         track_x = self._track_x
@@ -3412,10 +3190,7 @@ class FieldEvents(Statistic):
                         if ag_m.any():
                             ag_idx = chg_idx[ag_m]
                             ag_b1 = chg_b1[ag_m]
-                            self._band[ag_idx, e] = ag_b1
-                            self._band_lo[ag_idx, e] = ag_b1
-                            self._band_hi[ag_idx, e] = ag_b1
-                            self._done[ag_idx, e, :] = 0
+                            self._set_band(ag_idx, e, ag_b1)
                             self._x_reset(ag_idx, e)
                             self._home_start(ag_idx, e, ag_b1)
 
@@ -3425,10 +3200,7 @@ class FieldEvents(Statistic):
                             self._close_slots(
                                 g_idx, np.full(g_idx.size, CAUSE_GAP, dtype=np.int8),
                                 e, g, 0.0, g, 0.0, view)
-                            self._band[g_idx, e] = -1
-                            self._band_lo[g_idx, e] = -1
-                            self._band_hi[g_idx, e] = -1
-                            self._done[g_idx, e, :] = 0
+                            self._set_band(g_idx, e, -1)
                             self._x_reset(g_idx, e)
 
                         # 6. Crossings (compact recomputed F0 and F1)
@@ -3437,87 +3209,9 @@ class FieldEvents(Statistic):
                             if ev.particle.size:
                                 ev_part = chg_idx[ev.particle]
                                 touched_cand.append(ev_part)
-                                n_live = self._pending_cap - int(self._pool_meta[0])
-                                max_pass = int(self._val_hold_count[ev.value].sum())
-                                max_dec = max(n_live, 0)
-
-                                dec_part = np.empty(max_dec, dtype=np.int64)
-                                dec_field = np.empty(max_dec, dtype=np.int16)
-                                dec_level = np.empty(max_dec, dtype=np.int16)
-                                dec_hold = np.empty(max_dec, dtype=np.int8)
-                                dec_dir = np.empty(max_dec, dtype=np.int8)
-                                dec_g = np.empty(max_dec, dtype=np.int64)
-                                dec_frac = np.empty(max_dec, dtype=np.float64)
-                                dec_ord = np.empty(max_dec, dtype=np.int32)
-                                dec_lon = np.empty(max_dec, dtype=np.float64)
-                                dec_lat = np.empty(max_dec, dtype=np.float64)
-                                dec_z = np.empty(max_dec, dtype=np.float64)
-                                dec_props = np.empty((max_dec, n_hp), dtype=np.float64)
-                                dec_at_frac = np.empty(max_dec, dtype=np.float64)
-                                dec_conf = np.empty(max_dec, dtype=np.bool_)
-
-                                imm_part = np.empty(max_pass, dtype=np.int64)
-                                imm_level = np.empty(max_pass, dtype=np.int16)
-                                imm_hold = np.empty(max_pass, dtype=np.int8)
-                                imm_dir = np.empty(max_pass, dtype=np.int8)
-                                imm_frac = np.empty(max_pass, dtype=np.float64)
-                                imm_ord = np.empty(max_pass, dtype=np.int32)
-
-                                fs_part = np.empty(max_pass, dtype=np.int64)
-                                fs_level = np.empty(max_pass, dtype=np.int16)
-                                fs_hold = np.empty(max_pass, dtype=np.int8)
-                                fs_dir = np.empty(max_pass, dtype=np.int8)
-                                fs_frac = np.empty(max_pass, dtype=np.float64)
-
-                                new_sl = np.empty(max_pass, dtype=np.int32)
-                                xk = self._x_kernel_buffers(e, max_dec, max_pass, int(ev.particle.size))
-
-                                n_dec, n_imm, n_fs, n_new, ovf, n_xc = _process_entry_crossings(
-                                    ev_part, ev.value, ev.frac, ev.rising,
-                                    e, g, fwd,
-                                    self._val_pair_ptr, self._ls.pair_level, self._ls.pair_sign,
-                                    self._pair_hold_ptr, self._pair_hold_idx,
-                                    self._ls.level_value, self._hold_T_steps,
-                                    self._hold_is_offset, self._hold_cand_any,
-                                    self._bit_on, self._bit_off,
-                                    self._band_lo, self._band_hi, self._done, cand_ord,
-                                    self._p_particle, self._p_field, self._p_level, self._p_hold,
-                                    self._p_direction, self._p_g, self._p_frac, self._p_ordinal,
-                                    self._p_lon, self._p_lat, self._p_z, self._p_props,
-                                    self._head, self._nxt, self._free_stack, self._pool_meta,
-                                    dec_part, dec_field, dec_level, dec_hold, dec_dir, dec_g, dec_frac,
-                                    dec_ord, dec_lon, dec_lat, dec_z, dec_props, dec_at_frac, dec_conf,
-                                    imm_part, imm_level, imm_hold, imm_dir, imm_frac, imm_ord,
-                                    fs_part, fs_level, fs_hold, fs_dir, fs_frac,
-                                    new_sl,
-                                    track_x, self._hold_offset, *xk,
-                                )
-                                total_overflow += int(ovf)
-                                if n_dec:
-                                    dec_chunks.append((
-                                        dec_part[:n_dec], dec_field[:n_dec], dec_level[:n_dec],
-                                        dec_hold[:n_dec], dec_dir[:n_dec], dec_g[:n_dec], dec_frac[:n_dec],
-                                        dec_ord[:n_dec], dec_lon[:n_dec], dec_lat[:n_dec], dec_z[:n_dec],
-                                        dec_props[:n_dec], dec_at_frac[:n_dec], dec_conf[:n_dec],
-                                        xk[3][:n_dec], xk[4][:n_dec], xk[5][:n_dec],
-                                    ))
-                                if n_imm:
-                                    imm_chunks.append((
-                                        imm_part[:n_imm], np.full(n_imm, e, dtype=np.int16),
-                                        imm_level[:n_imm], imm_hold[:n_imm], imm_dir[:n_imm],
-                                        imm_frac[:n_imm], imm_ord[:n_imm], xk[6][:n_imm],
-                                    ))
-                                if n_xc:
-                                    xc_chunks.append((
-                                        xk[7][:n_xc], np.full(n_xc, e, dtype=np.int16), xk[8][:n_xc], xk[9][:n_xc],
-                                    ))
-                                if n_fs:
-                                    fs_chunks.append((
-                                        fs_part[:n_fs], np.full(n_fs, e, dtype=np.int16),
-                                        fs_level[:n_fs], fs_hold[:n_fs], fs_dir[:n_fs], fs_frac[:n_fs],
-                                    ))
-                                if n_new:
-                                    new_slots_list.append(new_sl[:n_new])
+                                total_overflow += self._entry_crossings(
+                                    e, g, ev_part, ev, dec_chunks, imm_chunks, fs_chunks,
+                                    xc_chunks, new_slots_list)
                             cr_idx = chg_idx[cr_m]
                             self._band[cr_idx, e] = chg_b1[cr_m]
                     # Running largest offset: every eligible particle with a finite F1,
@@ -3531,10 +3225,7 @@ class FieldEvents(Statistic):
                 if has_rel:
                     f0 = self._field.at(e, view.lon0, view.lat0, is_release)
                     b0_rel = band_of(vals, f0)
-                    self._band[is_release, e] = b0_rel[is_release]
-                    self._band_lo[is_release, e] = b0_rel[is_release]
-                    self._band_hi[is_release, e] = b0_rel[is_release]
-                    self._done[is_release, e, :] = 0
+                    self._set_band(is_release, e, b0_rel[is_release])
                     if track_x:
                         self._x_reset(np.flatnonzero(is_release), e)
                     if self._has_home:
@@ -3610,10 +3301,7 @@ class FieldEvents(Statistic):
 
                 # 4. after_gap
                 if has_ag:
-                    self._band[is_after_gap, e] = b1[is_after_gap]
-                    self._band_lo[is_after_gap, e] = b1[is_after_gap]
-                    self._band_hi[is_after_gap, e] = b1[is_after_gap]
-                    self._done[is_after_gap, e, :] = 0
+                    self._set_band(is_after_gap, e, b1[is_after_gap])
                     if track_x:
                         self._x_reset(np.flatnonzero(is_after_gap), e)
                     if self._has_home:
@@ -3624,10 +3312,7 @@ class FieldEvents(Statistic):
                     g_idx = np.flatnonzero(is_gap_elig).astype(np.int64)
                     self._close_slots(g_idx, np.full(g_idx.size, CAUSE_GAP, dtype=np.int8),
                                       e, g, 0.0, g, 0.0, view)
-                    self._band[is_gap_elig, e] = -1
-                    self._band_lo[is_gap_elig, e] = -1
-                    self._band_hi[is_gap_elig, e] = -1
-                    self._done[is_gap_elig, e, :] = 0
+                    self._set_band(is_gap_elig, e, -1)
                     self._x_reset(g_idx, e)
 
                 # 6. Crossings (recomputed F0 and F1)
@@ -3635,87 +3320,9 @@ class FieldEvents(Statistic):
                     ev = step_events(vals, f0, f1, has_cross, b0=b0, b1=b1)
                     if ev.particle.size:
                         touched_cand.append(ev.particle)
-                        n_live = self._pending_cap - int(self._pool_meta[0])
-                        max_pass = int(self._val_hold_count[ev.value].sum())
-                        max_dec = max(n_live, 0)
-
-                        dec_part = np.empty(max_dec, dtype=np.int64)
-                        dec_field = np.empty(max_dec, dtype=np.int16)
-                        dec_level = np.empty(max_dec, dtype=np.int16)
-                        dec_hold = np.empty(max_dec, dtype=np.int8)
-                        dec_dir = np.empty(max_dec, dtype=np.int8)
-                        dec_g = np.empty(max_dec, dtype=np.int64)
-                        dec_frac = np.empty(max_dec, dtype=np.float64)
-                        dec_ord = np.empty(max_dec, dtype=np.int32)
-                        dec_lon = np.empty(max_dec, dtype=np.float64)
-                        dec_lat = np.empty(max_dec, dtype=np.float64)
-                        dec_z = np.empty(max_dec, dtype=np.float64)
-                        dec_props = np.empty((max_dec, n_hp), dtype=np.float64)
-                        dec_at_frac = np.empty(max_dec, dtype=np.float64)
-                        dec_conf = np.empty(max_dec, dtype=np.bool_)
-
-                        imm_part = np.empty(max_pass, dtype=np.int64)
-                        imm_level = np.empty(max_pass, dtype=np.int16)
-                        imm_hold = np.empty(max_pass, dtype=np.int8)
-                        imm_dir = np.empty(max_pass, dtype=np.int8)
-                        imm_frac = np.empty(max_pass, dtype=np.float64)
-                        imm_ord = np.empty(max_pass, dtype=np.int32)
-
-                        fs_part = np.empty(max_pass, dtype=np.int64)
-                        fs_level = np.empty(max_pass, dtype=np.int16)
-                        fs_hold = np.empty(max_pass, dtype=np.int8)
-                        fs_dir = np.empty(max_pass, dtype=np.int8)
-                        fs_frac = np.empty(max_pass, dtype=np.float64)
-
-                        new_sl = np.empty(max_pass, dtype=np.int32)
-                        xk = self._x_kernel_buffers(e, max_dec, max_pass, int(ev.particle.size))
-
-                        n_dec, n_imm, n_fs, n_new, ovf, n_xc = _process_entry_crossings(
-                            ev.particle, ev.value, ev.frac, ev.rising,
-                            e, g, fwd,
-                            self._val_pair_ptr, self._ls.pair_level, self._ls.pair_sign,
-                            self._pair_hold_ptr, self._pair_hold_idx,
-                            self._ls.level_value, self._hold_T_steps,
-                            self._hold_is_offset, self._hold_cand_any,
-                            self._bit_on, self._bit_off,
-                            self._band_lo, self._band_hi, self._done, cand_ord,
-                            self._p_particle, self._p_field, self._p_level, self._p_hold,
-                            self._p_direction, self._p_g, self._p_frac, self._p_ordinal,
-                            self._p_lon, self._p_lat, self._p_z, self._p_props,
-                            self._head, self._nxt, self._free_stack, self._pool_meta,
-                            dec_part, dec_field, dec_level, dec_hold, dec_dir, dec_g, dec_frac,
-                            dec_ord, dec_lon, dec_lat, dec_z, dec_props, dec_at_frac, dec_conf,
-                            imm_part, imm_level, imm_hold, imm_dir, imm_frac, imm_ord,
-                            fs_part, fs_level, fs_hold, fs_dir, fs_frac,
-                            new_sl,
-                            track_x, self._hold_offset, *xk,
-                        )
-                        total_overflow += int(ovf)
-                        if n_dec:
-                            dec_chunks.append((
-                                dec_part[:n_dec], dec_field[:n_dec], dec_level[:n_dec],
-                                dec_hold[:n_dec], dec_dir[:n_dec], dec_g[:n_dec], dec_frac[:n_dec],
-                                dec_ord[:n_dec], dec_lon[:n_dec], dec_lat[:n_dec], dec_z[:n_dec],
-                                dec_props[:n_dec], dec_at_frac[:n_dec], dec_conf[:n_dec],
-                                xk[3][:n_dec], xk[4][:n_dec], xk[5][:n_dec],
-                            ))
-                        if n_imm:
-                            imm_chunks.append((
-                                imm_part[:n_imm], np.full(n_imm, e, dtype=np.int16),
-                                imm_level[:n_imm], imm_hold[:n_imm], imm_dir[:n_imm],
-                                imm_frac[:n_imm], imm_ord[:n_imm], xk[6][:n_imm],
-                            ))
-                        if n_xc:
-                            xc_chunks.append((
-                                xk[7][:n_xc], np.full(n_xc, e, dtype=np.int16), xk[8][:n_xc], xk[9][:n_xc],
-                            ))
-                        if n_fs:
-                            fs_chunks.append((
-                                fs_part[:n_fs], np.full(n_fs, e, dtype=np.int16),
-                                fs_level[:n_fs], fs_hold[:n_fs], fs_dir[:n_fs], fs_frac[:n_fs],
-                            ))
-                        if n_new:
-                            new_slots_list.append(new_sl[:n_new])
+                        total_overflow += self._entry_crossings(
+                            e, g, ev.particle, ev, dec_chunks, imm_chunks, fs_chunks,
+                            xc_chunks, new_slots_list)
 
                         # Exploratory values stream (sampled particles only)
                         if has_sampled:
@@ -3727,12 +3334,8 @@ class FieldEvents(Statistic):
                                 sp_r = ev.rising[sm]
                                 step_dir = np.where(sp_r, 0, 1).astype(np.int8)
                                 phys_dir = step_dir if fwd else (1 - step_dir).astype(np.int8)
-                                v_parts.append(sp_p)
-                                v_fields.append(np.full(sp_p.size, e, dtype=np.int16))
-                                v_vals.append(sp_v)
-                                v_fracs.append(sp_fr)
-                                v_dirs.append(phys_dir)
-                                v_ords.append(ev.ordinal[sm])
+                                v_chunks.append((sp_p, np.full(sp_p.size, e, dtype=np.int16), sp_v,
+                                                 sp_fr, phys_dir, ev.ordinal[sm]))
 
                     self._band[has_cross, e] = b1[has_cross]
 
@@ -3744,36 +3347,11 @@ class FieldEvents(Statistic):
 
                 # 7. Exploratory status rows for entry e (sampled particles only)
                 if has_sampled:
-                    s_rel = is_release & sampled
                     s_gap = ((is_release & ~np.isfinite(f0)) | is_gap_elig) & sampled
-                    s_ag = is_after_gap & sampled
-                    s_res = is_resusp & sampled
-                    s_bea = is_beached & sampled
-                    s_out = is_outside & sampled
-                    status_specs = (
-                        (s_rel, 0.0, STATUS_RELEASE, f0, False),
-                        (s_gap, 0.0, STATUS_GAP, f0, False),
-                        (s_ag, 1.0, STATUS_AFTER_GAP, f1, False),
-                        (s_res, 1.0, STATUS_RESUSPENDED, f1, False),
-                        (s_bea, 1.0, STATUS_BEACHED, f1, False),
-                        (s_out, 1.0, STATUS_OUTSIDE, f1, True),
-                    )
-                    if s_exp is not None:
-                        status_specs = status_specs + ((s_exp, 1.0, STATUS_EXPIRED, f1, False),)
-                    for mask, frac_val, kind_code, src_f, with_reason in status_specs:
-                        if not mask.any():
-                            continue
-                        idx = np.flatnonzero(mask).astype(np.int64)
-                        m = int(idx.size)
-                        s_parts.append(idx)
-                        s_fields.append(np.full(m, e, dtype=np.int16))
-                        s_fracs.append(np.full(m, frac_val, dtype=np.float64))
-                        s_kinds.append(np.full(m, kind_code, dtype=np.int8))
-                        if with_reason and reason_arr is not None:
-                            s_reasons.append(reason_arr[idx].astype(np.int8))
-                        else:
-                            s_reasons.append(np.zeros(m, dtype=np.int8))
-                        s_fvals.append(src_f[idx])
+                    s_chunks += _status_chunks(
+                        e, f0, f1, is_release & sampled, s_gap, is_after_gap & sampled,
+                        is_resusp & sampled, is_beached & sampled, is_outside & sampled,
+                        s_exp, reason_arr)
 
         for p_arr in touched_cand:
             cand_ord[p_arr] = 0
@@ -3789,61 +3367,32 @@ class FieldEvents(Statistic):
         if new_slots.size:
             ns_p = self._p_particle[new_slots]
             ns_fr = self._p_frac[new_slots]
-            nlon, nlat, nz = segment_points(
-                view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, ns_p, ns_fr)
+            nlon, nlat, nz = _step_points(view, ns_p, ns_fr)
             self._p_lon[new_slots] = nlon
             self._p_lat[new_slots] = nlat
             self._p_z[new_slots] = nz
 
         if imm_chunks:
-            im_p = np.concatenate([c[0] for c in imm_chunks])
-            im_f = np.concatenate([c[1] for c in imm_chunks])
-            im_l = np.concatenate([c[2] for c in imm_chunks])
-            im_h = np.concatenate([c[3] for c in imm_chunks])
-            im_d = np.concatenate([c[4] for c in imm_chunks])
-            im_fr = np.concatenate([c[5] for c in imm_chunks])
-            im_o = np.concatenate([c[6] for c in imm_chunks])
-            im_xext = np.concatenate([c[7] for c in imm_chunks]) if track_x else None
-            im_lon, im_lat, im_z = segment_points(
-                view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, im_p, im_fr)
+            im_p, im_f, im_l, im_h, im_d, im_fr, im_o, im_xext = _joined(imm_chunks)
+            im_lon, im_lat, im_z = _step_points(view, im_p, im_fr)
         else:
             im_p = None
 
         if fs_chunks:
-            fs_p = np.concatenate([c[0] for c in fs_chunks])
-            fs_f = np.concatenate([c[1] for c in fs_chunks])
-            fs_l = np.concatenate([c[2] for c in fs_chunks])
-            fs_h = np.concatenate([c[3] for c in fs_chunks])
-            fs_d = np.concatenate([c[4] for c in fs_chunks])
-            fs_fr = np.concatenate([c[5] for c in fs_chunks])
-            fs_lon, fs_lat, fs_z = segment_points(
-                view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, fs_p, fs_fr)
+            fs_p, fs_f, fs_l, fs_h, fs_d, fs_fr = _joined(fs_chunks)
+            fs_lon, fs_lat, fs_z = _step_points(view, fs_p, fs_fr)
         else:
             fs_p = None
 
         if dec_chunks:
-            dp = np.concatenate([c[0] for c in dec_chunks])
-            df = np.concatenate([c[1] for c in dec_chunks])
-            dl = np.concatenate([c[2] for c in dec_chunks])
-            dh = np.concatenate([c[3] for c in dec_chunks])
-            dd = np.concatenate([c[4] for c in dec_chunks])
-            dg = np.concatenate([c[5] for c in dec_chunks])
-            dfr = np.concatenate([c[6] for c in dec_chunks])
-            do = np.concatenate([c[7] for c in dec_chunks])
-            dlon = np.concatenate([c[8] for c in dec_chunks])
-            dlat = np.concatenate([c[9] for c in dec_chunks])
-            dz = np.concatenate([c[10] for c in dec_chunks])
-            dprops = np.concatenate([c[11] for c in dec_chunks], axis=0) if n_hp else None
-            dat_fr = np.concatenate([c[12] for c in dec_chunks])
-            dconf = np.concatenate([c[13] for c in dec_chunks])
+            (dp, df, dl, dh, dd, dg, dfr, do, dlon, dlat, dz, dprops, dat_fr, dconf,
+             dx_g, dx_frac, dx_ext) = _joined(dec_chunks)
+            dec_passes = (dp, df, dl, dh, dd, dg, dfr, dlon, dlat, dz)
         # Decisions whose rows carry the instants: confirmed ones of logged holds
         dec_inst = (self._log_instants and bool(dec_chunks)
                     and bool((dconf & self._hold_log[dh]).any()))
         if xc_chunks:
-            xc_p = np.concatenate([c[0] for c in xc_chunks])
-            xc_f = np.concatenate([c[1] for c in xc_chunks])
-            xc_l = np.concatenate([c[2] for c in xc_chunks])
-            xc_fr = np.concatenate([c[3] for c in xc_chunks])
+            xc_p, xc_f, xc_l, xc_fr = _joined(xc_chunks)
         else:
             xc_p = None
 
@@ -3852,7 +3401,7 @@ class FieldEvents(Statistic):
         shared_x0: Optional[Dict[str, np.ndarray]] = None
         shared_x1: Optional[Dict[str, np.ndarray]] = None
         need_prop_names = (self._log_properties
-                           if (self._has_logged_hold or (has_sampled and (v_parts or s_parts))
+                           if (self._has_logged_hold or (has_sampled and (v_chunks or s_chunks))
                                or track_x)
                            else ())
         if need_prop_names:
@@ -3862,38 +3411,28 @@ class FieldEvents(Statistic):
                 if new_slots.size:
                     ns_p = self._p_particle[new_slots]
                     ns_fr = self._p_frac[new_slots]
-                    need_start[ns_p[ns_fr < 1.0]] = True
-                    need_end[ns_p[ns_fr > 0.0]] = True
+                    _mark_ends(need_start, need_end, ns_p, ns_fr)
                 if im_p is not None:
                     logged_im = self._hold_log[im_h]
                     if logged_im.any():
-                        lp = im_p[logged_im]
-                        lfr = im_fr[logged_im]
-                        need_start[lp[lfr < 1.0]] = True
-                        need_end[lp[lfr > 0.0]] = True
+                        _mark_ends(need_start, need_end, im_p[logged_im], im_fr[logged_im])
             if has_sampled:
-                for vp_c, vfr_c in zip(v_parts, v_fracs):
-                    need_start[vp_c[vfr_c < 1.0]] = True
-                    need_end[vp_c[vfr_c > 0.0]] = True
-                for sp_c, sfr_c in zip(s_parts, s_fracs):
-                    need_start[sp_c[sfr_c == 0.0]] = True
-                    need_end[sp_c[sfr_c == 1.0]] = True
+                for vp_c, _, _, vfr_c, _, _ in v_chunks:
+                    _mark_ends(need_start, need_end, vp_c, vfr_c)
+                for sp_c, _, sfr_c, _, _, _ in s_chunks:
+                    _mark_ends(need_start, need_end, sp_c, sfr_c)
             if xc_p is not None:
-                need_start[xc_p[xc_fr < 1.0]] = True
-                need_end[xc_p[xc_fr > 0.0]] = True
+                _mark_ends(need_start, need_end, xc_p, xc_fr)
             if self._has_change:
                 # every confirmed event of every hold: the immediate passes and
                 # the decisions at crossings
                 if im_p is not None:
-                    need_start[im_p[im_fr < 1.0]] = True
-                    need_end[im_p[im_fr > 0.0]] = True
+                    _mark_ends(need_start, need_end, im_p, im_fr)
                 if dec_chunks:
-                    need_start[dp[dconf & (dat_fr < 1.0)]] = True
-                    need_end[dp[dconf & (dat_fr > 0.0)]] = True
+                    _mark_ends(need_start, need_end, dp[dconf], dat_fr[dconf])
             if dec_inst:
                 dsel = dconf & self._hold_log[dh]
-                need_start[dp[dsel & (dat_fr < 1.0)]] = True
-                need_end[dp[dsel & (dat_fr > 0.0)]] = True
+                _mark_ends(need_start, need_end, dp[dsel], dat_fr[dsel])
             has_ns = bool(need_start.any())
             has_ne = bool(need_end.any())
             if has_ns or has_ne:
@@ -3920,9 +3459,7 @@ class FieldEvents(Statistic):
         im_x: Optional[Dict[str, np.ndarray]] = None
         if dec_inst:
             dec_x = self._x_gather(dp, df, dl)
-            dec_x["x_g"] = np.concatenate([c[14] for c in dec_chunks])
-            dec_x["x_frac"] = np.concatenate([c[15] for c in dec_chunks])
-            dec_x["max_offset"] = np.concatenate([c[16] for c in dec_chunks])
+            dec_x["x_g"], dec_x["x_frac"], dec_x["max_offset"] = dx_g, dx_frac, dx_ext
         dec_cx: Optional[np.ndarray] = None
         if self._has_change and dec_chunks and dconf.any():
             dec_cx = self._change_x(dp[dconf], df[dconf], dl[dconf])
@@ -3936,28 +3473,22 @@ class FieldEvents(Statistic):
             im_x["max_offset"] = im_xext
 
         # Flush exploratory stream batches if any
-        if has_sampled and (v_parts or s_parts):
-            self._flush_stream_batches(
-                view, g, v_parts, v_fields, v_vals, v_fracs, v_dirs, v_ords,
-                s_parts, s_fields, s_fracs, s_kinds, s_reasons, s_fvals,
-                shared_x0, shared_x1)
+        if has_sampled and (v_chunks or s_chunks):
+            self._flush_stream_batches(view, g, v_chunks, s_chunks, shared_x0, shared_x1)
 
         # Bin immediate T == 0 confirmed passes and emit their rows
         if im_p is not None:
             im_g = np.full(im_p.size, g, dtype=np.int64)
+            im_passes = (im_p, im_f, im_l, im_h, im_d, im_g, im_fr, im_lon, im_lat, im_z)
             # the home rule (crossing phase): kept events add to count
             im_keep = self._home_keep(im_p, im_f, im_l, im_h, im_d)
             if im_keep is not None and not im_keep.all():
-                r = ~im_keep
-                self._bin_events("returned", im_p[r], im_f[r], im_l[r], im_h[r], im_d[r],
-                                 im_g[r], im_fr[r], im_lon[r], im_lat[r], im_z[r])
+                self._bin_events("returned", *_at(im_passes, ~im_keep))
             k = _sel(im_keep)
-            self._bin_events("count", im_p[k], im_f[k], im_l[k], im_h[k], im_d[k], im_g[k],
-                             im_fr[k], im_lon[k], im_lat[k], im_z[k])
+            self._bin_events("count", *_at(im_passes, k))
             if im_cx is not None:
                 # the decision is the pass: its own position and properties
-                self._bin_changes(g, im_p[k], im_f[k], im_l[k], im_h[k], im_d[k], im_g[k],
-                                  im_fr[k], im_lon[k], im_lat[k], im_z[k], im_cx[k],
+                self._bin_changes(g, *_at(im_passes, k), im_cx[k],
                                   self._change_at(im_p[k], im_fr[k], im_z[k],
                                                   shared_x0, shared_x1))
             if self._has_logged_hold:
@@ -3997,20 +3528,13 @@ class FieldEvents(Statistic):
                     dok[dconf] = d_keep
                     dret = dconf & ~dok
                     if dret.any():
-                        self._bin_events("returned", dp[dret], df[dret], dl[dret], dh[dret],
-                                         dd[dret], dg[dret], dfr[dret], dlon[dret],
-                                         dlat[dret], dz[dret])
-                self._bin_events("count", dp[dok], df[dok], dl[dok], dh[dok],
-                                 dd[dok], dg[dok], dfr[dok], dlon[dok],
-                                 dlat[dok], dz[dok])
+                        self._bin_events("returned", *_at(dec_passes, dret))
+                self._bin_events("count", *_at(dec_passes, dok))
                 if dec_cx is not None:
                     kk = _sel(d_keep)
                     c_p, c_at = dp[dok], dat_fr[dok]
-                    _, _, c_z = segment_points(
-                        view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, c_p, c_at)
-                    self._bin_changes(g, c_p, df[dok], dl[dok], dh[dok], dd[dok],
-                                      dg[dok], dfr[dok], dlon[dok], dlat[dok],
-                                      dz[dok], dec_cx[kk],
+                    _, _, c_z = _step_points(view, c_p, c_at)
+                    self._bin_changes(g, *_at(dec_passes, dok), dec_cx[kk],
                                       self._change_at(c_p, c_at, c_z, shared_x0, shared_x1))
                 if self._has_logged_hold:
                     n_c = int(dconf.sum())
@@ -4025,13 +3549,11 @@ class FieldEvents(Statistic):
                         np.full(n_c, HOLD_KIND_CONFIRMED, dtype=np.int8),
                         np.full(n_c, g, dtype=np.int64), dat_fr[dconf],
                         dlon[dconf], dlat[dconf], dz[dconf],
-                        dprops[dconf] if dprops is not None else None, d_inst,
+                        dprops[dconf] if n_hp else None, d_inst,
                         kept=d_keep)
             dfail = ~dconf
             if dfail.any():
-                self._bin_events("failed", dp[dfail], df[dfail], dl[dfail], dh[dfail],
-                                 dd[dfail], dg[dfail], dfr[dfail], dlon[dfail],
-                                 dlat[dfail], dz[dfail])
+                self._bin_events("failed", *_at(dec_passes, dfail))
 
         # 9. Step-end scan over EVERY live pending record (regardless of movement or status)
         if self._pending_cap > 0:
@@ -4057,92 +3579,47 @@ class FieldEvents(Statistic):
                             self._p_particle, self._p_hold, self._p_g, self._p_frac,
                             offsets, exp_slots,
                         )
-                        sp_p = np.empty(n_sc, dtype=np.int64)
-                        sp_f = np.empty(n_sc, dtype=np.int16)
-                        sp_l = np.empty(n_sc, dtype=np.int16)
-                        sp_h = np.empty(n_sc, dtype=np.int8)
-                        sp_d = np.empty(n_sc, dtype=np.int8)
-                        sp_g = np.empty(n_sc, dtype=np.int64)
-                        sp_fr = np.empty(n_sc, dtype=np.float64)
-                        sp_o = np.empty(n_sc, dtype=np.int32)
-                        sp_lon = np.empty(n_sc, dtype=np.float64)
-                        sp_lat = np.empty(n_sc, dtype=np.float64)
-                        sp_z = np.empty(n_sc, dtype=np.float64)
-                        sp_props = np.empty((n_sc, n_hp), dtype=np.float64)
-                        _unlink_pending_slots(
-                            exp_slots,
-                            self._p_particle, self._p_field, self._p_level, self._p_hold,
-                            self._p_direction, self._p_g, self._p_frac, self._p_ordinal,
-                            self._p_lon, self._p_lat, self._p_z, self._p_props,
-                            self._head, self._nxt, self._free_stack, self._pool_meta,
-                            sp_p, sp_f, sp_l, sp_h, sp_d, sp_g, sp_fr, sp_o,
-                            sp_lon, sp_lat, sp_z, sp_props,
-                        )
+                        sc = _empty_passes(n_sc, n_hp)
+                        _unlink_pending_slots(exp_slots, *self._pending_pool(), *sc)
                 else:
-                    sp_p = np.empty(n_live, dtype=np.int64)
-                    sp_f = np.empty(n_live, dtype=np.int16)
-                    sp_l = np.empty(n_live, dtype=np.int16)
-                    sp_h = np.empty(n_live, dtype=np.int8)
-                    sp_d = np.empty(n_live, dtype=np.int8)
-                    sp_g = np.empty(n_live, dtype=np.int64)
-                    sp_fr = np.empty(n_live, dtype=np.float64)
-                    sp_o = np.empty(n_live, dtype=np.int32)
-                    sp_lon = np.empty(n_live, dtype=np.float64)
-                    sp_lat = np.empty(n_live, dtype=np.float64)
-                    sp_z = np.empty(n_live, dtype=np.float64)
-                    sp_props = np.empty((n_live, n_hp), dtype=np.float64)
+                    sc = _empty_passes(n_live, n_hp)
                     n_sc = int(_scan_pending_end(
-                        scan_limit, g + 1, self._hold_T_steps,
-                        self._p_particle, self._p_field, self._p_level, self._p_hold,
-                        self._p_direction, self._p_g, self._p_frac, self._p_ordinal,
-                        self._p_lon, self._p_lat, self._p_z, self._p_props,
-                        self._head, self._nxt, self._free_stack, self._pool_meta,
-                        sp_p, sp_f, sp_l, sp_h, sp_d, sp_g, sp_fr, sp_o,
-                        sp_lon, sp_lat, sp_z, sp_props,
-                    ))
+                        scan_limit, g + 1, self._hold_T_steps, *self._pending_pool(), *sc))
                 if n_sc > 0:
+                    (sp_p, sp_f, sp_l, sp_h, sp_d, sp_g, sp_fr, sp_o,
+                     sp_lon, sp_lat, sp_z, sp_props) = _at(sc, slice(n_sc))
+                    sc_passes = (sp_p, sp_f, sp_l, sp_h, sp_d, sp_g, sp_fr, sp_lon, sp_lat, sp_z)
                     # the home rule (step-end scan, after the crossing phase)
-                    sc_keep = self._home_keep(sp_p[:n_sc], sp_f[:n_sc], sp_l[:n_sc],
-                                              sp_h[:n_sc], sp_d[:n_sc])
+                    sc_keep = self._home_keep(sp_p, sp_f, sp_l, sp_h, sp_d)
                     if sc_keep is not None and not sc_keep.all():
-                        r = np.flatnonzero(~sc_keep)
-                        self._bin_events("returned", sp_p[r], sp_f[r], sp_l[r], sp_h[r],
-                                         sp_d[r], sp_g[r], sp_fr[r], sp_lon[r], sp_lat[r],
-                                         sp_z[r])
+                        self._bin_events("returned", *_at(sc_passes, np.flatnonzero(~sc_keep)))
                     k = (np.arange(n_sc) if sc_keep is None
                          else np.flatnonzero(sc_keep))
-                    self._bin_events("count", sp_p[k], sp_f[k], sp_l[k],
-                                     sp_h[k], sp_d[k], sp_g[k], sp_fr[k],
-                                     sp_lon[k], sp_lat[k], sp_z[k])
+                    self._bin_events("count", *_at(sc_passes, k))
                     sc_at = np.full(n_sc, 1.0, dtype=np.float64)
                     smp = None
                     if (self._log_instants and self._has_logged_hold) or self._has_change:
                         # decided at the step end (g, 1.0): end samples
-                        smp = self._sample_decisions(view, sp_p[:n_sc], sp_h[:n_sc], "end",
+                        smp = self._sample_decisions(view, sp_p, sp_h, "end",
                                                      confirmed=sc_keep)
                     if self._has_change and k.size:
-                        _, _, c_z = segment_points(
-                            view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1,
-                            sp_p[k], sc_at[k])
+                        _, _, c_z = _step_points(view, sp_p[k], sc_at[k])
                         self._bin_changes(
-                            g, sp_p[k], sp_f[k], sp_l[k], sp_h[k],
-                            sp_d[k], sp_g[k], sp_fr[k], sp_lon[k],
-                            sp_lat[k], sp_z[k],
+                            g, *_at(sc_passes, k),
                             self._change_x(sp_p[k], sp_f[k], sp_l[k]),
                             self._change_at(sp_p[k], sc_at[k], c_z, smp, smp))
                     if self._has_logged_hold:
                         sc_inst = None
                         if self._log_instants:
-                            sc_inst = self._x_gather(sp_p[:n_sc], sp_f[:n_sc], sp_l[:n_sc])
+                            sc_inst = self._x_gather(sp_p, sp_f, sp_l)
                             sc_inst.update(self._decision_instants(
-                                view, sp_p[:n_sc], sc_at, smp, smp))
+                                view, sp_p, sc_at, smp, smp))
                         self._emit_hold_rows(
-                            sp_p[:n_sc], sp_f[:n_sc], sp_l[:n_sc], sp_h[:n_sc],
-                            sp_g[:n_sc], sp_fr[:n_sc], sp_o[:n_sc], sp_d[:n_sc],
+                            sp_p, sp_f, sp_l, sp_h, sp_g, sp_fr, sp_o, sp_d,
                             np.full(n_sc, HOLD_KIND_CONFIRMED, dtype=np.int8),
                             np.full(n_sc, g, dtype=np.int64), sc_at,
-                            sp_lon[:n_sc], sp_lat[:n_sc], sp_z[:n_sc],
-                            sp_props[:n_sc] if n_hp else None, sc_inst, kept=sc_keep)
+                            sp_lon, sp_lat, sp_z,
+                            sp_props if n_hp else None, sc_inst, kept=sc_keep)
 
         # 10. Post-scan closures: pre ALIVE, post BEACHED, OUTSIDE or EXPIRED (a
         # BEACHED particle's passes closed when it stranded)
@@ -4158,20 +3635,14 @@ class FieldEvents(Statistic):
                 if is_expired_alive is not None:
                     end_cause[is_expired_alive[end_idx]] = CAUSE_EXPIRED
                 self._close_slots(end_idx, end_cause, -1, g + 1, 0.0, g, 1.0, view)
-                self._band[ended, :] = -1
-                self._band_lo[ended, :] = -1
-                self._band_hi[ended, :] = -1
-                self._done[ended, :, :] = 0
+                self._set_band(ended, slice(None), -1)
                 self._x_reset(end_idx)
 
         # 11. Resuspended: pre BEACHED, post ALIVE
         if has_resusp:
             for e in range(n_entries):
                 rb = resusp_b1[e]
-                self._band[resusp_idx, e] = rb
-                self._band_lo[resusp_idx, e] = rb
-                self._band_hi[resusp_idx, e] = rb
-                self._done[resusp_idx, e, :] = 0
+                self._set_band(resusp_idx, e, rb)
                 self._home_start(resusp_idx, e, rb)
             self._x_reset(resusp_idx)
 
@@ -4264,7 +3735,7 @@ class FieldEvents(Statistic):
         return UNRESOLVED_CAUSES_EXPIRY if self.expiry else UNRESOLVED_CAUSES
 
     def coords(self) -> Dict[str, np.ndarray]:
-        ctx = self._require()
+        self._require()
         out: Dict[str, np.ndarray] = {
             "value": self._ls.values.copy(),
             "level": np.array(self._levels, dtype=np.float64),
@@ -4283,40 +3754,15 @@ class FieldEvents(Statistic):
             out["hold_candidate"] = np.array(self._hold_candidate, dtype=str)
             out["hold_log"] = self._hold_log.copy()
             out["cause"] = np.array(self._unresolved_causes(), dtype=str)
-            sp, inp = self.spec, self.inputs
-            for key in sp.by:
+            for key in self.spec.by:
                 if key == "direction":
                     out["direction"] = np.array([0, 1], dtype=np.int8)
-                elif key == "depth":
-                    e = inp.depth_bins[sp.depth_bins].edges
-                    out["depth_lo"], out["depth_hi"] = e[:-1].copy(), e[1:].copy()
-                elif key == "label":
-                    lab = inp.labels[sp.labels]
-                    out["label"] = np.arange(lab.n_labels, dtype=np.int32)
-                    if lab.names is not None:
-                        out["label_name"] = np.array(lab.names, dtype=str)
-                elif key == "window":
-                    w = ctx.windows[sp.window]
-                    out["window"] = w.keys.copy()
-                    out["window_start"] = w.start.copy()
-                    out["window_end"] = w.end.copy()
-                elif key == "cohort":
-                    for col, v in ctx.cohort_table.items():
-                        out[col] = np.asarray(v).copy()
-                elif key == "age":
-                    e = inp.age_bins[sp.age_bins].edges_days
-                    out["age_lo_days"], out["age_hi_days"] = e[:-1].copy(), e[1:].copy()
-                elif key == "group":
-                    out["group"] = _group_values(inp, self.name)
-                elif key == "class":
-                    out["class"] = _class_values(inp, self.name)
+                else:
+                    out.update(self._by_key_coords(key))
         return out
 
     def coord_dims(self) -> Dict[str, str]:
-        ctx = self._require()
-        cohort_cols = set(ctx.cohort_table or ()) if "cohort" in self.spec.by else set()
-        return {name: ("cohort" if name in cohort_cols else _COORD_DIM[name])
-                for name in self.coords()}
+        return _coord_dims(self.coords(), self._ctx.cohort_table, self.spec.by, _COORD_DIM)
 
     def attrs(self) -> Dict[str, object]:
         ctx = self._require()

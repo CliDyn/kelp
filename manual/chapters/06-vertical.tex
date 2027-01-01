@@ -30,10 +30,11 @@ write the opposite sign, and every reader converts once, when a snapshot is read
 needs no setting for model output. For a FESOM2 dataset without a vertical velocity, the tool
 \code{utils/reconstruct\_w.py} reconstructs one offline from $u$, $v$ and the sea-surface height, by
 integrating the horizontal divergence down the column; it writes the result positive down, with the
-attribute that says so. A three-dimensional FESOM2 or FESOM-C run whose vertical velocity is not found is
-refused before any output file exists and in \code{kelp info}, naming the variable names tried and how to
-supply the vertical velocity (or to run in two dimensions with \conf{mode.Fdrift3D: false}); FESOM-C also
-refuses \code{w\_cart} before any output. For a HEALPix store that carries the layer velocities and the sea-surface height
+attribute that says so. A three-dimensional FESOM2 or FESOM-C run whose vertical velocity is not found (and that does not set
+\conf{mode.w\_source: zero}) is refused before any output file exists and in \code{kelp info}, naming
+the variable names tried and how to supply the vertical velocity (or to run in two dimensions with
+\conf{mode.Fdrift3D: false}, or with \conf{mode.w\_source: zero}); FESOM-C also refuses \code{w\_cart}
+before any output. For a HEALPix store that carries the layer velocities and the sea-surface height
 but no vertical velocity (ICON in the DestinE stores, for example), \code{utils/reconstruct\_w\_healpix.py}
 integrates continuity from the surface down on finite volumes formed by the pixels themselves, with an
 optional conservative filter of the divergence, and writes \code{avg\_wo} positive up, as the DestinE
@@ -54,7 +55,7 @@ computes the flow through the sigma levels from \code{u}, \code{v}, the depth an
 lies the box that the model uses for its tracers, bounded by the lines from the middles of the edges to the centres of the triangles. With $G_k$ the
 volume that enters the box through its sides in layer $k$ per unit time, $A$ the area of the box, $K$ the number of levels and $\sigma_k$ the share of the column below level $k$,
 \begin{equation}\label{eq:vert-continuity}
-  \omega_k = -\frac{1}{A}\Bigl(\,\sum_{j<k} G_j - (1-\sigma_k)\sum_{j<K} G_j\Bigr),
+  \omega_k = -\frac{1}{A}\Bigl(\,\sum_{j<k} G_j - (1-\sigma_k)\sum_{j<K-1} G_j\Bigr),
 \end{equation}
 positive up. The second term is the rise of the surface, which every layer takes up by its share, so \code{omega} is zero at the surface and at the
 bed and no second record of the elevation is needed. Rain, evaporation and rivers are not in the sum. At the open edge of the mesh the files do not say how much water
@@ -140,9 +141,10 @@ still runs as before, without that layer, and a warning recommends extracting th
 \code{mesh.z\_levels} property takes the absolute value once more. Three-dimensional runs on FESOM2's
 legacy ASCII mesh format are unsupported: its level reader takes the whole \code{aux3d.out} file, node depths
 included, as the level table. (The FESOM~1.4 reader reads its own, different \code{aux3d.out} format
-correctly, \cref{sec:mesh-fesom14}.) For sigma meshes the orientation $\sigma=1$ (surface) to $\sigma=0$ (floor) is
+correctly, \cref{sec:mesh-fesom14}.) For FESOM-C sigma meshes the orientation $\sigma=1$ (surface) to $\sigma=0$ (floor) is
 assumed by \cref{eq:sigma} but is \emph{not} validated when the mesh is read: a file written with the
-opposite ordering would silently invert the column.}
+opposite ordering would silently invert the column. The FVCOM reader does validate that \code{siglev}
+decreases monotonically from $0$ at the surface to $-1$ at the bed before converting it to $[1,0]$.}
 
 On z-level meshes $\eta$ does not enter the vertical path at all: the layer search and the
 vertical-velocity profile depend only on the fixed levels and the per-node floor, and the bed rule
@@ -788,8 +790,8 @@ The rule compares the two ends of the flow step (\fn{BedRule.keep}):
   \item \emph{Onto the bed.} Otherwise --- a particle that sank within its cell or over flat ground, or a seed
     below the bed --- it is placed on the bed of its cell. On element meshes, ``on the bed'' is the last
     floating-point number above it (\fn{np.nextafter}), because at the exact depth of a level
-    \fn{find\_layer} reads the layer below, which beside a step of the bed is rock in that element; no
-    tolerance or length parameter is needed.
+    \fn{find\_layer} reads the layer below, which beside a step of the bed is rock in that element; on
+    HEALPix pixels it is the pixel's own depth; no tolerance or length parameter is needed.
   \item On an edge or node shared by cells, the deepest bed counts. No status changes: particles stay
     \code{ALIVE}.
 \end{itemize}
@@ -823,8 +825,8 @@ On a FESOM2 mesh with ice-shelf cavities the bed rule does not know the ice; a r
 \paragraph{Vertical motion from physics modules.} When a three-dimensional run configures physics modules that
 write a vertical velocity or a vertical boundary outcome (\code{velocity.vertical}, \code{boundary.surface} or
 \code{boundary.bottom}, such as the built-in \code{buoyancy} and \code{dvm} modules), an additional
-\emph{vertical column step} runs immediately after the deterministic step and before the periodic fold
-(\cref{sec:mod-column}). Operating on every \code{ALIVE} particle within the same column bounds as above ---
+\emph{vertical column step} runs after the step function (and any bed, coast, ice-shelf and
+horizontal-diffusion rules) and before the periodic fold (\cref{sec:mod-column}). Operating on every \code{ALIVE} particle within the same column bounds as above ---
 from $z_0$ to the bed of the containing cell on z-level node and element meshes, $[0, \max(H_p - z_{0b}, 0)]$
 from the end-of-step surface on sigma meshes, and on side-velocity meshes from the surface to \SI{1}{\milli\metre}
 above the floor of the containing cell --- the column step advances the depth through $N_{\mathrm{sub}}$ sub-steps of length

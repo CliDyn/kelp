@@ -121,9 +121,7 @@ discretizations of a chaotic flow; their statistics, not their individual paths,
 Rotation becomes necessary only when the mesh carries wet points close to a geographic pole. The
 FESOM2 reader warns, and suggests the \conf{fesom2} setting, when a mesh extends beyond about
 $\pm 88^{\circ}$ without a rotation, and warns about a node exactly at a pole when rotated; the FESOM-C and FVCOM
-readers warn without the suggestion; the HEALPix reader warns as described in \cref{sec:frame-healpix}. The
-readers of FESOM~1.4 and of the NEMO C-grid warn as the FESOM2 reader does. The other C-grid readers refuse a wet cell at a pole of the run's frame and
-name the \conf{fesom2} setting.
+readers warn without the suggestion; the HEALPix reader warns as described in \cref{sec:frame-healpix}. The readers of FESOM~1.4 and (without a rotation) of the NEMO C-grid warn as the FESOM2 reader does. The other C-grid readers refuse a wet cell at a pole of the run's frame and name the \conf{fesom2} setting (on \code{lonlat\_centre}, latitude rows whose cells reach a geographic pole are dropped first).
 For regional domains away from the poles the geographic frame is appropriate and is the default.
 
 \codeanchor{The maps are \fn{euler\_matrix}, \fn{rotate\_lonlat}/\fn{unrotate\_lonlat} and

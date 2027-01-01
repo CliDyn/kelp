@@ -25,8 +25,8 @@ particle stops on the edge without overshooting or teleporting, and the factor
 rounded step `z_refl + w_swim · dt_sub` strictly short of an edge lying on the
 sea surface or the bed so swimming alone never fires a boundary outcome. Each
 band is clipped to the local water column `[z_top, z_bot]` (`[z_levels[0],
-depth]` on z-level meshes; `[0, max(max(H_p, Dmin) - z0b_min, 0)]` on FESOM-C
-sigma meshes), so a band deeper than the local bed collapses onto
+depth]` on z-level meshes; `[0, max(max(H_p, Dmin) - z0b_min, 0)]` on sigma
+meshes (`fesomc`, `fvcom`)), so a band deeper than the local bed collapses onto
 `[z_bot, z_bot]` and the swimmer rests `ALIVE` on the bed.
 
 The module declares no random stream, no boundary outcomes, no status
@@ -221,7 +221,7 @@ runs reproduce the uncut run bit for bit.
     row `default`), on 3-D side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm` / `oceananigans` / `mom6` / `icon` / `roms` / `lonlat_centre`,
     capability row `side_3d_dvm`, with `roms` `side_terrain`, [cgrid_modules.md](../cgrid_modules.md); `Δz_min` is the smallest layer
     thickness over all wet cells, including partial bottom cells), and on
-    FESOM-C 3-D sigma meshes (capability row `dvm_sigma`:
+    3-D sigma meshes (`fesomc`, `fvcom`; capability row `dvm_sigma`:
     `"the vertical column step on the end-of-step sigma column"`, with or without
     vertical mixing). Refused with `numerics.integrator: rk45` (row
     `rk45`).

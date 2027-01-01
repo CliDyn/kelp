@@ -473,8 +473,7 @@ def _check_length(name, arr, n):
 
 def _check_record(state, sampled, n):
     """Every per-particle array of a record is ``(n,)`` — checked BEFORE any
-    buffering or writing (zarr truncates a longer assignment silently; review
-    2026-10-13)."""
+    buffering or writing (zarr truncates a longer assignment silently)."""
     for name in ("lon", "lat", "z", "status"):
         _check_length(f"append: {name}", getattr(state, name), n)
     for name in ("u", "v", "w", "failure_reason"):
@@ -488,7 +487,7 @@ def _check_record(state, sampled, n):
 def _check_checkpoint(state, wet_streak, release_step, n):
     """Every per-particle array of a checkpoint is ``(n,)`` — checked BEFORE
     the validity flag is cleared, so a bad call leaves the previous
-    checkpoint valid (review 2026-10-13)."""
+    checkpoint valid."""
     for name in ("lon", "lat", "z", "status", "nearest_node"):
         _check_length(f"write_checkpoint: {name}", getattr(state, name), n)
     _check_release_triplet(state, "write_checkpoint")
@@ -519,7 +518,7 @@ def _check_extra_kinds(state, where):
 
 def _check_release_triplet(state, where):
     """``release_lon/lat/z`` are set together or not at all — a checkpoint
-    stores and lists them as one unit (round 2 review)."""
+    stores and lists them as one unit."""
     have = [getattr(state, k, None) is not None
             for k in ("release_lon", "release_lat", "release_z")]
     if any(have) and not all(have):
@@ -1000,7 +999,7 @@ class _NetCDF4Backend:
         v.coordinates = _FAILURE_ATTRS["coordinates"]
         # created after records exist (a direct writer user; tracking
         # allocates it at the start): the earlier records are NONE (0), not
-        # the NetCDF byte fill (review 2026-10-13)
+        # the NetCDF byte fill
         zero = np.zeros(self._np, dtype=np.int8)
         for k in range(self._obs_idx):
             v[:, k] = zero
@@ -1192,7 +1191,7 @@ class _NetCDF4Backend:
             self._ds.variables[v].dtype if v in self._ds.variables else None))
         # Invalidate FIRST and validate LAST: an interrupted rewrite (an
         # exception, a killed process) must leave restart_valid = 0, never
-        # a mixture of two steps under a valid flag (review 2026-09-22).
+        # a mixture of two steps under a valid flag.
         self._ds.variables["restart_valid"][...] = 0
         self._ds.sync()
         self._ds.variables["restart_lon"][:] = state.lon
@@ -1791,7 +1790,7 @@ class _ZarrBackend:
         self._has_w = True
 
     def _ensure_failure_reason_var(self):
-        """Lazily create ``failure_reason`` array (TODO 2.6 + review #2);
+        """Lazily create ``failure_reason`` array (TODO 2.6);
         the int8 default fill 0 = NONE."""
         if "failure_reason" in self._store:
             return
@@ -2866,7 +2865,7 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
     _check_extra_kinds(state, "write_restart_file")
     # Written to a temporary sibling and renamed into place only after a
     # clean close: an interrupted write never replaces (or destroys) the
-    # previous restart at ``path`` (review 2026-09-22).
+    # previous restart at ``path``.
     tmp = f"{path}.tmp{os.getpid()}"
     ds = netCDF4.Dataset(tmp, "w")
     ok = False

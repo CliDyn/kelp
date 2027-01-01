@@ -95,7 +95,8 @@ from .field_events import (
 )
 from .hashing import hash_classes
 from .items import POSITION_STATES
-from .read import StatisticsResult, open_statistics
+from .merge import _canonical_json, _difference, _short
+from .read import StatisticsResult, _div_or_nan, open_statistics
 from .regions import (CAUSE_BEACHED, CAUSE_EXPIRED, CAUSE_LEFT, CAUSE_OUTSIDE, KIND_ENTRY,
                       KIND_EXIT)
 from .store import read_generation, stream_id
@@ -130,7 +131,6 @@ __all__ = [
 ]
 
 _SECONDS_PER_DAY = 86400.0
-_MISSING = object()
 _COMPARED_MAPS = (
     "grids", "labels", "depth_bins", "age_bins", "windows",
     "quantities", "fields", "references",
@@ -505,6 +505,18 @@ def _reconstruct_intervals(
 # Public field_events helpers
 # ---------------------------------------------------------------------------
 
+def _interval_row(job: int, particle: int, iv: _Interval) -> tuple:
+    return (job, particle, iv.begin_g, iv.begin_frac, iv.begin_kind, iv.end_g, iv.end_frac, iv.end_kind, iv.side)
+
+
+def _interval_columns(rows: Sequence[tuple], is_jobs: bool) -> Dict[str, np.ndarray]:
+    """The columns of the rows of :func:`_interval_row`, ``job`` first and only on a jobs-merged store."""
+    columns = (("job", np.int64), ("particle", np.int64), ("begin_g", np.int64), ("begin_frac", np.float64),
+               ("begin_kind", str), ("end_g", np.int64), ("end_frac", np.float64), ("end_kind", str), ("side", np.int8))
+    return {name: np.array([row[i] for row in rows], dtype=dtype)
+            for i, (name, dtype) in enumerate(columns) if is_jobs or name != "job"}
+
+
 def field_intervals(
     result: StatisticsResult,
     item: str,
@@ -570,15 +582,7 @@ def field_intervals(
     fwd = result.clock.direction > 0
     default_s, per_job_s = _censor_steps(result, is_jobs)
 
-    jobs_out: List[int] = []
-    parts_out: List[int] = []
-    bg_out: List[int] = []
-    bf_out: List[float] = []
-    bk_out: List[str] = []
-    eg_out: List[int] = []
-    ef_out: List[float] = []
-    ek_out: List[str] = []
-    side_out: List[int] = []
+    rows: List[tuple] = []
 
     p_offs: Dict[float, List[int]] = {d: [0] for d in pos_offsets}
     p_g: Dict[float, List[int]] = {d: [] for d in pos_offsets}
@@ -594,16 +598,7 @@ def field_intervals(
         censor_g = (per_job_s[jb] if is_jobs else default_s) + 1
         ivs = _reconstruct_intervals(vg, sg, level_val, val_to_pairs, fwd, censor_g)
         for iv in ivs:
-            if is_jobs:
-                jobs_out.append(jb)
-            parts_out.append(pid)
-            bg_out.append(iv.begin_g)
-            bf_out.append(iv.begin_frac)
-            bk_out.append(iv.begin_kind)
-            eg_out.append(iv.end_g)
-            ef_out.append(iv.end_frac)
-            ek_out.append(iv.end_kind)
-            side_out.append(iv.side)
+            rows.append(_interval_row(jb, pid, iv))
             for is_pass, dd, ev_g, ev_f, ev_d in iv.events:
                 if is_pass:
                     p_g[dd].append(ev_g)
@@ -617,18 +612,8 @@ def field_intervals(
                 p_offs[dd].append(len(p_g[dd]))
                 r_offs[dd].append(len(r_g[dd]))
 
-    out: Dict[str, Any] = {}
-    if is_jobs:
-        out["job"] = np.array(jobs_out, dtype=np.int64)
+    out: Dict[str, Any] = _interval_columns(rows, is_jobs)
     out.update({
-        "particle": np.array(parts_out, dtype=np.int64),
-        "begin_g": np.array(bg_out, dtype=np.int64),
-        "begin_frac": np.array(bf_out, dtype=np.float64),
-        "begin_kind": np.array(bk_out, dtype=str),
-        "end_g": np.array(eg_out, dtype=np.int64),
-        "end_frac": np.array(ef_out, dtype=np.float64),
-        "end_kind": np.array(ek_out, dtype=str),
-        "side": np.array(side_out, dtype=np.int8),
         "passes": {
             dd: {
                 "offsets": np.array(p_offs[dd], dtype=np.int64),
@@ -977,15 +962,7 @@ def excursions(
     dt = float(result.clock.dt)
     default_s, per_job_s = _censor_steps(result, is_jobs)
 
-    jobs_out: List[int] = []
-    parts_out: List[int] = []
-    bg_out: List[int] = []
-    bf_out: List[float] = []
-    bk_out: List[str] = []
-    eg_out: List[int] = []
-    ef_out: List[float] = []
-    ek_out: List[str] = []
-    side_out: List[int] = []
+    rows: List[tuple] = []
     dur_out: List[float] = []
     moff_out: List[float] = []
     cens_out: List[bool] = []
@@ -1014,32 +991,13 @@ def excursions(
             for is_pass, dd, *_rest in iv.events:
                 if is_pass and dd > max_off:
                     max_off = dd
-            if is_jobs:
-                jobs_out.append(jb)
-            parts_out.append(pid)
-            bg_out.append(iv.begin_g)
-            bf_out.append(iv.begin_frac)
-            bk_out.append(iv.begin_kind)
-            eg_out.append(iv.end_g)
-            ef_out.append(iv.end_frac)
-            ek_out.append(iv.end_kind)
-            side_out.append(iv.side)
+            rows.append(_interval_row(jb, pid, iv))
             dur_out.append(dur_s)
             moff_out.append(max_off)
             cens_out.append(iv.end_kind != "crossing")
 
-    out: Dict[str, np.ndarray] = {}
-    if is_jobs:
-        out["job"] = np.array(jobs_out, dtype=np.int64)
+    out = _interval_columns(rows, is_jobs)
     out.update({
-        "particle": np.array(parts_out, dtype=np.int64),
-        "begin_g": np.array(bg_out, dtype=np.int64),
-        "begin_frac": np.array(bf_out, dtype=np.float64),
-        "begin_kind": np.array(bk_out, dtype=str),
-        "end_g": np.array(eg_out, dtype=np.int64),
-        "end_frac": np.array(ef_out, dtype=np.float64),
-        "end_kind": np.array(ek_out, dtype=str),
-        "side": np.array(side_out, dtype=np.int8),
         "duration_s": np.array(dur_out, dtype=np.float64),
         "max_offset": np.array(moff_out, dtype=np.float64),
         "censored": np.array(cens_out, dtype=bool),
@@ -1134,13 +1092,6 @@ def survival(durations: ArrayLike, censored: ArrayLike) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Eddy kinetic energy from a sums item
 # ---------------------------------------------------------------------------
-
-def _div_or_nan(num: np.ndarray, denom: np.ndarray) -> np.ndarray:
-    out = np.full(denom.shape, np.nan, dtype=np.float64)
-    nz = denom != 0.0
-    out[nz] = num[nz] / denom[nz]
-    return out
-
 
 def eke(
     result: StatisticsResult,
@@ -1262,30 +1213,6 @@ def eke(
 # ---------------------------------------------------------------------------
 # Cross-store comparison
 # ---------------------------------------------------------------------------
-
-def _canonical_json(obj: Any) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
-
-
-def _short(value: Any) -> str:
-    text = "(missing)" if value is _MISSING else repr(value)
-    return text if len(text) <= 200 else text[:197] + "..."
-
-
-def _difference(a: Any, b: Any, path: str) -> Tuple[str, Any, Any]:
-    if isinstance(a, dict) and isinstance(b, dict):
-        for k in sorted(set(a) | set(b)):
-            sub = f"{path}.{k}"
-            if k not in a or k not in b:
-                return sub, a.get(k, _MISSING), b.get(k, _MISSING)
-            if _canonical_json(a[k]) != _canonical_json(b[k]):
-                return _difference(a[k], b[k], sub)
-    if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
-        for i, (x, y) in enumerate(zip(a, b)):
-            if _canonical_json(x) != _canonical_json(y):
-                return _difference(x, y, f"{path}[{i}]")
-    return path, a, b
-
 
 def _prov_sha(prov: Mapping[str, Any], key: str, store_path: str) -> str:
     entry = prov.get(key)

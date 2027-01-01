@@ -218,7 +218,7 @@ class TestParcels02_MovingEddy:
         # over 17.5h = ug*17.5*3600 = 2520 m + 2*(u0-ug)/f = 5200 m
         # → need patch ~10 km half-extent ≈ 0.1°.  Field is uniform so
         # mesh resolution doesn't matter; small mesh avoids known
-        # _check_in_domain issues on large jittered/regular meshes.
+        # containment failures on large jittered/regular meshes.
         return _build_global_mesh(
             span_lon=0.15, span_lat=0.15, nx=5, ny=5, bottom_depth=200.0
         )
@@ -402,7 +402,7 @@ class TestParcels02_MovingEddy:
             )
 
     @pytest.mark.skip(
-        reason="Known _check_in_domain issue on long runs with crossing "
+        reason="Known containment failure on long runs with crossing "
                "many element edges; a known limitation"
     )
     def test_moving_eddy_long(self):
@@ -466,7 +466,7 @@ class TestParcels03_DecayingEddy:
 
     def _make_mesh(self):
         # Particle drifts ~5 km east + oscillates with ~5 km inertial radius;
-        # small patch is plenty, avoids _check_in_domain issues.
+        # small patch is plenty, avoids containment failures.
         return _build_global_mesh(
             span_lon=0.15, span_lat=0.15, nx=5, ny=5, bottom_depth=200.0
         )

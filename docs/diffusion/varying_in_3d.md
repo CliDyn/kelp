@@ -26,7 +26,7 @@ Because both rules are symmetric between a kick and the return kick, this walk e
 
 `K` is the value of the layer the particle is in, without interpolation in depth, of the nearest node (FESOM2, FESOM 1.4, FESOM-C, FVCOM, HEALPix) or of the containing cell (C-grids). The scheme also accepts one constant number (`kh_zonal == kh_meridional`, with `var_kh` unset), in which case it differs from `uniform` only at coasts and open edges (and reduces to the exact same bits as `uniform` away from them).
 
-**Composition, vertical mixing, and random numbers.** `hastings1970` always uses `composition: split` and runs with `euler`, `rk2`, and `rk4` (and with `temporal_reconstruction: pchip` on FESOM2 and HEALPix). It composes with vertical `A_z` mixing (`az_enabled: true`), physics modules, velocity locks, and ice-shelf cavities. The proposal kick uses the horizontal component (`COMP_HORIZONTAL = 0`) and the acceptance uniform uses `COMP_HORIZONTAL_ACCEPT = 3` (`numerics/rng.py`), so parallel runs, shards, and restarts stay bit-identical.
+**Composition, vertical mixing, and random numbers.** `hastings1970` always uses `composition: split` and runs with `euler`, `rk2`, and `rk4` (and with `temporal_reconstruction: pchip` on node and element meshes). It composes with vertical `A_z` mixing (`az_enabled: true`), physics modules, velocity locks, and ice-shelf cavities. The proposal kick uses the horizontal component (`COMP_HORIZONTAL = 0`) and the acceptance uniform uses `COMP_HORIZONTAL_ACCEPT = 3` (`numerics/rng.py`), so parallel runs, shards, and restarts stay bit-identical.
 
 ## 2. Accuracy, long kicks, time, and density surfaces
 
@@ -70,10 +70,10 @@ Before any output is written (in `kelp run`, `kelp info`, and `FlowSampler`), KE
 
 **Refusals and warnings:**
 
-- Refused at load: `var_kh` with `enabled: false`, with another scheme, or beside `kh_zonal > 0` or `kh_meridional > 0`; `var_kh_zonal`, `var_kh_meridional`, or `dres_m` with `hastings1970`; `kh_zonal != kh_meridional`; `composition` other than `split`; `var_kh_factor` `<= 0`, non-finite, or without `var_kh`.
-- Refused before output (and in `kelp info` and `FlowSampler`): 2-D runs (`mode.Fdrift3D: false`; use `em` in 2-D), `numerics.periodic_lon` or `periodic_lat`, `nemo_grid: tpoint`, `nemo_partial_cells: porous`, `integrator: rk45`, and any field on interfaces, sides, or corners or with missing/negative wet values.
+- Refused at load: `var_kh` with `enabled: false`, with another scheme, or beside `kh_zonal > 0` or `kh_meridional > 0`; `var_kh_zonal`, `var_kh_meridional`, or `dres_m` with `hastings1970`; `kh_zonal != kh_meridional`; `var_kh_factor` `<= 0`, non-finite, or without `var_kh`.
+- Refused before output (and in `kelp info` and `FlowSampler`): `composition` other than `split`, 2-D runs (`mode.Fdrift3D: false`; use `em` in 2-D), `numerics.periodic_lon` or `periodic_lat`, `nemo_grid: tpoint`, `nemo_partial_cells: porous`, `integrator: rk45`, and any field on interfaces, sides, or corners or with missing/negative wet values.
 - Warning: `mode.max_levels` with a layered `var_kh` warns that below the last kept layer its value holds.
-- Output and resume: `kelp info` and the run log print `Kh=var '<name>'` (or `Kh=<value> m^2/s` for a constant); when `var_kh` is set, trajectory output records the global attribute `diffusion_var_kh` (and `diffusion_var_kh_factor`) and the run record stores both for resume checks.
+- Output and resume: `kelp info` and the run log print `Kh=var '<name>'` (or `Kh=<value> m^2/s` for a constant); when `var_kh` is set, trajectory output records the global attribute `diffusion_var_kh` (and `diffusion_var_kh_factor` when `var_kh_factor` is set) and the run record stores them when set for resume checks.
 
 ## 4. Real-data checks and cost
 

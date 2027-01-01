@@ -29,7 +29,10 @@ generation or of a format this version does not read. The result has:
   with the dim `status`, `outside` and, by cohort, `no_cohort`, [§6.9](per_particle.md); an item with
   `class` in `by` the dim `class` with the coordinate `0 … K − 1`, [§6.13](groups_and_classes.md); an
   `along_path` item a Dataset with its attributes only, its values being in
-  its table; a `face_transports` item the listed face arrays among `east`,
+  its table; a `pair_separation` item its separation histogram, moments
+  (with decoded float64 `mean_d`), `closed`, `invalid`, `beyond`, `reached`,
+  `completed`, `sum_tau` and exit-time histogram ([§6.14](pairs.md)); a
+  `face_transports` item the listed face arrays among `east`,
   `north`, `down`, and `outside` on the dim `face`, [§6.15](transports.md); a `crossings` item
   with `first_of_set` also `first_hit` and `first_hit_outside`, [§6.17](transports.md)), the weight twins of a
   weighted item decoded to float64 ([§6.2](weights.md)), the item's coordinates ([§5](places.md), [§6](../statistics.md)), the
@@ -250,7 +253,8 @@ censoring, denominators and exact fixed-point quanta:
 - `class_spread(result, item, array, ratio_to=None)` — the total with its
   standard error, or the ratio with its jackknife standard error, over the hash
   classes of an item with `class` in `by` ([§6.13](groups_and_classes.md)). `array` and `ratio_to` are
-  array names of the item (named fixed-point sums decoded with their quanta) or
+  array names of the item, `(item, array)` pairs (named fixed-point sums of
+  `sums` and `age_moments` items decoded with their quanta) or
   `xarray.DataArray` objects with a `class` dim. Refused: an array without a
   `class` dim, fewer than two classes, and coordinates that differ between the two
   arrays.
@@ -278,7 +282,7 @@ censoring, denominators and exact fixed-point quanta:
   age with a valid sample; NaN where 0), and the attribute `rounding_term`
   (`quantum² / 12`, not subtracted). Closed pairs, pairs released too late to reach
   an age and invalid or beyond-bound samples are not in `n` ([§6.14](pairs.md)).
-- `fsle(result, item, estimator="mean_tau")` — the finite-size Lyapunov exponent
+- `fsle(result, item, *, estimator="mean_tau")` — the finite-size Lyapunov exponent
   of a `pair_separation` item with `scales_km`: `ratio = scale_km[k + 1] /
   scale_km[k]`, `reached`, `completed`, `censored = reached − completed` and
   `fsle_per_s`. `"mean_tau"` (Aurell et al. 1997) uses the mean exit time

@@ -90,8 +90,6 @@ Configuration (``modules.oil``)::
 The oil starts at the sea surface: a release depth other than 0 is refused.  Beached oil stays
 beached: a run with ``numerics.beaching.resuspension`` other than ``never`` is refused.  A backward
 run is defined for the surface slick only (``vertical: false``); its weathering is frozen.
-
-This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
 from __future__ import annotations
 
@@ -107,6 +105,7 @@ import numpy as np
 from kelp.api import ops, seawater
 from kelp.api import (BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, Outcome,
                       Preflight, PropertySpec, Resources, RunShape)
+from kelp.modules._settings import _choice, _flag, _is_bool, _name, _unknown
 from kelp.modules.oil_record import N_FRACTIONS, OilRecord, read_record
 
 __all__ = ["KERNEL_FUNCTIONS", "KEYS", "MODULE_ID", "Oil", "oil_book_column",
@@ -885,14 +884,9 @@ _RESUSPENSION = ("a beached oil particle would return to the water as a neutral 
 _BACKWARD = ("a backward oil run is defined for the surface slick only; valid: oil.vertical: "
              "false")
 _ENTRAINMENT_VERTICAL = "entrainment needs vertical: true (droplets in the water column)"
-_BOOLEAN = "true or false"
 _STREAM = "the name of a data.aux_streams entry"
 _VARIABLE = "the name of a variable of the run's output"
 _POSITIVE_HOURS = "a finite number of hours > 0"
-
-
-def _is_bool(value) -> bool:
-    return isinstance(value, (bool, np.bool_))
 
 
 def _real(key: str, value, valid: str, holds: Callable[[float], bool]) -> float:
@@ -903,24 +897,6 @@ def _real(key: str, value, valid: str, holds: Callable[[float], bool]) -> float:
         if math.isfinite(number) and holds(number):
             return number
     raise ValueError(f"{key}: {value!r}; valid: {valid}")
-
-
-def _flag(key: str, value) -> bool:
-    if not _is_bool(value):
-        raise ValueError(f"{key}: {value!r}; valid: {_BOOLEAN}")
-    return bool(value)
-
-
-def _text(key: str, value, valid: str) -> str:
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"{key}: {value!r}; valid: {valid}")
-    return value
-
-
-def _choice(key: str, value, valid: Tuple[str, ...]) -> str:
-    if not isinstance(value, str) or value not in valid:
-        raise ValueError(f"{key}: {value!r}; valid: {', '.join(valid)}")
-    return value
 
 
 def _seed(key: str, value) -> int:
@@ -943,7 +919,7 @@ def _one_of(valid: Tuple[str, ...]) -> Callable[[str, Any], str]:
 
 
 def _named(valid: str) -> Callable[[str, Any], str]:
-    return lambda key, value: _text(key, value, valid)
+    return lambda key, value: _name(key, value, valid)
 
 
 #: every key of the section with its parser ``(key, value) -> value``, in the order of the messages
@@ -1224,10 +1200,7 @@ class Oil:
         for key, text in _RENAMED.items():
             if key in raw:
                 raise ValueError(f"{key}: {text}")
-        unknown = sorted(str(k) for k in raw if k not in KEYS)
-        if unknown:
-            raise ValueError(f"unknown key{'s' if len(unknown) > 1 else ''} {', '.join(unknown)}; "
-                             f"valid: {', '.join(KEYS)}")
+        _unknown("", raw, KEYS)
         cfg = {key: None if raw.get(key) is None else parse(key, raw[key])
                for key, parse in _PARSERS.items()}
         for key, value in _DEFAULTS.items():

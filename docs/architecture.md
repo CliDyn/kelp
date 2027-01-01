@@ -81,9 +81,11 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
    `keep_gaps` gets it as True in a run on the velocity of the sea ice. The engine keeps no record of what a mesh was prepared for.
 
 4. **Load the seed particles.** `read_seeds_with_release(config.data.inicloud)`
-   reads the initial positions (`lon lat [depth] [release_sec]`; a fifth column,
-   the particle weight, is read separately by `read_seed_weights` only when
-   `statistics.weights` is set); once `dt` is
+   reads the initial positions (`lon lat [depth] [release_sec]`; a fifth column
+   is read separately by `read_seed_weights` for fixed `statistics.weights` or
+   by `_initial_from_weights` for a module property with `initial_from`, a sixth
+   by `read_seed_pairs` when `statistics.pairs` is set, and columns 7+ by
+   modules declaring `seed_column_<k>`); once `dt` is
    known the `ParticleState` is built by `build_release_state` (delayed-release
    aware — not-yet-released particles start frozen as `NOT_RELEASED`). With
    `time.release_dates` the dates are first turned into pulse offsets on the
@@ -217,12 +219,15 @@ optional `kh_scale` from the step-start `(status, reason)`; a field-kind
 `velocity_lock` kernel runs instead inside `VelocityTerms.stage` at each RK
 stage via `FieldLock` and `stage_field_lock`), advance the flow and apply the
 bed wall rule (`engine/bed.py:BedRule.keep` on z-level node, element, and
-HEALPix meshes; `side_step_3d` on cell sides; `vertical/bounds.md` §4), apply
-the ice-shelf rule (`engine/ceiling.py:keep_below`; `vertical/ice_shelves.md`),
-run the horizontal random kick (with `kh_scale` restore) and vertical `A_z`
-kick (when not handed over to `ColumnStep`), hold icebergs at coasts or ice
-shelves (`engine/coast.py:hold_at_coast`, only when `ICEBERG` is declared), end
-or strand steps over land (`_end_on_land`), run the vertical
+HEALPix meshes; `side_step_3d` on cell sides; `vertical/bounds.md` §4) — together
+with the horizontal random kick (with `kh_scale` restore) and vertical `A_z`
+kick (when not handed over to `ColumnStep`, unless deferred after coast or
+ice-shelf rules) — hold icebergs at coasts or ice shelves
+(`engine/coast.py:hold_at_coast`, only when `ICEBERG` is declared), end or
+strand steps over land (`_end_on_land`), apply the ice-shelf rule
+(`engine/ceiling.py:keep_below`; `vertical/ice_shelves.md`) and any deferred
+horizontal or vertical kicks (`kick_after`, `kick_beside_ice` with
+`refuse_kicks` and `_end_on_land`, `kick_below_ice`), run the vertical
 column step (when active, see below), fold into the periodic window (when
 configured), apply beaching (coastal criteria skip `SURFACED / FROZEN_IN` and
 `SURFACED / ICEBERG`; `on_failure` skips `SURFACED / ICEBERG`),
@@ -331,7 +336,8 @@ to their pre-step position and marked OUTSIDE.
   (`ResolvedModules.primary_mask` set by `modules.sea_ice`), `euler_step` /
   `rk2_step` / `rk4_step` receive `ice=IceStepArgs(...)` and dispatch to
   `numerics/ice_drift.py:ice_step_2d`, which evaluates every stage with the
-  concentration-masked barycentric stencil, records the `all_masked`, `outside`,
+  concentration-masked barycentric stencil (or `numerics/side_ice.py:side_ice_step`
+  on C-grid meshes), records the `all_masked`, `outside`,
   and step-start concentration scratch arrays, and checks arrival containment
   (`sea_ice/pure.md` §1).
 
@@ -363,8 +369,9 @@ feature off is byte-identical. See `configuration.md`.
 `post_resolve`.** If beaching is enabled, a post-step hook
 (`_apply_beaching_hook`) runs after the integrator and periodic fold and before
 the time clock advances. It may turn particles that contacted the coast or
-shallow water into BEACHED (criteria skipping `SURFACED / FROZEN_IN`, while
-`on_failure` still remaps stage failures), and may release previously beached
+shallow water into BEACHED (criteria skipping `SURFACED / FROZEN_IN` and
+`SURFACED / ICEBERG`, while `on_failure` skips `SURFACED / ICEBERG` and still
+remaps other stage failures), and may release previously beached
 particles back to ALIVE (skipping particles with reason `LANDFAST`). When
 beaching is disabled the hook is skipped entirely and the path is unchanged.
 See `beaching.md`. Immediately after the beaching hook, when the run has an ice
@@ -449,7 +456,7 @@ sequenceDiagram
         opt periodic fold (numerics.periodic_lon / periodic_lat)
             L->>L: _apply_periodic_wrap
         end
-        L->>B: beaching hook (if enabled; coastal criteria skip SURFACED/FROZEN_IN)
+        L->>B: beaching hook (if enabled; criteria skip SURFACED/FROZEN_IN and SURFACED/ICEBERG)
         B-->>L: state, wet_streak (stored in state.extras via with_extras)
         opt ice end-of-step evaluation (primary_mask or masked_uv stream)
             L->>L: primary_ice.post_eval / stream_ice_inputs (ice_conc, ice_speed, coastal, ice_thick)

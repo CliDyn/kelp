@@ -42,7 +42,7 @@ class ModeConfig:
     # variable names.  Empty list = sampling disabled (default path).
     sample_vars: List[str] = field(default_factory=list)
     # Opt into per-particle failure_reason tracking (int8 codes stamped by
-    # every integrator path since 2026-08; flows into trajectory output +
+    # every integrator path; flows into trajectory output +
     # checkpoints via the existing lazy writer plumbing).
     track_failure_reason: bool = False
     # Sign convention of the vertical velocity IN THE FILE (3-D only):
@@ -86,7 +86,7 @@ class ModeConfig:
         self.w_positive = wp
         # time_dir multiplies every interpolated velocity while the clock
         # advances by its sign only, so anything but +-1 silently rescales
-        # (2.0) or freezes (0.0) the flow (audit 2026-10-04, F-040).
+        # (2.0) or freezes (0.0) the flow.
         td = self.time_dir
         if (isinstance(td, bool) or not isinstance(td, numbers.Real)
                 or float(td) not in (1.0, -1.0)):
@@ -95,7 +95,7 @@ class ModeConfig:
                 f"{td!r}")
         self.time_dir = float(td)
         # The element u/v reducer and the scalar/node reducer of FESOM-C
-        # resolved the pair in opposite orders (audit 2026-10-04, F-045).
+        # would resolve the pair in opposite orders.
         if self.sigma_layer is not None and self.sigma_mean:
             raise ValueError(
                 "mode.sigma_layer and mode.sigma_mean are alternatives (one "
@@ -612,9 +612,8 @@ class NumericsConfig:
             valid = {f.name for f in BeachingConfig.__dataclass_fields__.values()}
             filtered = {k: v for k, v in self.beaching.items() if k in valid}
             self.beaching = BeachingConfig(**filtered)
-        # Integrator and W method were checked only when first used — the
-        # integrator after the output file had been created (audit
-        # 2026-10-04, F-063).
+        # Checked here: at first use the integrator would be refused only
+        # after the output file had been created.
         if self.integrator not in _VALID_INTEGRATORS:
             raise ValueError(
                 f"numerics.integrator must be one of {_VALID_INTEGRATORS}, "
@@ -806,14 +805,14 @@ class MeshConfig:
     grid_hash_cell_size: Optional[float] = None
     # Exact nearest-node anchor guard: every 3x3-window hit that is not
     # provably the true nearest is resolved by the in-kernel exact search.
-    # Default ON since 2026-09-12; False = the pre-guard anchors bit for bit.
+    # Default ON; False = the unguarded anchors bit for bit.
     exact_nearest: bool = True
     # Automatic grid-hash cell rule when grid_hash_cell_size is not set:
-    # "occupancy" (default, 2026-09-22) measures window occupancy / scan
+    # "occupancy" (default) measures window occupancy / scan
     # cost on element centres and takes the cheapest safe cell
     # (core.mesh.choose_grid_hash_cell; applied by run_tracking / kelp info
     # after the exact_nearest flag); "legacy" keeps the reader's mean-spacing
-    # cell (pre-2026-09-22 behaviour, bit-identical).  An explicit
+    # cell.  An explicit
     # grid_hash_cell_size always wins.  The resolved cell is stamped in the
     # output metadata (grid_hash_cell, grid_hash_cell_rule).
     grid_hash_cell_rule: Optional[str] = "occupancy"
@@ -885,8 +884,7 @@ class MeshConfig:
             except (TypeError, ValueError):
                 cell = float("nan")
             # The mesh refuses a pinned cell outside (0, 45) on every rebuild;
-            # accepting it here broke the first rebuild after the pin
-            # (audit 2026-10-04, F-041).
+            # accepting it here would break the first rebuild after the pin.
             if not math.isfinite(cell) or not 0.0 < cell < _GRID_HASH_CELL_MAX:
                 raise ValueError(
                     "mesh.grid_hash_cell_size must be a finite value in "
@@ -1770,8 +1768,8 @@ class TimeConfig:
 
     def __post_init__(self) -> None:
         # resolve_time_params checked on_exhausted, but the start_date +
-        # duration_days path never calls it: 'Cycle' ran as 'stop'
-        # (audit 2026-10-04, F-064).
+        # duration_days path never calls it: without this check 'Cycle'
+        # would run as 'stop'.
         if self.on_exhausted not in _VALID_ON_EXHAUSTED:
             raise ValueError(
                 f"time.on_exhausted must be one of {_VALID_ON_EXHAUSTED}, "

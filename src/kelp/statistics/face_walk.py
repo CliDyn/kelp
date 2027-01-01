@@ -70,18 +70,7 @@ from numpy.typing import ArrayLike
 
 from .grids import wrap180
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    prange = range
+from .._numba import njit, prange
 
 __all__ = ["FaceEvents", "end_cells", "find_face_crossings"]
 

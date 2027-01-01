@@ -23,16 +23,7 @@ import numbers
 
 import numpy as np
 
-try:
-    from numba import njit
-    HAS_NUMBA = True
-except ImportError:
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
+from .._numba import njit
 
 __all__ = ["CORE_COMPONENTS", "MODULE_ID_MIN", "comp_code", "comp_code_py"]
 

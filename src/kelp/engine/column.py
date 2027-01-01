@@ -1305,8 +1305,6 @@ class UpdateStep:
         #: the status codes some kernel runs on (the layer and the bed are found for these)
         self._codes = tuple(sorted({int(ParticleStatus[name]) for k in self.driver.kernels
                                     for name in (k.spec.statuses or ("ALIVE",))}))
-        #: the restart=False properties whose stored flag the step returns
-        self.stored_names = tuple(self.driver.stored)
 
     def _columns(self, state: ParticleState) -> Tuple[np.ndarray, np.ndarray]:
         """``(mask, nn)``: the particles some kernel runs on and the step-start nearest node.

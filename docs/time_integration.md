@@ -268,11 +268,14 @@ one-time warning) and hands the `recon=` bundle to `integrators.rk2_step`/`rk4_s
 (`_fused_rk{2,4}_step_2d_pchip` → `_interp_leastsq_core_pchip4`): the Fritsch–Carlson
 cubic is blended inline per element via the `@njit` scalar twins
 `_fc_slope_scalar`/`_pchip_value_scalar`, so no full reconstructed field is
-materialized per stage. 3-D, node-layout and barycentric runs instead take the
-**unfused** path, which routes stage construction through
-`temporal_reconstruct.make_stage_vels_recon`; the fused two-snapshot *linear*
-kernels of §5 bake the linear blend and are still bypassed when `recon` is
-supplied. The fused and unfused PCHIP results agree element-for-element (pinned
+materialized per stage. 3-D z-level node-layout RK2 barycentric runs (with
+`w_interp` `nearest` or `barycentric` and no walk-carried elements) also have a
+fused four-snapshot-cubic kernel (§5–§6); all other 3-D, node-layout and
+barycentric runs instead take the **unfused** path, which routes stage
+construction through `temporal_reconstruct.make_stage_vels_recon`; the fused
+two-snapshot *linear* kernels of §5 bake the linear blend and are still bypassed
+when `recon` is supplied. The fused and unfused PCHIP results agree
+element-for-element (pinned
 by `tests/test_temporal_reconstruction.py::test_fused_pchip_matches_unfused`),
 and the fused wrapper re-validates the bundle (four finite strictly-increasing
 times, `direction` matching `time_dir`, equal snapshot shapes, every stage time
@@ -350,7 +353,7 @@ that fails the certificate — HEALPix polar rows, where pixel lon-width grows a
 1/cos(lat) while hash cells are uniform in degrees, measured to divert anchors
 and kill high-latitude particles if fused — stays on the unfused exact path
 with a one-time `RuntimeWarning`. Element-layout
-barycentric, steady barycentric, walk runs, `edge_leastsq`, the 3-D paths
+barycentric, steady 2-D barycentric, walk runs, `edge_leastsq`, the 3-D paths
 other than the two fused 3-D kernels above, and all sigma-coordinate 3-D paths
 fall through to the
 **unfused** dispatcher instead, which evaluates the stages through the
@@ -526,8 +529,8 @@ accepted substep is reused as the next substep's first (FSAL). Substeps
 sample velocity in time through the same nested two-snapshot blend as the
 fused RK kernels (§4–§5) — per element, at each particle's own stage
 times — so temporal interpolation works without materializing any stage
-field. `h` never drops below `rk45_h_min` (default `dt·1e-4`): a clamped
-substep is force-accepted and the run warns once, so the step always
+field. `h` never drops below `rk45_h_min` (default `dt·1e-4`): a clamped substep is force-accepted and
+`rk45_step` emits a `RuntimeWarning` for that step, so the step always
 terminates.
 
 Failure semantics are the unfused ones, with one adaptive twist: a
@@ -547,7 +550,8 @@ Everything else is refused at startup: 2-D
 runs only, element-layout velocities with `uv_interp: leastsq`, linear
 temporal interpolation only (no `pchip`), no `elem_search: walk`, no physics modules, no
 `em`/`m1` diffusion (the uniform split kick composes after the full step
-like for rk2/rk4).
+like for rk2/rk4), and HEALPix pixel geometry with `mesh.exact_nearest: false`
+when the mesh fails the grid-hash density certificate.
 The recorded `vel_u`/`vel_v` diagnostics are the velocity at the accepted
 **end** of the last substep (the FSAL stage); the fixed-step integrators
 record their first stage, at the start of the step, so the diagnostic is

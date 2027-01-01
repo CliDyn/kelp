@@ -26,7 +26,8 @@ from typing import (TYPE_CHECKING, Any, ClassVar, Dict, FrozenSet, Iterable, Lis
 
 import numpy as np
 
-from .clock import AgeBins, StatsClock, Windows, age_seconds
+from .clock import (AgeBins, StatsClock, Windows, age_seconds, age_step_bound,
+                    window_step_bound)
 from .config import ItemSpec, WindowSpec
 from .quantities import Quantity, quantum_parent
 
@@ -35,18 +36,7 @@ if TYPE_CHECKING:  # annotations only: the set imports the kernels' modules itse
     from .grids import DepthBins, DerivedLabels, Labels
     from .lines import LineSet
 
-try:
-    from numba import get_num_threads, njit, prange
-    _HAVE_NUMBA = True
-except ImportError:  # pragma: no cover - the environment ships numba
-    _HAVE_NUMBA = False
-    prange = range
-
-    def get_num_threads() -> int:
-        return 1
-
-    def njit(**kwargs):
-        return lambda func: func
+from .._numba import HAS_NUMBA as _HAVE_NUMBA, get_num_threads, njit, prange
 
 __all__ = ["DenseArray", "StateArray", "StreamSpec", "Accumulator", "ResolvedInputs", "RunPlan",
            "RunContext", "Bracket", "StepFields", "StepView", "Statistic", "ITEM_TYPES",
@@ -993,6 +983,9 @@ class Statistic(abc.ABC):
         self.spec = spec
         self.inputs = inputs
         self.name = spec.name
+        self._ctx: Optional[RunContext] = None
+        #: The rows of the unnamed stream not yet taken (:meth:`take_rows`).
+        self._rows: List[Dict[str, np.ndarray]] = []
 
     def sample_needs(self) -> Tuple[FrozenSet[str], bool]:
         """The quantities the item samples through :meth:`StepView.sample`,
@@ -1155,8 +1148,13 @@ class Statistic(abc.ABC):
         return None
 
     def take_rows(self) -> Optional[Dict[str, np.ndarray]]:
-        """The event rows since the last call."""
-        return None
+        """The event rows since the last call, in the order they came (empty
+        columns when there are none); None without :meth:`stream_columns`."""
+        cols = self.stream_columns()
+        if cols is None:
+            return None
+        rows, self._rows = self._rows, []
+        return _concat_rows(rows, cols)
 
     def streams(self) -> Dict[Optional[str], StreamSpec]:
         """The item's row streams: stream name (None: the unnamed stream) -> spec.
@@ -1176,6 +1174,234 @@ class Statistic(abc.ABC):
         (None or a missing name: no rows).  Default: :meth:`take_rows` as
         the unnamed stream's rows."""
         return {None: self.take_rows()}
+
+    # -- the ``by`` keys every item type reads the same way ----------------
+
+    def _require(self) -> RunContext:
+        """The context of the call, refused before :meth:`start`."""
+        if self._ctx is None:
+            raise RuntimeError(f"statistics item {self.name!r}: start() was not called")
+        return self._ctx
+
+    def _require_run_columns(self, ctx: RunContext, weighted: bool) -> None:
+        """Refuse a context without the per-particle columns the item reads:
+        the group and the class with those ``by`` keys, ``q_p`` with ``weighted``."""
+        if "group" in self.spec.by:
+            _require_group(self.name, ctx)
+        if "class" in self.spec.by:
+            _require_hash_class(self.name, ctx)
+        if weighted:
+            _require_weight_q(self.name, ctx)
+
+    def _by_key_size(self, key: str, windows: Mapping[str, Windows],
+                     cohort_table: Optional[Dict[str, np.ndarray]]) -> int:
+        """Length of the dim of a ``by`` key that several item types have:
+        ``depth``, ``window``, ``cohort``, ``age``, ``group``, ``class``; any
+        other key is refused (an item asks for its own keys first)."""
+        sp, inp = self.spec, self.inputs
+        if key == "depth":
+            return int(inp.depth_bins[sp.depth_bins].n)
+        if key == "window":
+            return int(windows[sp.window].keys.size)
+        if key == "cohort":
+            return _n_cohorts(cohort_table, self.name)
+        if key == "age":
+            return int(inp.age_bins[sp.age_bins].n)
+        if key == "group":
+            return _n_groups(inp, self.name)
+        if key == "class":
+            return _n_classes(inp, self.name)
+        raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not available "
+                         f"for a {self.type} item")
+
+    def _by_key_index(self, key: str, g: Union[int, np.ndarray], frac: np.ndarray,
+                      particle: np.ndarray) -> np.ndarray:
+        """int64 bin (-1: none) on the key ``window``, ``cohort``, ``age``,
+        ``group`` or ``class`` of events of the local particles ``particle``
+        at step ``g`` and step fraction ``frac``."""
+        ctx, sp = self._ctx, self.spec
+        if key == "window":
+            idx = ctx.windows[sp.window].index(ctx.clock.time(g, frac))
+        elif key == "cohort":
+            idx = ctx.cohort[particle]
+        elif key == "age":
+            idx = self.inputs.age_bins[sp.age_bins].index(
+                age_seconds(g, frac, ctx.release_step[particle], ctx.clock.dt))
+        elif key == "group":
+            idx = ctx.group[particle]
+        elif key == "class":
+            idx = ctx.hash_class[particle]
+        else:
+            raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not available "
+                             f"for a {self.type} item")
+        return np.asarray(idx).astype(np.int64, copy=False)
+
+    def _by_key_coords(self, key: str) -> Dict[str, np.ndarray]:
+        """The coordinates of the dim of one ``by`` key that several item types
+        have (copies); ``{}`` for a key of the item's own."""
+        ctx, sp, inp = self._ctx, self.spec, self.inputs
+        if key == "label":
+            lab = inp.labels[sp.labels]
+            out = {"label": np.arange(lab.n_labels, dtype=np.int32)}
+            if lab.names is not None:
+                out["label_name"] = np.array(lab.names, dtype=str)
+            return out
+        if key == "depth":
+            e = inp.depth_bins[sp.depth_bins].edges
+            return {"depth_lo": e[:-1].copy(), "depth_hi": e[1:].copy()}
+        if key == "window":
+            w = ctx.windows[sp.window]
+            return {"window": w.keys.copy(), "window_start": w.start.copy(),
+                    "window_end": w.end.copy()}
+        if key == "cohort":
+            return {col: np.asarray(v).copy() for col, v in ctx.cohort_table.items()}
+        if key == "age":
+            e = inp.age_bins[sp.age_bins].edges_days
+            return {"age_lo_days": e[:-1].copy(), "age_hi_days": e[1:].copy()}
+        if key == "group":
+            return {"group": _group_values(inp, self.name)}
+        if key == "class":
+            return {"class": _class_values(inp, self.name)}
+        return {}
+
+    def _step_bound(self, keys: Sequence[str], clock: StatsClock,
+                    also: Sequence[int] = ()) -> Optional[int]:
+        """The most steps that can add to one bin: the smallest bound of the
+        ``window`` and ``age`` keys among ``keys`` and of ``also``; None without any."""
+        sp = self.spec
+        bounds: List[int] = list(also)
+        if "window" in keys and sp.window is not None:
+            bounds.append(window_step_bound(self.inputs.window_specs[sp.window], clock))
+        if "age" in keys and sp.age_bins is not None:
+            bounds.append(age_step_bound(self.inputs.age_bins[sp.age_bins], clock.dt))
+        return min(bounds) if bounds else None
+
+
+def _n_groups(inputs: ResolvedInputs, name: str) -> int:
+    vals = (getattr(inputs, "groups", None) or {}).get("values")
+    if vals is None:
+        raise ValueError(f"statistics item {name!r}: by: group needs statistics.groups "
+                         "(no group values)")
+    return int(np.asarray(vals).shape[0])
+
+
+def _group_values(inputs: ResolvedInputs, name: str) -> np.ndarray:
+    vals = (getattr(inputs, "groups", None) or {}).get("values")
+    if vals is None:
+        raise ValueError(f"statistics item {name!r}: by: group needs statistics.groups "
+                         "(no group values)")
+    return np.array(vals, dtype=np.int32, copy=True)
+
+
+def _require_group(name: str, ctx: RunContext) -> np.ndarray:
+    g = ctx.group
+    if g is None or np.shape(g) != (int(ctx.n_particles),):
+        got = "none" if g is None else f"the shape {np.shape(g)}"
+        raise ValueError(f"statistics item {name!r}: by: group needs the group index of the "
+                         f"call's {int(ctx.n_particles)} particles in the run context "
+                         f"(RunContext.group), got {got}; valid: build the set with "
+                         "statistics.groups")
+    return g
+
+
+def _n_classes(inputs: ResolvedInputs, name: str) -> int:
+    k = int(getattr(inputs, "n_classes", 0) or 0)
+    if k < 2:
+        raise ValueError(f"statistics item {name!r}: by: class needs statistics.classes "
+                         "(no class count)")
+    return k
+
+
+def _class_values(inputs: ResolvedInputs, name: str) -> np.ndarray:
+    return np.arange(_n_classes(inputs, name), dtype=np.int32)
+
+
+def _require_hash_class(name: str, ctx: RunContext) -> np.ndarray:
+    c = ctx.hash_class
+    if c is None or np.shape(c) != (int(ctx.n_particles),):
+        got = "none" if c is None else f"the shape {np.shape(c)}"
+        raise ValueError(f"statistics item {name!r}: by: class needs the hash class of the "
+                         f"call's {int(ctx.n_particles)} particles in the run context "
+                         f"(RunContext.hash_class), got {got}; valid: build the set with "
+                         "statistics.classes")
+    return c
+
+
+def _n_cohorts(table: Optional[Dict[str, np.ndarray]], name: str) -> int:
+    if not table:
+        raise ValueError(f"statistics item {name!r}: by: cohort needs statistics.cohorts "
+                         "(no cohort table)")
+    return int(np.asarray(next(iter(table.values()))).shape[0])
+
+
+def _coord_dims(names: Iterable[str], cohort_table: Optional[Dict[str, np.ndarray]],
+                by: Sequence[str], dim_of: Mapping[str, str]) -> Dict[str, str]:
+    """The dim of each coordinate name: ``cohort`` for a cohort table column
+    (with ``cohort`` in ``by``), else ``dim_of[name]``; a name ``dim_of`` does
+    not list raises ``KeyError``."""
+    cohort_cols = set(cohort_table or ()) if "cohort" in by else set()
+    return {name: "cohort" if name in cohort_cols else dim_of[name] for name in names}
+
+
+def _strides(shape: Sequence[int]) -> List[int]:
+    """C-order element strides of ``shape`` (Python integers)."""
+    out, acc = [], 1
+    for n in reversed(shape):
+        out.append(acc)
+        acc *= int(n)
+    return out[::-1]
+
+
+def _weighted(spec: ItemSpec) -> bool:
+    """The item's ``weighted`` option (``False`` when the spec has no such key)."""
+    return bool(spec.options.get("weighted", False))
+
+
+def _require_weight_q(name: str, ctx: RunContext) -> np.ndarray:
+    """The run's ``q_p`` for a weighted item; refused when the context has none
+    of the call's particles."""
+    q = ctx.weight_q
+    if q is None or np.shape(q) != (int(ctx.n_particles),):
+        got = "none" if q is None else f"the shape {np.shape(q)}"
+        raise ValueError(f"statistics item {name!r}: weighted: true needs the integer weights "
+                         f"of the call's {int(ctx.n_particles)} particles in the run context "
+                         f"(RunContext.weight_q), got {got}; valid: build the set with "
+                         "particle_weights")
+    return q
+
+
+def _scatter_weights(acc: np.ndarray, idx: np.ndarray, q: np.ndarray) -> None:
+    """Add ``q[j]`` at ``idx[..., j]``: ``idx`` is ``(n,)`` or, for a label
+    item, ``(L, n)`` (one row per layer, layer-major), where every particle
+    adds its ``q`` once per layer, row by row (no ``(L, n)`` weight array)."""
+    idx = idx.astype(np.int64, copy=False)
+    if idx.ndim == 1:
+        scatter_add(acc, idx, q)
+        return
+    for row in idx:
+        scatter_add(acc, row, q)
+
+
+def _concat_rows(chunks: List[Dict[str, np.ndarray]],
+                 cols: Mapping[str, np.dtype]) -> Dict[str, np.ndarray]:
+    if not chunks:
+        return {c: np.zeros(0, dtype=dt) for c, dt in cols.items()}
+    if len(chunks) == 1:
+        return {c: chunks[0][c].astype(dt, copy=False) for c, dt in cols.items()}
+    return {c: np.concatenate([r[c] for r in chunks]).astype(dt, copy=False)
+            for c, dt in cols.items()}
+
+
+def _beyond_bound(name: str, quantity: str, value: float, g: int, who: str,
+                  q: Quantity) -> ValueError:
+    """The refusal (``beyond_max: refuse``) of a value of ``quantity`` of ``who``
+    beyond its bound at step ``g``."""
+    fix = ("a larger statistics.headroom.steps" if quantity == "age"
+           else f"a larger statistics.quantities.{quantity}.max")
+    return ValueError(
+        f"statistics item {name!r}: quantity {quantity!r} = {value!r} at step {g} "
+        f"({who}) is beyond its bound max = {q.max!r} (i_max {q.i_max}); valid: {fix}, "
+        "or statistics.beyond_max: count")
 
 
 def _row_subkey(item: Statistic, columns: Mapping[str, np.dtype]) -> str:
@@ -1299,6 +1525,7 @@ def _use_partials(n_bins: int, n_slots: int, n_threads: int,
     return (elems > 0
             and elems <= int(max_per_thread_elems)
             and int(n_threads) * elems * 8 <= PARTIAL_MAX_TOTAL_BYTES)
+
 
 if _HAVE_NUMBA:
     @njit(cache=True, nogil=True)
@@ -1470,6 +1697,25 @@ else:  # pragma: no cover
         return first if bad.size else -1
 
 
+def _stripe_bounds(counts: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Where the entries of each stripe stand once partitioned.
+
+    ``counts`` ``(threads, stripes)``: the entries each thread found per
+    stripe.  Returns ``bucket_bounds`` ``(stripes + 1,)``, the range of each
+    stripe, and ``offsets`` ``(threads, stripes)``, the first place of each
+    thread in it."""
+    n_threads, n_stripes = counts.shape
+    bucket_bounds = np.empty(n_stripes + 1, dtype=np.int64)
+    bucket_bounds[0] = 0
+    np.cumsum(counts.sum(axis=0), out=bucket_bounds[1:])
+    offsets = np.empty((n_threads, n_stripes), dtype=np.int64)
+    offsets[0] = bucket_bounds[:-1]
+    if n_threads > 1:
+        np.cumsum(counts[:-1], axis=0, out=offsets[1:])
+        offsets[1:] += bucket_bounds[:-1]
+    return bucket_bounds, offsets
+
+
 def _scatter_add_striped_kernel(
     flat: np.ndarray, idx_1d: np.ndarray, n_threads: int, bad_flags: np.ndarray
 ) -> bool:
@@ -1480,18 +1726,10 @@ def _scatter_add_striped_kernel(
     _scatter_count_buckets_kernel(idx_1d, n_bins, n_stripes, counts, bad_flags)
     if np.any(bad_flags >= 0):
         return False
-    bucket_totals = counts.sum(axis=0)
-    bucket_bounds = np.empty(n_stripes + 1, dtype=np.int64)
-    bucket_bounds[0] = 0
-    np.cumsum(bucket_totals, out=bucket_bounds[1:])
+    bucket_bounds, offsets = _stripe_bounds(counts)
     total_valid = int(bucket_bounds[n_stripes])
     if total_valid == 0:
         return True
-    offsets = np.empty((n_threads, n_stripes), dtype=np.int64)
-    offsets[0] = bucket_bounds[:-1]
-    if n_threads > 1:
-        np.cumsum(counts[:-1], axis=0, out=offsets[1:])
-        offsets[1:] += bucket_bounds[:-1]
     p_idx = np.empty(total_valid, dtype=np.int64)
     _scatter_partition_kernel(idx_1d, n_bins, n_stripes, offsets, p_idx)
     _scatter_buckets_kernel(flat, p_idx, bucket_bounds)
@@ -1509,18 +1747,10 @@ def _scatter_add_weighted_striped_kernel(
     _scatter_count_buckets_kernel(idx_1d, n_bins, n_stripes, counts, bad_flags)
     if np.any(bad_flags >= 0):
         return False
-    bucket_totals = counts.sum(axis=0)
-    bucket_bounds = np.empty(n_stripes + 1, dtype=np.int64)
-    bucket_bounds[0] = 0
-    np.cumsum(bucket_totals, out=bucket_bounds[1:])
+    bucket_bounds, offsets = _stripe_bounds(counts)
     total_valid = int(bucket_bounds[n_stripes])
     if total_valid == 0:
         return True
-    offsets = np.empty((n_threads, n_stripes), dtype=np.int64)
-    offsets[0] = bucket_bounds[:-1]
-    if n_threads > 1:
-        np.cumsum(counts[:-1], axis=0, out=offsets[1:])
-        offsets[1:] += bucket_bounds[:-1]
     p_idx = np.empty(total_valid, dtype=np.int64)
     p_w = np.empty(total_valid, dtype=np.int64)
     _scatter_partition_weighted_kernel(idx_1d, w_1d, n_bins, n_stripes, offsets, p_idx, p_w)

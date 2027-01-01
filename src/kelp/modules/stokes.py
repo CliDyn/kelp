@@ -69,8 +69,7 @@ taken from a source.
 
 The kernels are pure scalar functions of :mod:`kelp.api.ops`
 (:data:`KERNEL_FUNCTIONS`); each returns ``du = time_dir · (its physical
-drift)``.  This module imports only :mod:`kelp.api`, NumPy and the standard
-library.
+drift)``.
 """
 from __future__ import annotations
 
@@ -83,6 +82,7 @@ import numpy as np
 from kelp.api import ops
 from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, Preflight, PropertySpec,
                       Resources)
+from kelp.modules._settings import _is_bool, _unknown
 
 __all__ = ["CAVEAT_WAVES", "CAVEAT_WIND_FRACTION", "KERNEL_FUNCTIONS", "MODULE_ID", "Stokes",
            "count_missing", "stokes_exponential_fail", "stokes_exponential_zero",
@@ -332,10 +332,6 @@ _PROPERTY = "stokes_missing_steps"
 _WIND_FRACTION_VALID = "valid: a fraction in (0, 0.03] (0.015 is 1.5 %)"
 
 
-def _is_bool(value) -> bool:
-    return isinstance(value, (bool, np.bool_))
-
-
 def _shown(value) -> str:
     """``repr`` of a configured value, a NumPy scalar as its Python value."""
     if isinstance(value, np.generic):
@@ -354,13 +350,6 @@ def _choice(key: str, value, valid: Tuple[str, ...]) -> str:
     if not isinstance(value, str) or value not in valid:
         raise ValueError(f"{key}: {_shown(value)}; valid: {', '.join(valid)}")
     return value
-
-
-def _unknown(raw: Mapping) -> None:
-    unknown = sorted(str(k) for k in raw if k not in KEYS)
-    if unknown:
-        raise ValueError(f"unknown key{'s' if len(unknown) > 1 else ''} {', '.join(unknown)}; "
-                         f"valid: {', '.join(KEYS)}")
 
 
 def _stream_valid(period_kind: str) -> str:
@@ -397,7 +386,7 @@ class Stokes:
     @classmethod
     def parse_config(cls, raw: Mapping[str, Any]) -> "Stokes":
         """The configured module; refuses (ValueError) naming the key and the valid values."""
-        _unknown(raw)
+        _unknown("", raw, KEYS)
         source = _choice("source", raw.get("source", "waves"), SOURCES)
         profile, transport_factor = "phillips", DEFAULT_TRANSPORT_FACTOR
         period_kind, on_missing, wind_fraction = "tm01", "zero", None

@@ -150,7 +150,7 @@ modules:
   for two values far apart; the width of a cloud grows with the square root of the factor. With `'constant'` the field plays no part: use the coefficient itself as `kh_zonal` and `kh_meridional`.
   - 3-D: `scheme: hastings1970`, `var_kh: viscofh` ([diffusion/varying_in_3d.md](diffusion/varying_in_3d.md)), together with the vertical mixing above. Without it every particle stays in its layer and the shear pulls a cloud apart: in Lake Erie to 3.9 km
     in two days, in place of 0.9 km.
-  - 2-D: `scheme: em`, `var_kh_zonal: viscofh`, `var_kh_meridional: viscofh`; with RK2 or RK4 also `composition: split_rk`. The warning about the reference scheme that follows is expected: this split is good to the order of the step. The run uses the field of the top layer.
+  - 2-D: `scheme: em`, `var_kh_zonal: viscofh`, `var_kh_meridional: viscofh`; with RK2 or RK4 also `composition: split_rk`. The warning about the reference scheme that follows is expected: this split is good to the order of the step. The run uses the field of the tracked layer (top layer by default, or the layer mean with `mode.sigma_mean: true`).
 - **Sampled fields:** any variable at the nodes in `mode.sample_vars`, for example `temp`.
 
 ## 7. Messages

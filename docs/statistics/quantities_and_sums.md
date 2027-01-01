@@ -77,7 +77,7 @@ instant alone (returning `NaN` outside the mask):
   sampled steps (making `every_steps` its primary cost lever).
 
 **Quantities, quanta and bounds.** Every value that enters a fixed-point integer
-sum (`sums` or `age_moments`) is converted to an integer `I(x) = rint(x / quantum)`
+sum (`sums`, `age_moments` or `pair_separation`) is converted to an integer `I(x) = rint(x / quantum)`
 (half to even) and checked against `I_max = int(rint(max / quantum))` in float64
 before the cast to int64 (so out-of-range values that overflow int64 are still
 detected; `I_max < 2⁵³` is required, and `I_max < 2³¹ − 1` for velocity
@@ -94,6 +94,7 @@ used by `age_moments` configured, under `statistics.quantities: {<name>:
 | `age` | steps | `1` (exact) | scope steps | integer step count, no rounding |
 | `u_eddy`, `v_eddy` | m s⁻¹ | locked to `u` / `v` | twice `u` / `v` (configurable) | exact integer difference `I(u) − I(u_ref)` |
 | `dx`, `dy` | m | `100.0` | `5.0e+7` | `age_moments` displacement only (refused in `sums`, `log_properties` and `variables`) |
+| `separation` | m | `100.0` | `2.1e+7` | `pair_separation` moments only ([§6.14](pairs.md); refused in `sums`, `log_properties` and `variables`) |
 | scalar of `variables:` | dataset's `units` | none | none | **required** in `quantities` for `sums`; not required for `log_properties` |
 | `across` / `along` field of `age_moments` | file's units (`units` metadata `None`) | none | none | **both `quantum` and `max` required** in `quantities` under the field's name |
 | derived scalar of `derived:` | `kg m-3` | none | none | as a scalar of `variables:` |

@@ -604,12 +604,11 @@ def extract_time_info(ds) -> Tuple[Optional[np.ndarray], Optional[float]]:
 
     # Skip auto-generated integer indices (0, 1, 2, ...) — not real time —
     # unless the coordinate says it is time ("<unit> since <epoch>"): an
-    # undecoded integer axis with physical units is a real axis (review
-    # 2026-09-22).
+    # undecoded integer axis with physical units is a real axis.
     vals = time_var.values
     units_attr = str(time_var.attrs.get("units", "")).strip().lower()
     # physical: a CF epoch or an exact unit token ("h", "d", "ms", ... —
-    # the old substring test missed the short ones, review round 2)
+    # a substring test would miss the short ones)
     has_time_units = (" since " in units_attr
                       or units_attr in _TIME_UNIT_SECONDS)
     if np.issubdtype(vals.dtype, np.integer) and not has_time_units:
@@ -632,8 +631,8 @@ def extract_time_info(ds) -> Tuple[Optional[np.ndarray], Optional[float]]:
         elif np.issubdtype(vals.dtype, np.number):
             # Numeric (undecoded) axis: CF "<unit> since <epoch>" goes through
             # xarray's CF decoder (calendar-aware); a bare unit is scaled by an
-            # exact token match — the old substring test read "milliseconds"
-            # as seconds (review 2026-09-23); an unknown unit is not guessed.
+            # exact token match — a substring test would read "milliseconds"
+            # as seconds; an unknown unit is not guessed.
             units = str(time_var.attrs.get("units", "")).strip()
             if " since " in units.lower():
                 import xarray as _xr
@@ -1868,8 +1867,8 @@ def _resolve_start_date(ds, start_date_str: str, file_times: np.ndarray,
     # Check exact match.  Discrete mode reads whole records: an exact stamp
     # starts its record (at the record's time; under time_averaging: mean the
     # window centre).  With temporal interpolation the run starts at the
-    # requested INSTANT, exact stamp or not (below): until 2026-10-04 an
-    # exact stamp started half a window before the date and a date one second
+    # requested INSTANT, exact stamp or not (below): otherwise an exact
+    # stamp would start half a window before the date and a date one second
     # later on time — a 12 h jump on daily means.
     exact = np.where(np.asarray(raw_sec, dtype=np.float64) == float(target_sec))[0]
     if len(exact) > 0 and not temporal_interp:
@@ -2594,8 +2593,8 @@ def _check_discrete_dt(dt, temporal_interp, file_dt, file_times, n_records=None)
     runs the forcing at another speed than the particles.  The spacing is
     that of ``file_times`` whenever two or more record times are known (a
     configured ``numerics.file_dt`` describes a file WITHOUT a usable axis
-    and cannot override a decoded one — it let calendar months pass, audit
-    2026-10-04), else ``file_dt``; ``max(0.1 s, 1e-3 spacing)`` of stamp
+    and cannot override a decoded one — it would let calendar months pass),
+    else ``file_dt``; ``max(0.1 s, 1e-3 spacing)`` of stamp
     jitter is allowed.  Irregular record times (calendar months, a gap) fit no
     single ``dt`` and are refused -- interpolated mode handles them.  Fewer
     than two records, or no time axis at all: nothing to compare.
@@ -2926,7 +2925,7 @@ def _read_kh_fields(ds, timestep, mesh, diffusion):
     kh_y = np.squeeze(kh_y)
     # C-order explicitly: with a non-leading time dim the isel above leaves a
     # STRIDED float64 view that asarray keeps, and the parallel Kh lerp in
-    # VelocityField gates on contiguity (2026-08 review).  No-op when C.
+    # VelocityField gates on contiguity.  No-op when C.
     kh_x = np.ascontiguousarray(kh_x)
     kh_y = np.ascontiguousarray(kh_y)
 

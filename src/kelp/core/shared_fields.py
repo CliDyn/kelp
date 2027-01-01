@@ -35,8 +35,8 @@ again: a NEW cache removes such namespaces of earlier runs under a
 root-level lock (``_sweep_stale_namespaces``).  A marker counts as ended when
 it is gone or names a dead process on THIS host; markers from other hosts
 count as alive (their namespace is kept).  Nobody wipes its own namespace —
-wiping it at the last close raced with a sibling that had not joined yet
-(review 2026-09-23).  Liveness is judged by (hostname, pid): processes in
+wiping it at the last close would race with a sibling that has not joined
+yet.  Liveness is judged by (hostname, pid): processes in
 separate PID namespaces on one host (containers), or containers with equal
 hostnames on nodes sharing the root, can look ended and lose their snapshots;
 so can every node of a run when the filesystem's ``flock`` is node-local
@@ -149,7 +149,7 @@ class SharedFieldCache:
         """Rename the namespaces of earlier runs whose users have all ended
         to tombstones (root lock held) and return them for deletion after
         the lock is released.  Namespaces without a ``.users`` directory
-        (written before 2026-09-23) are left alone."""
+        (written by an older version) are left alone."""
         doomed = []
         for d in base.iterdir():
             if (not d.is_dir() or d.name.startswith(".")
@@ -219,7 +219,6 @@ class SharedFieldCache:
                     # attach failed on an EXISTING dir: a gc killed
                     # mid-delete left a broken snapshot — quarantine and
                     # drop it, or the publish rename below would fail
-                    # (review 2026-08)
                     self._destroy(target)
                 if cancel is not None and cancel.is_set():
                     raise CancelledError()

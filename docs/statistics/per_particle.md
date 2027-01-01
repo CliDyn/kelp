@@ -116,8 +116,8 @@ skipped, and a particle without a finite sample keeps NaN and −1. `z` is the
 particle's depth; `u`, `v`, `w` and the variables are endpoint samples in flow sense
 ([§6.3](quantities_and_sums.md): velocities keep their sign in a backward run); a field is evaluated at the
 position, bilinearly on a lon-lat grid and at the nearest pixel on a HEALPix grid.
-The item attribute `extrema_units` gives the units (`m`, `m s-1`, the variable's
-`units` attribute, or none for a field).
+The item attribute `extrema_units` gives the units (`m`, `m s-1`, `kg m-3` for a
+derived scalar, the variable's `units` attribute, or none for a field).
 
 **Exposure with decay** (`exposure: {labels, layer, decay_per_day}`). For every
 region of the named label layer and every decay rate `γ` (per day),
@@ -236,7 +236,7 @@ copy; it rides the standalone restart as `restart_stats___set__<column>`, in the
 group that also holds the cohorts, and a restart without one of its columns is
 refused. Merges keep the last leg's columns and concatenate those of shards and
 jobs; a `jobs` merge rebases `end_n` where it is ≥ 0 ([§8](merging.md)). The summary and
-`kelp info` print `end record: 38 B per particle`.
+`kelp info` print `end record: 38 B per particle` (`37 B` without failure reasons).
 
 **A fate split in two passes.** `end_status` is a ready group value for the two-pass
 workflow of [§6.8](groups_and_classes.md):

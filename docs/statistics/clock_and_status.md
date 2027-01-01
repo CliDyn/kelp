@@ -239,7 +239,9 @@ A `counts` or `snapshots` status list naming a status the run cannot hold
 is likewise refused before any input is read. Runs without declared module
 statuses write the same coordinates, attributes and bytes as before. The
 built-in `buoyancy` module emits `surfaced`, `settled` or `retired` when its
-`surface_outcome` or `bed_outcome` is `to_surfaced`, `to_settled` or `to_retired`;
+`surface_outcome` or `bed_outcome` is `to_surfaced`, `to_settled` or `to_retired`,
+and `biofouling` and `regulated_sinking` emit `settled` or `retired` via
+`bed_outcome`;
 the built-in `sea_ice` module (`modules.sea_ice`) emits `retired` (reason
 `ICE_ABSENT`, code 5) in `mode: pure`, `surfaced` (reason `FROZEN_IN`, code 11)
 in `mode: two_state`, and with `landfast: true` in either mode `beached` with
@@ -260,8 +262,9 @@ output created (and in `kelp info`), because the endpoint sampler interpolates
 unmasked velocities rather than the concentration-masked ice stencil
 (`sea_ice/output.md` §8). The same horizontal velocity quantities, references, and
 `FlowSampler` / `sample_velocity` are also refused in runs with a velocity lock
-(`modules.sea_ice` in `mode: two_state`) or `velocity_add` terms (`windage`,
-`stokes`, `oil`, `iceberg`), because the sampler would report another velocity than the particle's
+(`modules.sea_ice` in `mode: two_state`, `oil` with `ice_ramp`, `iceberg` with
+`lock`) or `velocity_add` terms (`windage`, `stokes`, `oil`, `iceberg`), because
+the sampler would report another velocity than the particle's
 (`sea_ice/two_state.md` §10).
 
 **Closing every open interval inside the run.** Whatever is still open at the

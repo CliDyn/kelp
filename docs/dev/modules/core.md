@@ -12,8 +12,7 @@
   listed in one warning (`unknown_keys`), while
   `statistics` is strict and `modules` is validated by `engine/registry.py`
   (imported lazily only when non-empty). Also defines `resolve_composition`
-  (moved verbatim from `tracking.py`, where `_resolve_composition` delegates to
-  it). Several keys reach far beyond parsing: the grid-hash cell rule and the
+  (`tracking._resolve_composition` delegates to it). Several keys reach far beyond parsing: the grid-hash cell rule and the
   exact nearest-node guard are applied by `run_tracking`, so a driver that calls
   `load_mesh` directly applies them itself. Notes: [config.md](../config.md).
 - **`core/geometry.py`** — constants and spherical helpers. `METERS_PER_DEG_LAT =
@@ -43,7 +42,7 @@
   `StatusReason` (0–4 plus codes 5–12 declared when proposed or initialised by a
   run's modules, such as `ICE_ABSENT` = 5, `MELTED` = 6, `LANDFAST` = 9,
   `GROUNDED` = 10, `FROZEN_IN` = 11, and `ICEBERG` = 12; `FailureReason` kept as an alias for the same class). A new optional per-particle array goes into
-  `_OPTIONAL_ARRAYS`; per-particle properties live in `extras` (`Extras`
+  `ParticleState._OPTIONAL_ARRAYS`; per-particle properties live in `extras` (`Extras`
   mapping, carried by `replace`/`subset`/`snapshot`); split a state with
   `.subset()`, never field by field. Notes: [core.md](../core.md); declared codes
   and the status resolver in [engine.md](../engine.md).
@@ -81,7 +80,7 @@
   at interfaces, optional Kh, Az and sampled scalars; `uv_vertical`, the vertical
   placement of u/v, checked against the shapes) and `LazyLerpField`, which
   blends a field between two snapshots only when it is first read. Notes:
-  [core.md](../core.md); the cost of the eager blend it replaced: [tracking.md](../tracking.md)
+  [core.md](../core.md); the cost of eager blending: [tracking.md](../tracking.md)
   (temporal-interp mode).
 - **`core/rotation.py`** — Euler rotated-frame primitives (`v_rot = R @ v_geo`;
   `"fesom2"` = (50, 15, −90)); plain numpy, run once per mesh load or snapshot,

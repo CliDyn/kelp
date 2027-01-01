@@ -527,13 +527,15 @@ past the run's last step), stopping at the first deciding record:
 
 Across multiple files (such as yearly FESOM2 archives), \fn{units\_recheck} requires the first segment to
 decide \code{"fraction"} or \code{"percent"} (refusing \code{"ambiguous"}, \code{"none"}, or \code{"refused"}).
-A field without any ice decides nothing: it is accepted when the configuration declares the units
-(\conf{conc\_units: "1"} or \conf{"\%"} in \conf{modules.sea\_ice} for pure ice, the \conf{units} of the role
-\conf{conc} for an ice stream), and the later files must agree with them.
+A first segment without any ice (\code{"none"}) decides nothing: it is accepted when the configuration declares
+the units (\conf{conc\_units: "1"} or \conf{"\%"} in \conf{modules.sea\_ice} for pure ice, the \conf{units} of
+the role \conf{conc} for an ice stream), and an \code{"ambiguous"} first segment is likewise accepted when the
+configuration declares percent (\conf{"\%"}); the later files must agree with them.
 Every subsequent traversed segment passes if it decides the same units, holds no ice (\code{"none"}, which is
 0 in both scales), or is \code{"ambiguous"} in a percent run (a low-concentration year); a unit switch across
 files, an ambiguous later file in a fraction run, or any $M_k > 101$ is refused with the file name, record
-index, timestamp, and maximum. If the variable's \code{units} attribute disagrees with the value-based decision
+index, timestamp, and maximum. If the variable's \code{units} attribute or the declared configuration units
+disagree with the value-based decision
 (\fn{attribute\_disagrees}: percent tokens \code{\%}, \code{percent}, \code{percentage}, \code{pct} against
 fraction; fraction tokens \code{1}, \code{fraction}, \code{frac}, \code{0-1}, \code{dimensionless} against
 percent), KELP emits a \code{UserWarning} and retains the value-based scale.
@@ -554,6 +556,13 @@ any output because the vectors reside in the model's rotated frame whose Euler a
 output files. For FESOM2 pure ice, \fn{probe\_uv\_layout} must report \code{"node"} (element velocities are
 refused), directory inputs must follow the consecutive yearly layout \code{<var>.fesom.<YYYY>.nc} (or
 \code{.zarr}), and a single file may pair with a separate \conf{data.ncinput\_v} file.
+
+\emph{Missing values in FESOM2 ice files.} Some FESOM2 outputs write a fill value in place of every number below
+$10^{-30}$, so exact zeros arrive as missing values (\srcfile{docs/sea\_ice/data\_checks.md}). On native
+\code{fesom2}, missing concentration or ice volume per area counts as~$0$, missing ice speed counts as~$0$ at
+coast or ice-shelf nodes, where $A < 0.01$, or where one component is missing beside a finite other (both missing
+elsewhere stay missing, as does missing thickness), and a pure-ice record with ice away from coasts and ice
+shelves but no speed anywhere is refused.
 
 \emph{HEALPix wet mask and open-water reads.} Because ice velocity in HEALPix stores is often \code{NaN} over
 open water, building the dual mesh from record~0 of \conf{mode.var\_u} would omit every pixel that is ice-free
@@ -811,7 +820,7 @@ and the generic RK driver (\srcfile{backends/numba/rk\_driver.py:generic\_step})
     outside the mesh, \fn{\_hold\_block} reverts $(\lonx, \latx, z, s, \text{nn})$ to the step-start state and
     sets \code{lock.all\_masked = 1} to trigger forced release in \code{post\_step}.
   \item \emph{Horizontal diffusion restore.} When horizontal diffusion is enabled (\conf{scheme: uniform} with
-    \conf{composition: split}, or in 2-D RK2/RK4 runs also \conf{em} or \conf{m1} with \conf{split\_rk}), the
+    \conf{composition: split}, in 3-D also \conf{hastings1970} with \conf{split}, or in 2-D RK2/RK4 runs also \conf{em} or \conf{m1} with \conf{split\_rk}), the
     horizontal random-walk kick executes as usual on all mobile particles (keeping per-particle RNG draws
     aligned across all water particles). Immediately afterward --- and \emph{before} any 3-D vertical $A_z$
     kick --- \fn{\_restore\_locked\_kick} (\srcfile{numerics/integrators.py}) selects every array the
@@ -838,7 +847,9 @@ parameters control vertical exchange between water and ice:
   \item \conf{z\_entrain} (\si{\metre}, positive down, $\ge 0$): deepest particle depth eligible to freeze in
     ($z \le z_{\mathrm{entrain}}$, inclusive; $0$ restricts entry to surface particles). When \code{null}
     (default), preflight resolves \conf{z\_entrain} to \code{mesh.z\_levels[1]}, the bottom of the top model
-    layer (compare \citealp{mountford2021modeling}). Setting \conf{z\_entrain} in a 2-D run is refused by
+    layer (compare \citealp{mountford2021modeling}); on sigma layers (\code{fvcom}) and bottom-following layers
+    (\code{roms}), \conf{z\_entrain: null} is refused at preflight because the top-layer thickness varies from
+    column to column, so \conf{z\_entrain} must be set explicitly. Setting \conf{z\_entrain} in a 2-D run is refused by
     \fn{for\_run} because every 2-D particle is already in the entrainment window.
   \item \conf{H\_entrain} (\si{\metre}, $> 0$, optional in both 2-D and 3-D): bathymetry gate permitting
     freeze-in only where $H_p \le H_{\mathrm{entrain}}$ (the floor of the containing cell on a C-grid mesh
@@ -856,7 +867,10 @@ step (with $A_z$ and any \conf{buoyancy} or \conf{dvm} terms) skips \code{SURFAC
 back to \code{ALIVE} at $\min(z_{\mathrm{release}}, z_{\mathrm{bot}})$, full 3-D advection, $A_z$ mixing, and
 vertical modules resume on the next step. If \conf{initial\_state: ice} is configured, \fn{sea\_ice\_init\_state}
 activates every particle as $(\code{SURFACED}, \code{FROZEN\_IN})$ at $z = z_{\mathrm{top}} = 0$ (while
-\code{release\_z} retains the seed depth), so its very first step is already locked to the ice.
+\code{release\_z} retains the seed depth), so its very first step is already locked to the ice. Under an ice
+shelf (\cref{sec:vert-ice-shelf}, \srcfile{docs/sea\_ice/two\_state.md}) nothing freezes in: a particle on the
+shelf base stays \code{ALIVE}, one released there with \conf{initial\_state: ice} starts in water, and a
+frozen-in particle is held at the ice-shelf front.
 
 \subsection{Post-resolution booking, conservation, and memory}\label{sec:ice-two-state-book}
 
@@ -945,7 +959,8 @@ auxiliary stream enforces three sea-ice-specific checks:
   \item \emph{Concentration units from values (\fn{stream\_units}).} The value-based scan of
     \cref{sec:ice-units} runs across each file segment of the \code{conc} role over the union of all
     realizations' read records. The first source file read by the run decides between fraction and percent. A first file
-    without ice is accepted when the role \code{conc} declares \code{units: "1"} or \code{units: "\%"}, else refused, and so is an ambiguous one. The decision is stored in
+    without ice is accepted when the role \code{conc} declares \code{units: "1"} or \code{units: "\%"}, and an
+    ambiguous one when it declares \code{units: "\%"}; otherwise it is refused. The decision is stored in
     \code{ice\_conc\_units\_decision} (with basename path) and, where present, \code{ice\_conc\_units\_attribute}.
   \item \emph{Record interval and step-end coverage.} Unshifted source stamps more than
     $\SI{86400}{\second} + \SI{60}{\second}$ apart give a warning (\cref{sec:ice-clocks}), and the run goes on. The
@@ -1039,9 +1054,10 @@ with \conf{numerics.uv\_interp: side} set automatically:
     (z-level and the bottom-following layers of ROMS) with the ocean velocity as primary forcing and the sea-ice fields supplied by a
     \conf{data.aux\_streams} stream using the reader of the run's own mesh (via \fn{SideStreams} in \srcfile{readers/\_sides.py}; stage evaluation in
     \fn{side\_lock\_stage} and \fn{side\_step\_records}).
-  \item \emph{Normal speeds at the U and V points.} Sea-ice velocity files of NEMO, MITgcm and ROMS must provide the normal speeds at
+  \item \emph{Normal speeds at the U and V points.} Sea-ice velocity files of NEMO, MITgcm, ROMS, and MOM6 with
+    \code{UI}/\code{VI} must provide the normal speeds at
     the cell U and V points (for example NEMO \code{sivelu}/\code{sivelv} or \code{iicevelu}/\code{iicevelv}
-    on U/V grids, MITgcm \code{SIuice}/\code{SIvice}, or ROMS \code{uice}/\code{vice}). Files storing ice speeds at cell centres (such as
+    on U/V grids, MITgcm \code{SIuice}/\code{SIvice}, ROMS \code{uice}/\code{vice}, or MOM6 \code{UI}/\code{VI}). Files storing ice speeds at cell centres (such as
     NEMO T-point diagnostics or CMIP6 \code{siu}/\code{siv} on the tracer grid) have non-zero speeds on closed
     land sides and are refused by \fn{refuse\_speeds\_on\_land} (\srcfile{readers/\_sides.py}) with the literal
     message \code{sea ice: <n> closed cell sides have a speed: these are not the normal speeds at the U and V
@@ -1051,7 +1067,7 @@ with \conf{numerics.uv\_interp: side} set automatically:
     passes startup and is refused mid-run once coastal ice moves. Both \code{kelp info} and stream summaries
     report \code{taken as normal speeds at the U and V points}.
   \item \emph{Speeds at the cell centres.} ICON-O (\code{siu}/\code{siv} as published for CMIP6), MOM6
-    (\code{siu}/\code{siv} of SIS2) and Copernicus Marine products (\code{usi}/\code{vsi}, reader
+    (\code{siu}/\code{siv} of SIS2, while \code{UI}/\code{VI} sit on the cell sides) and Copernicus Marine products (\code{usi}/\code{vsi}, reader
     \code{lonlat\_centre}) hold the speeds of the ice at the centres of the cells. Each side takes the mean of its
     two cells, or the speed of the one that has ice: numbers for both speeds and a concentration of at least
     \conf{conc\_floor}. A side between two cells without ice has no speed, a side beside land is closed
@@ -1085,7 +1101,7 @@ with \conf{numerics.uv\_interp: side} set automatically:
 \end{itemize}
 Complete YAML snippets appear in \code{docs/sea\_ice/cgrid.md} \S14 (NEMO, MITgcm) and \code{docs/sea\_ice/more\_models.md} \S15
 (ICON-O, MOM6, ROMS, \code{lonlat\_centre}).
-MITgcm \code{SIheff} is the ice volume per area: it belongs to \conf{volume\_var} or the stream role \code{volume}.
+MITgcm \code{SIheff} and ROMS \code{hice} are ice volume per area: they belong to \conf{volume\_var} or the stream role \code{volume}.
 
 \codeanchor{\fn{SideIce}, \fn{side\_ice}, \fn{side\_lock\_stage}, \fn{side\_step\_records},
 \fn{side\_ice\_step}, \fn{side\_ice\_inputs} (\srcfile{numerics/side\_ice.py}); \fn{SideStreams},
@@ -1290,9 +1306,12 @@ automatically into the trajectory \code{flag\_values} and \code{flag\_meanings} 
     slicks under \code{surfaced} and \code{LANDFAST} with coastal strandings under \code{beached}.
   \item \emph{Refused horizontal-velocity statistics.} Because the statistics endpoint sampler interpolates the
     \emph{unmasked} primary ocean/ice field rather than the masked or locked particle velocity, every
-    horizontal-velocity consumer --- \code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy} in \code{sums};
-    \code{u} and \code{v} in \code{log\_properties}, \code{along\_path.extrema} and \code{change\_sums}; \code{age\_moments} with \code{velocity} or \code{davis};
-    \conf{statistics.references}; and \fn{kelp.statistics.FlowSampler} / \fn{sample\_velocity} --- is refused
+    horizontal-velocity consumer --- \code{u}, \code{v}, \code{u\_eddy}, \code{v\_eddy} (and their \code{delta\_}
+    and \code{change\_} forms) in \code{sums};
+    \code{u} and \code{v} in \code{log\_properties}, \code{along\_path.extrema} and \code{change\_sums};
+    \code{age\_moments} with \code{velocity} or \code{davis};
+    \conf{statistics.references}; \conf{statistics.quantities.change\_u} and \conf{change\_v}; and
+    \fn{kelp.statistics.FlowSampler} / \fn{sample\_velocity} --- is refused
     at configuration load, \code{kelp info}, and run start in both pure and two-state modes.
 \end{itemize}
 
