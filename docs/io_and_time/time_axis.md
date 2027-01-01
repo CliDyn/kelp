@@ -291,12 +291,15 @@ the period, by what is known about the records:
   windows of equal length (daily, a fixed duration) and snapshots at a fixed
   cadence. A single record repeats with period `dt`.
 
+With a record missing (`data.fill_gaps: true`) the period runs from the start of the first window to the end of the last one,
+gaps included; without known windows the usual interval stands in for a last interval that holds a gap.
+
 The windows travel with the dataset as the coordinate `kelp_time_windows`
 (dimensions `time` and `kelp_time_window_edge`: the start and end of each
 record's window), which `readers.apply_time_options` and the FESOM 1.4 reader
 attach for means and leave out for snapshots. `readers.exact_cycle` reads it
 and selects the first rule only when the window lengths of the records the run
-uses differ by more than 1 ms. Records whose windows are not known — set with
+uses differ by more than 1 ms or the windows leave a gap. Records whose windows are not known — set with
 `data.time_averaging` — take the second rule; when they are irregularly spaced (for
 example monthly means under `time_averaging: mean`), the run warns once that the
 period is exact only for equally spaced records and that `data.time_stamp` with
