@@ -70,7 +70,7 @@ Structure & Member & Meaning \\
   & (cached)              & grid hash and node table, element neighbours, areas, coastal flags \\
 \midrule
 \fn{VelocityField}
-  & \code{u}, \code{v}    & horizontal velocity; node $(N)$/$(K{-}1,N)$, element $(E)$/$(K{-}1,E)$, or one speed per side in \code{u} \\
+  & \code{u}, \code{v}    & horizontal velocity; node $(N)$/$(K{-}1,N)$ (or $(K,N)$ on the levels, FESOM~1.4), element $(E)$/$(K{-}1,E)$, or one speed per side in \code{u} \\
   & \code{w}              & vertical velocity at interfaces, $(K,N)$ at the nodes or $(K,E)$ in the cells of a C-grid, or \code{None} (2-D) \\
   & \code{eta}            & sea-surface height ($N$) \\
   & \code{uv\_layout}     & \code{"node"}, \code{"element"} or \code{"side"}; selects the stencil \\
@@ -101,8 +101,8 @@ Before the time loop begins, a single assembly phase prepares the run, in this o
 properties, resource graph, pairwise rules, capability-matrix row, backward policy and kernel specifications
 (\fn{resolve\_config}; \cref{sec:mod-layer}). The reader
 appropriate to the mesh type is selected and the mesh is loaded (\cref{ch:mesh}); the exact-anchor guard is
-set and the grid-hash cell is chosen --- pinned, measured or the reader's (\cref{sec:loc-cell}) --- and in three
-dimensions the vertical interfaces are trimmed to \conf{max\_levels}. The forcing is opened lazily, so that
+set and the grid-hash cell is chosen --- pinned, measured or the reader's (\cref{sec:loc-cell}) --- and whenever \conf{max\_levels} is set
+(two-dimensional layered runs included) the vertical interfaces are trimmed to that many levels from the surface down. The forcing is opened lazily, so that
 snapshots are read from disk only as they are needed, and the release positions are read. The time axis is
 resolved: the interval between stored snapshots is detected, the step is set, and for time-averaged forcing
 each timestamp is shifted from the end of its averaging window to its midpoint (\cref{ch:input}), unless the
@@ -267,8 +267,8 @@ element --- whether it has crossed an open boundary or left a coastline --- has 
 set to \code{OUTSIDE}. Vertical limits in a passive run, by contrast, keep the particle \code{ALIVE} rather than removing it:
 after the flow, the depth is clamped at the surface and kept above the bed of the cell --- with steps of the
 bed acting as walls on z-level and side-velocity meshes, and a column clamp on sigma meshes --- followed by
-the ice-shelf ceiling rule on cavity meshes, the horizontal and vertical random kicks, coast checks, and
-physics modules (\cref{ch:vertical,ch:lifecycle}); with physics modules, strict crossings inside the vertical
+coast checks, the ice-shelf ceiling rule on cavity meshes, the horizontal and vertical random kicks (where
+deferred past the flow), and physics modules (\cref{ch:vertical,ch:lifecycle}); with physics modules, strict crossings inside the vertical
 column step can instead emit absorbing outcomes (\code{SURFACED}, \code{SETTLED}, or \code{RETIRED};
 \cref{sec:mod-column}).
 With the option \code{-v} the loop prints, per step, the time spent reading (\code{io=}), stepping

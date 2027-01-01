@@ -190,8 +190,9 @@ their closed forms. A step-refinement test confirms the second-order ceiling
 that linear-in-time reconstruction imposes on the whole scheme: halving the step cuts the RK4 error by a factor
 between 3.5 and 5, not sixteen --- the $O(\Delta t^2)$ cap of \cref{ch:temporal} that the monotone-cubic
 reconstruction lifts. Two diffusion benchmarks check the moments of Brownian motion and the skewness that a
-spatially varying diffusivity must produce. These suites are marked slow and run outside the default test
-run.
+spatially varying diffusivity must produce: their native tests run in the default suite, while the benchmark-flow
+suite and the diffusion cross-comparison against external reference outputs are marked slow and run outside the
+default test run.
 
 The engine adopts a metre-per-degree constant that differs from that of the original Fortran code, which
 intentionally breaks bit-parity with it; the Fortran comparison is therefore not part of the suite, and the

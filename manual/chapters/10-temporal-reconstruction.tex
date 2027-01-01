@@ -103,7 +103,7 @@ height; the diffusivities stay linear in time, and sampled scalars are re-interp
 the record time (\cref{sec:samp-what}). PCHIP is active
 only with \conf{temporal\_interp: true} (otherwise it warns that it has no effect) and only for the
 multistage schemes RK2 and RK4; the Euler step has no stage times to
-reconstruct and stays linear. It is refused with RK45, on C-grids, for pure sea-ice drift, and with physics modules that add a
+reconstruct and stays linear. It is refused with RK45, on C-grids, for pure sea-ice drift, and with physics modules that add or lock a horizontal
 velocity or read a field of the ocean output once per step.
 
 The two-dimensional least-squares kernels and the three-dimensional barycentric RK2 kernel evaluate the

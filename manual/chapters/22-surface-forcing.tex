@@ -143,10 +143,13 @@ The readers differ in how they discover grids, handle vertical axes, and check v
     \conf{mode.sigma\_layer} (default 0) is read; \code{level="top"} always reads source index~0. Every file
     carrying a variable of a vector role passes \fn{readers.check\_fesom\_frame}.
   \item \emph{\code{fesom14} (\srcfile{readers/fesom14/\_streams.py}).} Allowed only in \conf{mesh.type: fesom14} runs. Reads two-dimensional, level-wise, or three-dimensional node-vector fields on the run's nodes (the last requires an ASCII mesh), using the stream's own clock without reading \code{output\_schedule}; mean-output vectors are geographic, while restart files, older-branch \code{oce.mean.nc}, and diagnostic mixing files are refused.
-  \item \emph{\code{fvcom} (\srcfile{readers/fvcom/reader.py}, \srcfile{readers/\_node\_streams.py}).} Reads the wind (\code{uwind\_speed}, \code{vwind\_speed}) and the sea ice
-    (\code{aice}, \code{uuice}, \code{vvice}, \code{vice}, \code{tsfc}) of FVCOM files \citep{chen2003fvcom} on the run's own mesh, with the run's files as default.
-    A variable on the triangles becomes at each node the mean over the triangles around it, weighted by their areas; the ice speed takes only the triangles that hold ice.
-    Where the model ran on a plane the vectors are turned like \code{u} and \code{v}.
+  \item \emph{\code{fvcom} (\srcfile{readers/fvcom/reader.py}, \srcfile{readers/\_node\_streams.py}).} Allowed only in
+    \conf{mesh.type: fvcom} runs on files of the run's own mesh (\conf{path} is required and may name the run's own
+    output files). Node variables (such as \code{aice}, \code{vice}) are taken as read, while variables on the
+    triangles (such as the wind \code{uwind\_speed}, \code{vwind\_speed} and sea-ice speeds \code{uuice},
+    \code{vvice}) \citep{chen2003fvcom} become at each node the mean over the triangles around it, weighted by their
+    areas; the ice speed takes only the triangles that hold ice. Where the model ran in a Cartesian projection, vector
+    components are turned to east and north like \code{u} and \code{v}.
   \item \emph{\code{healpix} (\srcfile{readers/healpix.py}).} Reads HEALPix stores \citep{gorski2005healpix} of
     any \code{nside} and pixel ordering (from \code{crs}, or \conf{healpix\_zoom} when \code{crs} is absent) in a
     run on any mesh, the whole sphere or a regional extract. Multiple stores may be listed provided each source
@@ -462,7 +465,9 @@ checks every active stream across every realization (\conf{time.num\_runs}, stag
     interpolation in time. The keys \conf{max\_forcing\_interval\_h} (wind and waves, \SI{6}{\hour}),
     \conf{ice\_max\_interval\_d} and \conf{ocean\_max\_interval\_d} (\SI{1}{\day}) and \conf{max\_bgc\_interval\_s}
     (\SI{5}{\day}) say from which interval on the run warns; a higher value silences the warning. \conf{sea\_ice} has no
-    key and warns above one day. Only \conf{dvm} refuses: light records more than \SI{3}{\hour} apart. A stream
+    key and warns above one day, and \conf{buoyancy} with \conf{resuspend} has none and warns above \SI{3}{\hour} (for
+    the current and the waves). Only \conf{dvm} refuses: light records more than \SI{3}{\hour} apart (and warns above
+    \SI{1}{\hour}; it sets no interval for chlorophyll). A stream
     with one record has no interval; \conf{dvm} refuses it as light, for the other modules the coverage check decides. Roles
     and realizations that meet the same length of interval in one stream share one warning (\fn{merge\_roles}).
   \item \emph{Strict units without conversion.} \fn{check\_units} (\srcfile{engine/units.py}) checks each role
@@ -499,7 +504,7 @@ Units class & Accepted spellings \\
 
 At runtime, each stream holds its active records in a dedicated \fn{\_StreamCache} (\srcfile{tracking.py}) that,
 at each step, drops the records the step does not read before reading new ones, and shares the primary's single background read-ahead thread
-under \conf{numerics.prefetch\_background} (1 or 2 steps ahead, fencing NetCDF appends and checkpoints unless
+under \conf{numerics.prefetch\_background} (reading $d_{\text{ahead}} = 1 + d_{\text{bg}}$ steps ahead --- 2 steps for \conf{prefetch\_background: 1} and 3 steps for \conf{2}, or 0 when off --- fencing NetCDF appends and checkpoints unless
 both the primary dataset and all streams are HDF5-free). Streams never enter \conf{numerics.shared\_fields\_dir}
 and are excluded from \conf{statistics.max\_memory\_gb}. For a stream of $n$ records with shortest placed
 interval $I = \min_k(T_{k+1} - T_k)$, distinct step sample offsets $\mathcal{O} \subseteq [0, 1]$, and
@@ -512,7 +517,7 @@ resident record count by
   L = \bigl((S - 1) + \max\mathcal{O}\bigr)\,\lvert\dt\rvert.
 \end{equation}
 For example, an RK4 step ($\mathcal{O} = \{0, \tfrac{1}{2}, 1\}$) whose $\dt$ spans three stream intervals holds
-at most $5$ records synchronously ($S = 1$) or $8$ records with \conf{prefetch\_background: 1} ($S = 2$).
+at most $5$ records synchronously ($S = 1$) or $11$ records with \conf{prefetch\_background: 1} ($d_{\text{ahead}} = 2$, $S = 3$).
 
 Global trajectory attributes stamp \code{aux\_stream\_<name>} (canonical JSON with each \conf{path} reduced to
 its basename so shards and legs reading identical files from different directories compare equal in
@@ -522,7 +527,7 @@ the statistics compatibility record store full resolved stream settings and per-
 state is written into restart files. Running \code{kelp info <config>} executes the full stream open, grid,
 calendar, unit, coverage, and cadence checks and prints the \code{Auxiliary streams (data.aux\_streams):} block
 with grid summary, clock, calendar, coverage span, variable-to-role bindings, resident record bound in decimal
-MB ($10^6$ bytes), and warnings; where a latitude--longitude grid does not hold every node of the ocean mesh,
+MB ($10^6$ bytes), and warnings; where a latitude--longitude grid or a HEALPix extract does not hold every node of the ocean mesh,
 an \code{area:} line gives its extent and the share of the mesh and the seeds outside it.
 
 \codeanchor{Configuration parsing and unread-stream refusal: \fn{AuxStreamConfig}, \fn{parse\_aux\_streams},
@@ -1317,7 +1322,10 @@ round through water as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} at its step-start
 or strand it as \code{BEACHED} / \code{NONE} when \conf{numerics.beaching} is enabled
 (\cref{sec:mod-sides,sec:life-beach}; seeds on land end \code{OUTSIDE} at once). Keep \conf{numerics.dt} short
 against the scales of the flow and the coast: a step spanning several cells does not jump over land, but
-when stopped it ends at its start position.
+when stopped it ends at its start position. On a three-dimensional FESOM2 mesh with ice-shelf cavities, every
+auxiliary-stream field without a depth is zero beneath the ice (so windage and Stokes drift vanish without
+failing) and floating particles are stopped at the shelf front (\cref{sec:vert-ice-shelf},
+\srcfile{docs/vertical/ice\_shelves.md}).
 
 \paragraph{Backward tracking and particle densities.} Both \conf{windage} and \conf{stokes} declare
 \code{BackwardPolicy.}\allowbreak\code{ALLOW}. In backward runs ($\tdir = -1$), every velocity increment is multiplied by $\tdir$,

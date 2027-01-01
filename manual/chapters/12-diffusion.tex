@@ -129,8 +129,8 @@ gradient of the fitted plane should the central difference be unavailable near a
 
 In three dimensions on a z-level, side-velocity, or sigma mesh, a vertical diffusivity $A_z$ adds a vertical
 random walk (\conf{az\_enabled}, with a constant \conf{az\_const} on every reader or a three-dimensional
-interface field \conf{var\_az} on every three-dimensional reader,
-which supports \conf{az\_const} only).
+interface field \conf{var\_az} on every three-dimensional reader; NEMO \conf{tpoint} has no field and refuses
+\conf{var\_az}).
 
 With a constant diffusivity $A_z = \conf{az\_const} > 0$, each kick adds a Brownian increment in positive-down
 depth, $\Delta\depx = \sqrt{2A_z\lvert\dt\rvert}\,\xi$, and reflects any overshoot across the column bounds
@@ -150,8 +150,8 @@ in the transformed coordinate
 implemented in \fn{az\_field\_kick} (\srcfile{numerics/diffusion.py}). In each sub-step of length $h$, the
 solver maps the column's piecewise-linear profile $A_z(z)$ between interfaces onto $s$, proposes a Gaussian
 Langevin step in $s$ with specular reflection at the column boundaries and at any interface where $A_z = 0$
-(capping the drift term at \code{AZ\_DRIFT\_MAX} $= 0.35$ and confining the reach to \code{AZ\_REACH} $= 10$
-standard deviations), maps the proposal back to depth $z'$, and accepts or rejects $z'$ with the
+(capping the drift term at $\code{AZ\_DRIFT\_MAX}\,\sqrt{h}$ with \code{AZ\_DRIFT\_MAX} $= 0.35$ and confining
+the reach to \code{AZ\_REACH} $= 10$ standard deviations), maps the proposal back to depth $z'$, and accepts or rejects $z'$ with the
 Metropolis--Hastings probability so that the uniform distribution in $z$ is the exact stationary measure of
 the Markov chain.
 

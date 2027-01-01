@@ -268,8 +268,8 @@ velocity is the file's own value (\cref{sec:vert-wsign}); it averages the file's
 from \ang{2}\,S to \ang{2}\,N and from \ang{150}\,W to \ang{100}\,W, at the level nearest \SI{50}{m}, over records 1--30, and prints the mean with the sign
 it implies. Equatorial upwelling makes the sign unambiguous there: a positive mean means the file
 stores upward velocity. A store that does not cover this box stops with a request for another region
-of known up- or downwelling. Where the run reads no vertical velocity (\conf{mode.w\_source: zero}, and readers that compute
-it from the flow through the sides) the script says that there is no sign to check, and \conf{w\_positive} stays unset. Otherwise the configuration keeps \conf{w\_positive: auto} until the printed value
+of known up- or downwelling. Where the run reads no vertical velocity (\conf{mode.w\_source} \code{zero} or \code{continuity}, and readers that compute
+it from the flow through the sides) or uses FVCOM (whose \code{omega} is always positive up), the script says that there is no sign to check, and \conf{w\_positive} stays unset. Otherwise the configuration keeps \conf{w\_positive: auto} until the printed value
 is written in, and the run script refuses \code{auto} for such a run.
 
 \paragraph{Record 0.} \srcfile{record0.py} prints the fraction of exactly zero surface elevation at

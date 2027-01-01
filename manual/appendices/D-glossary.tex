@@ -180,7 +180,7 @@
   \code{"set"} or \code{"warn"} on $\dt_{\mathrm{sub}}$, or warn-only \fn{OuterGuard} on $|\dt|$), enforcing
   $N_{\mathrm{sub}}$ or warning before any output is written (\cref{sec:mod-column}).
 \item[Generated driver] A Python module (\code{kelp\_gen\_drv\_<32 hex>.py}) rendered by
-  \srcfile{backends/numba/driver\_gen.py} and \srcfile{hook\_drivers.py} to call a run's physics-module
+  \srcfile{backends/numba/driver\_gen.py} and \srcfile{backends/numba/hook\_drivers.py} to call a run's physics-module
   kernels in a compiled Numba loop, named by a SHA-256 fingerprint of the in-memory code and values Numba
   compiles and written beside the run in \code{kelp\_generated/} (\cref{sec:mod-drivers}).
 \item[\code{SURFACED}] Module particle status (code~6), declared when a module states an absorbing surface
@@ -236,7 +236,7 @@
   \code{nemo}/\code{mitgcm}/\code{icon}/\code{mom6}/\code{roms}/\code{lonlat\_centre} for sea ice on the run's own
   C-grid mesh), record clock, calendar class, strict unit checks, and role-to-variable map, read by physics
   modules without altering the primary ocean velocity pipeline (\cref{sec:surf-streams}).
-\item[Generic RK driver] The Runge--Kutta step \fn{generic\_step} of \srcfile{rk\_driver.py}, which applies \code{velocity\_add} terms and a \code{velocity\_lock} at every stage of Euler, RK2, and RK4,
+\item[Generic RK driver] The Runge--Kutta step \fn{generic\_step} of \srcfile{backends/numba/rk\_driver.py}, which applies \code{velocity\_add} terms and a \code{velocity\_lock} at every stage of Euler, RK2, and RK4,
   in ten fused twin families (blocks of 16\,384 slots) or unfused passes over all particles, reproducing reference kernels bit for
   bit when terms vanish (\cref{sec:surf-rkdriver}).
 \item[Windage (direct wind drag)] Horizontal drift velocity proportional to the 10-m wind (or wind relative to

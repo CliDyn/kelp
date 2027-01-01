@@ -6,7 +6,7 @@ claim linked to the source (`file:function`), with a purpose-built schematic for
 each non-trivial method. Scope is the engine's numerics and code linkage (no
 experiment results; engineering measurements of speed and memory are in chapter 17), plus a
 final part on the in-run statistics (chapter 18), the agent skills (chapter 19) and physics
-modules (chapters 20-25). The built `main.pdf` has about 455 pages.
+modules (chapters 20-25). The built `main.pdf` has about 470 pages.
 
 ## Build
 
