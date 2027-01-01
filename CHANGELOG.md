@@ -5,7 +5,7 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
-## Unreleased
+## [1.8.1] - 2027-01-01
 
 ### Fixed
 
@@ -17,6 +17,9 @@ the tracker was developed privately from 2026-06.
 
 - **Barycentric sampling of scalars on several threads is faster** (`numerics.sample_interp: barycentric`): the threads no longer
   write into the same piece of memory. On 4 threads with 100,000 particles it took 61 to 87 % less time; the values are the same.
+- **Shorter source code.** Blocks that stood in several kernels, statistics and modules stand once. Results and speed of a run do not change otherwise.
+- **The documentation was compared with the code** page by page (guides, developer notes, manual, skills) and corrected where the two disagreed.
+- **The manual explains the licence**: KELP comes without warranty, and who uses its results is responsible for that use. The README names the families of AI models that were used in the development.
 
 ## [1.8.0] - 2026-12-31
 
