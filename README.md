@@ -681,7 +681,17 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 
 KELP was developed with the help of large language models of three families, in different versions: Claude
 (Anthropic), GPT (OpenAI) and Gemini (Google). They were used to write and to check code, tests and documentation.
-The responsibility for the content lies with the authors.
+
+## No warranty
+
+KELP is free research software, provided "as is", without warranty of any kind, express or implied, including the
+warranties of merchantability and fitness for a particular purpose. In no event are the copyright holder or the
+contributors liable for any damage that arises from the use of the software, its documentation or its results. The
+binding text is the licence ([`LICENSE`](LICENSE)).
+
+Whoever uses KELP checks whether it suits the purpose and whether the results are right. It is not made for decisions on
+which the safety of people, ships or the environment depends, such as navigation, search and rescue or the response to
+an oil spill.
 
 ## Licence and citation
 
