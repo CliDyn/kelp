@@ -21,18 +21,7 @@ from typing import Optional, Union
 import numpy as np
 from numpy.typing import ArrayLike
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    prange = range
+from .._numba import HAS_NUMBA, njit, prange
 
 __all__ = ["PURPOSE_CLASS", "PURPOSE_STREAM", "PURPOSE_TRAJECTORIES", "splitmix64",
            "particle_hash", "sample_threshold", "below", "hash_sampled", "hash_classes"]

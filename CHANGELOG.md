@@ -13,6 +13,11 @@ the tracker was developed privately from 2026-06.
   field lies beyond the band is now counted in `outside` (and `outside_weight`), as the guide says and as with labels from a
   file. It was left out of the store without a word. `counts` leaves such particles out on purpose, as before.
 
+### Changed
+
+- **Barycentric sampling of scalars on several threads is faster** (`numerics.sample_interp: barycentric`): the threads no longer
+  write into the same piece of memory. On 4 threads with 100,000 particles it took 61 to 87 % less time; the values are the same.
+
 ## [1.8.0] - 2026-12-31
 
 ### Added

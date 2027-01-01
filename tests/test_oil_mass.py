@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 import yaml
 
-from kelp.numerics.interpolate import HAS_NUMBA
+from kelp._numba import HAS_NUMBA
 from kelp.statistics.weights_kernel import quantise_dynamic
 from tests import _oil_reference as ref
 from tests import _surface_drift_synth as sd

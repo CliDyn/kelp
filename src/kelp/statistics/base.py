@@ -36,18 +36,7 @@ if TYPE_CHECKING:  # annotations only: the set imports the kernels' modules itse
     from .grids import DepthBins, DerivedLabels, Labels
     from .lines import LineSet
 
-try:
-    from numba import get_num_threads, njit, prange
-    _HAVE_NUMBA = True
-except ImportError:  # pragma: no cover - the environment ships numba
-    _HAVE_NUMBA = False
-    prange = range
-
-    def get_num_threads() -> int:
-        return 1
-
-    def njit(**kwargs):
-        return lambda func: func
+from .._numba import HAS_NUMBA as _HAVE_NUMBA, get_num_threads, njit, prange
 
 __all__ = ["DenseArray", "StateArray", "StreamSpec", "Accumulator", "ResolvedInputs", "RunPlan",
            "RunContext", "Bracket", "StepFields", "StepView", "Statistic", "ITEM_TYPES",

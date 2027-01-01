@@ -22,20 +22,7 @@ import threading
 
 import numpy as np
 
-try:
-    import numba
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import HAS_NUMBA, njit, prange
 
 from ..core.io import LazyLerpField, _probe_field
 from ..core.mesh import _find_containing_element_local, build_elem_neighbors
@@ -83,7 +70,10 @@ def _put_back(name, array):
 
 
 def _compiled() -> bool:
-    return HAS_NUMBA and not numba.config.DISABLE_JIT
+    if not HAS_NUMBA:
+        return False
+    import numba
+    return not numba.config.DISABLE_JIT
 
 
 @njit(cache=True)

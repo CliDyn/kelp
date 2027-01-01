@@ -24,16 +24,7 @@ from typing import NamedTuple, Tuple
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-except ImportError:  # pragma: no cover
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import njit, prange
 
 from .vertical_sigma import _bary_locate
 

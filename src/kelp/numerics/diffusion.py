@@ -43,19 +43,7 @@ from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT
 from ..core.mesh import _local_nearest_node, _find_containing_element_local
 from .interpolate import _interp_leastsq_core
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import HAS_NUMBA, njit, prange
 
 
 # Layout-id constants — Numba kernels take an int instead of the string

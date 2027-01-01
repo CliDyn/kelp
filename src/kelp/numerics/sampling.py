@@ -32,25 +32,7 @@ from typing import NamedTuple, Sequence
 
 import numpy as np
 
-try:
-    from numba import get_num_threads, get_thread_id, njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    def prange(*args, **kwargs):
-        return range(*args)
-
-    def get_num_threads() -> int:
-        return 1
-
-    def get_thread_id() -> int:
-        return 0
+from .._numba import get_num_threads, get_thread_id, njit, prange
 
 
 from ..core.mesh import Mesh, find_nearest_nodes, _seam_safe_lon0

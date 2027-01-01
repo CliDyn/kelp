@@ -34,17 +34,7 @@ from typing import Dict, Optional
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:
-    HAS_NUMBA = False
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-    def prange(*args, **kwargs):
-        return range(*args)
+from ._numba import njit, prange
 
 from .core.geometry import DEG2RAD, METERS_PER_DEG_LAT
 

@@ -21,18 +21,7 @@ from __future__ import annotations
 import warnings
 from typing import Sequence
 import numpy as np
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except Exception:  # pragma: no cover - broad on purpose: a numpy/numba
-    # binary (ABI) mismatch raises more than ImportError; the module must
-    # stay importable on the numpy fallback (same shim as core/io.py).
-    HAS_NUMBA = False
-    prange = range
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
+from .._numba import HAS_NUMBA, njit, prange
 
 from ..core.io import VelocityField, _require_same_uv_vertical
 

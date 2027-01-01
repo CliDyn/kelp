@@ -16,19 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover — local dev fallback
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import njit, prange
 
 # Quad/tri vertex-weight dispatcher (njit->njit cross-module call).  Used ONLY
 # on the quad (n_valid == 4) branch of the sigma barycentric kernel; triangles

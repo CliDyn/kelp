@@ -32,18 +32,7 @@ from typing import Optional, Tuple
 import numpy as np
 from scipy.spatial import cKDTree
 
-try:
-    from numba import get_num_threads, njit, prange
-except ImportError:  # pragma: no cover - the package depends on numba
-    prange = range
-
-    def get_num_threads():
-        return 1
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
+from .._numba import get_num_threads, njit, prange
 
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT
 from ..core.mesh import (_lonlat_to_xyz, build_elem_neighbors, find_containing_elements,

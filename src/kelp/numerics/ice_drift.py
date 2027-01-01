@@ -43,19 +43,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover - the package depends on numba
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import njit, prange
 
 from ..core.mesh import (
     _find_containing_element_local,

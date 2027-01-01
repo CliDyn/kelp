@@ -77,22 +77,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-try:
-    from numba import get_num_threads, njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    def prange(*args, **kwargs):
-        return range(*args)
-
-    def get_num_threads() -> int:
-        return 1
+from .._numba import HAS_NUMBA, get_num_threads, njit, prange
 
 _BLOSC_LOCK = threading.Lock()
 

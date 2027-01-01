@@ -11,17 +11,7 @@ import warnings
 import numpy as np
 from scipy.spatial import cKDTree
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:
-    HAS_NUMBA = False
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import HAS_NUMBA, njit, prange
 
 from .geometry import delta_lon, DEG2RAD, RAD2DEG, R_EARTH_STANDARD
 

@@ -9,17 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:
-    HAS_NUMBA = False
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import njit, prange
 
 # Quad/tri vertex-weight dispatcher (njit->njit cross-module call, the house
 # pattern; diffusion.py already imports mesh kernels this way).  Used ONLY on

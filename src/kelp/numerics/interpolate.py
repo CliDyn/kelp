@@ -12,17 +12,7 @@ VelocityField from here).
 from __future__ import annotations
 
 import numpy as np
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:
-    HAS_NUMBA = False
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import njit, prange
 
 from ..core.geometry import METERS_PER_DEG_LAT, DEG2RAD
 from ..core.io import VelocityField      # noqa: F401  (re-export; readers import it from core.io)

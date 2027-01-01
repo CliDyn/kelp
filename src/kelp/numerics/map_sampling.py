@@ -20,15 +20,7 @@ import numpy as np
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT
 from .bilinear import _bilinear_at, _last_le, bilinear
 
-try:
-    from numba import njit, prange
-except ImportError:  # pragma: no cover
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    prange = range
+from .._numba import njit, prange
 
 __all__ = ["map_centre", "map_least"]
 
