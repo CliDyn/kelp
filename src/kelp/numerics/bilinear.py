@@ -12,15 +12,7 @@ from typing import Any, Optional, Tuple
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-except ImportError:  # pragma: no cover
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    prange = range
+from .._numba import njit, prange
 
 __all__ = ["bilinear"]
 

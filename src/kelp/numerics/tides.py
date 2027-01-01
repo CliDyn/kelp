@@ -34,19 +34,8 @@ from typing import Dict, Mapping, NamedTuple, Sequence, Tuple
 
 import numpy as np
 
+from .._numba import get_num_threads, njit, prange
 from .stream_sampling import _locate_point, _rotate_vector_point, _unrotate_point
-
-try:
-    from numba import get_num_threads, njit, prange
-except ImportError:  # pragma: no cover
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-    prange = range
-
-    def get_num_threads():
-        return 1
 
 __all__ = ["CONSTITUENTS", "Constituent", "harmonic_vector_stage", "nearest_with_value", "power_law_share",
            "time_factors"]

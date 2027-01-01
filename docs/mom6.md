@@ -237,8 +237,6 @@ mortality says; swimmers with a band of 20 to 60 m were in it at the end (99.95 
 | there and back over 89.5 days, step of 1 hour | 0.03 m from the start (median), 0.6 km (90 %); with a step of 6 hours 1.4 m and 8.3 km |
 | transports `umo` against speeds `uo` | 2.6 km after 90 days (median), 91 km (90 %) |
 
-73 of the 20 000 particles came to rest below a step of the bed within the year; the temperature sampled along their tracks ends there.
-
 Runs of 30 days with 4000 particles north of 65 N, half of them released within 150 km of the fold, tried the modules on this grid: sinking grains with mortality, swimmers in a band of depth, wind, beaching,
 oil with the drift of the ice, icebergs in the ice, and mixing. No run lost a particle in the water. What can be worked out by hand is the same near the fold and elsewhere: a wind of 8 m/s with a factor of 2 % moves the particles by 69 km in 5 days (69.1 km by
 hand), and a random walk with 100 m²/s spreads them by 13.4 and 14.3 km (rms; 13.1 km by hand, without the shear of the current).

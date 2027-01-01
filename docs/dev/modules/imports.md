@@ -9,7 +9,8 @@
 Generated from the import statements; "lazy" = imported inside a function, so a run that does not need it never loads it.
 Imports for type checking only are left out. Of `statistics/` only the files are listed that import something from outside
 the package. Third-party: numpy everywhere, numba in the kernels (with a fallback), xarray in the readers, netCDF4 and zarr
-in the writer. Which imports are allowed is pinned by `tests/test_import_boundaries.py`: `api/` imports only itself, `core.{properties,particles}`, `numerics.rng` (and NumPy); `api/ops.py` stdlib only; `api/seawater.py` `api.ops` only; `core/` none of `api`, `engine`, `writers`, `tracking`, `statistics`, `readers`, `modules` (named lazy exceptions in `core/config.py`); `engine/` and `numerics/` none of `statistics`, `writers`, `modules` (and `engine/` not `tracking`, except `engine/streams.py:planned_steps`); `modules/` only `api/`, itself, and NumPy; `backends/` only `api/`, itself, `numerics.diffusion` (plus named `rk_driver.py` edges) and NumPy/Numba/llvmlite, and is imported only by `backends/`, `engine/preflight.py`, `engine/column.py`, and `numerics/integrators.py:_run_generic`.
+in the writer. `_numba.py` (Numba's names, and stand-ins in plain Python where Numba is not installed) imports nothing of
+KELP, every part may import it, and the list leaves it out. Which imports are allowed is pinned by `tests/test_import_boundaries.py`: `api/` imports only itself, `core.{properties,particles}`, `numerics.rng` (and NumPy); `api/ops.py` stdlib only; `api/seawater.py` `api.ops` only; `core/` none of `api`, `engine`, `writers`, `tracking`, `statistics`, `readers`, `modules` (named lazy exceptions in `core/config.py`); `engine/` and `numerics/` none of `statistics`, `writers`, `modules` (and `engine/` not `tracking`, except `engine/streams.py:planned_steps`); `modules/` only `api/`, itself, and NumPy; `backends/` only `api/`, itself, `numerics.diffusion` (plus named `rk_driver.py` edges) and NumPy/Numba/llvmlite, and is imported only by `backends/`, `engine/preflight.py`, `engine/column.py`, and `numerics/integrators.py:_run_generic`.
 
 ```
 core/config.py ← lazy: core.release, engine.registry, readers, readers._declare, readers.fesom14._timeaxis,
@@ -47,7 +48,7 @@ numerics/column_mean.py ← core.mesh, numerics.{ice_drift,integrators,interpola
     lazy: numerics.{sigma_nodes,vertical_uv}
 numerics/diffusion.py ← core.{geometry,mesh}, numerics.interpolate
 numerics/healpix_sampling.py ← numerics.stream_sampling
-numerics/ice_drift.py ← core.{geometry,mesh,particles}, numerics.integrators; lazy: numerics.side_ice
+numerics/ice_drift.py ← core.{mesh,particles}, numerics.integrators; lazy: numerics.side_ice
 numerics/integrators.py ← core.{geometry,io,mesh,particles},
     numerics.{az_substeps,diffusion,interpolate,read_columns,vertical,vertical_uv}; lazy: backends.numba.rk_driver,
     numerics.{ice_drift,side_velocity,sigma_nodes,temporal_reconstruct,varying_kh,vertical_sigma}
@@ -91,17 +92,18 @@ engine/streams.py ← lazy: api.preflight, engine.{primary_cadence,primary_ice,u
 engine/units.py ← nothing of KELP
 engine/velocity_terms.py ← core.{particles,rotation}, engine.streams; lazy: core.io,
     numerics.{column_mean,healpix_sampling,ice_drift,sampling,side_ice,stream_sampling}
-modules/bgc_traits.py ← api, api.ops
-modules/biofouling.py ← api, api.{ops,preflight,seawater}
-modules/buoyancy.py ← api, api.{ops,preflight,seawater}
-modules/dvm.py ← api, api.{ops,preflight}
-modules/iceberg.py ← api, api.{ops,seawater}
-modules/oil.py ← api, api.{ops,seawater}, modules.oil_record
+modules/_settings.py ← nothing of KELP
+modules/bgc_traits.py ← api, api.ops, modules._settings
+modules/biofouling.py ← api, api.{ops,preflight,seawater}, modules._settings
+modules/buoyancy.py ← api, api.{ops,preflight,seawater}, modules._settings
+modules/dvm.py ← api, api.{ops,preflight}, modules._settings
+modules/iceberg.py ← api, api.{ops,seawater}, modules._settings
+modules/oil.py ← api, api.{ops,seawater}, modules.{_settings,oil_record}
 modules/oil_record.py ← lazy: modules.oil
-modules/regulated_sinking.py ← api, api.{ops,preflight}
-modules/sea_ice.py ← api, api.ops
-modules/stokes.py ← api, api.ops
-modules/windage.py ← api, api.ops
+modules/regulated_sinking.py ← api, api.{ops,preflight}, modules._settings
+modules/sea_ice.py ← api, api.ops, modules._settings
+modules/stokes.py ← api, api.ops, modules._settings
+modules/windage.py ← api, api.ops, modules._settings
 readers/__init__.py ← core.config; lazy: core.release, engine.{primary_cadence,primary_ice},
     readers.{_declare,_eddy,_kh}, readers.fesom14._timeaxis, statistics.config
 readers/_az.py ← core.config, readers.{_records,_sides}
@@ -131,9 +133,9 @@ readers/fesom14/_streams.py ← readers.{fesom2,streams}, readers.fesom14.{_layo
 readers/fesom14/_timeaxis.py ← lazy: readers
 readers/fesom14/reader.py ← core.{config,io,mesh,rotation}, readers, readers.{_w_source,fesom2},
     readers.fesom14.{_ascii_mesh,_diffusivity,_layout,_polygons,_timeaxis}; lazy: readers.fesom14._streams
-readers/fesom2.py ← core.{config,io,mesh}, numerics.ceiling, readers, readers._w_source; lazy: core.rotation,
+readers/fesom2.py ← core.{io,mesh}, numerics.ceiling, readers, readers._w_source; lazy: core.rotation,
     numerics.sampling, readers.{_eddy,streams}
-readers/fesomc.py ← core.{config,io,mesh}, readers, readers.{_sigma,_w_source}
+readers/fesomc.py ← core.{io,mesh}, readers, readers.{_sigma,_w_source}
 readers/fvcom/_continuity.py ← core.geometry
 readers/fvcom/_declare.py ← readers._declare
 readers/fvcom/_ice.py ← nothing of KELP

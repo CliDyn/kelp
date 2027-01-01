@@ -319,3 +319,33 @@ def integer_samples(x: np.ndarray, q: Quantity) -> Tuple[np.ndarray, np.ndarray,
         beyond = finite & ~(np.abs(r) <= q.i_max)
     within = finite & ~beyond
     return np.where(within, r, 0.0).astype(np.int64), finite, beyond
+
+
+def _eddy_samples(x: np.ndarray, ref: np.ndarray, ref_ok: np.ndarray, q: Quantity,
+                  q_eddy: Quantity) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """:func:`integer_samples` of a velocity component less its reference.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+        Samples of the component (float64).
+    ref, ref_ok : numpy.ndarray
+        Integer reference value of each sample, in quanta of ``q``, and
+        whether there is one.
+    q, q_eddy : Quantity
+        The component, whose quantum rounds ``x``, and the eddy quantity,
+        whose ``i_max`` bounds the difference.
+
+    Returns
+    -------
+    (numpy.ndarray, numpy.ndarray, numpy.ndarray, numpy.ndarray)
+        ``I``, ``finite`` and ``beyond`` as :func:`integer_samples`, and the
+        eddy velocity itself (float64, for a refusal's text).
+    """
+    ref_f = ref.astype(np.float64)
+    with np.errstate(invalid="ignore"):
+        r = rounded(x, q) - ref_f
+        finite = np.isfinite(x) & ref_ok
+        beyond = finite & ~(np.abs(r) <= q_eddy.i_max)
+    return (np.where(finite & ~beyond, r, 0.0).astype(np.int64), finite, beyond,
+            x - ref_f * q.quantum)

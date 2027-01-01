@@ -2,7 +2,7 @@
 Core data structures for the visualization module.
 Provides a `TrajectoryDataset` class that encapsulates outputs from the tracking run.
 """
-from typing import Dict, Optional, Tuple, Union
+from typing import Dict, Tuple
 import numpy as np
 
 from kelp.core.mesh import Mesh

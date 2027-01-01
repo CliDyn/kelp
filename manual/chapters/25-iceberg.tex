@@ -310,7 +310,11 @@ layers with data; the open diamond is dry.}
 \end{figure}
 
 The temperature that melts the sides is averaged in the same way, with one difference: below the bed of a node the
-temperature of its deepest wet layer goes on. A zero there would cool the water next to a shallow coast. On FESOM2,
+temperature of its deepest wet layer goes on. A zero there would cool the water next to a shallow coast. On FESOM~1.4,
+currents, temperature and salinity sit on the levels, so the draft mean is the integral of the piecewise-linear profile
+from $0$ to $D$ divided by $D$ (zero current and last-wet-level scalar below the bed). On sigma layers (FVCOM,
+FESOM-C), $D$ is divided by the local water depth $H$ at the iceberg and averaged over shares of the water column (with
+per-node sigma levels blended at the iceberg's position; \srcfile{docs/iceberg/physics.md}, section~2.1). On FESOM2,
 FESOM~1.4, FESOM-C, FVCOM and HEALPix, averages of temperature and salinity need \conf{numerics.sample\_interp} \code{barycentric} or \code{nearest};
 the default \code{leastsq} is refused.
 
@@ -643,10 +647,11 @@ dimensions are squeezed out, whereas a variable with more than one record in tim
 in \conf{data.aux\_streams}). A map that no module reads is refused before any file is opened or written.
 
 Only the subset of cells covering the geographic bounding box of the mesh nodes (unrotated when \conf{mesh.rotation} is
-active), widened by \SI{1}{\degree} on every side, is loaded into memory as C-contiguous \code{float32} values
+active), widened on every side by \SI{1}{\degree} with \conf{under: centre} and by \SI{250}{\kilo\metre} (half of the
+longest iceberg, and at least \SI{1}{\degree}) with \conf{under: footprint}, is loaded into memory as C-contiguous \code{float32} values
 (4~bytes per cell, NaN for missing or non-finite values). A mesh wider than \SI{180}{\degree}, reaching poleward of
 \SI{85}{\degree}, or crossing the longitude seam of a periodic map reads all longitude columns. A map that has no cell
-over the mesh itself (covering only the \SI{1}{\degree} margin) is refused. For a sea-bed map, units must be metres
+over the mesh itself (covering only the margin) is refused. For a sea-bed map, units must be metres
 (\code{m}, \code{meter}, \code{metre}, \code{meters}, or \code{metres}); KELP converts no units and never guesses the
 sign. The key \conf{positive} (\code{up} for heights above mean sea level where the sea bed is negative, as in ETOPO
 and GEBCO; \code{down} for positive-downward depths) overrides the variable's \code{positive} attribute with a warning
@@ -968,7 +973,8 @@ equations; keys belonging to another law of the base or another breakup scheme a
 are the velocity of the drifting iceberg at the start of the step. In a step along a coast they are the velocity of the
 slide, and 0 for an iceberg that is held. At the end of a job one line in the log gives the numbers of drifting,
 grounded and melted icebergs, of the events, and of the steps held at a coast, slid along one and in the grip of the
-sea ice (plus \code{, <n> kg calved} when breakup is enabled). A warning follows when wind, water or bed values were
+sea ice (plus \code{, <n> kg calved} when breakup is enabled, and \code{; the map of the bed had no value in <n> steps}
+when \conf{bed\_map} is set). A warning follows when wind, water or bed values were
 missing in more than \SI{1}{\percent} of the steps of the icebergs.
 
 \paragraph{How much ice is left.} \Cref{lst:berg-config} has the weight \code{berg\_mass} and a weighted \code{budget}
@@ -979,7 +985,7 @@ minus the sum over all statuses has melted plus, when breakup is switched on, br
 \paragraph{Where the meltwater goes.} The weight \code{berg\_dmelt} with a weighted \code{counts} item over the cells of a
 grid gives a map of the meltwater in kilograms. The item needs \conf{by: [cell, window]},
 \conf{status: [surfaced, settled, retired]} and \conf{every\_steps: 1}. \code{retired} belongs to the list because the last
-melt of an iceberg falls in the step in which it ends; mass broken off as fragments is not in \code{berg\_dmelt}. A complete example is in \srcfile{docs/iceberg.md}.
+melt of an iceberg falls in the step in which it ends; mass broken off as fragments is not in \code{berg\_dmelt}. A complete example is in \srcfile{docs/iceberg/output.md}, section~9.
 
 In both cases \conf{quantum} must equal \conf{mass\_quantum\_kg} and \conf{units} must be \code{kg}. A run has one
 weight, so the budget and the map need two runs. The item \code{failures} counts how often icebergs run aground, float
@@ -1093,7 +1099,7 @@ output, KELP chains three runs using \srcfile{utils/iceberg\_seeds.py}:
     mixing (\conf{az\_const}) and \conf{statistics.weights} in kilograms
     (\srcfile{examples/config\_iceberg\_meltwater.yaml}).
 \end{enumerate}
-The full configurations of the three runs are in \srcfile{docs/iceberg.md}. The two commands are:
+The full configurations of the three runs are in \srcfile{docs/iceberg/meltwater.md}, section~11. The two commands are:
 \begin{lstlisting}[style=cfg]
 python utils/iceberg_seeds.py fragments bergs_a.zarr \
     --output fragments.dat --start 2005-01-02 --dt 21600

@@ -29,15 +29,7 @@ from ..core.mesh import find_containing_elements, find_nearest_nodes
 from .diffusion import (DiffusionStepArgs, diffusion_uniform_step_meters, horizontal_kick_accepted,
                         sphere_displace_arrays)
 
-try:
-    from numba import njit, prange
-except ImportError:                                                     # pragma: no cover
-    prange = range
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return args[0] if args and callable(args[0]) else decorator
+from .._numba import njit, prange
 
 __all__ = ["node_kick", "cell_kick"]
 

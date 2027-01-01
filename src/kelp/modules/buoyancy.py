@@ -175,8 +175,6 @@ A law needs a 3-D run; ``w_sink`` and ``reentrain`` are refused with it,
 the water at the bed in the same way, because a lifted grain falls with it for
 the rest of its step; a step at rest is in neither counter, and without a
 usable sample the grain keeps the speed it had.
-
-This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
 from __future__ import annotations
 
@@ -194,6 +192,7 @@ from kelp.api import ops, seawater
 from kelp.api import (BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, OuterGuard,
                       Outcome, Preflight, PropertySpec, Resources, RunShape, SubstepGuard)
 from kelp.api.preflight import START_DEPTH_TEXT
+from kelp.modules._settings import _is_bool, _unknown
 
 __all__ = ["Buoyancy", "KERNEL_FUNCTIONS", "LAWS", "LAW_PARAMETERS", "MODULE_ID", "RHO_WATER",
            "critical_stress_soulsby_whitehouse1997", "init_w_column", "init_w_constant",
@@ -939,10 +938,6 @@ _LAW_RULES: Mapping[str, Tuple[_Rule, ...]] = MappingProxyType({
 })
 
 
-def _is_bool(value) -> bool:
-    return isinstance(value, (bool, np.bool_))
-
-
 def _real(key: str, value) -> float:
     """A finite real number (int or float, NumPy's included; a boolean refused) as a float."""
     if _is_bool(value):
@@ -967,13 +962,6 @@ def _mapping(key: str, value, valid: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError(f"{key}: {value!r}; valid: {valid}")
     return value
-
-
-def _unknown(where: str, raw: Mapping, valid) -> None:
-    unknown = sorted(str(k) for k in raw if k not in valid)
-    if unknown:
-        raise ValueError(f"{where}unknown key{'s' if len(unknown) > 1 else ''} "
-                         f"{', '.join(unknown)}; valid: {', '.join(valid)}")
 
 
 def _parse_source(key: str, raw, sources) -> Tuple[str, Dict[str, Any]]:

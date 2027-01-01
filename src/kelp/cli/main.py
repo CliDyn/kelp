@@ -989,8 +989,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     print(f"  Mesh path: {config.mesh.meshpath}")
     print(f"  Data path: {config.data.ncinput}")
 
-    # review finding #2 (round 2): the mesh-load path used to bubble
-    # tracebacks while the dataset path silently returned 0.  Now both
+    # The mesh-load path and the dataset path both
     # surface to stderr + return 1, so CI / scripts get a clean failure
     # signal regardless of which half of the config is broken.
     try:
@@ -1000,7 +999,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
         head = "" if _names_data(exc) else f"could not load mesh {config.mesh.meshpath!r}: "
         print(f"error: {head}{exc}", file=sys.stderr)
         return 1
-    print(f"  Mesh stats:")
+    print("  Mesh stats:")
     print(f"    nodes:    {mesh.n_nodes}")
     print(f"    elements: {mesh.n_elements}")
     own = "" if mesh.sigma_nodes is None else ", each node with levels of its own"

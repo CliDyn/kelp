@@ -141,10 +141,10 @@ memory follows from the item shapes and is printed by `kelp info` and the run
 
 ### Generic RK driver (`velocity_add` terms)
 
-Runs with a physics module declaring a `velocity_add` kernel dispatch through
-the generic RK driver (`src/kelp/backends/numba/rk_driver.py:generic_step`)
-instead of the direct fused kernels; runs without velocity terms never enter
-the generic driver and keep their existing step cost. For the 10 supported
+Runs with a physics module declaring a `velocity_add` or `velocity_lock` kernel
+dispatch through the generic RK driver (`src/kelp/backends/numba/rk_driver.py:generic_step`)
+instead of the direct fused kernels; runs without velocity terms or locks never
+enter the generic driver and keep their existing step cost. For the 10 supported
 fused families, the generic driver runs each stage in contiguous blocks of
 `16384` particle slots to keep stage scratch bounded and cache-resident; for
 unfused families (such as 3-D RK4), the unfused integrator runs whole-array

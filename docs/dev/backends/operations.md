@@ -6,7 +6,7 @@
 
 ## Scalar operations (`api/ops.py`)
 
-- **Submodule and imports:** `kelp.api.ops` is not re-exported from `kelp.api`; module code imports it as `from kelp.api import ops` (or `import kelp.api.ops as ops`). It imports only the standard library (`math`, `typing`) and never loads `kelp.backends`.
+- **Submodule and imports:** `kelp.api.ops` is not re-exported from `kelp.api`; module code imports it as `from kelp.api import ops` (or `import kelp.api.ops as ops`). It imports only the standard library (`math`, `numbers`, `typing`) and never loads `kelp.backends`.
 - **Exports (`__all__`):**
   - `MATH_NAMES` (23, in order): `select`, `abs`, `sqrt`, `cbrt`, `exp`, `log`, `log10`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `tanh`, `erfc`, `floor`, `minimum`, `maximum`, `clip`, `isfinite`, `fori_loop`, `rint`.
   - `RNG_NAMES` (5, in order): `comp_code`, `rng_hash`, `rng_uniform01`, `rng_uniform_pair`, `rng_normal`.
@@ -49,7 +49,7 @@
 | `cbrt` | external libm `cbrt` via Numba `intrinsic` `_libm_cbrt` (argument cast to double) | bitwise for every float, negatives included |
 | `sin`, `cos`, `pow` | libm via private `noinline` `optnone` LLVM wrappers (`_unfused_sin`, `_unfused_cos`, `_unfused_pow`) | bitwise wherever Python returns; `sin` and `cos` of one argument are never merged into `sincos`; `pow` with constant operands is never rewritten |
 | `floor` | `np.floor(np.float64(x))` | bitwise, signed zeros and `±inf`/`NaN` included; an integer argument gives a float, as the Python body does (`test_floor_of_an_integer_is_a_float`) |
-| `rint` | `np.rint(np.float64(x))` (`_ol_rint`) | bitwise, ties to even, signed zeros and `±inf`/`NaN` preserved; integer arguments return `float` (adding `_ol_rint` to `fingerprint_roots()` causes a one-time driver filename/fingerprint change across all generated drivers while existing driver sources stay unchanged) |
+| `rint` | `np.rint(np.float64(x))` (`_ol_rint`) | bitwise, ties to even, signed zeros and `±inf`/`NaN` preserved; integer arguments return `float` |
 | `minimum`, `maximum`, `clip` | same conditional expressions (`clip` calls `ops.minimum(ops.maximum(x, lo), hi)`) | bitwise, NaN-propagating; the sign of a zero result from inputs `(0.0, -0.0)` is unspecified |
 | `fori_loop` | same `for` loop | follows the body's contract (tested for counts 0, 1, 5, 17, non-zero lower bound, float and tuple carry) |
 | `comp_code` | inline `np.uint64` shifts and OR (no call to `numerics/rng.py:comp_code`) | equal to `int(rng.comp_code(...))` for all arguments in `[0, 2**64)` and to `rng.comp_code_py(...)` inside its domain |

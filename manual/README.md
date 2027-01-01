@@ -6,7 +6,7 @@ claim linked to the source (`file:function`), with a purpose-built schematic for
 each non-trivial method. Scope is the engine's numerics and code linkage (no
 experiment results; engineering measurements of speed and memory are in chapter 17), plus a
 final part on the in-run statistics (chapter 18), the agent skills (chapter 19) and physics
-modules (chapters 20-25). The built `main.pdf` has about 455 pages.
+modules (chapters 20-25). The built `main.pdf` has about 470 pages.
 
 ## Build
 
@@ -33,8 +33,9 @@ overfull boxes, all references and citations resolved**.
 
 The **code is the source of truth**. When the engine changes, re-verify the
 affected chapter against the current source and its `docs/` topic doc, update the
-formula and the `file:function` anchor, and rebuild clean. `AUTHORING.md` records
-the full methodology used to produce this manual (parallel read-only code
-exploration, document structure, scientific-article style, and the LaTeX
-engineering pitfalls); follow it for any substantial revision or to regenerate a
-chapter from scratch.
+formula and the `file:function` anchor, and rebuild clean. Style: full
+sentences, "we" for what the manual does, every figure and table named in the text, a `\codeanchor` with the source
+at the end of a method.
+
+LaTeX: columns of a `longtable` need a width (`p{0.xx\linewidth}`), underscores in `\texttt` are escaped, `\degree`
+stands only inside `\SI{}{}` (in formulas `^{\circ}`), and TikZ `calc` cannot divide a coordinate (write `0.333*(C)`).

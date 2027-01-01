@@ -112,7 +112,7 @@ at `k`: `reached[k] − completed[k]` pairs, reported by the helpers. With `log:
 `ordinal` (the rank among the pair's passages of the step) and `tau_valid` (1 when
 the passage closes an interval), 39 bytes per row.
 
-**Estimators.** `fsle(result, item, estimator="mean_tau")` gives `λ(δ_k) =
+**Estimators.** `fsle(result, item, *, estimator="mean_tau")` gives `λ(δ_k) =
 ln(δ_(k+1)/δ_k) / ⟨τ⟩_k` with the mean exit time `⟨τ⟩_k = sum_tau / completed`
 from the dense arrays (Aurell et al. 1997; Lacorata et al. 2001), per `scale` and
 `by` bin; `estimator="mean_inverse_tau"` gives `ln(δ_(k+1)/δ_k)·⟨1/τ⟩_k` from the

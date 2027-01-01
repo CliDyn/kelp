@@ -171,7 +171,7 @@ main store (plus the eta store), and runs are unchanged. The rules:
   `level` with K entries can sit next to u on `level` with K−1. Any other
   dimension already present with another size is refused, naming store,
   variable, dimension and both sizes. The level axes are then checked by length
-  against the interface table like those of the main store (the table above),
+  against the interface table like those of the main store (the table below),
   and the messages name the store of a joined variable. Where a separate store
   carries its interface depths (`level_interfaces_m`, or `level_w_depth` of a
   reconstructed w), they are compared with the table of the run, and other

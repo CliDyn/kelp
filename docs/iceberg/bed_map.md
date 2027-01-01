@@ -69,8 +69,9 @@ elevation `eta_nn` from the ocean model, and writes that water depth to `berg_wa
 ([output.md](output.md) §8).
 
 Wherever the map has no value under an iceberg, the grounding test falls back to the bed of
-the mesh (the nearest node on node and dual meshes, or the floor of the containing cell on a
-C-grid) and increments the per-trajectory counter `berg_n_no_map`. Because the mesh serves
+the mesh (the nearest node on node, dual, and surface-only C-grid meshes, or the floor of
+the containing cell on a C-grid with levels) and increments the per-trajectory counter
+`berg_n_no_map`. Because the mesh serves
 as the fallback, `grounding: true` still requires a mesh that has a bed depth. With
 `grounding: false`, `bed_map` is refused.
 

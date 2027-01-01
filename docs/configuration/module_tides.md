@@ -43,6 +43,6 @@ The run and `kelp info` refuse, before any output:
 | `a 3-D run needs the depth of the water` | a mesh file that holds it; for FESOM2 the `fesom.mesh.diag.nc` of the run as `mesh.meshpath` |
 | rule `masked_primary_add` (with `sea_ice` in `mode: pure`) | leave out `tides`: the particles follow the ice, not the water |
 | row `rk45` | `integrator: rk4`, `rk2` or `euler` |
-| row `tides_other` of [capabilities.md](../capabilities.md) | `mesh.nemo_grid: cgrid` in place of `tpoint` |
+| row `tides_other` of [capabilities.md](../capabilities.md) | with NEMO `mesh.nemo_grid: cgrid` in place of `tpoint` ([tides.md](../tides.md) §7) |
 
 A step longer than 1/12 of the shortest period among the constituents that matter gives a warning.

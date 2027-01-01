@@ -52,31 +52,20 @@ The module imports neither :mod:`kelp.tracking` nor
 from __future__ import annotations
 
 import math
-from typing import ClassVar, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import ClassVar, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 import numpy as np
 
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT
 from ..core.particles import ParticleStatus
-from .base import (Accumulator, DenseArray, PARTIAL_MAX_TOTAL_BYTES, ResolvedInputs, RunContext,
-                   StateArray, Statistic, StepView, _use_partials, register_item, scatter_add)
+from .base import (_HAVE_NUMBA, Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray,
+                   Statistic, StepView, _beyond_bound, _coord_dims, _strides, _use_partials,
+                   get_num_threads, njit, prange, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec, check_along_across, snapshot_steps
 from .fields import REFERENCE_INVALID
-from .items import (END_STATES, END_STATES_EXPIRY, _class_values, _coord_dims, _group_values,
-                    _n_classes, _n_cohorts, _n_groups, _require_group, _require_hash_class,
-                    _require_weight_q, _strides)
-from .quantities import Quantity, integer_samples, rounded
-
-try:
-    from numba import get_num_threads, njit, prange
-    _HAVE_NUMBA = True
-except ImportError:  # pragma: no cover
-    _HAVE_NUMBA = False
-    prange = range
-
-    def get_num_threads() -> int:
-        return 1
+from .items import END_STATES, END_STATES_EXPIRY
+from .quantities import Quantity, _eddy_samples, integer_samples
 
 __all__ = ["AgeMoments", "RELEASE_INVALID", "RELEASE_BEYOND", "DISPLACEMENT_CONVENTION",
            "release_field_index"]
@@ -86,7 +75,7 @@ _BEACHED = int(ParticleStatus.BEACHED)
 _OUTSIDE = int(ParticleStatus.OUTSIDE)
 _EXPIRED = int(ParticleStatus.EXPIRED)
 #: Maximum ``n_bins * n_slots`` per thread for per-thread partial accumulation
-#: (additionally bounded across all threads by :data:`PARTIAL_MAX_TOTAL_BYTES`).
+#: (additionally bounded across all threads by ``base.PARTIAL_MAX_TOTAL_BYTES``).
 _AGE_MOMENTS_PARTIAL_MAX_ELEMS = 262144
 _N_UNWEIGHTED_SLOTS = 48
 _N_WEIGHTED_SLOTS = 96
@@ -918,7 +907,6 @@ class AgeMoments(Statistic):
         else:
             self.primary_array = "n_vel"
 
-        self._ctx: Optional[RunContext] = None
         self._steps: Optional[np.ndarray] = None
         self._dims: Dict[str, Tuple[str, ...]] = {}
         self._stride: Dict[str, int] = {}
@@ -956,6 +944,14 @@ class AgeMoments(Statistic):
             return ("sum_c", "sum_c__c", "sum_a", "sum_a__a", "sum_a__c")
         return ("sum_c", "sum_c__c")
 
+    def _blocks(self) -> List[Tuple[Tuple[str, ...], Tuple[str, ...]]]:
+        """The counts and the sums of each block that is on."""
+        on = (("disp", self._displacement, _DISP_SUMS),
+              ("field", self._across is not None, self._field_sums()),
+              ("vel", self._velocity, _VEL_SUMS), ("davis", self._davis, _DAVIS_SUMS))
+        return [((f"n_{b}", f"invalid_{b}", f"beyond_{b}"), tuple(sums))
+                for b, used, sums in on if used]
+
     def _require(self) -> RunContext:
         if self._ctx is None:
             raise RuntimeError(f"statistics item {self.name!r}: start() has not been called")
@@ -984,26 +980,11 @@ class AgeMoments(Statistic):
                cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
                track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
         """Dense array shapes of all enabled blocks and side arrays."""
-        del windows, three_d, track_reason
+        del three_d, track_reason
         k_ages = len(self._ages)
-        by_dims: List[str] = []
-        by_shape: List[int] = []
-        for key in self.spec.by:
-            if key == "cohort":
-                by_dims.append("cohort")
-                by_shape.append(_n_cohorts(cohort_table, self.name))
-            elif key == "field_index":
-                by_dims.append("field_index")
-                by_shape.append(int(self._across.n_entries))
-            elif key == "group":
-                by_dims.append("group")
-                by_shape.append(_n_groups(self.inputs, self.name))
-            elif key == "class":
-                by_dims.append("class")
-                by_shape.append(_n_classes(self.inputs, self.name))
-            else:
-                raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
-                                 f"available for a {self.type} item")
+        by_dims = self.spec.by
+        by_shape = [int(self._across.n_entries) if key == "field_index"
+                    else self._by_key_size(key, windows, cohort_table) for key in by_dims]
 
         bdims = ("moment_age",) + tuple(by_dims)
         bshape = (k_ages,) + tuple(by_shape)
@@ -1016,37 +997,11 @@ class AgeMoments(Statistic):
         sums: List[str] = []
         out: Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]] = {}
 
-        if self._displacement:
-            for c in ("n_disp", "invalid_disp", "beyond_disp"):
-                out[c] = bds
-                counts.append(c)
-            for s in _DISP_SUMS:
-                out[s] = bds
-                sums.append(s)
-
-        if self._across is not None:
-            for c in ("n_field", "invalid_field", "beyond_field"):
-                out[c] = bds
-                counts.append(c)
-            for s in self._field_sums():
-                out[s] = bds
-                sums.append(s)
-
-        if self._velocity:
-            for c in ("n_vel", "invalid_vel", "beyond_vel"):
-                out[c] = bds
-                counts.append(c)
-            for s in _VEL_SUMS:
-                out[s] = bds
-                sums.append(s)
-
-        if self._davis:
-            for c in ("n_davis", "invalid_davis", "beyond_davis"):
-                out[c] = bds
-                counts.append(c)
-            for s in _DAVIS_SUMS:
-                out[s] = bds
-                sums.append(s)
+        for block_counts, block_sums in self._blocks():
+            for name in block_counts + block_sums:
+                out[name] = bds
+            counts += block_counts
+            sums += block_sums
 
         out["ended"] = (edims, eshape)
         counts.append("ended")
@@ -1068,14 +1023,8 @@ class AgeMoments(Statistic):
     def accumulators(self, weight_term: int = 1) -> List[Accumulator]:
         """Count accumulators with ``step_bound = 1`` (preflight uses :meth:`accumulators_for`)."""
         counts: List[str] = []
-        if self._displacement:
-            counts += ["n_disp", "invalid_disp", "beyond_disp"]
-        if self._across is not None:
-            counts += ["n_field", "invalid_field", "beyond_field"]
-        if self._velocity:
-            counts += ["n_vel", "invalid_vel", "beyond_vel"]
-        if self._davis:
-            counts += ["n_davis", "invalid_davis", "beyond_davis"]
+        for block_counts, _sums in self._blocks():
+            counts += block_counts
         counts.append("ended")
         if self._by_cohort:
             counts.append("no_cohort")
@@ -1212,12 +1161,7 @@ class AgeMoments(Statistic):
         self._estride = dict(zip(edims, _strides(eshape)))
         self._arrays = {name: np.zeros(shape, dtype=np.int64)
                         for name, (_dims, shape) in sh.items()}
-        if self._by_group:
-            _require_group(self.name, ctx)
-        if self._by_class:
-            _require_hash_class(self.name, ctx)
-        if self._weighted:
-            _require_weight_q(self.name, ctx)
+        self._require_run_columns(ctx, self._weighted)
 
         if self._displacement:
             self._coslat = np.cos(np.asarray(ctx.release_lat, dtype=np.float64) * DEG2RAD)
@@ -1309,14 +1253,9 @@ class AgeMoments(Statistic):
     def _refuse_beyond(self, qname: str, raw: np.ndarray, bey: np.ndarray,
                        sel: np.ndarray, g: int) -> None:
         j = int(np.flatnonzero(bey)[0])
-        pid = int(self._ctx.particle_offset) + int(sel[j])
-        val = float(raw[j])
-        qq = self._ctx.quantities[qname]
-        raise ValueError(
-            f"statistics item {self.name!r}: quantity {qname!r} = {val!r} at step {g} "
-            f"(particle {pid}) is beyond its bound max = {qq.max!r} "
-            f"(i_max {qq.i_max}); valid: a larger statistics.quantities.{qname}.max, "
-            "or statistics.beyond_max: count")
+        raise _beyond_bound(self.name, qname, float(raw[j]), g,
+                            f"particle {int(self._ctx.particle_offset) + int(sel[j])}",
+                            self._ctx.quantities[qname])
 
     def _vel_integers(
         self, xu: np.ndarray, xv: np.ndarray, view: StepView, sel: np.ndarray,
@@ -1341,27 +1280,24 @@ class AgeMoments(Statistic):
             layer = np.zeros(sel.size, dtype=np.int64)
         ref_u, ref_v, ref_ok = ref.at(cell, layer)
 
-        qu, que = Q["u"], Q["u_eddy"]
-        ru = rounded(xu, qu)
-        with np.errstate(invalid="ignore"):
-            reu = ru - ref_u.astype(np.float64)
-        fin_u = np.isfinite(xu) & ref_ok
-        with np.errstate(invalid="ignore"):
-            bey_u = fin_u & ~(np.abs(reu) <= que.i_max)
-        iu = np.where(fin_u & ~bey_u, reu, 0.0).astype(np.int64)
-        raw_u = xu - ref_u.astype(np.float64) * qu.quantum
+        return (*_eddy_samples(xu, ref_u, ref_ok, Q["u"], Q["u_eddy"]),
+                *_eddy_samples(xv, ref_v, ref_ok, Q["v"], Q["v_eddy"]))
 
-        qv, qve = Q["v"], Q["v_eddy"]
-        rv = rounded(xv, qv)
-        with np.errstate(invalid="ignore"):
-            rev = rv - ref_v.astype(np.float64)
-        fin_v = np.isfinite(xv) & ref_ok
-        with np.errstate(invalid="ignore"):
-            bey_v = fin_v & ~(np.abs(rev) <= qve.i_max)
-        iv = np.where(fin_v & ~bey_v, rev, 0.0).astype(np.int64)
-        raw_v = xv - ref_v.astype(np.float64) * qv.quantum
-
-        return iu, fin_u, bey_u, raw_u, iv, fin_v, bey_v, raw_v
+    def _keep_release_velocity(self, view: StepView, released: np.ndarray) -> None:
+        """Store the integer velocity at the step start of the particles ``released``."""
+        sel = np.flatnonzero(released)
+        iu, fin_u, bey_u, raw_u, iv, fin_v, bey_v, raw_v = self._vel_integers(
+            view.sample("u", "start", released)[sel], view.sample("v", "start", released)[sel],
+            view, sel, at_start=True)
+        if self._ctx.beyond_max == "refuse":
+            if bey_u.any():
+                self._refuse_beyond(self._u_qname, raw_u, bey_u, sel, view.g)
+            if bey_v.any():
+                self._refuse_beyond(self._v_qname, raw_v, bey_v, sel, view.g)
+        for store, i, fin, bey in ((self._u_release, iu, fin_u, bey_u),
+                                   (self._v_release, iv, fin_v, bey_v)):
+            store[sel] = np.where(~fin, np.int32(RELEASE_INVALID),
+                                  np.where(bey, np.int32(RELEASE_BEYOND), i.astype(np.int32)))
 
     def update(self, view: StepView) -> None:
         """Update per-step state (``turns``, release velocities) and accumulate
@@ -1385,25 +1321,7 @@ class AgeMoments(Statistic):
             )
             has_rel = self._velocity and int(t_rel_cnt.sum()) > 0
             if has_rel:
-                rel_sel = np.flatnonzero(rel_mask)
-                xu0 = view.sample("u", "start", rel_mask)[rel_sel]
-                xv0 = view.sample("v", "start", rel_mask)[rel_sel]
-                (iu0, fin_u0, bey_u0, raw_u0,
-                 iv0, fin_v0, bey_v0, raw_v0) = self._vel_integers(
-                    xu0, xv0, view, rel_sel, at_start=True)
-                if ctx.beyond_max == "refuse":
-                    if bey_u0.any():
-                        self._refuse_beyond(self._u_qname, raw_u0, bey_u0, rel_sel, view.g)
-                    if bey_v0.any():
-                        self._refuse_beyond(self._v_qname, raw_v0, bey_v0, rel_sel, view.g)
-                self._u_release[rel_sel] = np.where(
-                    ~fin_u0, np.int32(RELEASE_INVALID),
-                    np.where(bey_u0, np.int32(RELEASE_BEYOND), iu0.astype(np.int32)),
-                )
-                self._v_release[rel_sel] = np.where(
-                    ~fin_v0, np.int32(RELEASE_INVALID),
-                    np.where(bey_v0, np.int32(RELEASE_BEYOND), iv0.astype(np.int32)),
-                )
+                self._keep_release_velocity(view, rel_mask)
 
             t_offs = np.zeros(n_threads + 1, dtype=np.int64)
             np.cumsum(t_match_cnt, out=t_offs[1:])
@@ -1437,25 +1355,7 @@ class AgeMoments(Statistic):
             if self._velocity:
                 rel_mask = (view.g == ctx.release_step) & (view.status0 == _ALIVE)
                 if rel_mask.any():
-                    rel_sel = np.flatnonzero(rel_mask)
-                    xu0 = view.sample("u", "start", rel_mask)[rel_sel]
-                    xv0 = view.sample("v", "start", rel_mask)[rel_sel]
-                    (iu0, fin_u0, bey_u0, raw_u0,
-                     iv0, fin_v0, bey_v0, raw_v0) = self._vel_integers(
-                        xu0, xv0, view, rel_sel, at_start=True)
-                    if ctx.beyond_max == "refuse":
-                        if bey_u0.any():
-                            self._refuse_beyond(self._u_qname, raw_u0, bey_u0, rel_sel, view.g)
-                        if bey_v0.any():
-                            self._refuse_beyond(self._v_qname, raw_v0, bey_v0, rel_sel, view.g)
-                    self._u_release[rel_sel] = np.where(
-                        ~fin_u0, np.int32(RELEASE_INVALID),
-                        np.where(bey_u0, np.int32(RELEASE_BEYOND), iu0.astype(np.int32)),
-                    )
-                    self._v_release[rel_sel] = np.where(
-                        ~fin_v0, np.int32(RELEASE_INVALID),
-                        np.where(bey_v0, np.int32(RELEASE_BEYOND), iv0.astype(np.int32)),
-                    )
+                    self._keep_release_velocity(view, rel_mask)
 
             # 2. Match particles reaching one of the listed ages at this step end.
             n = (view.g + 1) - ctx.release_step
@@ -1469,42 +1369,30 @@ class AgeMoments(Statistic):
         q = ctx.weight_q[sel] if self._weighted else None
 
         # 3. Eligibility in strict order: no_cohort -> no_field -> ended -> blocks.
-        coh: Optional[np.ndarray] = None
-        if self._by_cohort:
-            coh = ctx.cohort[sel].astype(np.int64)
-            none_c = coh < 0
-            if none_c.any():
-                scatter_add(arrs["no_cohort"], k[none_c])
+        # ``keys``: the index of each particle of ``sel`` on the ``by`` dims.
+        keys: Dict[str, np.ndarray] = {}
+        for key, index, none in (("cohort", ctx.cohort, "no_cohort"),
+                                 ("field_index", self._k0, "no_field")):
+            if key not in self.spec.by:
+                continue
+            idx = index[sel].astype(np.int64)
+            without = idx < 0
+            if without.any():
+                scatter_add(arrs[none], k[without])
                 if q is not None:
-                    scatter_add(arrs["no_cohort_weight"], k[none_c], q[none_c])
-                keep = ~none_c
-                sel, k, coh = sel[keep], k[keep], coh[keep]
-                if q is not None:
-                    q = q[keep]
-                if sel.size == 0:
-                    return
-
-        fi: Optional[np.ndarray] = None
-        if self._by_field_index:
-            fi = self._k0[sel].astype(np.int64)
-            none_f = fi < 0
-            if none_f.any():
-                scatter_add(arrs["no_field"], k[none_f])
-                if q is not None:
-                    scatter_add(arrs["no_field_weight"], k[none_f], q[none_f])
-                keep = ~none_f
-                sel, k, fi = sel[keep], k[keep], fi[keep]
-                if coh is not None:
-                    coh = coh[keep]
+                    scatter_add(arrs[f"{none}_weight"], k[without], q[without])
+                keep = ~without
+                sel, k, idx = sel[keep], k[keep], idx[keep]
+                keys = {name: a[keep] for name, a in keys.items()}
                 if q is not None:
                     q = q[keep]
                 if sel.size == 0:
                     return
-
-        grp: Optional[np.ndarray] = (ctx.group[sel].astype(np.int64)
-                                     if self._by_group else None)
-        cls: Optional[np.ndarray] = (ctx.hash_class[sel].astype(np.int64)
-                                     if self._by_class else None)
+            keys[key] = idx
+        if self._by_group:
+            keys["group"] = ctx.group[sel].astype(np.int64)
+        if self._by_class:
+            keys["class"] = ctx.hash_class[sel].astype(np.int64)
         s1 = view.status1[sel]
         alive = s1 == _ALIVE
         if not alive.all():
@@ -1517,42 +1405,21 @@ class AgeMoments(Statistic):
             if hit.any():
                 es = self._estride
                 eidx = k[hit] * es["moment_age"] + end[hit] * es["end_state"]
-                if coh is not None:
-                    eidx = eidx + coh[hit] * es["cohort"]
-                if fi is not None:
-                    eidx = eidx + fi[hit] * es["field_index"]
-                if grp is not None:
-                    eidx = eidx + grp[hit] * es["group"]
-                if cls is not None:
-                    eidx = eidx + cls[hit] * es["class"]
+                for key, idx in keys.items():
+                    eidx = eidx + idx[hit] * es[key]
                 scatter_add(arrs["ended"], eidx)
                 if q is not None:
                     scatter_add(arrs["ended_weight"], eidx, q[hit])
-            sel = sel[alive]
-            k = k[alive]
-            if coh is not None:
-                coh = coh[alive]
-            if fi is not None:
-                fi = fi[alive]
-            if grp is not None:
-                grp = grp[alive]
-            if cls is not None:
-                cls = cls[alive]
+            sel, k = sel[alive], k[alive]
+            keys = {name: a[alive] for name, a in keys.items()}
             if q is not None:
                 q = q[alive]
             if sel.size == 0:
                 return
 
-        bs = self._stride
-        bidx = k * bs["moment_age"]
-        if coh is not None:
-            bidx = bidx + coh * bs["cohort"]
-        if fi is not None:
-            bidx = bidx + fi * bs["field_index"]
-        if grp is not None:
-            bidx = bidx + grp * bs["group"]
-        if cls is not None:
-            bidx = bidx + cls * bs["class"]
+        bidx = k * self._stride["moment_age"]
+        for key, idx in keys.items():
+            bidx = bidx + idx * self._stride[key]
         bidx = np.ascontiguousarray(bidx, dtype=np.int64)
         sel = np.ascontiguousarray(sel, dtype=np.int64)
 
@@ -1630,166 +1497,53 @@ class AgeMoments(Statistic):
 
         # 5. Scatter-add each block.
         if disp_data is not None:
-            ix, iy, all_fin, any_bey = disp_data
-            valid = all_fin & ~any_bey
-            invalid = ~all_fin
-            beyond = all_fin & any_bey
-            if valid.any():
-                bv = bidx[valid]
-                vx, vy = ix[valid], iy[valid]
-                vx2, vy2, vxy = vx * vx, vy * vy, vx * vy
-                scatter_add(arrs["n_disp"], bv)
-                scatter_add(arrs["sum_dx"], bv, vx)
-                scatter_add(arrs["sum_dy"], bv, vy)
-                scatter_add(arrs["sum_dx__dx"], bv, vx2)
-                scatter_add(arrs["sum_dy__dy"], bv, vy2)
-                scatter_add(arrs["sum_dx__dy"], bv, vxy)
-                if q is not None:
-                    qv = q[valid]
-                    scatter_add(arrs["n_disp_weight"], bv, qv)
-                    scatter_add(arrs["wsum_dx"], bv, qv * vx)
-                    scatter_add(arrs["wsum_dy"], bv, qv * vy)
-                    scatter_add(arrs["wsum_dx__dx"], bv, qv * vx2)
-                    scatter_add(arrs["wsum_dy__dy"], bv, qv * vy2)
-                    scatter_add(arrs["wsum_dx__dy"], bv, qv * vxy)
-            if invalid.any():
-                bi = bidx[invalid]
-                scatter_add(arrs["invalid_disp"], bi)
-                if q is not None:
-                    scatter_add(arrs["invalid_disp_weight"], bi, q[invalid])
-            if beyond.any():
-                bb = bidx[beyond]
-                scatter_add(arrs["beyond_disp"], bb)
-                if q is not None:
-                    scatter_add(arrs["beyond_disp_weight"], bb, q[beyond])
-
+            ix, iy, d_fin, d_bey = disp_data
+            self._add_block("disp", bidx, q, d_fin, d_bey, {
+                "sum_dx": ix, "sum_dy": iy,
+                "sum_dx__dx": ix * ix, "sum_dy__dy": iy * iy, "sum_dx__dy": ix * iy})
         if field_data is not None:
-            ic, ia, all_fin, any_bey = field_data
-            valid = all_fin & ~any_bey
-            invalid = ~all_fin
-            beyond = all_fin & any_bey
-            if valid.any():
-                bv = bidx[valid]
-                vc = ic[valid]
-                vc2 = vc * vc
-                scatter_add(arrs["n_field"], bv)
-                scatter_add(arrs["sum_c"], bv, vc)
-                scatter_add(arrs["sum_c__c"], bv, vc2)
-                if ia is not None:
-                    va = ia[valid]
-                    va2, vac = va * va, va * vc
-                    scatter_add(arrs["sum_a"], bv, va)
-                    scatter_add(arrs["sum_a__a"], bv, va2)
-                    scatter_add(arrs["sum_a__c"], bv, vac)
-                if q is not None:
-                    qv = q[valid]
-                    scatter_add(arrs["n_field_weight"], bv, qv)
-                    scatter_add(arrs["wsum_c"], bv, qv * vc)
-                    scatter_add(arrs["wsum_c__c"], bv, qv * vc2)
-                    if ia is not None:
-                        scatter_add(arrs["wsum_a"], bv, qv * va)
-                        scatter_add(arrs["wsum_a__a"], bv, qv * va2)
-                        scatter_add(arrs["wsum_a__c"], bv, qv * vac)
-            if invalid.any():
-                bi = bidx[invalid]
-                scatter_add(arrs["invalid_field"], bi)
-                if q is not None:
-                    scatter_add(arrs["invalid_field_weight"], bi, q[invalid])
-            if beyond.any():
-                bb = bidx[beyond]
-                scatter_add(arrs["beyond_field"], bb)
-                if q is not None:
-                    scatter_add(arrs["beyond_field_weight"], bb, q[beyond])
-
+            ic, ia, f_fin, f_bey = field_data
+            terms = {"sum_c": ic, "sum_c__c": ic * ic}
+            if ia is not None:
+                terms.update({"sum_a": ia, "sum_a__a": ia * ia, "sum_a__c": ia * ic})
+            self._add_block("field", bidx, q, f_fin, f_bey, terms)
         if vel_data is not None:
             i_ur, i_ut, i_vr, i_vt, v_fin, v_bey = vel_data
-            valid = v_fin & ~v_bey
-            invalid = ~v_fin
-            beyond = v_fin & v_bey
-            if valid.any():
-                bv = bidx[valid]
-                vur, vut = i_ur[valid], i_ut[valid]
-                vvr, vvt = i_vr[valid], i_vt[valid]
-                vel_terms = (
-                    ("sum_ur", vur),
-                    ("sum_ut", vut),
-                    ("sum_ur__ur", vur * vur),
-                    ("sum_ut__ut", vut * vut),
-                    ("sum_ur__ut", vur * vut),
-                    ("sum_vr", vvr),
-                    ("sum_vt", vvt),
-                    ("sum_vr__vr", vvr * vvr),
-                    ("sum_vt__vt", vvt * vvt),
-                    ("sum_vr__vt", vvr * vvt),
-                    ("sum_ur__vt", vur * vvt),
-                    ("sum_vr__ut", vvr * vut),
-                )
-                scatter_add(arrs["n_vel"], bv)
-                for sname, sval in vel_terms:
-                    scatter_add(arrs[sname], bv, sval)
-                if q is not None:
-                    qv = q[valid]
-                    scatter_add(arrs["n_vel_weight"], bv, qv)
-                    for sname, sval in vel_terms:
-                        scatter_add(arrs[f"w{sname}"], bv, qv * sval)
-            if invalid.any():
-                bi = bidx[invalid]
-                scatter_add(arrs["invalid_vel"], bi)
-                if q is not None:
-                    scatter_add(arrs["invalid_vel_weight"], bi, q[invalid])
-            if beyond.any():
-                bb = bidx[beyond]
-                scatter_add(arrs["beyond_vel"], bb)
-                if q is not None:
-                    scatter_add(arrs["beyond_vel_weight"], bb, q[beyond])
-
+            self._add_block("vel", bidx, q, v_fin, v_bey, {
+                "sum_ur": i_ur, "sum_ut": i_ut,
+                "sum_ur__ur": i_ur * i_ur, "sum_ut__ut": i_ut * i_ut, "sum_ur__ut": i_ur * i_ut,
+                "sum_vr": i_vr, "sum_vt": i_vt,
+                "sum_vr__vr": i_vr * i_vr, "sum_vt__vt": i_vt * i_vt, "sum_vr__vt": i_vr * i_vt,
+                "sum_ur__vt": i_ur * i_vt, "sum_vr__ut": i_vr * i_ut})
         if self._davis:
-            ix, iy, d_fin, d_bey = disp_data
-            i_ur, i_ut, i_vr, i_vt, v_fin, v_bey = vel_data
-            all_fin = d_fin & v_fin
-            any_bey = d_bey | v_bey
-            valid = all_fin & ~any_bey
-            invalid = ~all_fin
-            beyond = all_fin & any_bey
-            if valid.any():
-                bv = bidx[valid]
-                vx, vy = ix[valid], iy[valid]
-                vur, vut = i_ur[valid], i_ut[valid]
-                vvr, vvt = i_vr[valid], i_vt[valid]
-                davis_terms = (
-                    ("sum_ut__dx", vut * vx),
-                    ("sum_ut__dy", vut * vy),
-                    ("sum_vt__dx", vvt * vx),
-                    ("sum_vt__dy", vvt * vy),
-                    ("sum_ur__dx", vur * vx),
-                    ("sum_ur__dy", vur * vy),
-                    ("sum_vr__dx", vvr * vx),
-                    ("sum_vr__dy", vvr * vy),
-                    ("sum_davis_ut", vut),
-                    ("sum_davis_vt", vvt),
-                    ("sum_davis_ur", vur),
-                    ("sum_davis_vr", vvr),
-                    ("sum_davis_dx", vx),
-                    ("sum_davis_dy", vy),
-                )
-                scatter_add(arrs["n_davis"], bv)
-                for sname, sval in davis_terms:
-                    scatter_add(arrs[sname], bv, sval)
+            self._add_block("davis", bidx, q, d_fin & v_fin, d_bey | v_bey, {
+                "sum_ut__dx": i_ut * ix, "sum_ut__dy": i_ut * iy,
+                "sum_vt__dx": i_vt * ix, "sum_vt__dy": i_vt * iy,
+                "sum_ur__dx": i_ur * ix, "sum_ur__dy": i_ur * iy,
+                "sum_vr__dx": i_vr * ix, "sum_vr__dy": i_vr * iy,
+                "sum_davis_ut": i_ut, "sum_davis_vt": i_vt,
+                "sum_davis_ur": i_ur, "sum_davis_vr": i_vr,
+                "sum_davis_dx": ix, "sum_davis_dy": iy})
+
+    def _add_block(self, block: str, bidx: np.ndarray, q: Optional[np.ndarray],
+                   finite: np.ndarray, beyond: np.ndarray, terms: Dict[str, np.ndarray]) -> None:
+        """Add the contributions of one block at the bins ``bidx``: every one
+        to ``n_``, ``invalid_`` or ``beyond_<block>``, the valid ones with
+        their ``terms`` to the sums (``q``: the weights of a weighted item)."""
+        arrs = self._arrays
+        valid = finite & ~beyond
+        for count, mask in (("n", valid), ("invalid", ~finite), ("beyond", finite & beyond)):
+            if mask.any():
+                scatter_add(arrs[f"{count}_{block}"], bidx[mask])
                 if q is not None:
-                    qv = q[valid]
-                    scatter_add(arrs["n_davis_weight"], bv, qv)
-                    for sname, sval in davis_terms:
-                        scatter_add(arrs[f"w{sname}"], bv, qv * sval)
-            if invalid.any():
-                bi = bidx[invalid]
-                scatter_add(arrs["invalid_davis"], bi)
-                if q is not None:
-                    scatter_add(arrs["invalid_davis_weight"], bi, q[invalid])
-            if beyond.any():
-                bb = bidx[beyond]
-                scatter_add(arrs["beyond_davis"], bb)
-                if q is not None:
-                    scatter_add(arrs["beyond_davis_weight"], bb, q[beyond])
+                    scatter_add(arrs[f"{count}_{block}_weight"], bidx[mask], q[mask])
+        if not valid.any():
+            return
+        bv = bidx[valid]
+        for name, value in terms.items():
+            scatter_add(arrs[name], bv, value[valid])
+            if q is not None:
+                scatter_add(arrs[f"w{name}"], bv, q[valid] * value[valid])
 
     def _update_blocks_parallel(self, view: StepView, sel: np.ndarray, bidx: np.ndarray) -> None:
         """Fused parallel block evaluation and accumulation for alive age-matched particles."""
@@ -1924,13 +1678,8 @@ class AgeMoments(Statistic):
                         val = float(xvt_full[p_idx]) - float(ref_iv[rl, rc]) * v_q
                     else:
                         val = float(xvt_full[p_idx])
-                qq = Q[qname]
-                pid = int(ctx.particle_offset) + p_idx
-                raise ValueError(
-                    f"statistics item {self.name!r}: quantity {qname!r} = {val!r} at step "
-                    f"{view.g} (particle {pid}) is beyond its bound max = {qq.max!r} "
-                    f"(i_max {qq.i_max}); valid: a larger statistics.quantities.{qname}.max, "
-                    "or statistics.beyond_max: count")
+                raise _beyond_bound(self.name, qname, val, view.g,
+                                    f"particle {int(ctx.particle_offset) + p_idx}", Q[qname])
 
         if use_partials:
             t_acc = np.zeros((n_threads, n_bins, n_slots), dtype=np.int64)
@@ -2027,20 +1776,16 @@ class AgeMoments(Statistic):
 
     def coords(self) -> Dict[str, np.ndarray]:
         """Coordinates of ``moment_age``, ``end_state``, ``cohort`` and ``field_index``."""
-        ctx = self._require()
+        self._require()
         out: Dict[str, np.ndarray] = {
             "ages_days": np.array(self._ages, dtype=np.float64),
             "end_state": np.array(END_STATES_EXPIRY if self.expiry else END_STATES, dtype=str),
         }
-        if self._by_cohort:
-            for col, v in ctx.cohort_table.items():
-                out[col] = np.asarray(v).copy()
-        if self._by_field_index:
-            out["field_index"] = np.arange(int(self._across.n_entries), dtype=np.int32)
-        if self._by_group:
-            out["group"] = _group_values(self.inputs, self.name)
-        if self._by_class:
-            out["class"] = _class_values(self.inputs, self.name)
+        for key in ("cohort", "field_index", "group", "class"):
+            if key == "field_index" and self._by_field_index:
+                out["field_index"] = np.arange(int(self._across.n_entries), dtype=np.int32)
+            elif key in self.spec.by:
+                out.update(self._by_key_coords(key))
         return out
 
     def coord_dims(self) -> Dict[str, str]:

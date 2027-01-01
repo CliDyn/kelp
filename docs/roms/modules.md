@@ -30,7 +30,7 @@ the top layer, and this differs from cell to cell here. The run is refused witho
 ### What a module sees
 
 - **Bed**: the bed of the moment, `h + zeta` of the cell, less 1 mm. A settled grain stays on it, so its `z` rises and falls with the tide while `lon` and `lat` stand still.
-- **Layer**: the layer the particle is in, with its thickness of the moment. The lowest layer covers the whole bed. There is no wall below the floor of the next cell. The lift off the bed takes the current of the lowest layer and half its thickness at the end of the step.
+- **Layer**: the layer the particle is in, with its thickness of the moment. The lowest layer covers the whole bed. There is no wall below the floor of the next cell. The lift off the bed takes the current of the lowest layer at the start of the step, and half its thickness at the end of the step.
 - **Draft of an iceberg**: current, temperature and salinity are averaged over the layers of the cell down to the draft, with their thickness of the moment. The berg is aground while its draft is larger than `h + zeta` of the cell, and floats again with
   the tide.
 - **`temp`, `salt` and others**: from the cell of the particle, linear in depth. `salt` of ROMS is practical salinity and `temp` potential temperature, so

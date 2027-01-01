@@ -883,7 +883,8 @@ a particle starts a step at or above the top interface ($z \le z_{\text{top}}$) 
 sub-step velocity is upward ($w < 0$), the kernel sets $u_{\text{set}} = 0$ in \cref{eq:col-bf-beta}
 \citep{lobelle2021global,fischer2022modelling}: a sphere held motionless against the surface does not
 sweep up algae by rising through water, though Brownian and shear encounters continue. Once
-$w \ge 0$ (or whenever $z > z_{\text{top}}$), $u_{\text{set}} = \lvert w\rvert$ is restored. Omitting
+$w \ge 0$ (or whenever $z > z_{\text{top}}$), $u_{\text{set}} = \lvert w\rvert$ is restored (including for a
+sphere held on the base of an ice shelf, where algae therefore collect too fast; \cref{sec:vert-ice-shelf}). Omitting
 this held rule causes a clean LDPE sphere of \SI{1}{mm} radius at \SI{25}{\degreeCelsius} and
 \SI{1}{mmol\,C\,m^{-3}} to sink in \SI{14.94}{d} instead of \SI{27.45}{d}.
 
@@ -1193,8 +1194,8 @@ its own internal state. By contrast, \conf{bgc\_traits} writes no velocity and c
 \conf{buoyancy}, \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}, \conf{sea\_ice},
 \conf{windage}, and \conf{stokes}, but not with \conf{oil} (both start a property from the seed file's one
 weight column); \conf{iceberg} excludes all four modules; \conf{biofouling} and \conf{regulated\_sinking} also combine with
-horizontal \code{velocity\_add} modules (\conf{windage}, \conf{stokes}) within their common 3-D
-scope.
+\conf{sea\_ice} (\code{mode: two\_state}) and with horizontal \code{velocity\_add} modules (\conf{windage},
+\conf{stokes}) within their common 3-D scope.
 
 \begin{table}[htbp]
 \centering

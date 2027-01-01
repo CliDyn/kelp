@@ -202,7 +202,7 @@ data:
 time: {start_time_idx: 0, n_steps: 240, on_exhausted: stop}
 ```
 
-For 3-D set `mode.Fdrift3D: true` (and drop `Fdrift2D`), add
+For 3-D set `mode.Fdrift2D: false` and `mode.Fdrift3D: true`, add
 `mesh.nemo_partial_cells`, seed depths, and check the layers (point 6); the template is
 `examples/config_nemo_cgrid_3d.yaml`. Check `kelp info config.yaml` before the
 run: layout line, number of cells, first and last record time.

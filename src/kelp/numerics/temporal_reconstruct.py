@@ -7,7 +7,7 @@ SciPy's ``PchipInterpolator`` uses — so RK4 stage sampling is higher-order in
 time (RK4 separates from RK2 on coarse file cadence) without new extrema per
 COMPONENT.  Shape preservation is componentwise: it does not preserve linear
 constraints between components or snapshots (a zero divergence), rotation
-equivariance, or the time averages of averaged archives (review 2026-09-22).
+equivariance, or the time averages of averaged archives.
 
 Once-per-step O(N) whole-field blends (like ``core.io._blend``), not a
 per-particle hot path.  Large C-contiguous fields go through a Numba
@@ -21,18 +21,7 @@ from __future__ import annotations
 import warnings
 from typing import Sequence
 import numpy as np
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except Exception:  # pragma: no cover - broad on purpose: a numpy/numba
-    # binary (ABI) mismatch raises more than ImportError; the module must
-    # stay importable on the numpy fallback (same shim as core/io.py).
-    HAS_NUMBA = False
-    prange = range
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
+from .._numba import HAS_NUMBA, njit, prange
 
 from ..core.io import VelocityField, _require_same_uv_vertical
 
@@ -123,8 +112,8 @@ def _pchip_blend4(f0, f1, f2, f3, t0, t1, t2, t3, tq):
             return out
         # Qualifies for the parallel kernel in every way EXCEPT memory
         # order — a reader is handing back Fortran-ordered / strided
-        # fields; the silent serial fallback cost ~10x per step on a real
-        # healpix 3-D run before anyone noticed (2026-08).  Say so, once.
+        # fields; the silent serial fallback costs ~10x per step (seen on a
+        # healpix 3-D run).  Say so, once.
         if "pchip" not in _CONTIG_WARNED:
             _CONTIG_WARNED.add("pchip")
             warnings.warn(

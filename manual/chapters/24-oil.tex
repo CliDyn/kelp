@@ -688,7 +688,9 @@ vertical diffusion is enabled). Because \fn{Oil.boundaries()} declares \code{sur
 and \code{bottom=Outcome.CLAMP\_ALIVE} when \conf{vertical: true}, any sub-step whose unreflected vertical
 advection crosses $z_{\mathrm{top}} = 0$ clamps the droplet to $z = 0$, proposes
 (\code{SURFACED}, \code{SURFACE\_HIT}), and halts remaining sub-steps; crossing the bed clamps the droplet
-\code{ALIVE} at $z_{\mathrm{bot}}$. Holding \code{oil\_w} constant over the $N_{\mathrm{sub}}$ sub-steps
+\code{ALIVE} at $z_{\mathrm{bot}}$. Under an ice shelf (\cref{sec:vert-ice-shelf}, \srcfile{docs/oil/physics.md}),
+a rising droplet stays \code{ALIVE} on the base of the ice, and oil released there starts on the base as
+\code{ALIVE} droplets. Holding \code{oil\_w} constant over the $N_{\mathrm{sub}}$ sub-steps
 of one outer step is exact in uniform water and a first-order splitting approximation across vertical
 stratification.
 
@@ -835,7 +837,9 @@ missing wind sample fails the stage, whereas at $\alpha_k = 0$ (including missin
 all-masked ice velocity stencil) the water-side velocity survives bit for bit. Horizontal turbulent
 diffusivity $K_h$ is left unscaled in ice (\code{oil\_kh\_scale = 1.0}): multiplying $K_h$ by a spatially
 varying factor $(1 - \alpha)$ without adding the corresponding $K_h\nabla(1 - \alpha)$ drift would violate
-the well-mixed condition, and KELP does not compute gradients of a field-lock share.
+the well-mixed condition, and KELP does not compute gradients of a field-lock share. When paired with
+\conf{stokes}, \code{stokes\_missing\_steps} still counts every step a slick starts without a wave sample in ice
+(\conf{ice\_ramp: true}), whatever $\alpha$ is (\srcfile{docs/oil/physics.md}).
 
 % ---------------------------------------------------------------------
 \subsection{Processes omitted from this version}\label{sec:oil-omitted}
@@ -1005,7 +1009,7 @@ Every draw is keyed on $(\text{seed}, \text{real\_id}, \text{pid}, g, \text{code
 $\text{pid} = \text{particle\_offset} + i$ is the particle's global index across all shards, and $g$ is
 the global step index. Because no mutable generator state is carried between particles, threads, or steps,
 and because both component codes lie in the module-id range $\ge 32$ (strictly disjoint from
-\fn{CORE\_COMPONENTS} $\{0, 1, 10, 11\}$), the sequence of entrainments, depths, and droplet diameters is
+\fn{CORE\_COMPONENTS} $\{0, 1, 2, 3, 10, 11\}$), the sequence of entrainments, depths, and droplet diameters is
 bit-for-bit identical across thread counts, across shards split with \srcfile{utils/split\_seeds.py}, and
 across resumed legs cut with \code{-{}-stop-every} or \code{-{}-max-wall}, while leaving horizontal and
 vertical diffusion kicks completely unaltered.
@@ -1441,7 +1445,8 @@ is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-
     \SI{1}{\milli\metre} (\fn{BED\_GAP}, \fn{module\_bed} in \srcfile{numerics/side\_velocity.py}), and steps
     ending on land strand as \code{BEACHED} / \code{NONE} with beaching (\conf{criteria: [on\_failure]},
     \conf{resuspension: never}) or end as \code{OUTSIDE} / \code{OUT\_OF\_BOUNDS} without beaching, keeping
-    their remaining \code{oil\_mass} in that status of the weighted \code{budget}. Refused on \code{nemo} (\conf{nemo\_grid: tpoint}) by \code{oil\_other}, and by
+    their remaining \code{oil\_mass} in that status of the weighted \code{budget}. On 3-D FESOM2 meshes,
+    \conf{data.eddy\_velocity} runs with \conf{oil} with a warning (\srcfile{docs/capabilities.md}). Refused on \code{nemo} (\conf{nemo\_grid: tpoint}) by \code{oil\_other}, and by
     registry checks on HEALPix \code{pixel} geometry.
   \item \emph{Vertical placement and 2-D layer selection:} \fn{Oil.for\_run} refuses
     \conf{oil.vertical: true} in 2-D,

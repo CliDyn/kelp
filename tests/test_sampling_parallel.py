@@ -31,7 +31,6 @@ from kelp.numerics.sampling import (
     S_LEASTSQ,
     S_NEAREST,
     _METHOD_CODES,
-    _combine_horizontal,
     _interp_mid_linear_single,
 )
 from tests._bitwise import assert_bitwise
@@ -100,6 +99,277 @@ def _ref_collect_neighbour_nodes(node_idx, node_to_elems, node_to_elems_count, e
     return buf, count
 
 
+def _ref_combine_horizontal(
+    node_vals: np.ndarray,
+    neigh: np.ndarray,
+    n_neigh: int,
+    lon_p: float,
+    lat_p: float,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+    nn: int,
+    method_code: int,
+    elem_nodes: np.ndarray,
+    node_to_elems: np.ndarray,
+    node_to_elems_count: np.ndarray,
+) -> float:
+    """The value at the particle from the 1-ring node values, written out with
+    its own search of the containing element and its own fits."""
+    SLM = 111120.0  # METERS_PER_DEG_LAT
+    DEG2R = 0.017453292519943295  # DEG2RAD
+
+    # Fallback value: nearest-node
+    fallback = node_vals[0]
+
+    if method_code == S_NEAREST:
+        return fallback
+
+    # -----------------------------------------------------------------
+    # IDW: inverse-distance-squared weighting over the 1-ring
+    # -----------------------------------------------------------------
+    if method_code == S_IDW:
+        z0 = np.cos(lat_p * DEG2R) * SLM
+        if z0 < 1.0:
+            z0 = 1.0
+
+        sum_w = 0.0
+        sum_wv = 0.0
+        for i in range(n_neigh):
+            nd = neigh[i]
+            dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
+            dx = dlon * z0
+            dy = (nodes_lat[nd] - lat_p) * SLM
+            d2 = dx * dx + dy * dy
+
+            if d2 < 1e-12:
+                # Coincident with a node — return its RAW value, even a
+                # fill NaN: the sample point IS that node, and blending
+                # the remaining ring would invent water on a dry spot
+                # (same raw contract as method='nearest').
+                return node_vals[i]
+
+            if not np.isfinite(node_vals[i]):
+                # coastal/bottom fill value — skip, don't poison the sum
+                continue
+
+            w = 1.0 / d2
+            sum_w += w
+            sum_wv += w * node_vals[i]
+
+        if sum_w < 1e-30:
+            return fallback
+        return sum_wv / sum_w
+
+    # -----------------------------------------------------------------
+    # BARYCENTRIC: find the containing element via the 1-ring of nn
+    # -----------------------------------------------------------------
+    if method_code == S_BARYCENTRIC:
+        R = 6371000.0  # R_EARTH_STANDARD
+
+        n_elems = int(node_to_elems_count[nn])
+        max_v = elem_nodes.shape[1]
+
+        for k in range(n_elems):
+            e = int(node_to_elems[nn, k])
+            if e < 0:
+                continue
+
+            # Collect valid distinct vertices
+            verts = np.empty(max_v, dtype=np.int32)
+            n_valid = 0
+            for v in range(max_v):
+                nd = int(elem_nodes[e, v])
+                if nd < 0:
+                    continue
+                if n_valid > 0 and nd == verts[0]:
+                    continue
+                verts[n_valid] = nd
+                n_valid += 1
+
+            if n_valid < 3:
+                continue
+
+            # seam-safe origin: the raw vertex mean, or the first vertex plus the
+            # mean wrapped offset for an element straddling +-180
+            lon0 = _seam_safe_lon0(nodes_lon, verts, n_valid)
+            lat0 = 0.0
+            for v in range(n_valid):
+                lat0 += nodes_lat[verts[v]]
+            lat0 /= n_valid
+
+            cos_lat0 = np.cos(lat0 * DEG2R)
+
+            vx = np.empty(n_valid, dtype=np.float64)
+            vy = np.empty(n_valid, dtype=np.float64)
+            for v in range(n_valid):
+                dlon = ((nodes_lon[verts[v]] - lon0 + 180.0) % 360.0) - 180.0
+                dlat = nodes_lat[verts[v]] - lat0
+                vx[v] = dlon * DEG2R * R * cos_lat0
+                vy[v] = dlat * DEG2R * R
+
+            dlon_p = ((lon_p - lon0 + 180.0) % 360.0) - 180.0
+            dlat_p = lat_p - lat0
+            px = dlon_p * DEG2R * R * cos_lat0
+            py = dlat_p * DEG2R * R
+
+            # Fan triangulation from vertex 0
+            for t in range(n_valid - 2):
+                i0 = 0
+                i1 = t + 1
+                i2 = t + 2
+
+                ax, ay = vx[i0], vy[i0]
+                bx, by = vx[i1], vy[i1]
+                cx, cy = vx[i2], vy[i2]
+
+                denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+                if abs(denom) < 1e-14:
+                    continue
+
+                w1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom
+                w2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom
+                w3 = 1.0 - w1 - w2
+
+                eps = -1e-6
+                if w1 >= eps and w2 >= eps and w3 >= eps:
+                    # PERFORMANCE GATE: quads (n_valid == 4) use Wachspress
+                    # weights (all four vertices, smooth, order-independent);
+                    # triangles keep the inline 3-vertex blend below.
+                    if n_valid == 4:
+                        # Product-form Wachspress: no sentinel, valid on
+                        # edges and vertices too.
+                        wts = _polygon_weights(px, py, vx, vy, n_valid)
+                        acc = 0.0
+                        ok = True
+                        for vi in range(n_valid):
+                            nvtx = verts[vi]
+                            vval = node_vals[0]
+                            fnd = False
+                            for j in range(n_neigh):
+                                if neigh[j] == nvtx:
+                                    vval = node_vals[j]
+                                    fnd = True
+                                    break
+                            if not fnd or not np.isfinite(vval):
+                                # missing vertex (defensive) or a
+                                # coastal/bottom fill vertex — fall back
+                                ok = False
+                                break
+                            acc += wts[vi] * vval
+                        if ok:
+                            return acc
+                        return fallback
+
+                    # Triangle path: blend the (i0, i1, i2) sub-triangle
+                    # vertices.
+                    n0v = verts[i0]
+                    n1v = verts[i1]
+                    n2v = verts[i2]
+
+                    # Look up values for these vertex nodes from neigh array
+                    val0 = node_vals[0]  # will be overwritten if found
+                    val1 = node_vals[0]
+                    val2 = node_vals[0]
+                    found0 = False; found1 = False; found2 = False
+                    for j in range(n_neigh):
+                        if neigh[j] == n0v:
+                            val0 = node_vals[j]; found0 = True
+                        if neigh[j] == n1v:
+                            val1 = node_vals[j]; found1 = True
+                        if neigh[j] == n2v:
+                            val2 = node_vals[j]; found2 = True
+
+                    if not (found0 and found1 and found2):
+                        # Missing vertex in 1-ring — fallback
+                        # defensive: unreachable — 1-ring construction guarantees all vertices of nn's elements are in neigh
+                        return fallback
+                    if not (np.isfinite(val0) and np.isfinite(val1)
+                            and np.isfinite(val2)):
+                        # coastal/bottom fill vertex — fall back to nearest
+                        return fallback
+
+                    return w1 * val0 + w2 * val1 + w3 * val2
+
+        # No containing element found in 1-ring — fallback
+        return fallback
+
+    # -----------------------------------------------------------------
+    # LEASTSQ: planar fit a0 + a1*dx + a2*dy over the 1-ring in
+    # CENTERED metric coords (dx, dy relative to particle position —
+    # eliminates catastrophic cancellation)
+    # -----------------------------------------------------------------
+    if method_code == S_LEASTSQ:
+        if n_neigh < 3:
+            return fallback
+
+        z0 = np.cos(lat_p * DEG2R) * SLM
+        if z0 < 1.0:
+            z0 = 1.0
+
+        # Build symmetric 3×3 normal matrix and RHS
+        a11 = 0.0; a12 = 0.0; a13 = 0.0
+        a22 = 0.0; a23 = 0.0; a33 = 0.0
+        f0 = 0.0; f1 = 0.0; f2 = 0.0
+
+        n_fin = 0
+        for i in range(n_neigh):
+            nd = neigh[i]
+            val = node_vals[i]
+            if not np.isfinite(val):
+                # coastal/bottom fill value — skip, don't poison the fit
+                continue
+            n_fin += 1
+
+            # Centered metric coords relative to particle
+            dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
+            ex = dlon * z0
+            ey = (nodes_lat[nd] - lat_p) * SLM
+
+            a11 += 1.0
+            a12 += ex
+            a13 += ey
+            a22 += ex * ex
+            a23 += ex * ey
+            a33 += ey * ey
+            f0 += val
+            f1 += val * ex
+            f2 += val * ey
+
+        if n_fin < 3:
+            return fallback          # not enough finite points for a plane
+
+        a21 = a12; a31 = a13; a32 = a23
+
+        det = (a11 * a22 * a33
+               + a12 * a23 * a31
+               + a13 * a21 * a32
+               - a13 * a22 * a31
+               - a12 * a21 * a33
+               - a11 * a23 * a32)
+
+        # scale-relative singularity guard — see interpolate._plane_at_origin
+        # (the node-1-ring stencil here is rarely rank-deficient, unlike
+        # the element rings)
+        if abs(det) < 1e-12 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
+            return fallback
+
+        inv = 1.0 / abs(det)
+        b11 = a22 * a33 - a23 * a32
+        b12 = a13 * a32 - a12 * a33
+        b13 = a12 * a23 - a13 * a22
+
+        # At the particle (dx=dy=0), result is just a0
+        a0 = (b11 * f0 + b12 * f1 + b13 * f2) * inv
+        return a0
+
+    # Unknown code — should not reach here
+    return fallback
+
+
+if HAS_NUMBA:
+    _ref_combine_horizontal = numba.njit(_ref_combine_horizontal)
+
+
 def _ref_loop_sample_2d(
     values, lons, lats, nearest, alive, method_code,
     nodes_lon, nodes_lat, elem_nodes, node_to_elems, node_to_elems_count, out,
@@ -116,7 +386,7 @@ def _ref_loop_sample_2d(
         node_vals = np.empty(count, dtype=np.float64)
         for k in range(count):
             node_vals[k] = values[buf[k]]
-        out[i] = _combine_horizontal(
+        out[i] = _ref_combine_horizontal(
             node_vals, buf, count,
             lons[i], lats[i],
             nodes_lon, nodes_lat, nn,
@@ -145,7 +415,7 @@ def _ref_loop_sample_mid_3d(
             nd = buf[k]
             z_eval = z_p if z_p < node_depths[nd] else node_depths[nd]
             node_vals[k] = _interp_mid_linear_single(field, z_mids, z_eval, nd)
-        out[i] = _combine_horizontal(
+        out[i] = _ref_combine_horizontal(
             node_vals, buf, count,
             lons[i], lats[i],
             nodes_lon, nodes_lat, nn,
@@ -182,7 +452,7 @@ def _ref_loop_sample_mid_sigma(
                 sig_mid = 0.5 * (sigma_lev[m] + sigma_lev[m + 1])
                 z_mids_col[m] = (1.0 - sig_mid) * H
             node_vals[k] = _interp_mid_linear_single(field, z_mids_col, z_eval, nd)
-        out[i] = _combine_horizontal(
+        out[i] = _ref_combine_horizontal(
             node_vals, buf, count,
             lons[i], lats[i],
             nodes_lon, nodes_lat, nn,

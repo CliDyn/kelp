@@ -73,7 +73,7 @@ kernel family & integrators & conditions \\
 2-D least squares, time-aware & Euler, RK2, RK4 & as above; RK2 and RK4 with the next snapshot, Euler with a velocity between two snapshots, blended per element \\
 2-D least squares, PCHIP & RK2, RK4 & as above, with \conf{temporal\_reconstruction: pchip} \\
 2-D barycentric, time-aware & RK2, RK4 & \conf{uv\_interp: barycentric}, node layout, next snapshot present, linear in time, no carried element \\
-3-D Euler & Euler & z-level mesh, \conf{uv\_interp: leastsq}, \conf{w\_interp} \conf{nearest} or \conf{leastsq} \\
+3-D Euler & Euler & z-level mesh, \conf{uv\_interp: leastsq}, \conf{w\_interp} \conf{nearest} or \conf{leastsq} (unless a lazy two-snapshot blend is cheaper per column in \srcfile{read\_columns.py}) \\
 3-D RK2 barycentric & RK2 & z-level mesh, node layout, \conf{uv\_interp: barycentric}, \conf{w\_interp} \conf{nearest} or \conf{barycentric}, no carried element; steady, linear or PCHIP \\
 adaptive & RK45 & two-dimensional, element-layout least squares; this scheme has no unfused twin \\
 \bottomrule

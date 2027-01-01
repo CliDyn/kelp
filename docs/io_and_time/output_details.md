@@ -166,7 +166,7 @@ beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`,
 `eddy_velocity` (the settings as JSON, each path reduced to its last name) and `eddy_velocity_time` (the clock of its
 records, the first and the last of them, their interval) with `data.eddy_velocity` ([eddy_velocity.md](../eddy_velocity.md) §4),
 and `ice_*` data-decision attributes for pure sea-ice runs — `sea_ice/output.md` §8)
-only when the option is on. A 3-D NEMO, Oceananigans, MITgcm or ROMS run whose layers move with the sea surface
+only when the option is on. A 3-D NEMO, Oceananigans, MOM6, MITgcm or ROMS run whose layers move with the sea surface
 writes `moving_layers = "yes"` and `side_thickness` (`files`, `layer` or `column`:
 where the thickness of the cell sides came from; Oceananigans always `column`, ROMS always `layer`, MOM6 always `files`, MITgcm `files` for `UVELMASS` and `column` for `UVEL`); a run with layers at rest writes
 neither. A pulsed release writes `n_pulses` (when above 1),

@@ -12,23 +12,7 @@ from typing import Dict, Optional
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-# Broad except on purpose: a numpy/numba binary mismatch raises
-# ValueError (not ImportError) at import time; core.io must stay
-# importable in any environment and just lose the fast path.
-except Exception:  # pragma: no cover - exercised only without numba
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        if len(args) == 1 and callable(args[0]):
-            return args[0]
-        return decorator
-
-    prange = range
+from .._numba import HAS_NUMBA, njit, prange
 
 
 _VALID_KH_LAYOUTS = ("node", "element")
@@ -95,8 +79,8 @@ def _blend(a: np.ndarray, b: np.ndarray, alpha: float) -> np.ndarray:
             return out
         # The field qualifies for the parallel kernel in every way EXCEPT
         # memory order — that is a reader handing back a Fortran-ordered /
-        # strided array, and the silent serial fallback cost ~10x per step
-        # on a real run before anyone noticed (2026-08).  Say so, once.
+        # strided array, and the silent serial fallback costs ~10x per step.
+        # Say so, once.
         if "blend" not in _CONTIG_WARNED:
             _CONTIG_WARNED.add("blend")
             warnings.warn(

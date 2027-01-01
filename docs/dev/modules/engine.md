@@ -161,14 +161,15 @@
 - **`engine/velocity_terms.py`** — passive Stage-2 stream and column sampling, the
   velocity terms of a step, and field-kind velocity lock stage evaluation
   (`PASSIVE_STATUSES`, `passive_mask`, `sample_passive`, `sample_columns`,
-  `column_payload`, `column_table_of`, `ColumnSource`, `ActiveSource`,
-  `VelocityTerms`, `stage_terms`, `stage_field_lock`): samples passive roles
-  once at `t_start`, evaluates `column_anomaly` over `depth_from` via
-  `ColumnSource` and active stream samples at the stage position and time
-  (rotated into the tracking frame), held passive samples, `AddDriver`s in
-  module order with physical `u_base`, the guard `select(S == 0, U, U + S)` and
-  failure rule, and any field-kind velocity lock (`FieldLockTerms`,
-  `_stream_masked_stage` incl. `lock_thick`/`lock_thick_ok`, `_field_lock_select`). Notes:
+  `column_payload`, `column_stretch`, `column_table_of`, `outside_grid`,
+  `StreamStops`, `ColumnSource`, `ActiveSource`, `VelocityTerms`, `stage_terms`,
+  `stage_field_lock`): samples passive roles once at `t_start`, evaluates
+  `column_anomaly` over `depth_from` via `ColumnSource` and active stream
+  samples at the stage position and time (rotated into the tracking frame), held
+  passive samples, `AddDriver`s in module order with physical `u_base`, the
+  guard `select(S == 0, U, U + S)` and failure rule, and any field-kind velocity
+  lock (using `numerics/ice_drift.py:FieldLockTerms`, `_stream_masked_stage`
+  incl. `lock_thick`/`lock_thick_ok`, and `_field_lock_select`). Notes:
   [engine.md](../engine.md).
 - **`engine/primary_cadence.py`** — the warning on the record interval
   of a field of the run's own output that is longer than a module sets (`PrimaryAxis`,

@@ -55,7 +55,7 @@ module, per record (such as \code{w\_sink} from \code{modules.buoyancy}) or once
 written in geographic coordinates, un-rotated from any computational frame (\cref{ch:frame}). Where nothing
 applies the arrays hold a fill value: a missing value (NaN) for positions, velocities, sampled fields, written
 floating-point module properties and
-release variables, the netCDF default fill for integer module properties, and zero (no failure) for the failure reason; the rows of particles not yet released are
+release variables, the netCDF default fill for integer module properties, and zero (no failure) for the failure reason (fill 0 in Zarr; NetCDF omits \code{\_FillValue} and writes explicit zeros so xarray does not mask \code{NONE}); the rows of particles not yet released are
 missing values, and so are those of an expired particle after the one record that shows its final position.
 Unlike sampled forcing fields (which are finite only for mobile \code{ALIVE} or \code{SURFACED} particles), a
 written per-record module property (\code{PropertySpec.to\_write=True}, declared up front before the first record
@@ -138,8 +138,8 @@ names no coordinates. \code{vel\_w} is the rate of depth change, positive down, 
 dia-sigma flux (\cref{ch:vertical}); where the layers move with the sea surface it is the flow through them
 (\cref{sec:vert-moving}). All components have the same sign in forward and
 backward runs (the integrators carry $\tdir$ times the velocity; the record removes the factor). Without physics modules they are
-the velocity of the water. With windage, Stokes drift or an ice velocity, \code{vel\_u} and \code{vel\_v} are the velocity that moved
-the particle, and \code{vel\_w} never holds its own sinking, rising or swimming speed; the \code{long\_name} of each variable says
+the velocity of the water (including the eddy-induced velocity when \conf{data.eddy\_velocity} is set, recorded in the global attribute \code{eddy\_velocity} rather than in \code{long\_name}). With windage, Stokes drift, icebergs or an ice velocity, \code{vel\_u} and \code{vel\_v} are the velocity that moved
+the particle (and \code{vel\_w} is missing for floating icebergs), and \code{vel\_w} never holds a particle's own sinking, rising or swimming speed; the \code{long\_name} of each variable says
 which of these it is. A velocity component is
 written only where the particle moved with it through the whole step: \code{vel\_u} and \code{vel\_v} where
 the particle was in the mobile set (\code{ALIVE} or \code{SURFACED}) after the release activation and before
@@ -202,21 +202,21 @@ refused, and a store is reopened only with the precision it was written with; \c
 integrator, the step, the mesh type, the direction, the start index and step count, whether the run is
 three-dimensional and time-interpolated, the temporal reconstruction and time averaging, the engine version,
 the exact-anchor flag and the resolved grid-hash cell with the rule that chose it (\cref{sec:loc-cell}); in
-three dimensions the vertical-velocity combine and sign convention. Options that are off by default add their
+three dimensions the vertical-velocity scheme and sign convention (\code{w\_interp}, \code{w\_positive} and \code{w\_contract}; on side-velocity meshes only \code{w\_positive}, and only when $\Wvel$ comes from the files, plus \code{w\_source} whenever \conf{mode.w\_source} is set). Options that are off by default add their
 parameters only when they are on --- pulses, the release dates (\code{release\_dates}), the maximum age
 (\code{max\_age\_days} and the resolved \code{max\_age\_steps}), diffusion, beaching, the adaptive scheme's tolerance, periodic
 windows, sampling, a non-default horizontal scheme or element search, single-precision fields, read-ahead and
 the rotation angles --- so that an output written with the defaults carries none of them. When a reader
 provides \fn{mesh\_layout}, the output records that summary as the global attribute \code{mesh\_layout},
-and a three-dimensional side-velocity run records \code{partial\_cells} (\code{"shrunk"} or \code{"porous"}). A run whose layers move with the sea surface adds
+and a three-dimensional z-level side-velocity run records \code{partial\_cells} (\code{"shrunk"} or \code{"porous"}). A run whose layers move with the sea surface adds
 \code{moving\_layers = "yes"} and \code{side\_thickness} (\code{files}, \code{layer} or \code{column}), and the variable \code{z} has the
 comment ``metres below the moving surface''. A run is repeated
 from these attributes; the recorded grid-hash cell, for instance, can be pinned to reproduce the anchors of
 an earlier run. Two of them concern the additions of \cref{sec:vert-uvdepth,sec:input-timeavg}. A run with
 \conf{mode.uv\_vertical: linear} has the global attribute \code{uv\_vertical = "linear"}, and a run in
 the default layer mode has no such attribute, so its output is unchanged. The attribute is the proof that
-the option was on: a misspelled key has no effect, like every unknown key (a warning at load lists it), and
-leaves no attribute behind. A FESOM~1.4 run, whose velocities are always depth-linear and which refuses the option, has no
+the option was on: a misspelled key in the base sections has no effect (a warning at load lists it) and
+leaves no attribute behind (while \conf{data.aux\_streams}, \conf{data.maps}, \conf{data.eddy\_velocity}, \conf{modules} and \conf{statistics} refuse unknown keys). A FESOM~1.4 run, whose velocities are always depth-linear and which refuses the option, has no
 \code{uv\_vertical} attribute; its time averaging reads \code{"resolved\_by\_reader"}. A run with the
 stamp options writes each of \conf{data.time\_stamp}, \conf{data.time\_window} and
 \conf{data.time\_offset} that is set as a string attribute without the \code{data.} prefix

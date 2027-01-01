@@ -191,7 +191,7 @@ Index of the store pages: [in-run-statistics.md](in-run-statistics.md).
   no `steps_in_window`). Strict eligibility gives the denominator identity at every
   age `k`: `no_cohort[k]` (if `cohort` in `by`) + `no_field[k]` (if `field_index` in
   `by`, particles with no finite `across` entry at release, `k0 == -1`) +
-  `ended[k, :, <by>]` (`beached` or `outside` AT age `k`; a particle beached at an
+  `ended[k, :, <by>]` (`beached`, `outside`, or `expired` with `time.max_age_days`, AT age `k`; a particle beached at an
   earlier age and resuspended by a later one is in `ended` at the earlier age and in
   the blocks at the later age) + `n_<block> + invalid_<block> + beyond_<block>` for
   each enabled block (`disp`, `field`, `vel`, `davis`). Late-released particles that

@@ -88,7 +88,7 @@ currents on elements and `uv_interp` into one text. `probed` is the layout of th
 dimensions are known only there. All of them pass icebergs alone. `readers/fesom2.py:_warn_of_unknown_ice` looks once,
 at the first 3-D record, for the zeros of ice that the mesh file does not name. `ice_shelf_line` prints the line `Ice shelves:`,
 `seedcheck.check_seeds(ceiling=)` counts the seeds in the ice. `statistics/velocity.py:FlowSampler.velocity` gives NaN
-above the top of an element. The older `numerics.vertical_uv.refuse_elem_cavities` still guards the element table of
+above the top of an element. `numerics.vertical_uv.refuse_elem_cavities` guards the element table of
 depth-linear currents for direct callers.
 
 ## Traps

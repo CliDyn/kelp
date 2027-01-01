@@ -56,18 +56,7 @@ import numpy as np
 
 from .config import GridSpec, LabelsSpec, band_label_size
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    prange = range
+from .._numba import HAS_NUMBA, njit, prange
 
 __all__ = [
     "wrap180", "geographic_positions", "geographic_vectors", "ang2pix_nest", "pix2ang_nest",

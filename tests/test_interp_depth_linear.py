@@ -669,7 +669,7 @@ def test_python_fallback_bitwise(placement, monkeypatch):
         ref = ip.interp_barycentric(st, mesh, vel, nn, -1.0, 0, **kw)
         _check_mixed_values(-ref[0], -ref[1], placement)
         with monkeypatch.context() as mp:
-            mp.setattr(ip, "HAS_NUMBA", False)
+            mp.setattr(ip, "_loop_interp_bary_dl", ip._loop_interp_bary_dl.py_func)
             got = ip.interp_barycentric(st, mesh, vel, nn, -1.0, 0, **kw)
         for a, b, name in zip(got, ref, ("U", "V", "ok")):
             assert_bitwise(a, b, f"{name} fallback {kw and 'elems'}")

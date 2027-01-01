@@ -147,8 +147,6 @@ References
 - Wagner, T. J. W., R. W. Dell and I. Eisenman (2017a), J. Phys. Oceanogr. 47, 1605-1616.
 - Wagner, T. J. W., A. A. Stern, R. W. Dell and I. Eisenman (2017b), Ocean Modelling 117, 88-96.
 - Weeks, W. F. and W. J. Campbell (1973), J. Glaciol. 12(65), 207-233.
-
-This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
 from __future__ import annotations
 
@@ -164,6 +162,7 @@ import numpy as np
 from kelp.api import ops, seawater
 from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, Preflight, PropertySpec,
                       Resources, RunShape)
+from kelp.modules._settings import _flag, _is_bool
 
 __all__ = ["KERNEL_FUNCTIONS", "KEYS", "MODULE_ID", "Iceberg", "foot_factor",
            "fragment_factor", "fragment_length", "iceberg_book", "iceberg_book_england",
@@ -784,10 +783,6 @@ _SEED_COLUMN_MIN = 7
 _SEED_LIMIT = 2 ** 64
 
 
-def _is_bool(value) -> bool:
-    return isinstance(value, (bool, np.bool_))
-
-
 def _real(key: str, value, valid: str, holds: Callable[[float], bool]) -> float:
     """A finite real number (a boolean refused) for which ``holds`` is true, as a float."""
     if not _is_bool(value) and isinstance(value, numbers.Real):
@@ -819,12 +814,6 @@ def _per_berg(valid: str, holds: Callable[[float], bool]) -> Callable[[str, Any]
 def _size(key: str) -> Callable[[str, Any], Any]:
     lo, hi = SIZE_RANGES[key]
     return _per_berg(f"a number in [{lo:.0f}, {hi:.0f}] (m)", lambda x: lo <= x <= hi)
-
-
-def _flag(key: str, value) -> bool:
-    if not _is_bool(value):
-        raise ValueError(f"{key}: {value!r}; valid: true or false")
-    return bool(value)
 
 
 def _one_of(*valid: str) -> Callable[[str, Any], str]:

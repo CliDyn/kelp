@@ -54,7 +54,7 @@ A complete file with vertical mixing and samples: `examples/config_roms.yaml`.
 ## Traps
 
 - **Time step.** About a tenth of a cell at the strong speeds. `kelp info` warns (`is long for this grid`) only when particles cross whole cells in more than 1 % of them, and names a better step; silence does not mean a good step (`docs/roms/time_step.md` §5 has the errors).
-- **Depth counts from the moving surface.** The largest seed depth is `h + zeta` of the first record, not `h`: a seed below the bed at low water never moves. Take the bed from `FlowSampler.bed_depth` (kelp-run, step 2; it needs `time.start_date` and no `windage`, `stokes` or `oil` in the configuration: give it a copy), also for "1 m above the bed". Read `below the floor` in the line `Seeds:`.
+- **Depth counts from the moving surface.** The largest seed depth is `h + zeta` of the first record, not `h`: a seed below the bed at low water never moves. Take the bed from `FlowSampler.bed_depth` (kelp-run, step 2; it needs `time.start_date` and no `windage`, `stokes`, `oil`, `iceberg` or `sea_ice` in the configuration: give it a copy), also for "1 m above the bed". Read `below the floor` in the line `Seeds:`.
 - **Cells that fall dry** (`WET_DRY`) need no key; a particle in one waits for the water and stays `alive`. To mark it `beached` while it lies dry: beaching with `criteria: [on_failure, depth]`, `dry_mask_var: dry_rho`, `resuspension: auto`, `min_wet_steps: 1` (`docs/roms/layers.md` §4).
 - **The layers always move with `zeta`.** There is no `mesh.moving_layers` here. `z` of a drifting particle changes with the tide and over a slope.
 - **`w` of the files is not used and must not be**: it holds the motion along the sloping layers. `data.ncinput_w` and `mode.var_w` are refused.

@@ -8,9 +8,6 @@ when |raw dlon| > 180), so off-seam arithmetic stays bit-identical — the
 existing golden/regression pins are the off-seam proof; these tests pin
 the seam via translation invariance: the same mesh + field built at the
 seam and 30 deg away must interpolate identically.
-
-The legacy Fortran-parity kernel (_interp_leastsq_core_fortran) is
-deliberately NOT fixed — its purpose is bitwise comparison with Fortran.
 """
 import numpy as np
 import pytest

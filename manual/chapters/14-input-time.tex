@@ -77,7 +77,8 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     layer variables; in three dimensions every vertical axis is checked against the full interface
     table, and a mismatch is refused (\cref{sec:vert-coord}). The meridional and the vertical velocity
     may come from separate stores (\conf{data.ncinput\_v}, \conf{ncinput\_w}, one store each), and the
-    sampled scalars and the beaching dry mask from one or more stores named by
+    sampled scalars (\conf{mode.sample\_vars}, \conf{statistics.variables}), \conf{diffusion.var\_kh},
+    \conf{diffusion.var\_az} and the beaching dry mask from one or more stores named by
     \conf{data.ncinput\_scalars}; \conf{data.ncinput} is then the store of $u$. Every separate store must
     have the time axis, the grid and the cells of that store, only the variables the run reads are joined,
     and a joined variable without data at a record the run reaches stops the run at that record.
@@ -179,7 +180,7 @@ remaining files of a directory) is matched to the velocity records by time stamp
 refused, and a finer one that contains every velocity stamp is thinned to them with a warning. A
 mixed-cadence selection is easy to write and is caught only when the forcing is opened, not when the
 configuration is read. The FESOM~1.4 reader applies the rule to the records it resolves: every consumed
-variable must have exactly the records of $u$ (\cref{sec:input-timeavg}).
+variable (except \conf{diffusion.var\_az}, which is blended linearly onto the instants of $u$) must have exactly the records of $u$ (\cref{sec:input-timeavg}).
 
 \begin{figure}[t]
 \centering
@@ -212,7 +213,7 @@ The snapshot times are converted to seconds from the first record. A datetime ax
 and their abbreviations) is scaled by that unit. An index axis $0,1,\dots,N-1$ without units is \emph{not}
 taken as time; any other numeric axis without units is read as seconds. The snapshot spacing is the common difference when all differences agree to $10^{-3}$, and
 \conf{numerics.dt} defaults to it. In the discrete mode \conf{numerics.dt} must equal that spacing, and an
-irregular axis is refused; the interpolated mode accepts both. When the axis cannot be decoded, \conf{numerics.file\_dt} supplies the
+irregular axis is refused (pure sea-ice runs check only the traversed window); the interpolated mode accepts both. When the axis cannot be decoded, \conf{numerics.file\_dt} supplies the
 spacing and the axis becomes $t_i=i\,\Delta t_{\text{file}}$; without either, the interpolated mode of
 \cref{sec:temp-modes} is refused before the output file is created.
 
@@ -265,7 +266,7 @@ Forcing is often stored as time averages --- daily or monthly means --- and the 
 the snapshots correctly on the time axis. The key \conf{time\_averaging} declares whether the fields are
 averages (\conf{mean}) or instantaneous samples (\conf{instant}). For averaged fields, whose file timestamps
 conventionally mark the \emph{end} of each averaging window, the engine shifts each timestamp to the window
-\emph{midpoint}, $\tilde t_i=(t_{i-1}+t_i)/2$ and $\tilde t_0=t_0-(t_1-t_0)/2$, before it is used for temporal
+\emph{midpoint}, $\tilde t_i=(t_{i-1}+t_i)/2$ and $\tilde t_0=t_0-(t_1-t_0)/2$ (or back by half the file's declared \code{time\_averaging\_window}, as on Oceananigans, including a single record), before it is used for temporal
 reconstruction, so that a daily-mean field is treated as representative of the middle of its day. Instantaneous
 fields are used unshifted. We recommend setting this key explicitly: when it is omitted the engine warns (using the reader's declared
 \code{time\_stamp\_hint} when present, or a general message otherwise) and uses the reader's declared
@@ -284,7 +285,7 @@ NEMO: its output server XIOS stamps a mean at the \emph{centre} of the averaging
 same convention. Such means need \conf{data.time\_stamp: centre} and \conf{data.time\_window} (for example
 \conf{calendar\_month} or \code{"5 d"}) in place of \conf{time\_averaging}; under \conf{mean} every record lies half a
 window early. The run and \code{kelp info} warn of this (\fn{centred\_mean\_text}) where the time bounds of the
-first file show stamps at the centre or, for files without bounds, where the reader declares it, as the NEMO and ROMS readers do.
+first file show stamps at the centre or, for files without bounds, where the reader declares it, as the NEMO, MOM6 and ROMS readers do.
 The published means of ECCO v4r4 are stamped at the centre too, although MITgcm itself stamps the end. An MITgcm run without
 \conf{data.time\_averaging} on such files is refused; it needs \conf{time\_stamp: centre} and \conf{time\_window: calendar\_month}.
 
@@ -318,7 +319,7 @@ of this; it serves raw output of a job that started at a time of day other than 
 early by that time of day, and for raw-writer files it must lie in $[0,\SI{24}{\hour})$. Calendar windows are
 computed exactly in the files' calendar, and with a calendar window a stamp that does not sit where
 \conf{data.time\_stamp} puts it --- on a boundary of the window, or at its centre --- is refused. A window is never estimated from the spacing of neighbouring stamps, every record the source says must
-exist has to be present --- a gap, a missing month or file, refuses the run --- and every consumed variable
+exist has to be present --- a gap, a missing month or file, refuses the run --- and every consumed variable (except \conf{diffusion.var\_az}, which is blended linearly onto the instants of $u$)
 must resolve to exactly the records of $u$, the same instants and windows to within \SI{1}{\milli\second}. The
 last rule is the reader's form of the single-cadence requirement of \cref{sec:input-cadence}: the default raw
 output, which writes \code{zos} daily and the velocities monthly, is refused, and the message suggests leaving

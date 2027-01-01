@@ -104,8 +104,8 @@ only when the labels have one.
     denominator across the applicable `count`, `outside`, `ended` and `no_cohort`
     outputs), `regions` (`labels` and `source_labels`), and `along_path`
     (`exposure.labels`). Refused at parse time by `sums`, `field_events`,
-    `horizon_crossings` (`area.labels`), `cohorts.release_label`, and as `entry_labels`
-    of another derived label.
+    `field_excursions`, `horizon_crossings` (`area.labels`), `cohorts.release_label`,
+    and as `entry_labels` of another derived label.
   - **Compatibility and provenance:** the compatibility record stores
     `{"grid": ..., "derived": {"field": ..., "band_km": ..., "combine": ..., "entry_labels": ...}}`;
     each item using a derived label stamps `derived_label_sha256` as a

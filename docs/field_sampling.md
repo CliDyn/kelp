@@ -250,7 +250,7 @@ The raw fields come from each reader's `read_scalar_fields` method
 `src/kelp/readers/healpix.py`,
 `src/kelp/readers/nemo/reader.py` (C-grid: the T-cell, linear in depth, `nemo/vertical_and_mixing.md` §5),
 `src/kelp/readers/mitgcm/reader.py` (cell centre, linear in depth, `mitgcm/vertical_and_sampling.md` §5), and the readers
-of Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre` in the same way; the HEALPix pixel geometry refuses sampling in v1;
+of Oceananigans, MOM6, ICON-O, ROMS and `lonlat_centre` in the same way; the HEALPix pixel geometry refuses sampling;
 the FESOM 1.4 reader returns 3-D scalars `(K, N)` on the levels, filled below
 each bed with the column's last value). It reads
 the named node-based variables for one timestep and trims the vertical

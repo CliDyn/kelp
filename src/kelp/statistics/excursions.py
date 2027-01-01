@@ -63,31 +63,15 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from . import clock as _clock
+from .base import _HAVE_NUMBA as HAS_NUMBA
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
-                   StepView, register_item, scatter_add)
-from .clock import StatsClock, Windows, age_seconds
+                   StepView, _coord_dims, _strides, njit, prange, register_item, scatter_add)
+from .clock import StatsClock, Windows
 from .config import ItemSpec, check_label_per_entry
-from .field_events import (_ALIVE, _BEACHED, _EXPIRED, _OUTSIDE, LevelSets, _class_values,
-                           _crossing_eligible, _group_values, _n_classes, _n_cohorts,
-                           _n_groups, _require_group, _require_hash_class, _require_weight_q,
-                           _strides, band_of, build_level_sets, step_events)
+from .field_events import (_ALIVE, _BEACHED, _EXPIRED, _OUTSIDE, LevelSets, _crossing_eligible,
+                           _step_points, band_of, build_level_sets, step_events)
 from .fields import FieldInput
-from .lines import segment_points
 from .quantities import Quantity
-
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    prange = range
 
 __all__ = [
     "BEGIN_KINDS", "END_CAUSES", "END_CAUSES_EXPIRY", "SIDES", "SIDE_CONVENTION",
@@ -407,7 +391,6 @@ class FieldExcursions(Statistic):
         self._is_level_value = np.zeros(n_vals, dtype=bool)
         self._is_level_value[self._level_value.astype(np.int64)] = True
 
-        self._ctx: Optional[RunContext] = None
         self._dims: Dict[str, Tuple[str, ...]] = {}
         self._stride: Dict[str, int] = {}
         self._arrays: Dict[str, np.ndarray] = {}
@@ -466,43 +449,13 @@ class FieldExcursions(Statistic):
                cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
                track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
         del three_d, track_reason
-        sp, inp = self.spec, self.inputs
-        dims: List[str] = []
-        shape: List[int] = []
-        for key in sp.by:
-            if key == "field":
-                dims.append("field")
-                shape.append(self._n_entries())
-            elif key == "level":
-                dims.append("level")
-                shape.append(len(self._levels))
-            elif key in ("side", "release_side"):
-                dims.append(key)
-                shape.append(2)
-            elif key == "label":
-                dims.append("label")
-                shape.append(int(inp.labels[sp.labels].n_labels))
-            elif key == "depth":
-                dims.append("depth")
-                shape.append(int(inp.depth_bins[sp.depth_bins].n))
-            elif key == "window":
-                dims.append("window")
-                shape.append(int(windows[sp.window].keys.size))
-            elif key == "cohort":
-                dims.append("cohort")
-                shape.append(_n_cohorts(cohort_table, self.name))
-            elif key == "age":
-                dims.append("age")
-                shape.append(int(inp.age_bins[sp.age_bins].n))
-            elif key == "group":
-                dims.append("group")
-                shape.append(_n_groups(inp, self.name))
-            elif key == "class":
-                dims.append("class")
-                shape.append(_n_classes(inp, self.name))
-            else:
-                raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
-                                 f"available for a {self.type} item")
+        own = {"field": self._n_entries(), "level": len(self._levels), "side": 2,
+               "release_side": 2}
+        if self._labelled:
+            own["label"] = int(self.inputs.labels[self.spec.labels].n_labels)
+        dims: List[str] = list(self.spec.by)
+        shape: List[int] = [own[key] if key in own
+                            else self._by_key_size(key, windows, cohort_table) for key in dims]
         dims += ["begin", "end", "duration", "offset"]
         shape += [len(BEGIN_KINDS), len(self._end_causes()), len(self._edges_days) - 1,
                   len(self._offsets) + 1]
@@ -543,14 +496,7 @@ class FieldExcursions(Statistic):
     def accumulators_for(self, weight_term: int, clock: StatsClock, scope_steps: int,
                          quantities: Mapping[str, Quantity]) -> List[Accumulator]:
         del scope_steps, quantities
-        sp = self.spec
-        bounds: List[int] = []
-        if "window" in sp.by and sp.window is not None:
-            bounds.append(_clock.window_step_bound(self.inputs.window_specs[sp.window], clock))
-        if "age" in sp.by and sp.age_bins is not None:
-            bounds.append(_clock.age_step_bound(self.inputs.age_bins[sp.age_bins], clock.dt))
-        sb: Optional[int] = min(bounds) if bounds else None
-        return self._build_accumulators(weight_term, sb)
+        return self._build_accumulators(weight_term, self._step_bound(self.spec.by, clock))
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -570,12 +516,7 @@ class FieldExcursions(Statistic):
                                   self._field_name, f"statistics item {self.name!r}")
         sh = self.shapes(windows=ctx.windows, cohort_table=ctx.cohort_table,
                          three_d=ctx.three_d, track_reason=ctx.track_reason)
-        if "group" in self.spec.by:
-            _require_group(self.name, ctx)
-        if "class" in self.spec.by:
-            _require_hash_class(self.name, ctx)
-        if self._weighted:
-            _require_weight_q(self.name, ctx)
+        self._require_run_columns(ctx, self._weighted)
         self._ctx = ctx
         self._dims = {name: dims for name, (dims, _shape) in sh.items()}
         self._stride = dict(zip(sh["intervals"][0], _strides(sh["intervals"][1])))
@@ -631,11 +572,6 @@ class FieldExcursions(Statistic):
                     f"statistics item {self.name!r}: the restart state's {key!r} has the shape "
                     f"{a.shape}; valid: {want} {what}")
             setattr(self, attr, np.array(a, dtype=dt, order="C"))
-
-    def _require(self) -> RunContext:
-        if self._ctx is None:
-            raise RuntimeError(f"statistics item {self.name!r}: start() was not called")
-        return self._ctx
 
     # -- step update -------------------------------------------------------
 
@@ -716,9 +652,7 @@ class FieldExcursions(Statistic):
         if need_pos and ev.particle.size:
             lvl = np.flatnonzero(self._is_level_value[ev.value.astype(np.int64)])
             if lvl.size:
-                plon, plat, pz = segment_points(
-                    view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1,
-                    cand[ev.particle[lvl]], ev.frac[lvl])
+                plon, plat, pz = _step_points(view, cand[ev.particle[lvl]], ev.frac[lvl])
                 ev_z[lvl] = pz
                 if labelled:
                     ev_lab[lvl] = self._labels_at(e, plon, plat)
@@ -760,7 +694,7 @@ class FieldExcursions(Statistic):
 
     def _bin_ends(self, view: StepView, e: int, g: int, buf: _EndBuffers,
                   ev_z: np.ndarray) -> None:
-        ctx, sp, inp = self._ctx, self.spec, self.inputs
+        ctx, sp = self._ctx, self.spec
         part = buf.part
         n = int(part.size)
         cause = buf.cause.astype(np.int64)
@@ -791,22 +725,9 @@ class FieldExcursions(Statistic):
                 at_cross = cause == _END_CROSSING
                 if at_cross.any():
                     z_end[at_cross] = ev_z[buf.ev[at_cross]]
-                idx = inp.depth_bins[sp.depth_bins].index(z_end).astype(np.int64, copy=False)
-            elif key == "window":
-                idx = ctx.windows[sp.window].index(
-                    ctx.clock.time(gfull, buf.ef)).astype(np.int64, copy=False)
-            elif key == "age":
-                idx = inp.age_bins[sp.age_bins].index(
-                    age_seconds(gfull, buf.ef, ctx.release_step[part], ctx.clock.dt)
-                ).astype(np.int64, copy=False)
-            elif key == "cohort":
-                idx = ctx.cohort[part].astype(np.int64, copy=False)
-            elif key == "group":
-                idx = ctx.group[part].astype(np.int64, copy=False)
-            elif key == "class":
-                idx = ctx.hash_class[part].astype(np.int64, copy=False)
-            else:  # pragma: no cover
-                raise ValueError(f"statistics item {self.name!r}: unexpected by key {key!r}")
+                idx = self.inputs.depth_bins[sp.depth_bins].index(z_end).astype(np.int64, copy=False)
+            else:
+                idx = self._by_key_index(key, gfull, buf.ef, part)
             flat += idx * st[key]
             bad |= idx < 0
         flat += buf.bkind.astype(np.int64) * st["begin"]
@@ -838,7 +759,7 @@ class FieldExcursions(Statistic):
                 for name, arr in self._arrays.items()}
 
     def coords(self) -> Dict[str, np.ndarray]:
-        ctx = self._require()
+        self._require()
         offs = np.array(self._offsets, dtype=np.float64)
         edges = np.array(self._edges_days, dtype=np.float64)
         out: Dict[str, np.ndarray] = {
@@ -852,40 +773,15 @@ class FieldExcursions(Statistic):
             "offset_lo": np.concatenate([[0.0], offs]),
             "offset_hi": np.concatenate([offs, [np.inf]]),
         }
-        sp, inp = self.spec, self.inputs
-        for key in sp.by:
+        for key in self.spec.by:
             if key in ("side", "release_side"):
                 out[key] = np.array(SIDES, dtype=str)
-            elif key == "depth":
-                d = inp.depth_bins[sp.depth_bins].edges
-                out["depth_lo"], out["depth_hi"] = d[:-1].copy(), d[1:].copy()
-            elif key == "label":
-                lab = inp.labels[sp.labels]
-                out["label"] = np.arange(lab.n_labels, dtype=np.int32)
-                if lab.names is not None:
-                    out["label_name"] = np.array(lab.names, dtype=str)
-            elif key == "window":
-                w = ctx.windows[sp.window]
-                out["window"] = w.keys.copy()
-                out["window_start"] = w.start.copy()
-                out["window_end"] = w.end.copy()
-            elif key == "cohort":
-                for col, v in ctx.cohort_table.items():
-                    out[col] = np.asarray(v).copy()
-            elif key == "age":
-                a = inp.age_bins[sp.age_bins].edges_days
-                out["age_lo_days"], out["age_hi_days"] = a[:-1].copy(), a[1:].copy()
-            elif key == "group":
-                out["group"] = _group_values(inp, self.name)
-            elif key == "class":
-                out["class"] = _class_values(inp, self.name)
+            else:
+                out.update(self._by_key_coords(key))
         return out
 
     def coord_dims(self) -> Dict[str, str]:
-        ctx = self._require()
-        cohort_cols = set(ctx.cohort_table or ()) if "cohort" in self.spec.by else set()
-        return {name: ("cohort" if name in cohort_cols else _COORD_DIM[name])
-                for name in self.coords()}
+        return _coord_dims(self.coords(), self._ctx.cohort_table, self.spec.by, _COORD_DIM)
 
     def attrs(self) -> Dict[str, object]:
         self._require()

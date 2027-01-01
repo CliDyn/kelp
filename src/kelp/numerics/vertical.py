@@ -9,17 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:
-    HAS_NUMBA = False
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import njit, prange
 
 # Quad/tri vertex-weight dispatcher (njit->njit cross-module call, the house
 # pattern; diffusion.py already imports mesh kernels this way).  Used ONLY on
@@ -228,45 +218,19 @@ def _interp_w_linear_single(
     time_dir: float,
 ) -> float:
     """Linear interpolation of W between two bracketing z-level interfaces."""
-    K = z_levels.shape[0]
-    if K < 2:
-        return time_dir * w_field[0, node]
-
-    # Clamp to bounds
-    if z <= z_levels[0]:
-        return time_dir * w_field[0, node]
-    if z >= z_levels[K - 1]:
-        return time_dir * w_field[K - 1, node]
-
-    # Find bracket: z_levels[k] <= z < z_levels[k+1]
-    k = 0
-    for j in range(K - 1):
-        if z < z_levels[j + 1]:
-            k = j
-            break
-    else:
-        k = K - 2
-
-    dz = z_levels[k + 1] - z_levels[k]
-    if dz < 1e-12:
-        return time_dir * w_field[k, node]
-
-    alpha = (z - z_levels[k]) / dz
-    w_val = (1.0 - alpha) * w_field[k, node] + alpha * w_field[k + 1, node]
-    return time_dir * w_val
+    k, alpha = _w_bracket(z_levels, z)
+    return _w_at_bracket(w_field, node, k, alpha, time_dir)
 
 
 @njit(cache=True)
 def _w_bracket(z_levels: np.ndarray, z: float):
     """Vertical bracket ``(k, alpha)`` for linear interpolation at ``z``.
 
-    Decomposition of :func:`_interp_w_linear_single`'s branch structure
-    (TODO 6.4): ``alpha >= 0`` → lerp between interfaces ``k``/``k+1``;
+    ``alpha >= 0`` → lerp between interfaces ``k``/``k+1``;
     ``alpha = -1.0`` → take level ``k`` directly (surface/bottom clamp,
-    degenerate layer, or a single-interface column).  Composing with
-    :func:`_w_at_bracket` is bit-identical to the original function —
-    the bracket depends only on ``(z_levels, z)``, so callers evaluating
-    several NODES at the same depth compute it once.
+    degenerate layer, or a single-interface column).  The bracket depends
+    only on ``(z_levels, z)``, so callers evaluating several NODES at the
+    same depth compute it once.
     """
     K = z_levels.shape[0]
     if K < 2:
@@ -294,6 +258,13 @@ def _w_at_bracket(w_field: np.ndarray, node: int, k: int, alpha: float,
         return time_dir * w_field[k, node]
     return time_dir * ((1.0 - alpha) * w_field[k, node]
                        + alpha * w_field[k + 1, node])
+
+
+@njit(cache=True)
+def _w_at_node(w_field, z_levels, z, node, node_depths, time_dir):
+    """W of one node at depth ``z``, or at the node's bottom if that is higher."""
+    return _interp_w_linear_single(w_field, z_levels,
+                                   min(z, node_depths[node]), node, time_dir)
 
 
 @njit(parallel=True, cache=True)
@@ -545,18 +516,17 @@ def _interp_w_leastsq_single(
 
     if count < 3:
         # Fallback: nearest-node vertical interp (bottom-aware)
-        z_clamped = min(z, node_depths[node_idx])
-        w_val = _interp_w_linear_single(w_field, z_levels, z_clamped, node_idx, time_dir)
-        return w_val, False
+        return _w_at_node(w_field, z_levels, z, node_idx, node_depths,
+                          time_dir), False
 
     z0 = np.cos(yp * DEG2R) * SLM
     if z0 < 1.0:
         z0 = 1.0
 
-    # Particle's own vertical bracket, computed at most ONCE (TODO 6.4),
-    # lazily on the first unclamped neighbour (an all-clamped stencil —
-    # particle deeper than every neighbour's bottom — must not pay an
-    # unused extra O(K) search); every later unclamped neighbour reuses
+    # Particle's own vertical bracket, computed at most ONCE, lazily on
+    # the first unclamped neighbour (an all-clamped stencil — particle
+    # deeper than every neighbour's bottom — must not pay an unused
+    # extra O(K) search); every later unclamped neighbour reuses
     # it, clamped neighbours re-bracket at their own bottom depth.
     kp = -1
     ap = 0.0
@@ -602,11 +572,10 @@ def _interp_w_leastsq_single(
            - a12 * a21 * a33
            - a11 * a23 * a32)
 
-    # scale-relative singularity guard — see _interp_leastsq_core
+    # scale-relative singularity guard — see interpolate._plane_at_origin
     if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
-        z_clamped = min(z, node_depths[node_idx])
-        w_val = _interp_w_linear_single(w_field, z_levels, z_clamped, node_idx, time_dir)
-        return w_val, False
+        return _w_at_node(w_field, z_levels, z, node_idx, node_depths,
+                          time_dir), False
 
     inv = 1.0 / abs(det)
 
@@ -622,6 +591,92 @@ def _interp_w_leastsq_single(
 # ---------------------------------------------------------------------------
 # Horizontal interpolation: barycentric on containing element
 # ---------------------------------------------------------------------------
+
+# inline="always": as an ordinary function it costs the callers 5 %.
+@njit(cache=True, inline="always")
+def _containing_vertices(xp, yp, node_idx, nodes_lon, nodes_lat,
+                         node_to_elems, node_to_elems_count, elem_nodes):
+    """Vertices and weights of the element of the 1-ring that holds a point.
+
+    Returns ``(verts, wts, n)``: four vertices with the Wachspress weights
+    for a quad (smooth, independent of the vertex order), otherwise the
+    three of the fan triangle that holds the point with its barycentric
+    weights; ``n == 0`` when no element of the ring holds it.  The weights
+    are a tuple, so that a triangle allocates nothing for them.
+    """
+    DEG2R = 0.017453292519943295
+    R = 6371000.0  # R_EARTH_STANDARD used in mesh.py
+    max_v = elem_nodes.shape[1]
+    for k in range(int(node_to_elems_count[node_idx])):
+        e = int(node_to_elems[node_idx, k])
+        if e < 0:
+            continue
+
+        verts = np.empty(max_v, dtype=np.int32)
+        n_valid = 0
+        for v in range(max_v):
+            nd = int(elem_nodes[e, v])
+            if nd < 0:
+                continue
+            # Skip duplicate (tri stored as quad with repeated vertex)
+            if n_valid > 0 and nd == verts[0]:
+                continue
+            verts[n_valid] = nd
+            n_valid += 1
+
+        if n_valid < 3:
+            continue
+
+        # seam-safe origin: the raw vertex mean, or the first vertex plus the
+        # mean wrapped offset for an element straddling +-180
+        lon0 = _seam_safe_lon0(nodes_lon, verts, n_valid)
+        lat0 = 0.0
+        for v in range(n_valid):
+            lat0 += nodes_lat[verts[v]]
+        lat0 /= n_valid
+
+        cos_lat0 = np.cos(lat0 * DEG2R)
+
+        # Project vertices to local XY
+        vx = np.empty(n_valid, dtype=np.float64)
+        vy = np.empty(n_valid, dtype=np.float64)
+        for v in range(n_valid):
+            dlon = ((nodes_lon[verts[v]] - lon0 + 180.0) % 360.0) - 180.0
+            dlat = nodes_lat[verts[v]] - lat0
+            vx[v] = dlon * DEG2R * R * cos_lat0
+            vy[v] = dlat * DEG2R * R
+
+        dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
+        dlat_p = yp - lat0
+        px = dlon_p * DEG2R * R * cos_lat0
+        py = dlat_p * DEG2R * R
+
+        # Fan triangulation from vertex 0
+        for t in range(n_valid - 2):
+            i1 = t + 1
+            i2 = t + 2
+
+            ax, ay = vx[0], vy[0]
+            bx, by = vx[i1], vy[i1]
+            cx, cy = vx[i2], vy[i2]
+
+            denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+            if abs(denom) < 1e-14:
+                continue
+
+            w1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom
+            w2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom
+            w3 = 1.0 - w1 - w2
+
+            eps = -1e-6
+            if w1 >= eps and w2 >= eps and w3 >= eps:
+                if n_valid == 4:
+                    w = _polygon_weights(px, py, vx, vy, n_valid)
+                    return verts, (w[0], w[1], w[2], w[3]), 4
+                verts[1], verts[2] = verts[i1], verts[i2]
+                return verts, (w1, w2, w3, 0.0), 3
+    return np.empty(0, dtype=np.int32), (0.0, 0.0, 0.0, 0.0), 0
+
 
 @njit(cache=True)
 def _interp_w_barycentric_single(
@@ -641,127 +696,32 @@ def _interp_w_barycentric_single(
 ) -> tuple[float, bool]:
     """Barycentric interpolation of W inside the containing element.
 
-    Finds the containing element via local search, computes barycentric
-    weights on each sub-triangle (fan triangulation for quads), and
-    blends vertex W values.
+    Finds the containing element and its weights in the 1-ring
+    (:func:`_containing_vertices`) and blends the vertex W values.
 
     Returns ``(W, ok)``.  ``ok=False`` if no containing element found.
     """
-    SLM = 111120.0
-    DEG2R = 0.017453292519943295
-
-    n_elems = int(node_to_elems_count[node_idx])
-    if n_elems == 0:
-        z_clamped = min(z, node_depths[node_idx])
-        w_val = _interp_w_linear_single(w_field, z_levels, z_clamped, node_idx, time_dir)
-        return w_val, False
-
-    z0 = np.cos(yp * DEG2R) * SLM
-    if z0 < 1.0:
-        z0 = 1.0
-
-    max_v = elem_nodes.shape[1]
-
-    for k in range(n_elems):
-        e = int(node_to_elems[node_idx, k])
-        if e < 0:
-            continue
-
-        # Collect valid vertices
-        verts = np.empty(max_v, dtype=np.int32)
-        n_valid = 0
-        for v in range(max_v):
-            nd = int(elem_nodes[e, v])
-            if nd < 0:
-                continue
-            # Skip duplicate (tri stored as quad with repeated vertex)
-            if n_valid > 0 and nd == verts[0]:
-                continue
-            verts[n_valid] = nd
-            n_valid += 1
-
-        if n_valid < 3:
-            continue
-
-        # seam-safe origin: the raw vertex mean, or the first vertex plus the
-        # mean wrapped offset for an element straddling +-180 (2026-09-24)
-        lon0 = _seam_safe_lon0(nodes_lon, verts, n_valid)
-        lat0 = 0.0
-        for v in range(n_valid):
-            lat0 += nodes_lat[verts[v]]
-        lat0 /= n_valid
-
-        cos_lat0 = np.cos(lat0 * DEG2R)
-        R = 6371000.0  # R_EARTH_STANDARD used in mesh.py
-
-        # Project vertices to local XY
-        vx = np.empty(n_valid, dtype=np.float64)
-        vy = np.empty(n_valid, dtype=np.float64)
-        for v in range(n_valid):
-            dlon = ((nodes_lon[verts[v]] - lon0 + 180.0) % 360.0) - 180.0
-            dlat = nodes_lat[verts[v]] - lat0
-            vx[v] = dlon * DEG2R * R * cos_lat0
-            vy[v] = dlat * DEG2R * R
-
-        dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
-        dlat_p = yp - lat0
-        px = dlon_p * DEG2R * R * cos_lat0
-        py = dlat_p * DEG2R * R
-
-        # Fan triangulation from vertex 0
-        for t in range(n_valid - 2):
-            i0 = 0
-            i1 = t + 1
-            i2 = t + 2
-
-            ax, ay = vx[i0], vy[i0]
-            bx, by = vx[i1], vy[i1]
-            cx, cy = vx[i2], vy[i2]
-
-            denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
-            if abs(denom) < 1e-14:
-                continue
-
-            w1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom
-            w2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom
-            w3 = 1.0 - w1 - w2
-
-            eps = -1e-6
-            if w1 >= eps and w2 >= eps and w3 >= eps:
-                # Inside this sub-triangle. PERFORMANCE GATE: quads
-                # (n_valid == 4) go through the Wachspress dispatcher so
-                # all four vertices contribute and the result is smooth and
-                # vertex-order independent; triangles keep the inline scalar
-                # 3-vertex blend below (zero allocations, bit-identical).
-                if n_valid == 4:
-                    # Product-form Wachspress: no sentinel, valid on edges
-                    # and vertices too (guard chain removed 2026-07).
-                    wts = _polygon_weights(px, py, vx, vy, n_valid)
-                    acc = 0.0
-                    for vi in range(n_valid):
-                        nv = verts[vi]
-                        z_nv = min(z, node_depths[nv])
-                        acc += wts[vi] * _interp_w_linear_single(
-                            w_field, z_levels, z_nv, nv, time_dir)
-                    return acc, True
-
-                # Triangle path: inline blend.
-                n0 = verts[i0]; n1 = verts[i1]; n2 = verts[i2]
-
-                z0_n0 = min(z, node_depths[n0])
-                z0_n1 = min(z, node_depths[n1])
-                z0_n2 = min(z, node_depths[n2])
-
-                w_v0 = _interp_w_linear_single(w_field, z_levels, z0_n0, n0, time_dir)
-                w_v1 = _interp_w_linear_single(w_field, z_levels, z0_n1, n1, time_dir)
-                w_v2 = _interp_w_linear_single(w_field, z_levels, z0_n2, n2, time_dir)
-
-                return w1 * w_v0 + w2 * w_v1 + w3 * w_v2, True
-
-    # No containing element found — fallback (bottom-aware)
-    z_clamped = min(z, node_depths[node_idx])
-    w_val = _interp_w_linear_single(w_field, z_levels, z_clamped, node_idx, time_dir)
-    return w_val, False
+    verts, wts, n = _containing_vertices(
+        xp, yp, node_idx, nodes_lon, nodes_lat,
+        node_to_elems, node_to_elems_count, elem_nodes)
+    if n == 0:
+        # no containing element: the nearest node
+        return _w_at_node(w_field, z_levels, z, node_idx, node_depths,
+                          time_dir), False
+    if n == 3:
+        # written out: a sum that starts from 0.0 loses the sign of -0.0
+        w_v0 = _w_at_node(w_field, z_levels, z, verts[0], node_depths,
+                          time_dir)
+        w_v1 = _w_at_node(w_field, z_levels, z, verts[1], node_depths,
+                          time_dir)
+        w_v2 = _w_at_node(w_field, z_levels, z, verts[2], node_depths,
+                          time_dir)
+        return wts[0] * w_v0 + wts[1] * w_v1 + wts[2] * w_v2, True
+    acc = 0.0
+    for v in range(n):
+        acc += wts[v] * _w_at_node(w_field, z_levels, z, verts[v], node_depths,
+                                   time_dir)
+    return acc, True
 
 
 @njit(cache=True)
@@ -784,124 +744,33 @@ def _interp_w_bary_single_tinterp(
     node_to_elems_count: np.ndarray,
     elem_nodes: np.ndarray,
 ) -> tuple[float, bool]:
-    """Twin of :func:`_interp_w_barycentric_single` — identical
-    geometry, W reads time-blended inline (see the scalar-twins
-    block comment).  Returns ``(W, ok)``."""
-    SLM = 111120.0
-    DEG2R = 0.017453292519943295
-
-    n_elems = int(node_to_elems_count[node_idx])
-    if n_elems == 0:
-        z_clamped = min(z, node_depths[node_idx])
-        w_val = _interp_w_linear_single_tinterp(w_a, w_b, w_t, alpha0, alpha, z_levels, z_clamped, node_idx, time_dir)
-        return w_val, False
-
-    z0 = np.cos(yp * DEG2R) * SLM
-    if z0 < 1.0:
-        z0 = 1.0
-
-    max_v = elem_nodes.shape[1]
-
-    for k in range(n_elems):
-        e = int(node_to_elems[node_idx, k])
-        if e < 0:
-            continue
-
-        # Collect valid vertices
-        verts = np.empty(max_v, dtype=np.int32)
-        n_valid = 0
-        for v in range(max_v):
-            nd = int(elem_nodes[e, v])
-            if nd < 0:
-                continue
-            # Skip duplicate (tri stored as quad with repeated vertex)
-            if n_valid > 0 and nd == verts[0]:
-                continue
-            verts[n_valid] = nd
-            n_valid += 1
-
-        if n_valid < 3:
-            continue
-
-        # seam-safe origin: the raw vertex mean, or the first vertex plus the
-        # mean wrapped offset for an element straddling +-180 (2026-09-24)
-        lon0 = _seam_safe_lon0(nodes_lon, verts, n_valid)
-        lat0 = 0.0
-        for v in range(n_valid):
-            lat0 += nodes_lat[verts[v]]
-        lat0 /= n_valid
-
-        cos_lat0 = np.cos(lat0 * DEG2R)
-        R = 6371000.0  # R_EARTH_STANDARD used in mesh.py
-
-        # Project vertices to local XY
-        vx = np.empty(n_valid, dtype=np.float64)
-        vy = np.empty(n_valid, dtype=np.float64)
-        for v in range(n_valid):
-            dlon = ((nodes_lon[verts[v]] - lon0 + 180.0) % 360.0) - 180.0
-            dlat = nodes_lat[verts[v]] - lat0
-            vx[v] = dlon * DEG2R * R * cos_lat0
-            vy[v] = dlat * DEG2R * R
-
-        dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
-        dlat_p = yp - lat0
-        px = dlon_p * DEG2R * R * cos_lat0
-        py = dlat_p * DEG2R * R
-
-        # Fan triangulation from vertex 0
-        for t in range(n_valid - 2):
-            i0 = 0
-            i1 = t + 1
-            i2 = t + 2
-
-            ax, ay = vx[i0], vy[i0]
-            bx, by = vx[i1], vy[i1]
-            cx, cy = vx[i2], vy[i2]
-
-            denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
-            if abs(denom) < 1e-14:
-                continue
-
-            w1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom
-            w2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom
-            w3 = 1.0 - w1 - w2
-
-            eps = -1e-6
-            if w1 >= eps and w2 >= eps and w3 >= eps:
-                # Inside this sub-triangle. PERFORMANCE GATE: quads
-                # (n_valid == 4) go through the Wachspress dispatcher so
-                # all four vertices contribute and the result is smooth and
-                # vertex-order independent; triangles keep the inline scalar
-                # 3-vertex blend below (zero allocations, bit-identical).
-                if n_valid == 4:
-                    # Product-form Wachspress: no sentinel, valid on edges
-                    # and vertices too (guard chain removed 2026-07).
-                    wts = _polygon_weights(px, py, vx, vy, n_valid)
-                    acc = 0.0
-                    for vi in range(n_valid):
-                        nv = verts[vi]
-                        z_nv = min(z, node_depths[nv])
-                        acc += wts[vi] * _interp_w_linear_single_tinterp(w_a, w_b, w_t, alpha0, alpha, z_levels, z_nv, nv, time_dir)
-                    return acc, True
-
-                # Triangle path: inline blend.
-                n0 = verts[i0]; n1 = verts[i1]; n2 = verts[i2]
-
-                z0_n0 = min(z, node_depths[n0])
-                z0_n1 = min(z, node_depths[n1])
-                z0_n2 = min(z, node_depths[n2])
-
-                w_v0 = _interp_w_linear_single_tinterp(w_a, w_b, w_t, alpha0, alpha, z_levels, z0_n0, n0, time_dir)
-                w_v1 = _interp_w_linear_single_tinterp(w_a, w_b, w_t, alpha0, alpha, z_levels, z0_n1, n1, time_dir)
-                w_v2 = _interp_w_linear_single_tinterp(w_a, w_b, w_t, alpha0, alpha, z_levels, z0_n2, n2, time_dir)
-
-                return w1 * w_v0 + w2 * w_v1 + w3 * w_v2, True
-
-    # No containing element found — fallback (bottom-aware)
-    z_clamped = min(z, node_depths[node_idx])
-    w_val = _interp_w_linear_single_tinterp(w_a, w_b, w_t, alpha0, alpha, z_levels, z_clamped, node_idx, time_dir)
-    return w_val, False
-
+    """:func:`_interp_w_barycentric_single` with W time-blended inline
+    (see the scalar-twins block comment).  Returns ``(W, ok)``."""
+    verts, wts, n = _containing_vertices(
+        xp, yp, node_idx, nodes_lon, nodes_lat,
+        node_to_elems, node_to_elems_count, elem_nodes)
+    if n == 0:
+        # no containing element: the nearest node
+        return _interp_w_linear_single_tinterp(
+            w_a, w_b, w_t, alpha0, alpha, z_levels,
+            min(z, node_depths[node_idx]), node_idx, time_dir), False
+    if n == 3:
+        w_v0 = _interp_w_linear_single_tinterp(
+            w_a, w_b, w_t, alpha0, alpha, z_levels,
+            min(z, node_depths[verts[0]]), verts[0], time_dir)
+        w_v1 = _interp_w_linear_single_tinterp(
+            w_a, w_b, w_t, alpha0, alpha, z_levels,
+            min(z, node_depths[verts[1]]), verts[1], time_dir)
+        w_v2 = _interp_w_linear_single_tinterp(
+            w_a, w_b, w_t, alpha0, alpha, z_levels,
+            min(z, node_depths[verts[2]]), verts[2], time_dir)
+        return wts[0] * w_v0 + wts[1] * w_v1 + wts[2] * w_v2, True
+    acc = 0.0
+    for v in range(n):
+        acc += wts[v] * _interp_w_linear_single_tinterp(
+            w_a, w_b, w_t, alpha0, alpha, z_levels,
+            min(z, node_depths[verts[v]]), verts[v], time_dir)
+    return acc, True
 
 
 @njit(cache=True)
@@ -928,128 +797,37 @@ def _interp_w_bary_single_pchip4(
     node_to_elems_count: np.ndarray,
     elem_nodes: np.ndarray,
 ) -> tuple[float, bool]:
-    """Twin of :func:`_interp_w_barycentric_single` — identical
-    geometry, W reads time-blended inline (see the scalar-twins
-    block comment).  Returns ``(W, ok)``."""
-    SLM = 111120.0
-    DEG2R = 0.017453292519943295
-
-    n_elems = int(node_to_elems_count[node_idx])
-    if n_elems == 0:
-        z_clamped = min(z, node_depths[node_idx])
-        w_val = _interp_w_linear_single_pchip4(w_0, w_1, w_2, w_3, t0, t1, t2, t3, tq, z_levels, z_clamped, node_idx, time_dir)
-        return w_val, False
-
-    z0 = np.cos(yp * DEG2R) * SLM
-    if z0 < 1.0:
-        z0 = 1.0
-
-    max_v = elem_nodes.shape[1]
-
-    for k in range(n_elems):
-        e = int(node_to_elems[node_idx, k])
-        if e < 0:
-            continue
-
-        # Collect valid vertices
-        verts = np.empty(max_v, dtype=np.int32)
-        n_valid = 0
-        for v in range(max_v):
-            nd = int(elem_nodes[e, v])
-            if nd < 0:
-                continue
-            # Skip duplicate (tri stored as quad with repeated vertex)
-            if n_valid > 0 and nd == verts[0]:
-                continue
-            verts[n_valid] = nd
-            n_valid += 1
-
-        if n_valid < 3:
-            continue
-
-        # seam-safe origin: the raw vertex mean, or the first vertex plus the
-        # mean wrapped offset for an element straddling +-180 (2026-09-24)
-        lon0 = _seam_safe_lon0(nodes_lon, verts, n_valid)
-        lat0 = 0.0
-        for v in range(n_valid):
-            lat0 += nodes_lat[verts[v]]
-        lat0 /= n_valid
-
-        cos_lat0 = np.cos(lat0 * DEG2R)
-        R = 6371000.0  # R_EARTH_STANDARD used in mesh.py
-
-        # Project vertices to local XY
-        vx = np.empty(n_valid, dtype=np.float64)
-        vy = np.empty(n_valid, dtype=np.float64)
-        for v in range(n_valid):
-            dlon = ((nodes_lon[verts[v]] - lon0 + 180.0) % 360.0) - 180.0
-            dlat = nodes_lat[verts[v]] - lat0
-            vx[v] = dlon * DEG2R * R * cos_lat0
-            vy[v] = dlat * DEG2R * R
-
-        dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
-        dlat_p = yp - lat0
-        px = dlon_p * DEG2R * R * cos_lat0
-        py = dlat_p * DEG2R * R
-
-        # Fan triangulation from vertex 0
-        for t in range(n_valid - 2):
-            i0 = 0
-            i1 = t + 1
-            i2 = t + 2
-
-            ax, ay = vx[i0], vy[i0]
-            bx, by = vx[i1], vy[i1]
-            cx, cy = vx[i2], vy[i2]
-
-            denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
-            if abs(denom) < 1e-14:
-                continue
-
-            w1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom
-            w2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom
-            w3 = 1.0 - w1 - w2
-
-            eps = -1e-6
-            if w1 >= eps and w2 >= eps and w3 >= eps:
-                # Inside this sub-triangle. PERFORMANCE GATE: quads
-                # (n_valid == 4) go through the Wachspress dispatcher so
-                # all four vertices contribute and the result is smooth and
-                # vertex-order independent; triangles keep the inline scalar
-                # 3-vertex blend below (zero allocations, bit-identical).
-                if n_valid == 4:
-                    # Product-form Wachspress: no sentinel, valid on edges
-                    # and vertices too (guard chain removed 2026-07).
-                    wts = _polygon_weights(px, py, vx, vy, n_valid)
-                    acc = 0.0
-                    for vi in range(n_valid):
-                        nv = verts[vi]
-                        z_nv = min(z, node_depths[nv])
-                        acc += wts[vi] * _interp_w_linear_single_pchip4(w_0, w_1, w_2, w_3, t0, t1, t2, t3, tq, z_levels, z_nv, nv, time_dir)
-                    return acc, True
-
-                # Triangle path: inline blend.
-                n0 = verts[i0]; n1 = verts[i1]; n2 = verts[i2]
-
-                z0_n0 = min(z, node_depths[n0])
-                z0_n1 = min(z, node_depths[n1])
-                z0_n2 = min(z, node_depths[n2])
-
-                w_v0 = _interp_w_linear_single_pchip4(w_0, w_1, w_2, w_3, t0, t1, t2, t3, tq, z_levels, z0_n0, n0, time_dir)
-                w_v1 = _interp_w_linear_single_pchip4(w_0, w_1, w_2, w_3, t0, t1, t2, t3, tq, z_levels, z0_n1, n1, time_dir)
-                w_v2 = _interp_w_linear_single_pchip4(w_0, w_1, w_2, w_3, t0, t1, t2, t3, tq, z_levels, z0_n2, n2, time_dir)
-
-                return w1 * w_v0 + w2 * w_v1 + w3 * w_v2, True
-
-    # No containing element found — fallback (bottom-aware)
-    z_clamped = min(z, node_depths[node_idx])
-    w_val = _interp_w_linear_single_pchip4(w_0, w_1, w_2, w_3, t0, t1, t2, t3, tq, z_levels, z_clamped, node_idx, time_dir)
-    return w_val, False
-
+    """:func:`_interp_w_barycentric_single` with W time-blended inline
+    (see the scalar-twins block comment).  Returns ``(W, ok)``."""
+    verts, wts, n = _containing_vertices(
+        xp, yp, node_idx, nodes_lon, nodes_lat,
+        node_to_elems, node_to_elems_count, elem_nodes)
+    if n == 0:
+        # no containing element: the nearest node
+        return _interp_w_linear_single_pchip4(
+            w_0, w_1, w_2, w_3, t0, t1, t2, t3, tq, z_levels,
+            min(z, node_depths[node_idx]), node_idx, time_dir), False
+    if n == 3:
+        w_v0 = _interp_w_linear_single_pchip4(
+            w_0, w_1, w_2, w_3, t0, t1, t2, t3, tq, z_levels,
+            min(z, node_depths[verts[0]]), verts[0], time_dir)
+        w_v1 = _interp_w_linear_single_pchip4(
+            w_0, w_1, w_2, w_3, t0, t1, t2, t3, tq, z_levels,
+            min(z, node_depths[verts[1]]), verts[1], time_dir)
+        w_v2 = _interp_w_linear_single_pchip4(
+            w_0, w_1, w_2, w_3, t0, t1, t2, t3, tq, z_levels,
+            min(z, node_depths[verts[2]]), verts[2], time_dir)
+        return wts[0] * w_v0 + wts[1] * w_v1 + wts[2] * w_v2, True
+    acc = 0.0
+    for v in range(n):
+        acc += wts[v] * _interp_w_linear_single_pchip4(
+            w_0, w_1, w_2, w_3, t0, t1, t2, t3, tq, z_levels,
+            min(z, node_depths[verts[v]]), verts[v], time_dir)
+    return acc, True
 
 
 # ---------------------------------------------------------------------------
-# Time-aware scalar twins for the fused 3-D kernels (2026-08)
+# Time-aware scalar twins for the fused 3-D kernels
 #
 # The unfused RK path MATERIALIZES a stage velocity field
 # ``lerp(lerp(A, B, alpha0), T, alpha_k)`` (or the 4-snapshot PCHIP
@@ -1091,31 +869,11 @@ def _interp_w_linear_single_tinterp(
     z_levels: np.ndarray, z: float, node: int, time_dir: float,
 ) -> float:
     """Twin of :func:`_interp_w_linear_single` with inline time blending."""
-    K = z_levels.shape[0]
-    if K < 2:
-        return time_dir * _tblend_scalar(
-            w_a[0, node], w_b[0, node], w_t[0, node], alpha0, alpha)
-    if z <= z_levels[0]:
-        return time_dir * _tblend_scalar(
-            w_a[0, node], w_b[0, node], w_t[0, node], alpha0, alpha)
-    if z >= z_levels[K - 1]:
-        return time_dir * _tblend_scalar(
-            w_a[K - 1, node], w_b[K - 1, node], w_t[K - 1, node],
-            alpha0, alpha)
-    k = 0
-    for j in range(K - 1):
-        if z < z_levels[j + 1]:
-            k = j
-            break
-    else:
-        k = K - 2
-    dz = z_levels[k + 1] - z_levels[k]
-    if dz < 1e-12:
-        return time_dir * _tblend_scalar(
-            w_a[k, node], w_b[k, node], w_t[k, node], alpha0, alpha)
-    a = (z - z_levels[k]) / dz
+    k, a = _w_bracket(z_levels, z)
     w_lo = _tblend_scalar(w_a[k, node], w_b[k, node], w_t[k, node],
                           alpha0, alpha)
+    if a < 0.0:
+        return time_dir * w_lo
     w_hi = _tblend_scalar(w_a[k + 1, node], w_b[k + 1, node],
                           w_t[k + 1, node], alpha0, alpha)
     return time_dir * ((1.0 - a) * w_lo + a * w_hi)
@@ -1128,35 +886,12 @@ def _interp_w_linear_single_pchip4(
     z_levels: np.ndarray, z: float, node: int, time_dir: float,
 ) -> float:
     """Twin of :func:`_interp_w_linear_single` with inline PCHIP blending."""
-    K = z_levels.shape[0]
-    if K < 2:
-        return time_dir * _pchip_value_scalar(
-            w_0[0, node], w_1[0, node], w_2[0, node], w_3[0, node],
-            t0, t1, t2, t3, tq)
-    if z <= z_levels[0]:
-        return time_dir * _pchip_value_scalar(
-            w_0[0, node], w_1[0, node], w_2[0, node], w_3[0, node],
-            t0, t1, t2, t3, tq)
-    if z >= z_levels[K - 1]:
-        return time_dir * _pchip_value_scalar(
-            w_0[K - 1, node], w_1[K - 1, node], w_2[K - 1, node],
-            w_3[K - 1, node], t0, t1, t2, t3, tq)
-    k = 0
-    for j in range(K - 1):
-        if z < z_levels[j + 1]:
-            k = j
-            break
-    else:
-        k = K - 2
-    dz = z_levels[k + 1] - z_levels[k]
-    if dz < 1e-12:
-        return time_dir * _pchip_value_scalar(
-            w_0[k, node], w_1[k, node], w_2[k, node], w_3[k, node],
-            t0, t1, t2, t3, tq)
-    a = (z - z_levels[k]) / dz
+    k, a = _w_bracket(z_levels, z)
     w_lo = _pchip_value_scalar(
         w_0[k, node], w_1[k, node], w_2[k, node], w_3[k, node],
         t0, t1, t2, t3, tq)
+    if a < 0.0:
+        return time_dir * w_lo
     w_hi = _pchip_value_scalar(
         w_0[k + 1, node], w_1[k + 1, node], w_2[k + 1, node],
         w_3[k + 1, node], t0, t1, t2, t3, tq)
@@ -1200,16 +935,14 @@ def _interp_w_idw_single(
     )
 
     if count < 1:
-        z_clamped = min(z, node_depths[node_idx])
-        w_val = _interp_w_linear_single(w_field, z_levels, z_clamped, node_idx, time_dir)
-        return w_val, False
+        return _w_at_node(w_field, z_levels, z, node_idx, node_depths,
+                          time_dir), False
 
     z0 = np.cos(yp * DEG2R) * SLM
     if z0 < 1.0:
         z0 = 1.0
 
-    # Particle's own vertical bracket, computed lazily at most ONCE
-    # (TODO 6.4) — see _interp_w_leastsq_single for the reuse contract.
+    # Particle's own vertical bracket, computed lazily at most ONCE — see _interp_w_leastsq_single for the reuse contract.
     kp = -1
     ap = 0.0
 
@@ -1242,9 +975,8 @@ def _interp_w_idw_single(
         sum_wv += weight * w_val
 
     if sum_w < 1e-30:
-        z_clamped = min(z, node_depths[node_idx])
-        w_val = _interp_w_linear_single(w_field, z_levels, z_clamped, node_idx, time_dir)
-        return w_val, False
+        return _w_at_node(w_field, z_levels, z, node_idx, node_depths,
+                          time_dir), False
 
     return sum_wv / sum_w, True
 
@@ -1425,50 +1157,11 @@ def interp_w_spatial(
     )
 
     if method == "leastsq":
-        if HAS_NUMBA:
-            _loop_interp_w_leastsq(*args)
-        else:
-            for i in range(P):
-                if not alive_mask[i]:
-                    continue
-                w, _ = _interp_w_leastsq_single(
-                    lons[i], lats[i], z_particles[i], int(nn_nodes[i]),
-                    w_field, z_levels, time_dir, node_depths,
-                    mesh.nodes_lon, mesh.nodes_lat,
-                    mesh.node_to_elems, mesh.node_to_elems_count,
-                    mesh.elem_nodes,
-                )
-                W[i] = w
+        _loop_interp_w_leastsq(*args)
     elif method == "barycentric":
-        if HAS_NUMBA:
-            _loop_interp_w_barycentric(*args)
-        else:
-            for i in range(P):
-                if not alive_mask[i]:
-                    continue
-                w, _ = _interp_w_barycentric_single(
-                    lons[i], lats[i], z_particles[i], int(nn_nodes[i]),
-                    w_field, z_levels, time_dir, node_depths,
-                    mesh.nodes_lon, mesh.nodes_lat,
-                    mesh.node_to_elems, mesh.node_to_elems_count,
-                    mesh.elem_nodes,
-                )
-                W[i] = w
+        _loop_interp_w_barycentric(*args)
     elif method == "idw":
-        if HAS_NUMBA:
-            _loop_interp_w_idw(*args)
-        else:
-            for i in range(P):
-                if not alive_mask[i]:
-                    continue
-                w, _ = _interp_w_idw_single(
-                    lons[i], lats[i], z_particles[i], int(nn_nodes[i]),
-                    w_field, z_levels, time_dir, node_depths,
-                    mesh.nodes_lon, mesh.nodes_lat,
-                    mesh.node_to_elems, mesh.node_to_elems_count,
-                    mesh.elem_nodes,
-                )
-                W[i] = w
+        _loop_interp_w_idw(*args)
 
     return W
 

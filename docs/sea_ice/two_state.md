@@ -36,8 +36,8 @@ with the run's own reader on the same grid, [§14](cgrid.md), [§15](more_models
 - horizontal diffusion off, or `scheme: uniform` (`composition: split`); in 3-D
   also `scheme: hastings1970` (`composition: split`); in 2-D
   runs on node meshes with `rk2` or `rk4` also `em` / `m1` with
-  `composition: split_rk` (`combined` is refused, and in 2-D on C-grid
-  meshes every scheme but `uniform`);
+  `composition: split_rk` (`combined` is refused, `em` / `m1` is refused on
+  `fesom14`, and in 2-D on C-grid meshes every scheme but `uniform`);
 - `time.on_exhausted: stop`, or `cycle`: the ice stream repeats with the ocean
   ([aux_streams/repeating.md](../aux_streams/repeating.md));
 - in 2-D runs, `mode.sigma_layer` null or `0` and `mode.sigma_mean: false`
@@ -50,9 +50,9 @@ with the run's own reader on the same grid, [§14](cgrid.md), [§15](more_models
   tracking frame at load; side speeds on C-grid meshes need no vector rotation;
   booked switch positions are un-rotated back to geographic).
 
-`fesomc` (its files hold no ice), NEMO `tpoint`, HEALPix `pixel`
-geometry, and `cf_latlon` ice streams are refused
-before any output and in `kelp info`.
+`fesomc` and `oceananigans` (KELP reads no ice from their files), NEMO `tpoint`, HEALPix
+`pixel` geometry, and `cf_latlon` ice streams are refused before any output and
+in `kelp info`.
 
 ```yaml
 data:
@@ -109,8 +109,8 @@ the ocean wet mask) and `data.aux_streams.ice` points at the ice store with
 | `thickness_source` | `null` | `"thickness"`, `"volume"`, or `null` | Stream role read for thickness diagnostics (`thickness` in m, or `volume` per unit area in m converted as `m / max(A, 0.001)`). Refused without `diagnostics: true`. |
 | `counts` | `false` | `true` / `false` | Write per-particle switch counts (9 `int32` trajectory summaries, 36 B per particle) and print their sums to the run log at the end of each leg ([§10.6](output.md)). |
 
-Pure-mode keys (`conc_var`, `conc_min`, `min_ice_free_steps`, `year_class`,
-`thickness_var`, `volume_var`) are refused in two-state mode. In 3-D runs, the
+Pure-mode keys (`conc_var`, `conc_units`, `conc_min`, `min_ice_free_steps`,
+`year_class`, `thickness_var`, `volume_var`) are refused in two-state mode. In 3-D runs, the
 mesh level table must start at the sea surface (`mesh.z_levels[0] == 0`), else
 preflight refuses the run because a frozen-in particle sits at `z = 0`.
 
@@ -175,8 +175,9 @@ step-end time `t_end`:
 2. Otherwise `ice_res_steps` increments by `1` (counting the current step).
 3. **WATER at step start:** resets `ice_free_streak`, `landfast_streak`, and
    `release_streak` to `0`. If inside the depth window (`z <= z_entrain` in
-   3-D, always true in 2-D), inside the bed-depth gate (`H_p <= H_entrain` at
-   the nearest node when set), and `A_p` is valid with `A_p >= A_in`, then
+   3-D, always true in 2-D), inside the bed-depth gate (`H_p <= H_entrain`
+   when set, nearest node or C-grid cell floor as in §10.1), and `A_p` is valid
+   with `A_p >= A_in`, then
    `ice_entry_streak` increments (else resets to `0`). When
    `ice_entry_streak >= n_in` and `ice_res_steps >= N_res_water`, the particle
    proposes `(SURFACED, FROZEN_IN)` with `z = 0` (3-D); if

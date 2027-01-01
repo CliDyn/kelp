@@ -42,7 +42,7 @@ The ``@register("healpix")`` reader below feeds it (whole stores and
 regional extracts, 2-D and 3-D, em/m1 Kh on pixels, ``mesh.rotation``).
 
 Known polar limitations of the GEOGRAPHIC frame (docs/healpix.md §3 —
-solved by ``mesh.rotation``, shipped 2026-08-16, which moves both
+solved by ``mesh.rotation``, which moves both
 pathologies onto the rotated poles / dry land; without rotation avoid
 releasing or tracking within a few degrees of the poles, or crop them
 out via wet_mask):
@@ -77,22 +77,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-try:
-    from numba import get_num_threads, njit, prange
-    HAS_NUMBA = True
-except ImportError:  # pragma: no cover
-    HAS_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    def prange(*args, **kwargs):
-        return range(*args)
-
-    def get_num_threads() -> int:
-        return 1
+from .._numba import HAS_NUMBA, get_num_threads, njit, prange
 
 _BLOSC_LOCK = threading.Lock()
 
@@ -118,6 +103,38 @@ def _require_healpy():
             "healpy`)"
         ) from exc
     return healpy
+
+
+def _wet_and_depth(hp, nside: int, npix: int, order: str, wet_mask, depth):
+    """Check ``order``, ``wet_mask`` and ``depth`` of a mesh builder and bring them to NESTED order:
+    ``(wet, depth as positive metres or None, ids of the wet pixels)``."""
+    if order not in ("nest", "ring"):
+        raise ValueError(f"order must be 'nest' or 'ring', got {order!r}")
+
+    if wet_mask is None:
+        wet = np.ones(npix, dtype=bool)
+    else:
+        wet = np.asarray(wet_mask, dtype=bool)
+        if wet.shape != (npix,):
+            raise ValueError(
+                f"wet_mask shape {wet.shape} != ({npix},) for nside {nside}")
+    dep = None
+    if depth is not None:
+        dep = np.abs(np.asarray(depth, dtype=np.float64))
+        if dep.shape != (npix,):
+            raise ValueError(
+                f"depth shape {dep.shape} != ({npix},) for nside {nside}")
+    if order == "ring":
+        # value_nest[p] = value_ring[ring_index_of(p)]
+        ring_of_nest = hp.nest2ring(nside, np.arange(npix, dtype=np.int64))
+        wet = wet[ring_of_nest]
+        if dep is not None:
+            dep = dep[ring_of_nest]
+
+    wet_pix = np.flatnonzero(wet).astype(np.int64)
+    if wet_pix.size == 0:
+        raise ValueError("HEALPix wet mask has no ocean pixels")
+    return wet, dep, wet_pix
 
 
 def build_healpix_dual_mesh(nside: int, *,
@@ -182,32 +199,7 @@ def build_healpix_dual_mesh(nside: int, *,
             f"nside {nside} gives npix={npix:,}, exceeding the int32 "
             "connectivity contract of the Mesh machinery")
 
-    if order not in ("nest", "ring"):
-        raise ValueError(f"order must be 'nest' or 'ring', got {order!r}")
-
-    if wet_mask is None:
-        wet = np.ones(npix, dtype=bool)
-    else:
-        wet = np.asarray(wet_mask, dtype=bool)
-        if wet.shape != (npix,):
-            raise ValueError(
-                f"wet_mask shape {wet.shape} != ({npix},) for nside {nside}")
-    dep = None
-    if depth is not None:
-        dep = np.abs(np.asarray(depth, dtype=np.float64))
-        if dep.shape != (npix,):
-            raise ValueError(
-                f"depth shape {dep.shape} != ({npix},) for nside {nside}")
-    if order == "ring":
-        # value_nest[p] = value_ring[ring_index_of(p)]
-        ring_of_nest = hp.nest2ring(nside, np.arange(npix, dtype=np.int64))
-        wet = wet[ring_of_nest]
-        if dep is not None:
-            dep = dep[ring_of_nest]
-
-    wet_pix = np.flatnonzero(wet).astype(np.int64)
-    if wet_pix.size == 0:
-        raise ValueError("HEALPix wet mask has no ocean pixels")
+    wet, dep, wet_pix = _wet_and_depth(hp, nside, npix, order, wet_mask, depth)
 
     # Sentinel slot: fancy-indexing wet_ext with a healpy -1 ("no such
     # neighbour") lands on the appended False — absent reads as dry.
@@ -401,31 +393,7 @@ def build_healpix_pixel_mesh(nside: int, *,
         raise ValueError(
             f"nside {nside} gives npix={npix:,}, exceeding the int32 "
             "connectivity contract of the Mesh machinery")
-    if order not in ("nest", "ring"):
-        raise ValueError(f"order must be 'nest' or 'ring', got {order!r}")
-
-    if wet_mask is None:
-        wet = np.ones(npix, dtype=bool)
-    else:
-        wet = np.asarray(wet_mask, dtype=bool)
-        if wet.shape != (npix,):
-            raise ValueError(
-                f"wet_mask shape {wet.shape} != ({npix},) for nside {nside}")
-    dep = None
-    if depth is not None:
-        dep = np.abs(np.asarray(depth, dtype=np.float64))
-        if dep.shape != (npix,):
-            raise ValueError(
-                f"depth shape {dep.shape} != ({npix},) for nside {nside}")
-    if order == "ring":
-        ring_of_nest = hp.nest2ring(nside, np.arange(npix, dtype=np.int64))
-        wet = wet[ring_of_nest]
-        if dep is not None:
-            dep = dep[ring_of_nest]
-
-    wet_pix = np.flatnonzero(wet).astype(np.int64)
-    if wet_pix.size == 0:
-        raise ValueError("HEALPix wet mask has no ocean pixels")
+    wet, dep, wet_pix = _wet_and_depth(hp, nside, npix, order, wet_mask, depth)
     n_wet = int(wet_pix.size)
 
     # --- corner member sets, cyclic per pixel: N, E, S, W ----------------
@@ -460,7 +428,7 @@ def build_healpix_pixel_mesh(nside: int, *,
     # approximate corner direction per (row, slot) = mean of member centres.
     # Sample SPREAD over the wet set plus representatives of every base
     # face present — the first-64 window covers a single face at
-    # nside >= 8 and could hide a per-face convention (2026-08 review).
+    # nside >= 8 and could hide a per-face convention.
     smp = np.unique(np.linspace(0, n_wet - 1, num=min(64, n_wet),
                                 dtype=np.int64))
     face = wet_pix // (nside * nside)
@@ -556,7 +524,7 @@ def build_healpix_pixel_mesh(nside: int, *,
             RuntimeWarning, stacklevel=2)
 
     n2e, n2e_count = build_node_to_elems(n_nodes, elem_nodes)
-    # Thin-corner diagnostic (2026-08 review): a corner with < 3 incident
+    # Thin-corner diagnostic: a corner with < 3 incident
     # wet pixels (isolated cells, 1-2-pixel-wide channels) gives the
     # default 'leastsq' interpolation a SINGULAR plane-fit stencil; the
     # velocity there is that of the containing pixel, constant in the
@@ -2360,7 +2328,7 @@ def _rotate_uv_blocked(u, v, c_n, s_n):
         return c_n * u - s_n * v, s_n * u + c_n * v
     # outputs in the PROMOTED dtype, exactly like the literal expression
     # would produce — with float32 inputs np.empty_like would instead
-    # round each product before the add/subtract (review 2026-08)
+    # round each product before the add/subtract
     dt = np.result_type(u, v, c_n, s_n)
     un = np.empty(u.shape, dtype=dt)
     vn = np.empty(v.shape, dtype=dt)
@@ -2819,7 +2787,7 @@ class HealpixReader:
         mesh._node_tree = None      # lazy KD rebuilds on the new coords
         # NO convexity re-validation: find_nonconvex_quads projects via
         # 3-D unit vectors onto the tangent plane at the centroid —
-        # exactly rotation-invariant (review-verified), and the pass
+        # exactly rotation-invariant, and the pass
         # dominates build memory at high zoom (~9 s / 1.2 GB at nside
         # 1024).  The builder already validated the same geometry.
         print(f"    rotated frame: alpha/beta/gamma = {angles} "
@@ -3089,7 +3057,7 @@ class HealpixReader:
         warning — NOTE the zero is not local: it enters the LSQ plane
         fit of every 1-ring touching that node, pulling the interpolated
         Kh down by ~1/ring_size and adding a spurious outward ∂K drift
-        there (review-measured −11% on the neighbours) — acceptable for
+        there (measured −11% on the neighbours) — acceptable for
         isolated drift cells, but a large bad fraction means the wrong
         store.  Negative Kh is rejected (same contract as the shared
         ``_read_kh_fields``: a negative diffusivity silently drops the
@@ -3116,7 +3084,7 @@ class HealpixReader:
             arr = _compact_to_nodes(da, mesh, nm, cfg)
             # NaN = mask drift (zero + warn); ±Inf is NOT drift — it is
             # a broken field and must not slip past the sign check
-            # below by being zeroed first (round-2 review).
+            # below by being zeroed first.
             if np.isinf(arr).any():
                 raise ValueError(
                     f"healpix reader: Kh field {nm!r} contains "
@@ -3406,7 +3374,7 @@ class HealpixReader:
 
         # Pixel geometry never reads spatial Kh: em/m1 already failed
         # fast above (variable-independent), and a uniform run must not
-        # be touched by Kh-named store variables (2026-08 review; the
+        # be touched by Kh-named store variables (the
         # DUAL geometry keeps its pinned attach-on-uniform behaviour).
         kh = (None if geometry == "pixel"
               else HealpixReader._read_kh_pixels(ds, timestep, mesh,
@@ -3458,7 +3426,7 @@ class HealpixReader:
                 and mesh.metadata.get("healpix_geometry") == "pixel"):
             # scalars compact at pixel CENTRES = elements here, which
             # would violate the node-field scalar contract downstream
-            # (sampling, beaching dry_mask) — fail fast (2026-08 review).
+            # (sampling, beaching dry_mask) — fail fast.
             raise NotImplementedError(
                 "healpix pixel geometry v1 does not support node-based "
                 "scalar reads (mode.sample_vars / statistics.variables / "
@@ -3471,7 +3439,7 @@ class HealpixReader:
                                   or getattr(mode_cfg, "var_w", None) == nm):
                 # the generic scalar path treats a level field as K-1 layer
                 # mids: W (K interfaces) would be truncated and shifted
-                # (review 2026-09-23) — the vel_w output already records it
+                # — the vel_w output already records it
                 raise ValueError(
                     f"healpix reader: {nm!r} is the vertical velocity — it "
                     "cannot be sampled as a scalar (the scalar path is for "

@@ -12,17 +12,7 @@ VelocityField from here).
 from __future__ import annotations
 
 import numpy as np
-try:
-    from numba import njit, prange
-    HAS_NUMBA = True
-except ImportError:
-    HAS_NUMBA = False
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-    def prange(*args, **kwargs):
-        return range(*args)
+from .._numba import njit, prange
 
 from ..core.geometry import METERS_PER_DEG_LAT, DEG2RAD
 from ..core.io import VelocityField      # noqa: F401  (re-export; readers import it from core.io)
@@ -42,6 +32,171 @@ from .vertical_uv import (
     uv_bracket,
     uv_wet,
 )
+
+
+# ---------------------------------------------------------------------------
+# Pieces that several interpolators share
+# ---------------------------------------------------------------------------
+
+# inline="always" on the small helpers of a loop over the stencil: as
+# ordinary functions they cost the fit 10 % and more (measured).
+@njit(cache=True, inline="always")
+def _centre_offset(lon_c, lat_c, xp, xp_m, yp_m, z0):
+    """Metric offset ``(ex, ey)`` of an element centre from the particle.
+
+    ``xp_m = xp * z0`` and ``yp_m`` are the particle's own coordinates in
+    metres.  A raw longitude difference beyond 180 deg means the element
+    sits across the antimeridian: it is shifted by one full turn.  Off the
+    seam the branch is never taken, so the arithmetic there is that of the
+    plain difference.  The exact +-180.0 tie keeps the raw delta (strict
+    inequalities); it is reachable only with ~180-deg stencil spans
+    (degenerate meshes), where both interpretations are equally (in)valid.
+    """
+    ex = lon_c * z0 - xp_m
+    dlon_raw = lon_c - xp
+    if dlon_raw > 180.0:
+        ex -= 360.0 * z0
+    elif dlon_raw < -180.0:
+        ex += 360.0 * z0
+    ey = lat_c * METERS_PER_DEG_LAT - yp_m
+    return ex, ey
+
+
+@njit(cache=True, inline="always")
+def _plane_at_origin(a11, a12, a13, a22, a23, a33,
+                     fUn, f1Un, f2Un, fVn, f1Vn, f2Vn):
+    """Value at the particle of the planes fitted to u and to v.
+
+    The symmetric 3x3 normal system (sums of ``1, x, y`` and their
+    products, of ``u, u*x, u*y`` and of ``v, v*x, v*y``) solved with
+    Sarrus' determinant and Cramer's rule for the constant term: in
+    particle-centred coordinates that is the value at the particle.
+    Returns ``(U, V, ok)``, ``ok`` False where the matrix is singular.
+    """
+    a21 = a12
+    a31 = a13
+    a32 = a23
+
+    det = (a11 * a22 * a33
+           + a12 * a23 * a31
+           + a13 * a21 * a32
+           - a13 * a22 * a31
+           - a12 * a21 * a33
+           - a11 * a23 * a32)
+
+    # The singularity guard is SCALE-RELATIVE: the Gram entries are metric
+    # (metres^2), so a rank-deficient stencil's pure ROUNDOFF det can be
+    # ~1e6..1e24 and an absolute 1e-30 test never fires — Cramer then
+    # divides noise by noise (measured: 8 m/s out of a 0.5 m/s constant
+    # field at corners with 2 incident elements).  Well-posed stencils keep
+    # det/(a11*a22*a33) >~ 1e-3 (sliver aspect 1e-4 measured ~0.7);
+    # rank-deficient ones sit at machine epsilon — 1e-12 splits the classes
+    # with >3 orders of margin on each side.  The absolute test stays for
+    # the exact-zero case (a degenerate axis makes the diagonal product
+    # itself zero).
+    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
+        return 0.0, 0.0, False
+
+    inv = 1.0 / abs(det)
+
+    b11 = a22 * a33 - a23 * a32
+    b12 = a13 * a32 - a12 * a33
+    b13 = a12 * a23 - a13 * a22
+
+    a0U = (b11 * fUn + b12 * f1Un + b13 * f2Un) * inv
+    a0V = (b11 * fVn + b12 * f1Vn + b13 * f2Vn) * inv
+    return a0U, a0V, True
+
+
+@njit(cache=True, inline="always")
+def _tinterp_uv(u_a, v_a, u_b, v_b, u_t, v_t, n, alpha0, alpha):
+    """Two-level time blend of the stored u/v of element or node ``n``
+    (an index, or ``(layer, index)`` for fields with layers).
+
+    The bracket value ``(1 - alpha0) * a + alpha0 * b``, then the stage
+    blend toward the target snapshot ``(1 - alpha) * (...) + alpha * t``:
+    bit for bit the values of a field blended beforehand.
+
+    The ends skip the blend, with the 1e-12 thresholds of
+    ``_make_stage_vels`` (the same bits as the unfused path even for freak
+    ``dt / dt_to_next`` ratios): the first stage always has ``alpha == 0``,
+    the last one reaches 1 when ``dt == dt_to_next``, and ``alpha0 == 0.0``
+    is a field that was blended already or needs no blend.  Multiplying the
+    unused snapshot by 0 would turn a non-finite entry there into NaN
+    (0 * inf); for finite fields the short form is the same value.
+    """
+    if alpha < 1e-12:
+        if alpha0 == 0.0:
+            return u_a[n], v_a[n]
+        beta0 = 1.0 - alpha0
+        return (beta0 * u_a[n] + alpha0 * u_b[n],
+                beta0 * v_a[n] + alpha0 * v_b[n])
+    if alpha > 1.0 - 1e-12:
+        return u_t[n], v_t[n]
+    beta = 1.0 - alpha
+    if alpha0 == 0.0:
+        return (beta * u_a[n] + alpha * u_t[n],
+                beta * v_a[n] + alpha * v_t[n])
+    beta0 = 1.0 - alpha0
+    ua0 = beta0 * u_a[n] + alpha0 * u_b[n]
+    va0 = beta0 * v_a[n] + alpha0 * v_b[n]
+    return beta * ua0 + alpha * u_t[n], beta * va0 + alpha * v_t[n]
+
+
+@njit(cache=True, inline="always")
+def _vertex_ring(elem_nodes, elem_id):
+    """``(verts, nv)``: the distinct vertices of one element, in order.
+
+    Skips -1 pads and repeats of the first vertex (a triangle stored as a
+    quad repeats it), as :func:`kelp.core.mesh.build_elem_neighbors` does.
+    """
+    max_v = elem_nodes.shape[1]
+    verts = np.empty(max_v, dtype=np.int64)
+    nv = 0
+    for k in range(max_v):
+        nd = int(elem_nodes[elem_id, k])
+        if nd < 0:
+            continue
+        if nv > 0 and nd == verts[0]:
+            continue
+        verts[nv] = nd
+        nv += 1
+    return verts, nv
+
+
+@njit(cache=True, inline="always")
+def _vertex_weights(xp, yp, verts, nv, nodes_lon, nodes_lat, r_earth):
+    """Weights of the ``nv`` vertices of the element at ``(xp, yp)``.
+
+    Local metric projection around the element centroid, then
+    :func:`kelp.core.mesh._polygon_weights`.  The longitude origin is
+    anchored on the FIRST vertex and accumulates wrapped deltas: a raw
+    arithmetic mean of [179.5, -179.5, ...] collapses to ~0, putting the
+    projection origin 180 deg from the cell and corrupting every wrapped
+    delta below (dateline straddle).  ``r_earth`` only keeps the units of
+    the mesh metrics: the weights are scale-invariant.  ``w[0] == -1.0``
+    marks a degenerate triangle (quads have no such case: product-form
+    Wachspress).
+    """
+    DEG2R = 0.017453292519943295
+    R = r_earth
+    lon_ref = nodes_lon[verts[0]]
+    dsum = 0.0; lat0 = 0.0
+    for k in range(nv):
+        dsum += ((nodes_lon[verts[k]] - lon_ref + 180.0) % 360.0) - 180.0
+        lat0 += nodes_lat[verts[k]]
+    lon0 = lon_ref + dsum / nv
+    lat0 /= nv
+    cosl = np.cos(lat0 * DEG2R)
+    vx = np.empty(nv); vy = np.empty(nv)
+    for k in range(nv):
+        dlon = ((nodes_lon[verts[k]] - lon0 + 180.0) % 360.0) - 180.0
+        vx[k] = dlon * DEG2R * R * cosl
+        vy[k] = (nodes_lat[verts[k]] - lat0) * DEG2R * R
+    dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
+    px = dlon_p * DEG2R * R * cosl
+    py = (yp - lat0) * DEG2R * R
+    return _polygon_weights(px, py, vx, vy, nv)
 
 
 # ---------------------------------------------------------------------------
@@ -119,24 +274,8 @@ def _leastsq_plane(
 
     for n in range(count):
         e_id = elem_ids[n]
-        ex = elem_center_lon[e_id] * z0 - xp_m
-        # Antimeridian gate (2026-07): a raw centre-minus-particle
-        # longitude difference beyond 180 deg means this stencil element
-        # sits across the seam — the raw delta is ~+-360 deg off and the
-        # fit sees the element half a world away.  Shift by one full turn.
-        # Off-seam stencils never take the branch, so their arithmetic is
-        # BIT-IDENTICAL to the historical (Fortran-parity) expression;
-        # only seam-straddling stencils change (they were wrong).  The
-        # exact +-180.0 tie keeps the raw delta (strict inequalities) —
-        # unlike the canonical ((d+180)%360)-180 wrap this keeps +180 as
-        # +180; reachable only with ~180-deg stencil spans (degenerate
-        # meshes), where both interpretations are equally (in)valid.
-        dlon_raw = elem_center_lon[e_id] - xp
-        if dlon_raw > 180.0:
-            ex -= 360.0 * z0
-        elif dlon_raw < -180.0:
-            ex += 360.0 * z0
-        ey = elem_center_lat[e_id] * METERS_PER_DEG_LAT - yp_m
+        ex, ey = _centre_offset(elem_center_lon[e_id], elem_center_lat[e_id],
+                                xp, xp_m, yp_m, z0)
         uu = time_dir * u_field[e_id]
         vv = time_dir * v_field[e_id]
 
@@ -153,58 +292,8 @@ def _leastsq_plane(
         f1Vn = f1Vn + vv * ex
         f2Vn = f2Vn + vv * ey
 
-    a21 = a12
-    a31 = a13
-    a32 = a23
-
-    # -- determinant via Sarrus' rule --
-    det = (a11 * a22 * a33
-           + a12 * a23 * a31
-           + a13 * a21 * a32
-           - a13 * a22 * a31
-           - a12 * a21 * a33
-           - a11 * a23 * a32)
-
-    # Singularity guard is SCALE-RELATIVE (2026-08 review): the Gram
-    # entries are metric (metres^2), so a rank-deficient stencil's pure
-    # ROUNDOFF det can be ~1e6..1e24 and an absolute 1e-30 test never
-    # fires — Cramer then divides noise by noise (measured: 8 m/s out of
-    # a 0.5 m/s constant field at corners with 2 incident elements).
-    # Well-posed stencils keep det/(a11*a22*a33) >~ 1e-3 (sliver aspect
-    # 1e-4 measured ~0.7); rank-deficient ones sit at machine epsilon —
-    # 1e-12 splits the classes with >3 orders of margin on each side.
-    # The absolute test stays for the exact-zero case (degenerate axis
-    # makes the diagonal product itself zero).
-    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
-        return 0.0, 0.0, False
-
-    inv = 1.0 / abs(det)
-
-    # -- cofactor matrix (adjugate transpose) --
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
-    b21 = a23 * a31 - a21 * a33
-    b22 = a11 * a33 - a13 * a31
-    b23 = a13 * a21 - a11 * a23
-    b31 = a21 * a32 - a22 * a31
-    b32 = a12 * a31 - a11 * a32
-    b33 = a11 * a22 - a12 * a21
-
-    # -- solve for plane coefficients --
-    a0U = (b11 * fUn + b12 * f1Un + b13 * f2Un) * inv
-    a1U = (b21 * fUn + b22 * f1Un + b23 * f2Un) * inv
-    a2U = (b31 * fUn + b32 * f1Un + b33 * f2Un) * inv
-
-    a0V = (b11 * fVn + b12 * f1Vn + b13 * f2Vn) * inv
-    a1V = (b21 * fVn + b22 * f1Vn + b23 * f2Vn) * inv
-    a2V = (b31 * fVn + b32 * f1Vn + b33 * f2Vn) * inv
-
-    # -- evaluate at particle position (dx=0, dy=0 in centered coords) --
-    UU = a0U
-    VV = a0V
-
-    return UU, VV, True
+    return _plane_at_origin(a11, a12, a13, a22, a23, a33,
+                            fUn, f1Un, f2Un, fVn, f1Vn, f2Vn)
 
 
 @njit(cache=True)
@@ -229,19 +318,19 @@ def _leastsq_plane_tinterp(
     """Same as _leastsq_plane but with time-interpolation of velocity.
 
     Velocity at each element is blended inline with a NESTED two-level
-    blend so the raw-pair fast path is bit-identical to the historical
-    materialized-field path:
+    blend, so the raw-pair fast path is bit-identical
+    to the path that blends the field first:
 
         ua0  = (1 - alpha0) * u_a[e] + alpha0 * u_b[e]   # "field at sim_time"
         u[e] = (1 - alpha)  * ua0    + alpha  * u_t[e]   # stage blend
 
     ``(u_a, u_b)`` is the BRACKET pair (``alpha0`` = bracket fraction:
-    the first line reproduces the pre-refactor ``_blend`` materialization
-    bitwise) while ``(u_t, v_t)`` is the snapshot the step moves TOWARD —
+    the first line reproduces a field blended by ``_blend`` bitwise)
+    while ``(u_t, v_t)`` is the snapshot the step moves TOWARD —
     ``u_b`` forward, but ``u_a`` for BACKWARD integration, where the
     motion target is the bracket's lower snapshot.  Callers holding an
     already-materialized field pass ``alpha0 = 0.0`` (collapsing the
-    first line to ``u_a[e]``) with ``u_t`` = the old ``vel_next`` array.
+    first line to ``u_a[e]``) with ``u_t`` = the ``vel_next`` array.
 
     Used by time-aware fused Numba kernels.  When alpha0=alpha=0 the
     result is the same as _leastsq_plane(u_a, v_a); when alpha=1 it
@@ -274,26 +363,10 @@ def _leastsq_plane_tinterp(
 
     for n in range(count):
         e_id = elem_ids[n]
-        ex = elem_center_lon[e_id] * z0 - xp_m
-        # Same antimeridian gate as _interp_leastsq_core (off-seam
-        # bit-identical, seam-straddling stencils corrected).
-        dlon_raw = elem_center_lon[e_id] - xp
-        if dlon_raw > 180.0:
-            ex -= 360.0 * z0
-        elif dlon_raw < -180.0:
-            ex += 360.0 * z0
-        ey = elem_center_lat[e_id] * METERS_PER_DEG_LAT - yp_m
-        # Nested inline blend — ua0/va0 reproduce the materialized
-        # start-of-step value bitwise; the stage blend then moves toward
-        # the TARGET snapshot (u_t/v_t), unchanged from the old kernel.
-        # alpha0 == 0.0 (plain pre-blended/raw field) takes the exact old
-        # single-blend expression: the nested form would compute
-        # 0.0 * u_b[e], which differs for non-finite u_b (0*Inf = NaN
-        # where the old code propagated Inf).  Stage-endpoint alphas
-        # short-circuit with _make_stage_vels' 1e-12 thresholds (K1
-        # always has alpha == 0 — multiplying the unused target by 0
-        # would likewise NaN a non-finite entry; finite fields are
-        # bit-unchanged, x + 0.0 == x) — mirrors the barycentric twin.
+        ex, ey = _centre_offset(elem_center_lon[e_id], elem_center_lat[e_id],
+                                xp, xp_m, yp_m, z0)
+        # the blend of _tinterp_uv, written out: with the shared function
+        # the fit takes up to twice as long (measured)
         if alpha < 1e-12:
             if alpha0 == 0.0:
                 u_val = u_a[e_id]
@@ -328,31 +401,8 @@ def _leastsq_plane_tinterp(
         f1Vn = f1Vn + vv * ex
         f2Vn = f2Vn + vv * ey
 
-    a21 = a12
-    a31 = a13
-    a32 = a23
-
-    det = (a11 * a22 * a33
-           + a12 * a23 * a31
-           + a13 * a21 * a32
-           - a13 * a22 * a31
-           - a12 * a21 * a33
-           - a11 * a23 * a32)
-
-    # scale-relative singularity guard — see _interp_leastsq_core
-    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
-        return 0.0, 0.0, False
-
-    inv = 1.0 / abs(det)
-
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
-
-    a0U = (b11 * fUn + b12 * f1Un + b13 * f2Un) * inv
-    a0V = (b11 * fVn + b12 * f1Vn + b13 * f2Vn) * inv
-
-    return a0U, a0V, True
+    return _plane_at_origin(a11, a12, a13, a22, a23, a33,
+                            fUn, f1Un, f2Un, fVn, f1Vn, f2Vn)
 
 
 @njit(cache=True)
@@ -418,15 +468,8 @@ def _leastsq_plane_pchip4(
 
     for n in range(count):
         e_id = elem_ids[n]
-        ex = elem_center_lon[e_id] * z0 - xp_m
-        # Same antimeridian gate as _interp_leastsq_core (off-seam
-        # bit-identical, seam-straddling stencils corrected).
-        dlon_raw = elem_center_lon[e_id] - xp
-        if dlon_raw > 180.0:
-            ex -= 360.0 * z0
-        elif dlon_raw < -180.0:
-            ex += 360.0 * z0
-        ey = elem_center_lat[e_id] * METERS_PER_DEG_LAT - yp_m
+        ex, ey = _centre_offset(elem_center_lon[e_id], elem_center_lat[e_id],
+                                xp, xp_m, yp_m, z0)
         # Monotone-cubic blend of the 4 snapshots at this element, inline.
         u_val = _pchip_value_scalar(u0[e_id], u1[e_id], u2[e_id], u3[e_id],
                                     t0, t1, t2, t3, tq)
@@ -448,31 +491,8 @@ def _leastsq_plane_pchip4(
         f1Vn = f1Vn + vv * ex
         f2Vn = f2Vn + vv * ey
 
-    a21 = a12
-    a31 = a13
-    a32 = a23
-
-    det = (a11 * a22 * a33
-           + a12 * a23 * a31
-           + a13 * a21 * a32
-           - a13 * a22 * a31
-           - a12 * a21 * a33
-           - a11 * a23 * a32)
-
-    # scale-relative singularity guard — see _interp_leastsq_core
-    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
-        return 0.0, 0.0, False
-
-    inv = 1.0 / abs(det)
-
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
-
-    a0U = (b11 * fUn + b12 * f1Un + b13 * f2Un) * inv
-    a0V = (b11 * fVn + b12 * f1Vn + b13 * f2Vn) * inv
-
-    return a0U, a0V, True
+    return _plane_at_origin(a11, a12, a13, a22, a23, a33,
+                            fUn, f1Un, f2Un, fVn, f1Vn, f2Vn)
 
 
 # ---------------------------------------------------------------------------
@@ -638,102 +658,6 @@ def _interp_leastsq_core_pchip4(
     return time_dir * u_val, time_dir * v_val, True
 
 
-@njit(cache=True)
-def _interp_leastsq_core_fortran(
-    xp: float,
-    yp: float,
-    node_idx: int,
-    time_dir: float,
-    node_to_elems_count: np.ndarray,
-    node_to_elems: np.ndarray,
-    elem_center_lon: np.ndarray,
-    elem_center_lat: np.ndarray,
-    u_field: np.ndarray,
-    v_field: np.ndarray,
-) -> tuple[float, float, bool]:
-    """Fortran-compatible interpolation: absolute coordinates, sequential loop.
-
-    Reproduces the exact floating-point arithmetic of drift-fesom-3d.f90
-    lines 317-376 (with the a11 bug fixed). Uses absolute coordinates
-    (not centered), which suffers from catastrophic cancellation but
-    matches the Fortran output bit-for-bit.
-    """
-    count = int(node_to_elems_count[node_idx])
-    if count < 1:
-        return 0.0, 0.0, False
-
-    elem_ids = node_to_elems[node_idx, :count]
-
-    z0 = np.cos(yp * DEG2RAD) * METERS_PER_DEG_LAT
-    SLM = METERS_PER_DEG_LAT
-
-    a11 = 0.0
-    a12 = 0.0
-    a13 = 0.0
-    a22 = 0.0
-    a23 = 0.0
-    a33 = 0.0
-    fUn = 0.0
-    f1Un = 0.0
-    f2Un = 0.0
-    fVn = 0.0
-    f1Vn = 0.0
-    f2Vn = 0.0
-
-    for n in range(count):
-        e_id = elem_ids[n]
-        a11 = a11 + 1.0
-        a12 = a12 + elem_center_lon[e_id] * z0
-        a13 = a13 + elem_center_lat[e_id] * SLM
-        a22 = a22 + (elem_center_lon[e_id] * z0) ** 2
-        a23 = a23 + elem_center_lon[e_id] * z0 * elem_center_lat[e_id] * SLM
-        a33 = a33 + (elem_center_lat[e_id] * SLM) ** 2
-        fUn = fUn + time_dir * u_field[e_id]
-        f1Un = f1Un + time_dir * u_field[e_id] * elem_center_lon[e_id] * z0
-        f2Un = f2Un + time_dir * u_field[e_id] * elem_center_lat[e_id] * SLM
-        fVn = fVn + time_dir * v_field[e_id]
-        f1Vn = f1Vn + time_dir * v_field[e_id] * elem_center_lon[e_id] * z0
-        f2Vn = f2Vn + time_dir * v_field[e_id] * elem_center_lat[e_id] * SLM
-
-    a21 = a12
-    a31 = a13
-    a32 = a23
-
-    AA = (a11 * a22 * a33
-          + a12 * a23 * a31
-          + a13 * a21 * a32
-          - a13 * a22 * a31
-          - a12 * a21 * a33
-          - a11 * a23 * a32)
-
-    if AA == 0.0:
-        return 0.0, 0.0, False
-
-    AA_inv = 1.0 / abs(AA)
-
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
-    b21 = a23 * a31 - a21 * a33
-    b22 = a11 * a33 - a13 * a31
-    b23 = a13 * a21 - a11 * a23
-    b31 = a21 * a32 - a22 * a31
-    b32 = a12 * a31 - a11 * a32
-    b33 = a11 * a22 - a12 * a21
-
-    a0U = (b11 * fUn + b12 * f1Un + b13 * f2Un) * AA_inv
-    a1U = (b21 * fUn + b22 * f1Un + b23 * f2Un) * AA_inv
-    a2U = (b31 * fUn + b32 * f1Un + b33 * f2Un) * AA_inv
-    a0V = (b11 * fVn + b12 * f1Vn + b13 * f2Vn) * AA_inv
-    a1V = (b21 * fVn + b22 * f1Vn + b23 * f2Vn) * AA_inv
-    a2V = (b31 * fVn + b32 * f1Vn + b33 * f2Vn) * AA_inv
-
-    UU = a0U + a1U * xp * z0 + a2U * yp * SLM
-    VV = a0V + a1V * xp * z0 + a2V * yp * SLM
-
-    return UU, VV, True
-
-
 # ---------------------------------------------------------------------------
 # Depth-linear u/v (uv_vertical "level" / "layer_linear"): the vectorised
 # barycentric interpolator evaluates both layouts (interp_barycentric ->
@@ -778,6 +702,32 @@ def _reject_depth_linear(vel, where: str, reason: str) -> None:
             f"(uv_vertical={placement!r}) {reason}")
 
 
+def _refuse_uv_not_2d(vel, where: str, columns: str) -> None:
+    """Refuse depth-linear u/v that the kernels cannot index
+    ``(point, column)``; ``columns`` names the column axis."""
+    if getattr(vel.u, "ndim", None) != 2 or getattr(vel.v, "ndim", None) != 2:
+        raise ValueError(
+            f"{where}: depth-linear u/v (uv_vertical="
+            f"{getattr(vel, 'uv_vertical', 'layer')!r}) must be 2-D "
+            f"(points, {columns}), got u "
+            f"{getattr(vel.u, 'shape', None)}, v "
+            f"{getattr(vel.v, 'shape', None)}")
+
+
+def _one_layer(vel, layer):
+    """u and v of one layer; a 2-D field has only one, ``layer`` is ignored."""
+    if vel.u.ndim == 1:
+        return vel.u, vel.v
+    return vel.u[layer, :], vel.v[layer, :]
+
+
+def _element_hints(elems, P: int) -> np.ndarray:
+    """The per-particle element hints as int32; without any, -1 (search)."""
+    if elems is None:
+        return np.full(P, -1, dtype=np.int32)
+    return np.asarray(elems, dtype=np.int32)
+
+
 def interp_leastsq_single(
     xp: float,
     yp: float,
@@ -789,13 +739,7 @@ def interp_leastsq_single(
 ) -> tuple[float, float, bool]:
     """Single-particle polynomial fit (Python wrapper over _interp_leastsq_core)."""
     _reject_depth_linear(vel, "interp_leastsq_single", _DL_NO_SINGLE_POINT)
-    if vel.u.ndim == 1:
-        u_fi = vel.u
-        v_fi = vel.v
-    else:
-        u_fi = vel.u[layer, :]
-        v_fi = vel.v[layer, :]
-        
+    u_fi, v_fi = _one_layer(vel, layer)
     return _interp_leastsq_core(
         xp, yp, node_idx, time_dir,
         mesh.node_to_elems_count, mesh.node_to_elems,
@@ -857,75 +801,29 @@ def interp_leastsq(
     V = np.zeros(P, dtype=np.float64)
     ok = np.zeros(P, dtype=bool)
 
-    # Per-particle layer: 3D path
-    per_particle = isinstance(layer, np.ndarray)
-
-    if vel.u.ndim == 1:
-        # 2D velocity data — single layer, ignore layer param
-        u_fi = vel.u
-        v_fi = vel.v
-        per_particle = False
-    elif not per_particle:
-        # 2D tracking with 3D data — pre-slice to single layer
-        u_fi = vel.u[layer, :]
-        v_fi = vel.v[layer, :]
-
-    if per_particle:
+    if isinstance(layer, np.ndarray) and vel.u.ndim != 1:
         # 3D: each particle uses its own layer
         layers = np.asarray(layer, dtype=np.int32)
-        if HAS_NUMBA:
-            _loop_interp_leastsq_3d(
-                P, state.alive_mask, state.lon, state.lat, nn_nodes,
-                layers, time_dir,
-                mesh.node_to_elems_count, mesh.node_to_elems,
-                mesh.elem_center_lon, mesh.elem_center_lat,
-                vel.u, vel.v,
-                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                U, V, ok
-            )
-        else:
-            for i in range(P):
-                if not state.alive_mask[i]:
-                    continue
-                u_fi_i = vel.u[layers[i], :]
-                v_fi_i = vel.v[layers[i], :]
-                u, v, success = _interp_leastsq_core(
-                    state.lon[i], state.lat[i],
-                    int(nn_nodes[i]), time_dir,
-                    mesh.node_to_elems_count, mesh.node_to_elems,
-                    mesh.elem_center_lon, mesh.elem_center_lat,
-                    u_fi_i, v_fi_i,
-                    mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat
-                )
-                U[i] = u
-                V[i] = v
-                ok[i] = success
+        _loop_interp_leastsq_3d(
+            P, state.alive_mask, state.lon, state.lat, nn_nodes,
+            layers, time_dir,
+            mesh.node_to_elems_count, mesh.node_to_elems,
+            mesh.elem_center_lon, mesh.elem_center_lat,
+            vel.u, vel.v,
+            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+            U, V, ok
+        )
     else:
-        # 2D: all particles use same pre-sliced layer
-        if HAS_NUMBA:
-            _loop_interp_leastsq(
-                P, state.alive_mask, state.lon, state.lat, nn_nodes, time_dir,
-                mesh.node_to_elems_count, mesh.node_to_elems,
-                mesh.elem_center_lon, mesh.elem_center_lat,
-                u_fi, v_fi,
-                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                U, V, ok
-            )
-        else:
-            for i in range(P):
-                if not state.alive_mask[i]:
-                    continue
-                u, v, success = _interp_leastsq_core(
-                    state.lon[i], state.lat[i],
-                    int(nn_nodes[i]), time_dir,
-                    mesh.node_to_elems_count, mesh.node_to_elems,
-                    mesh.elem_center_lon, mesh.elem_center_lat,
-                    u_fi, v_fi,
-                    mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat
-                )
-                U[i] = u
-                V[i] = v
-                ok[i] = success
+        # 2D: all particles use the same layer
+        u_fi, v_fi = _one_layer(vel, layer)
+        _loop_interp_leastsq(
+            P, state.alive_mask, state.lon, state.lat, nn_nodes, time_dir,
+            mesh.node_to_elems_count, mesh.node_to_elems,
+            mesh.elem_center_lon, mesh.elem_center_lat,
+            u_fi, v_fi,
+            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+            U, V, ok
+        )
 
     return U, V, ok
 
@@ -1201,14 +1099,8 @@ def _interp_leastsq_core_dl(
         e_id = elem_ids[n]
         if n_wet < count and not uv_wet(bed, e_id, zq):
             continue          # a wall at this depth: left out
-        ex = elem_center_lon[e_id] * z0 - xp_m
-        # the antimeridian gate of _interp_leastsq_core
-        dlon_raw = elem_center_lon[e_id] - xp
-        if dlon_raw > 180.0:
-            ex -= 360.0 * z0
-        elif dlon_raw < -180.0:
-            ex += 360.0 * z0
-        ey = elem_center_lat[e_id] * METERS_PER_DEG_LAT - yp_m
+        ex, ey = _centre_offset(elem_center_lon[e_id], elem_center_lat[e_id],
+                                xp, xp_m, yp_m, z0)
         kb, ab = uv_bracket(p, last[e_id], zq)
         uu = time_dir * uv_at(u_f, e_id, kb, ab)
         vv = time_dir * uv_at(v_f, e_id, kb, ab)
@@ -1226,19 +1118,9 @@ def _interp_leastsq_core_dl(
         f1Vn = f1Vn + vv * ex
         f2Vn = f2Vn + vv * ey
 
-    a21 = a12
-    a31 = a13
-    a32 = a23
-
-    det = (a11 * a22 * a33
-           + a12 * a23 * a31
-           + a13 * a21 * a32
-           - a13 * a22 * a31
-           - a12 * a21 * a33
-           - a11 * a23 * a32)
-
-    # the scale-relative singular guard of _interp_leastsq_core
-    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
+    U, V, ok = _plane_at_origin(a11, a12, a13, a22, a23, a33,
+                                fUn, f1Un, f2Un, fVn, f1Vn, f2Vn)
+    if not ok:
         if n_wet == count:
             # a coast, not a wall at depth: the containing element, as in
             # _interp_leastsq_core
@@ -1249,19 +1131,7 @@ def _interp_leastsq_core_dl(
         # a wall left a singular fit: the wet elements' area mean
         U, V, ok, _ = _dl_elem_wet_mean(elem_ids, count, zq, -1, time_dir,
                                         p, last, bed, elem_areas, u_f, v_f)
-        return U, V, ok
-
-    inv = 1.0 / abs(det)
-
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
-
-    a0U = (b11 * fUn + b12 * f1Un + b13 * f2Un) * inv
-    a0V = (b11 * fVn + b12 * f1Vn + b13 * f2Vn) * inv
-
-    # value at the particle (dx = dy = 0 in centred coordinates)
-    return a0U, a0V, True
+    return U, V, ok
 
 
 @njit(parallel=True, cache=True)
@@ -1344,13 +1214,7 @@ def _interp_leastsq_dl(
     placement = getattr(vel, "uv_vertical", "layer")
     if getattr(vel, "uv_layout", "element") != "element":
         _reject_depth_linear(vel, "interp_leastsq", _DL_LAYOUT)
-    # the kernels index (point, column)
-    if getattr(vel.u, "ndim", None) != 2 or getattr(vel.v, "ndim", None) != 2:
-        raise ValueError(
-            f"interp_leastsq: depth-linear u/v (uv_vertical="
-            f"{placement!r}) must be 2-D (points, elements), got u "
-            f"{getattr(vel.u, 'shape', None)}, v "
-            f"{getattr(vel.v, 'shape', None)}")
+    _refuse_uv_not_2d(vel, "interp_leastsq", "elements")
     dp = depth_points(mesh, placement, "element")
     areas = build_elem_areas(mesh)
 
@@ -1361,31 +1225,15 @@ def _interp_leastsq_dl(
 
     u_f = vel.u
     v_f = vel.v
-    if HAS_NUMBA:
-        _loop_interp_leastsq_3d_dl(
-            P, state.alive_mask, state.lon, state.lat, state.z, nn_nodes,
-            time_dir,
-            mesh.node_to_elems_count, mesh.node_to_elems,
-            mesh.elem_center_lon, mesh.elem_center_lat,
-            dp.p, dp.last, dp.bed, areas,
-            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-            u_f, v_f, U, V, ok
-        )
-    else:
-        for i in range(P):
-            if not state.alive_mask[i]:
-                continue
-            u, v, success = _interp_leastsq_core_dl(
-                state.lon[i], state.lat[i], state.z[i], int(nn_nodes[i]),
-                mesh.node_to_elems_count, mesh.node_to_elems,
-                mesh.elem_center_lon, mesh.elem_center_lat, time_dir,
-                dp.p, dp.last, dp.bed, areas,
-                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                u_f, v_f
-            )
-            U[i] = u
-            V[i] = v
-            ok[i] = success
+    _loop_interp_leastsq_3d_dl(
+        P, state.alive_mask, state.lon, state.lat, state.z, nn_nodes,
+        time_dir,
+        mesh.node_to_elems_count, mesh.node_to_elems,
+        mesh.elem_center_lon, mesh.elem_center_lat,
+        dp.p, dp.last, dp.bed, areas,
+        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+        u_f, v_f, U, V, ok
+    )
 
     return U, V, ok
 
@@ -1432,7 +1280,7 @@ def interp_nearest_element(
 
 
 # ---------------------------------------------------------------------------
-# Vertex-barycentric u/v (spec 2026-06-06): containing element -> vertex
+# Vertex-barycentric u/v: containing element -> vertex
 # values (node layout: direct; element layout: area-weighted average of the
 # elements sharing the vertex) -> _polygon_weights blend.
 # ---------------------------------------------------------------------------
@@ -1469,50 +1317,12 @@ def _interp_barycentric_core(xp, yp, nn_node, elem_hint, time_dir,
             elem_nodes, nodes_lon, nodes_lat)
         if not in_dom:
             return 0.0, 0.0, False
-    max_v = elem_nodes.shape[1]
-    verts = np.empty(max_v, dtype=np.int64)
-    nv = 0
-    for k in range(max_v):
-        nd = int(elem_nodes[elem_id, k])
-        if nd < 0:
-            continue
-        if nv > 0 and nd == verts[0]:
-            continue          # FESOM-C tri stored as quad repeats vertex 0
-        verts[nv] = nd
-        nv += 1
+    verts, nv = _vertex_ring(elem_nodes, elem_id)
     if nv < 3:
         return 0.0, 0.0, False
-    # local metric projection around the element centroid (idiom of
-    # vertical._interp_w_barycentric_single).  Anchor the longitude
-    # origin on the FIRST vertex and accumulate wrapped deltas: a raw
-    # arithmetic mean of [179.5, -179.5, ...] collapses to ~0, putting
-    # the projection origin 180 deg from the cell and corrupting every
-    # wrapped delta below (dateline straddle).
-    DEG2R = 0.017453292519943295
-    # Weights are scale-invariant, so the returned U/V do not depend on R;
-    # use mesh.r_earth purely for unit consistency with the mesh metrics.
-    R = r_earth
-    lon_ref = nodes_lon[verts[0]]
-    dsum = 0.0; lat0 = 0.0
-    for k in range(nv):
-        dsum += ((nodes_lon[verts[k]] - lon_ref + 180.0) % 360.0) - 180.0
-        lat0 += nodes_lat[verts[k]]
-    lon0 = lon_ref + dsum / nv
-    lat0 /= nv
-    cosl = np.cos(lat0 * DEG2R)
-    vx = np.empty(nv); vy = np.empty(nv)
-    for k in range(nv):
-        dlon = ((nodes_lon[verts[k]] - lon0 + 180.0) % 360.0) - 180.0
-        vx[k] = dlon * DEG2R * R * cosl
-        vy[k] = (nodes_lat[verts[k]] - lat0) * DEG2R * R
-    dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
-    px = dlon_p * DEG2R * R * cosl
-    py = (yp - lat0) * DEG2R * R
-    w = _polygon_weights(px, py, vx, vy, nv)
+    w = _vertex_weights(xp, yp, verts, nv, nodes_lon, nodes_lat, r_earth)
     if w[0] == -1.0:
-        # Only the degenerate-TRIANGLE sentinel of the untouched tri
-        # primitive can land here (quads are sentinel-free product-form
-        # Wachspress since 2026-07).
+        # a degenerate triangle (quads have no such case)
         return 0.0, 0.0, False
     U = 0.0; V = 0.0
     for k in range(nv):
@@ -1551,15 +1361,9 @@ def _interp_barycentric_core_tinterp(xp, yp, nn_node, time_dir,
 
     ``(u_a, u_b)`` is the raw bracket pair (``alpha0`` = bracket fraction,
     reproducing the ``_blend`` materialization bitwise), ``(u_t, v_t)`` the
-    stage-target snapshot (``vel_next``).  ``alpha0 == 0.0`` collapses to the
-    single-blend expression exactly (the nested form would compute
-    ``0.0 * u_b[nd]``, which turns a non-finite ``u_b`` into NaN where the
-    single blend propagates it); stage-endpoint alphas short-circuit the same
-    way (``alpha == 0.0`` → the bracket value, ``alpha == 1.0`` → the target
-    value), mirroring ``_make_stage_vels``' object shortcuts — K1 always has
-    ``alpha == 0.0``.  Geometry (containment search, compacted
-    vertex ring, centroid-anchored metric projection, ``_polygon_weights``)
-    is byte-for-byte the untouched core's.  Node layout ONLY — the fused
+    stage-target snapshot (``vel_next``); the ends of both blends are those
+    of :func:`_tinterp_uv`.  The geometry (containment search, vertex ring,
+    weights) is that of :func:`_interp_barycentric_core`.  Node layout ONLY — the fused
     kernels never run for element-layout barycentric (dispatch gate).
     Returns ``(U, V, ok)``.
     """
@@ -1568,72 +1372,16 @@ def _interp_barycentric_core_tinterp(xp, yp, nn_node, time_dir,
         elem_nodes, nodes_lon, nodes_lat)
     if not in_dom:
         return 0.0, 0.0, False
-    max_v = elem_nodes.shape[1]
-    verts = np.empty(max_v, dtype=np.int64)
-    nv = 0
-    for k in range(max_v):
-        nd = int(elem_nodes[elem_id, k])
-        if nd < 0:
-            continue
-        if nv > 0 and nd == verts[0]:
-            continue          # FESOM-C tri stored as quad repeats vertex 0
-        verts[nv] = nd
-        nv += 1
+    verts, nv = _vertex_ring(elem_nodes, elem_id)
     if nv < 3:
         return 0.0, 0.0, False
-    DEG2R = 0.017453292519943295
-    R = r_earth
-    lon_ref = nodes_lon[verts[0]]
-    dsum = 0.0; lat0 = 0.0
-    for k in range(nv):
-        dsum += ((nodes_lon[verts[k]] - lon_ref + 180.0) % 360.0) - 180.0
-        lat0 += nodes_lat[verts[k]]
-    lon0 = lon_ref + dsum / nv
-    lat0 /= nv
-    cosl = np.cos(lat0 * DEG2R)
-    vx = np.empty(nv); vy = np.empty(nv)
-    for k in range(nv):
-        dlon = ((nodes_lon[verts[k]] - lon0 + 180.0) % 360.0) - 180.0
-        vx[k] = dlon * DEG2R * R * cosl
-        vy[k] = (nodes_lat[verts[k]] - lat0) * DEG2R * R
-    dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
-    px = dlon_p * DEG2R * R * cosl
-    py = (yp - lat0) * DEG2R * R
-    w = _polygon_weights(px, py, vx, vy, nv)
+    w = _vertex_weights(xp, yp, verts, nv, nodes_lon, nodes_lat, r_earth)
     if w[0] == -1.0:
         return 0.0, 0.0, False
-    beta0 = 1.0 - alpha0
-    beta = 1.0 - alpha
     U = 0.0; V = 0.0
     for k in range(nv):
-        nd = verts[k]
-        # Endpoint stages skip the blend entirely, with the SAME 1e-12
-        # thresholds as _make_stage_vels' object shortcuts (bitwise
-        # parity with the unfused path even for freak dt/dt_to_next
-        # ratios): K1 always has alpha == 0.0 exactly (c1 = 0), and K4
-        # hits alpha == 1.0 when dt == dt_to_next — multiplying the
-        # unused endpoint array by ~0 would turn a non-finite entry
-        # there into NaN (0*Inf) where the unfused path returns the
-        # finite endpoint value.  For finite fields the exact-endpoint
-        # shortcut is the same value (x + 0.0 == x).
-        if alpha < 1e-12:
-            if alpha0 == 0.0:
-                un = u_a[nd]
-                vn = v_a[nd]
-            else:
-                un = beta0 * u_a[nd] + alpha0 * u_b[nd]
-                vn = beta0 * v_a[nd] + alpha0 * v_b[nd]
-        elif alpha > 1.0 - 1e-12:
-            un = u_t[nd]
-            vn = v_t[nd]
-        elif alpha0 == 0.0:
-            un = beta * u_a[nd] + alpha * u_t[nd]
-            vn = beta * v_a[nd] + alpha * v_t[nd]
-        else:
-            ua0 = beta0 * u_a[nd] + alpha0 * u_b[nd]
-            va0 = beta0 * v_a[nd] + alpha0 * v_b[nd]
-            un = beta * ua0 + alpha * u_t[nd]
-            vn = beta * va0 + alpha * v_t[nd]
+        un, vn = _tinterp_uv(u_a, v_a, u_b, v_b, u_t, v_t, verts[k],
+                             alpha0, alpha)
         U += w[k] * un; V += w[k] * vn
     return time_dir * U, time_dir * V, True
 
@@ -1644,9 +1392,8 @@ def _interp_barycentric_core_tinterp_3d(xp, yp, nn_node, time_dir, layer,
                                      node_to_elems, node_to_elems_count,
                                      elem_nodes, nodes_lon, nodes_lat,
                                      u_a, v_a, u_b, v_b, u_t, v_t, r_earth):
-    """3-D twin of :func:`_interp_barycentric_core_tinterp`: identical
-    geometry and blend conventions, u/v fields are ``(K-1, N)`` and
-    every vertex read is taken at the particle's mid-layer ``layer``
+    """3-D form of :func:`_interp_barycentric_core_tinterp`: the u/v fields
+    are ``(K-1, N)``, read at the particle's mid-layer ``layer``
     (u/v are layer-piecewise in the vertical — the unfused 3-D path
     interpolates horizontally within the particle's layer only).
     Returns ``(U, V, ok)``."""
@@ -1655,76 +1402,18 @@ def _interp_barycentric_core_tinterp_3d(xp, yp, nn_node, time_dir, layer,
         elem_nodes, nodes_lon, nodes_lat)
     if not in_dom:
         return 0.0, 0.0, False
-    max_v = elem_nodes.shape[1]
-    verts = np.empty(max_v, dtype=np.int64)
-    nv = 0
-    for k in range(max_v):
-        nd = int(elem_nodes[elem_id, k])
-        if nd < 0:
-            continue
-        if nv > 0 and nd == verts[0]:
-            continue          # FESOM-C tri stored as quad repeats vertex 0
-        verts[nv] = nd
-        nv += 1
+    verts, nv = _vertex_ring(elem_nodes, elem_id)
     if nv < 3:
         return 0.0, 0.0, False
-    DEG2R = 0.017453292519943295
-    R = r_earth
-    lon_ref = nodes_lon[verts[0]]
-    dsum = 0.0; lat0 = 0.0
-    for k in range(nv):
-        dsum += ((nodes_lon[verts[k]] - lon_ref + 180.0) % 360.0) - 180.0
-        lat0 += nodes_lat[verts[k]]
-    lon0 = lon_ref + dsum / nv
-    lat0 /= nv
-    cosl = np.cos(lat0 * DEG2R)
-    vx = np.empty(nv); vy = np.empty(nv)
-    for k in range(nv):
-        dlon = ((nodes_lon[verts[k]] - lon0 + 180.0) % 360.0) - 180.0
-        vx[k] = dlon * DEG2R * R * cosl
-        vy[k] = (nodes_lat[verts[k]] - lat0) * DEG2R * R
-    dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
-    px = dlon_p * DEG2R * R * cosl
-    py = (yp - lat0) * DEG2R * R
-    w = _polygon_weights(px, py, vx, vy, nv)
+    w = _vertex_weights(xp, yp, verts, nv, nodes_lon, nodes_lat, r_earth)
     if w[0] == -1.0:
         return 0.0, 0.0, False
-    beta0 = 1.0 - alpha0
-    beta = 1.0 - alpha
     U = 0.0; V = 0.0
     for k in range(nv):
-        nd = verts[k]
-        # Endpoint stages skip the blend entirely, with the SAME 1e-12
-        # thresholds as _make_stage_vels' object shortcuts (bitwise
-        # parity with the unfused path even for freak dt/dt_to_next
-        # ratios): K1 always has alpha == 0.0 exactly (c1 = 0), and K4
-        # hits alpha == 1.0 when dt == dt_to_next — multiplying the
-        # unused endpoint array by ~0 would turn a non-finite entry
-        # there into NaN (0*Inf) where the unfused path returns the
-        # finite endpoint value.  For finite fields the exact-endpoint
-        # shortcut is the same value (x + 0.0 == x).
-        if alpha < 1e-12:
-            if alpha0 == 0.0:
-                un = u_a[layer, nd]
-                vn = v_a[layer, nd]
-            else:
-                un = beta0 * u_a[layer, nd] + alpha0 * u_b[layer, nd]
-                vn = beta0 * v_a[layer, nd] + alpha0 * v_b[layer, nd]
-        elif alpha > 1.0 - 1e-12:
-            un = u_t[layer, nd]
-            vn = v_t[layer, nd]
-        elif alpha0 == 0.0:
-            un = beta * u_a[layer, nd] + alpha * u_t[layer, nd]
-            vn = beta * v_a[layer, nd] + alpha * v_t[layer, nd]
-        else:
-            ua0 = beta0 * u_a[layer, nd] + alpha0 * u_b[layer, nd]
-            va0 = beta0 * v_a[layer, nd] + alpha0 * v_b[layer, nd]
-            un = beta * ua0 + alpha * u_t[layer, nd]
-            vn = beta * va0 + alpha * v_t[layer, nd]
+        un, vn = _tinterp_uv(u_a, v_a, u_b, v_b, u_t, v_t, (layer, verts[k]),
+                             alpha0, alpha)
         U += w[k] * un; V += w[k] * vn
     return time_dir * U, time_dir * V, True
-
-
 
 
 @njit(cache=True)
@@ -1743,38 +1432,10 @@ def _interp_barycentric_core_pchip4_3d(xp, yp, nn_node, time_dir, layer,
         elem_nodes, nodes_lon, nodes_lat)
     if not in_dom:
         return 0.0, 0.0, False
-    max_v = elem_nodes.shape[1]
-    verts = np.empty(max_v, dtype=np.int64)
-    nv = 0
-    for k in range(max_v):
-        nd = int(elem_nodes[elem_id, k])
-        if nd < 0:
-            continue
-        if nv > 0 and nd == verts[0]:
-            continue          # FESOM-C tri stored as quad repeats vertex 0
-        verts[nv] = nd
-        nv += 1
+    verts, nv = _vertex_ring(elem_nodes, elem_id)
     if nv < 3:
         return 0.0, 0.0, False
-    DEG2R = 0.017453292519943295
-    R = r_earth
-    lon_ref = nodes_lon[verts[0]]
-    dsum = 0.0; lat0 = 0.0
-    for k in range(nv):
-        dsum += ((nodes_lon[verts[k]] - lon_ref + 180.0) % 360.0) - 180.0
-        lat0 += nodes_lat[verts[k]]
-    lon0 = lon_ref + dsum / nv
-    lat0 /= nv
-    cosl = np.cos(lat0 * DEG2R)
-    vx = np.empty(nv); vy = np.empty(nv)
-    for k in range(nv):
-        dlon = ((nodes_lon[verts[k]] - lon0 + 180.0) % 360.0) - 180.0
-        vx[k] = dlon * DEG2R * R * cosl
-        vy[k] = (nodes_lat[verts[k]] - lat0) * DEG2R * R
-    dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
-    px = dlon_p * DEG2R * R * cosl
-    py = (yp - lat0) * DEG2R * R
-    w = _polygon_weights(px, py, vx, vy, nv)
+    w = _vertex_weights(xp, yp, verts, nv, nodes_lon, nodes_lat, r_earth)
     if w[0] == -1.0:
         return 0.0, 0.0, False
     U = 0.0; V = 0.0
@@ -1954,38 +1615,10 @@ def _interp_barycentric_core_dl(xp, yp, z, nn_node, elem_hint, time_dir,
             elem_nodes, nodes_lon, nodes_lat)
         if not in_dom:
             return 0.0, 0.0, False
-    max_v = elem_nodes.shape[1]
-    verts = np.empty(max_v, dtype=np.int64)
-    nv = 0
-    for k in range(max_v):
-        nd = int(elem_nodes[elem_id, k])
-        if nd < 0:
-            continue
-        if nv > 0 and nd == verts[0]:
-            continue          # FESOM-C tri stored as quad repeats vertex 0
-        verts[nv] = nd
-        nv += 1
+    verts, nv = _vertex_ring(elem_nodes, elem_id)
     if nv < 3:
         return 0.0, 0.0, False
-    DEG2R = 0.017453292519943295
-    R = r_earth
-    lon_ref = nodes_lon[verts[0]]
-    dsum = 0.0; lat0 = 0.0
-    for k in range(nv):
-        dsum += ((nodes_lon[verts[k]] - lon_ref + 180.0) % 360.0) - 180.0
-        lat0 += nodes_lat[verts[k]]
-    lon0 = lon_ref + dsum / nv
-    lat0 /= nv
-    cosl = np.cos(lat0 * DEG2R)
-    vx = np.empty(nv); vy = np.empty(nv)
-    for k in range(nv):
-        dlon = ((nodes_lon[verts[k]] - lon0 + 180.0) % 360.0) - 180.0
-        vx[k] = dlon * DEG2R * R * cosl
-        vy[k] = (nodes_lat[verts[k]] - lat0) * DEG2R * R
-    dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
-    px = dlon_p * DEG2R * R * cosl
-    py = (yp - lat0) * DEG2R * R
-    w = _polygon_weights(px, py, vx, vy, nv)
+    w = _vertex_weights(xp, yp, verts, nv, nodes_lon, nodes_lat, r_earth)
     if w[0] == -1.0:
         return 0.0, 0.0, False
     zq = z
@@ -2045,9 +1678,8 @@ def _loop_interp_bary_dl(
 @njit(cache=True)
 def _tinterp_point_uv(u_a, v_a, u_b, v_b, u_t, v_t, k, nd, alpha0, alpha):
     """Time blend of the stored u/v value ``(k, nd)`` for the fused
-    depth-linear twins: the per-vertex expressions and endpoint shortcuts of
-    :func:`_interp_barycentric_core_tinterp_3d` (``u_*[layer, nd]`` there),
-    which reproduce the unfused ``_make_stage_vels`` / ``_blend`` values bit
+    depth-linear twins: the expressions and endpoint shortcuts of
+    :func:`_tinterp_uv`, which reproduce the unfused ``_make_stage_vels`` / ``_blend`` values bit
     for bit.  The endpoint stages (``alpha`` within 1e-12 of 0 or 1, the
     thresholds of ``_make_stage_vels``) skip the blend, so a non-finite
     value in the unused endpoint never turns into NaN (0 * inf).  Every
@@ -2106,38 +1738,10 @@ def _interp_barycentric_core_tinterp_dl(xp, yp, nn_node, z, time_dir,
         elem_nodes, nodes_lon, nodes_lat)
     if not in_dom:
         return 0.0, 0.0, False
-    max_v = elem_nodes.shape[1]
-    verts = np.empty(max_v, dtype=np.int64)
-    nv = 0
-    for k in range(max_v):
-        nd = int(elem_nodes[elem_id, k])
-        if nd < 0:
-            continue
-        if nv > 0 and nd == verts[0]:
-            continue          # FESOM-C tri stored as quad repeats vertex 0
-        verts[nv] = nd
-        nv += 1
+    verts, nv = _vertex_ring(elem_nodes, elem_id)
     if nv < 3:
         return 0.0, 0.0, False
-    DEG2R = 0.017453292519943295
-    R = r_earth
-    lon_ref = nodes_lon[verts[0]]
-    dsum = 0.0; lat0 = 0.0
-    for k in range(nv):
-        dsum += ((nodes_lon[verts[k]] - lon_ref + 180.0) % 360.0) - 180.0
-        lat0 += nodes_lat[verts[k]]
-    lon0 = lon_ref + dsum / nv
-    lat0 /= nv
-    cosl = np.cos(lat0 * DEG2R)
-    vx = np.empty(nv); vy = np.empty(nv)
-    for k in range(nv):
-        dlon = ((nodes_lon[verts[k]] - lon0 + 180.0) % 360.0) - 180.0
-        vx[k] = dlon * DEG2R * R * cosl
-        vy[k] = (nodes_lat[verts[k]] - lat0) * DEG2R * R
-    dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
-    px = dlon_p * DEG2R * R * cosl
-    py = (yp - lat0) * DEG2R * R
-    w = _polygon_weights(px, py, vx, vy, nv)
+    w = _vertex_weights(xp, yp, verts, nv, nodes_lon, nodes_lat, r_earth)
     if w[0] == -1.0:
         return 0.0, 0.0, False
     zq = z
@@ -2195,38 +1799,10 @@ def _interp_barycentric_core_pchip4_dl(xp, yp, nn_node, z, time_dir,
         elem_nodes, nodes_lon, nodes_lat)
     if not in_dom:
         return 0.0, 0.0, False
-    max_v = elem_nodes.shape[1]
-    verts = np.empty(max_v, dtype=np.int64)
-    nv = 0
-    for k in range(max_v):
-        nd = int(elem_nodes[elem_id, k])
-        if nd < 0:
-            continue
-        if nv > 0 and nd == verts[0]:
-            continue          # FESOM-C tri stored as quad repeats vertex 0
-        verts[nv] = nd
-        nv += 1
+    verts, nv = _vertex_ring(elem_nodes, elem_id)
     if nv < 3:
         return 0.0, 0.0, False
-    DEG2R = 0.017453292519943295
-    R = r_earth
-    lon_ref = nodes_lon[verts[0]]
-    dsum = 0.0; lat0 = 0.0
-    for k in range(nv):
-        dsum += ((nodes_lon[verts[k]] - lon_ref + 180.0) % 360.0) - 180.0
-        lat0 += nodes_lat[verts[k]]
-    lon0 = lon_ref + dsum / nv
-    lat0 /= nv
-    cosl = np.cos(lat0 * DEG2R)
-    vx = np.empty(nv); vy = np.empty(nv)
-    for k in range(nv):
-        dlon = ((nodes_lon[verts[k]] - lon0 + 180.0) % 360.0) - 180.0
-        vx[k] = dlon * DEG2R * R * cosl
-        vy[k] = (nodes_lat[verts[k]] - lat0) * DEG2R * R
-    dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
-    px = dlon_p * DEG2R * R * cosl
-    py = (yp - lat0) * DEG2R * R
-    w = _polygon_weights(px, py, vx, vy, nv)
+    w = _vertex_weights(xp, yp, verts, nv, nodes_lon, nodes_lat, r_earth)
     if w[0] == -1.0:
         return 0.0, 0.0, False
     zq = z
@@ -2328,38 +1904,10 @@ def _interp_bary_elem_core_dl(xp, yp, z, nn_node, elem_hint, time_dir,
             elem_nodes, nodes_lon, nodes_lat)
         if not in_dom:
             return 0.0, 0.0, False
-    max_v = elem_nodes.shape[1]
-    verts = np.empty(max_v, dtype=np.int64)
-    nv = 0
-    for k in range(max_v):
-        nd = int(elem_nodes[elem_id, k])
-        if nd < 0:
-            continue
-        if nv > 0 and nd == verts[0]:
-            continue          # FESOM-C tri stored as quad repeats vertex 0
-        verts[nv] = nd
-        nv += 1
+    verts, nv = _vertex_ring(elem_nodes, elem_id)
     if nv < 3:
         return 0.0, 0.0, False
-    DEG2R = 0.017453292519943295
-    R = r_earth
-    lon_ref = nodes_lon[verts[0]]
-    dsum = 0.0; lat0 = 0.0
-    for k in range(nv):
-        dsum += ((nodes_lon[verts[k]] - lon_ref + 180.0) % 360.0) - 180.0
-        lat0 += nodes_lat[verts[k]]
-    lon0 = lon_ref + dsum / nv
-    lat0 /= nv
-    cosl = np.cos(lat0 * DEG2R)
-    vx = np.empty(nv); vy = np.empty(nv)
-    for k in range(nv):
-        dlon = ((nodes_lon[verts[k]] - lon0 + 180.0) % 360.0) - 180.0
-        vx[k] = dlon * DEG2R * R * cosl
-        vy[k] = (nodes_lat[verts[k]] - lat0) * DEG2R * R
-    dlon_p = ((xp - lon0 + 180.0) % 360.0) - 180.0
-    px = dlon_p * DEG2R * R * cosl
-    py = (yp - lat0) * DEG2R * R
-    w = _polygon_weights(px, py, vx, vy, nv)
+    w = _vertex_weights(xp, yp, verts, nv, nodes_lon, nodes_lat, r_earth)
     if w[0] == -1.0:
         return 0.0, 0.0, False
     zq = z
@@ -2514,53 +2062,28 @@ def _interp_barycentric_dl(
             f"interp_barycentric: depth-linear u/v (uv_vertical="
             f"{placement!r}) needs uv_layout 'node' or 'element', got "
             f"{layout!r}")
-    # the kernels index (point, column)
-    if getattr(vel.u, "ndim", None) != 2 or getattr(vel.v, "ndim", None) != 2:
-        raise ValueError(
-            f"interp_barycentric: depth-linear u/v (uv_vertical="
-            f"{placement!r}) must be 2-D (points, {layout}s), got u "
-            f"{getattr(vel.u, 'shape', None)}, v "
-            f"{getattr(vel.v, 'shape', None)}")
+    _refuse_uv_not_2d(vel, "interp_barycentric", f"{layout}s")
     dp = depth_points(mesh, placement, layout)
 
     P = state.n_particles
     U = np.zeros(P, dtype=np.float64)
     V = np.zeros(P, dtype=np.float64)
     ok = np.zeros(P, dtype=bool)
-
-    if elems is None:
-        elems_arr = np.full(P, -1, dtype=np.int32)
-    else:
-        elems_arr = np.asarray(elems, dtype=np.int32)
+    elems_arr = _element_hints(elems, P)
 
     u_f = vel.u
     v_f = vel.v
     if layout == "element":
         areas = build_elem_areas(mesh)
-        if HAS_NUMBA:
-            _loop_interp_bary_elem_dl(
-                P, state.alive_mask, state.lon, state.lat, state.z,
-                nn_nodes, elems_arr, time_dir,
-                mesh.node_to_elems, mesh.node_to_elems_count,
-                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                dp.p, dp.last, dp.bed, areas, u_f, v_f, U, V, ok,
-                mesh.r_earth
-            )
-        else:
-            for i in range(P):
-                if not state.alive_mask[i]:
-                    continue
-                u, v, success = _interp_bary_elem_core_dl(
-                    state.lon[i], state.lat[i], state.z[i],
-                    int(nn_nodes[i]), int(elems_arr[i]), time_dir,
-                    mesh.node_to_elems, mesh.node_to_elems_count,
-                    mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                    dp.p, dp.last, dp.bed, areas, u_f, v_f, mesh.r_earth
-                )
-                U[i] = u
-                V[i] = v
-                ok[i] = success
-    elif HAS_NUMBA:
+        _loop_interp_bary_elem_dl(
+            P, state.alive_mask, state.lon, state.lat, state.z,
+            nn_nodes, elems_arr, time_dir,
+            mesh.node_to_elems, mesh.node_to_elems_count,
+            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+            dp.p, dp.last, dp.bed, areas, u_f, v_f, U, V, ok,
+            mesh.r_earth
+        )
+    else:
         _loop_interp_bary_dl(
             P, state.alive_mask, state.lon, state.lat, state.z, nn_nodes,
             elems_arr, time_dir,
@@ -2568,20 +2091,6 @@ def _interp_barycentric_dl(
             mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
             dp.p, dp.last, dp.bed, u_f, v_f, U, V, ok, mesh.r_earth
         )
-    else:
-        for i in range(P):
-            if not state.alive_mask[i]:
-                continue
-            u, v, success = _interp_barycentric_core_dl(
-                state.lon[i], state.lat[i], state.z[i],
-                int(nn_nodes[i]), int(elems_arr[i]), time_dir,
-                mesh.node_to_elems, mesh.node_to_elems_count,
-                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                dp.p, dp.last, dp.bed, u_f, v_f, mesh.r_earth
-            )
-            U[i] = u
-            V[i] = v
-            ok[i] = success
 
     return U, V, ok
 
@@ -2605,12 +2114,7 @@ def interp_barycentric_single(xp, yp, layer, mesh, vel, node_idx,
         layout_code = UV_LAYOUT_ELEMENT
         areas = build_elem_areas(mesh)
 
-    if vel.u.ndim == 1:
-        u_fi = vel.u
-        v_fi = vel.v
-    else:
-        u_fi = vel.u[layer, :]
-        v_fi = vel.v[layer, :]
+    u_fi, v_fi = _one_layer(vel, layer)
 
     return _interp_barycentric_core(
         xp, yp, node_idx, int(elem), time_dir, layout_code,
@@ -2673,11 +2177,7 @@ def interp_barycentric(
     U = np.zeros(P, dtype=np.float64)
     V = np.zeros(P, dtype=np.float64)
     ok = np.zeros(P, dtype=bool)
-
-    if elems is None:
-        elems_arr = np.full(P, -1, dtype=np.int32)
-    else:
-        elems_arr = np.asarray(elems, dtype=np.int32)
+    elems_arr = _element_hints(elems, P)
 
     # Resolve layout + element areas once (areas only needed/indexed for
     # the element layout; the node layout passes an empty array).
@@ -2688,72 +2188,26 @@ def interp_barycentric(
         layout_code = UV_LAYOUT_ELEMENT
         areas = build_elem_areas(mesh)
 
-    # Per-particle layer: 3D path
-    per_particle = isinstance(layer, np.ndarray)
-
-    if vel.u.ndim == 1:
-        # 2D velocity data — single layer, ignore layer param
-        u_fi = vel.u
-        v_fi = vel.v
-        per_particle = False
-    elif not per_particle:
-        # 2D tracking with 3D data — pre-slice to single layer
-        u_fi = vel.u[layer, :]
-        v_fi = vel.v[layer, :]
-
-    if per_particle:
+    if isinstance(layer, np.ndarray) and vel.u.ndim != 1:
         # 3D: each particle uses its own layer
         layers = np.asarray(layer, dtype=np.int32)
-        if HAS_NUMBA:
-            _loop_interp_bary_3d(
-                P, state.alive_mask, state.lon, state.lat, nn_nodes,
-                elems_arr, layers, time_dir, layout_code,
-                mesh.node_to_elems, mesh.node_to_elems_count,
-                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                areas, vel.u, vel.v, U, V, ok, mesh.r_earth
-            )
-        else:
-            for i in range(P):
-                if not state.alive_mask[i]:
-                    continue
-                u_fi_i = vel.u[layers[i], :]
-                v_fi_i = vel.v[layers[i], :]
-                u, v, success = _interp_barycentric_core(
-                    state.lon[i], state.lat[i],
-                    int(nn_nodes[i]), int(elems_arr[i]), time_dir,
-                    layout_code,
-                    mesh.node_to_elems, mesh.node_to_elems_count,
-                    mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                    areas, u_fi_i, v_fi_i, mesh.r_earth
-                )
-                U[i] = u
-                V[i] = v
-                ok[i] = success
+        _loop_interp_bary_3d(
+            P, state.alive_mask, state.lon, state.lat, nn_nodes,
+            elems_arr, layers, time_dir, layout_code,
+            mesh.node_to_elems, mesh.node_to_elems_count,
+            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+            areas, vel.u, vel.v, U, V, ok, mesh.r_earth
+        )
     else:
-        # 2D: all particles use same pre-sliced layer
-        if HAS_NUMBA:
-            _loop_interp_bary(
-                P, state.alive_mask, state.lon, state.lat, nn_nodes,
-                elems_arr, time_dir, layout_code,
-                mesh.node_to_elems, mesh.node_to_elems_count,
-                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                areas, u_fi, v_fi, U, V, ok, mesh.r_earth
-            )
-        else:
-            for i in range(P):
-                if not state.alive_mask[i]:
-                    continue
-                u, v, success = _interp_barycentric_core(
-                    state.lon[i], state.lat[i],
-                    int(nn_nodes[i]), int(elems_arr[i]), time_dir,
-                    layout_code,
-                    mesh.node_to_elems, mesh.node_to_elems_count,
-                    mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                    areas, u_fi, v_fi, mesh.r_earth
-                )
-                U[i] = u
-                V[i] = v
-                ok[i] = success
+        # 2D: all particles use the same layer
+        u_fi, v_fi = _one_layer(vel, layer)
+        _loop_interp_bary(
+            P, state.alive_mask, state.lon, state.lat, nn_nodes,
+            elems_arr, time_dir, layout_code,
+            mesh.node_to_elems, mesh.node_to_elems_count,
+            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+            areas, u_fi, v_fi, U, V, ok, mesh.r_earth
+        )
 
     return U, V, ok
 
@@ -2780,6 +2234,39 @@ def _bc_to_int(bc: str) -> int:
         raise ValueError(
             f"unknown edge_leastsq_bc {bc!r}; valid: "
             f"{sorted(_EDGE_LSQ_BC_CODES)}") from None
+
+
+@njit(cache=True)
+def _mirror_ghost(xp, yp, z0, lon_a, lat_a, lon_b, lat_b, cx, cy,
+                  u_own, v_own, bc_code):
+    """Ghost point of the boundary edge ``a -> b``: ``(ex, ey, u, v, ok)``.
+
+    The own centroid ``(cx, cy)`` mirrored across the edge, in the metric
+    plane centred on the particle.  Its value: ``-u_own`` (no slip), or the
+    mirror image of ``u_own`` across the wall (free slip: tangential
+    component kept, normal component reversed; copying the whole vector
+    would let the flow cross the wall).  ``(tx, ty)`` is the edge tangent
+    in the plane of the east/north velocity components.  ``ok`` is False
+    for an edge of no length.
+    """
+    dax = (((lon_a - xp + 180.0) % 360.0) - 180.0) * z0
+    day = (lat_a - yp) * METERS_PER_DEG_LAT
+    dbx = (((lon_b - xp + 180.0) % 360.0) - 180.0) * z0
+    dby = (lat_b - yp) * METERS_PER_DEG_LAT
+    tx = dbx - dax
+    ty = dby - day
+    tt = tx * tx + ty * ty
+    if tt <= 0.0:
+        return 0.0, 0.0, 0.0, 0.0, False
+    proj = ((cx - dax) * tx + (cy - day) * ty) / tt
+    fx = dax + proj * tx
+    fy = day + proj * ty
+    ex = 2.0 * fx - cx
+    ey = 2.0 * fy - cy
+    if bc_code == BC_NOSLIP:
+        return ex, ey, -u_own, -v_own, True
+    ut = (u_own * tx + v_own * ty) / tt
+    return ex, ey, 2.0 * ut * tx - u_own, 2.0 * ut * ty - v_own, True
 
 
 @njit(cache=True)
@@ -2825,19 +2312,7 @@ def _interp_edge_leastsq_core(
         if not in_dom:
             return 0.0, 0.0, False
 
-    # Compacted vertex ring — same rule as _interp_barycentric_core and
-    # build_elem_neighbors (skip -1 pads and repeats of the first vertex).
-    max_v = elem_nodes.shape[1]
-    verts = np.empty(max_v, dtype=np.int64)
-    nv = 0
-    for k in range(max_v):
-        nd = int(elem_nodes[elem_id, k])
-        if nd < 0:
-            continue
-        if nv > 0 and nd == verts[0]:
-            continue
-        verts[nv] = nd
-        nv += 1
+    verts, nv = _vertex_ring(elem_nodes, elem_id)
     if nv < 3:
         return 0.0, 0.0, False
 
@@ -2873,37 +2348,14 @@ def _interp_edge_leastsq_core(
             uu = time_dir * u_f[nb]
             vv = time_dir * v_f[nb]
         else:
-            # Ghost: mirror the own centroid across boundary edge k
-            # (verts[k] -> verts[(k+1) % nv]), in the same metric plane.
+            # boundary edge k (verts[k] -> verts[(k+1) % nv])
             na = verts[k]
             nb2 = verts[(k + 1) % nv]
-            dax = (((nodes_lon[na] - xp + 180.0) % 360.0) - 180.0) * z0
-            day = (nodes_lat[na] - yp) * METERS_PER_DEG_LAT
-            dbx = (((nodes_lon[nb2] - xp + 180.0) % 360.0) - 180.0) * z0
-            dby = (nodes_lat[nb2] - yp) * METERS_PER_DEG_LAT
-            tx = dbx - dax
-            ty = dby - day
-            tt = tx * tx + ty * ty
-            if tt <= 0.0:
+            ex, ey, uu, vv, ok = _mirror_ghost(
+                xp, yp, z0, nodes_lon[na], nodes_lat[na],
+                nodes_lon[nb2], nodes_lat[nb2], cx, cy, u_own, v_own, bc_code)
+            if not ok:
                 continue          # degenerate edge: drop the point
-            proj = ((cx - dax) * tx + (cy - day) * ty) / tt
-            fx = dax + proj * tx
-            fy = day + proj * ty
-            ex = 2.0 * fx - cx
-            ey = 2.0 * fy - cy
-            if bc_code == BC_NOSLIP:
-                uu = -u_own
-                vv = -v_own
-            else:
-                # free slip: the mirror image across the wall — tangential
-                # component kept, normal component reversed.  Copying the
-                # whole vector (before 2026-09-23) let the flow cross the
-                # wall (a zero-gradient condition, review 2026-09-22).
-                # (tx, ty) is the edge tangent in the same metric plane as
-                # the east/north velocity components.
-                ut = (u_own * tx + v_own * ty) / tt
-                uu = 2.0 * ut * tx - u_own
-                vv = 2.0 * ut * ty - v_own
         a11 = a11 + 1.0
         a12 = a12 + ex
         a13 = a13 + ey
@@ -2917,31 +2369,8 @@ def _interp_edge_leastsq_core(
         f1Vn = f1Vn + vv * ex
         f2Vn = f2Vn + vv * ey
 
-    a21 = a12
-    a31 = a13
-    a32 = a23
-
-    det = (a11 * a22 * a33
-           + a12 * a23 * a31
-           + a13 * a21 * a32
-           - a13 * a22 * a31
-           - a12 * a21 * a33
-           - a11 * a23 * a32)
-
-    # scale-relative singularity guard — see _interp_leastsq_core
-    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
-        return 0.0, 0.0, False
-
-    inv = 1.0 / abs(det)
-
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
-
-    a0U = (b11 * fUn + b12 * f1Un + b13 * f2Un) * inv
-    a0V = (b11 * fVn + b12 * f1Vn + b13 * f2Vn) * inv
-
-    return a0U, a0V, True
+    return _plane_at_origin(a11, a12, a13, a22, a23, a33,
+                            fUn, f1Un, f2Un, fVn, f1Vn, f2Vn)
 
 
 @njit(parallel=True, cache=True)
@@ -3079,18 +2508,7 @@ def _interp_edge_leastsq_core_dl(
         if not in_dom:
             return 0.0, 0.0, False
 
-    # Compacted vertex ring — same rule as _interp_edge_leastsq_core
-    max_v = elem_nodes.shape[1]
-    verts = np.empty(max_v, dtype=np.int64)
-    nv = 0
-    for k in range(max_v):
-        nd = int(elem_nodes[elem_id, k])
-        if nd < 0:
-            continue
-        if nv > 0 and nd == verts[0]:
-            continue
-        verts[nv] = nd
-        nv += 1
+    verts, nv = _vertex_ring(elem_nodes, elem_id)
     if nv < 3:
         return 0.0, 0.0, False
 
@@ -3142,32 +2560,14 @@ def _interp_edge_leastsq_core_dl(
             uu = time_dir * uv_at(u_f, nb, kb, ab)
             vv = time_dir * uv_at(v_f, nb, kb, ab)
         else:
-            # the ghost of _interp_edge_leastsq_core: the own centroid
-            # mirrored across edge k (verts[k] -> verts[(k+1) % nv])
+            # boundary edge k (verts[k] -> verts[(k+1) % nv])
             na = verts[k]
             nb2 = verts[(k + 1) % nv]
-            dax = (((nodes_lon[na] - xp + 180.0) % 360.0) - 180.0) * z0
-            day = (nodes_lat[na] - yp) * METERS_PER_DEG_LAT
-            dbx = (((nodes_lon[nb2] - xp + 180.0) % 360.0) - 180.0) * z0
-            dby = (nodes_lat[nb2] - yp) * METERS_PER_DEG_LAT
-            tx = dbx - dax
-            ty = dby - day
-            tt = tx * tx + ty * ty
-            if tt <= 0.0:
+            ex, ey, uu, vv, ok = _mirror_ghost(
+                xp, yp, z0, nodes_lon[na], nodes_lat[na],
+                nodes_lon[nb2], nodes_lat[nb2], cx, cy, u_own, v_own, bc_code)
+            if not ok:
                 continue          # degenerate edge: drop the point
-            proj = ((cx - dax) * tx + (cy - day) * ty) / tt
-            fx = dax + proj * tx
-            fy = day + proj * ty
-            ex = 2.0 * fx - cx
-            ey = 2.0 * fy - cy
-            if bc_code == BC_NOSLIP:
-                uu = -u_own
-                vv = -v_own
-            else:
-                # free slip: tangential component kept, normal reversed
-                ut = (u_own * tx + v_own * ty) / tt
-                uu = 2.0 * ut * tx - u_own
-                vv = 2.0 * ut * ty - v_own
         a11 = a11 + 1.0
         a12 = a12 + ex
         a13 = a13 + ey
@@ -3181,21 +2581,9 @@ def _interp_edge_leastsq_core_dl(
         f1Vn = f1Vn + vv * ex
         f2Vn = f2Vn + vv * ey
 
-    a21 = a12
-    a31 = a13
-    a32 = a23
-
-    det = (a11 * a22 * a33
-           + a12 * a23 * a31
-           + a13 * a21 * a32
-           - a13 * a22 * a31
-           - a12 * a21 * a33
-           - a11 * a23 * a32)
-
-    # the scale-relative singular guard of _interp_edge_leastsq_core
-    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
-        if n_dry == 0:
-            return 0.0, 0.0, False
+    U, V, ok = _plane_at_origin(a11, a12, a13, a22, a23, a33,
+                                fUn, f1Un, f2Un, fVn, f1Vn, f2Vn)
+    if not ok and n_dry > 0:
         # a wall left a singular fit: the wet members' area mean
         members = np.empty(nv + 1, dtype=np.int64)
         members[0] = elem_id
@@ -3203,18 +2591,7 @@ def _interp_edge_leastsq_core_dl(
             members[k + 1] = elem_neighbors[elem_id, k]
         U, V, ok, _ = _dl_elem_wet_mean(members, nv + 1, zq, -1, time_dir,
                                         p, last, bed, elem_areas, u_f, v_f)
-        return U, V, ok
-
-    inv = 1.0 / abs(det)
-
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
-
-    a0U = (b11 * fUn + b12 * f1Un + b13 * f2Un) * inv
-    a0V = (b11 * fVn + b12 * f1Vn + b13 * f2Vn) * inv
-
-    return a0U, a0V, True
+    return U, V, ok
 
 
 @njit(parallel=True, cache=True)
@@ -3309,13 +2686,7 @@ def _interp_edge_leastsq_dl(
     if getattr(vel, "uv_layout", "element") != "element":
         _reject_depth_linear(vel, "interp_edge_leastsq", _DL_LAYOUT)
     bc_code = _bc_to_int(bc)
-    # the kernels index (point, column)
-    if getattr(vel.u, "ndim", None) != 2 or getattr(vel.v, "ndim", None) != 2:
-        raise ValueError(
-            f"interp_edge_leastsq: depth-linear u/v (uv_vertical="
-            f"{placement!r}) must be 2-D (points, elements), got u "
-            f"{getattr(vel.u, 'shape', None)}, v "
-            f"{getattr(vel.v, 'shape', None)}")
+    _refuse_uv_not_2d(vel, "interp_edge_leastsq", "elements")
     dp = depth_points(mesh, placement, "element")
     areas = build_elem_areas(mesh)
     neighbors = build_elem_neighbors(mesh)
@@ -3324,38 +2695,18 @@ def _interp_edge_leastsq_dl(
     U = np.zeros(P, dtype=np.float64)
     V = np.zeros(P, dtype=np.float64)
     ok = np.zeros(P, dtype=bool)
-
-    if elems is None:
-        elems_arr = np.full(P, -1, dtype=np.int32)
-    else:
-        elems_arr = np.asarray(elems, dtype=np.int32)
+    elems_arr = _element_hints(elems, P)
 
     u_f = vel.u
     v_f = vel.v
-    if HAS_NUMBA:
-        _loop_interp_edge_lsq_3d_dl(
-            P, state.alive_mask, state.lon, state.lat, state.z, nn_nodes,
-            elems_arr, time_dir, bc_code,
-            mesh.node_to_elems, mesh.node_to_elems_count,
-            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-            neighbors, mesh.elem_center_lon, mesh.elem_center_lat,
-            dp.p, dp.last, dp.bed, areas, u_f, v_f, U, V, ok,
-        )
-    else:
-        for i in range(P):
-            if not state.alive_mask[i]:
-                continue
-            u, v, success = _interp_edge_leastsq_core_dl(
-                state.lon[i], state.lat[i], state.z[i], int(nn_nodes[i]),
-                int(elems_arr[i]), time_dir, bc_code,
-                mesh.node_to_elems, mesh.node_to_elems_count,
-                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                neighbors, mesh.elem_center_lon, mesh.elem_center_lat,
-                dp.p, dp.last, dp.bed, areas, u_f, v_f,
-            )
-            U[i] = u
-            V[i] = v
-            ok[i] = success
+    _loop_interp_edge_lsq_3d_dl(
+        P, state.alive_mask, state.lon, state.lat, state.z, nn_nodes,
+        elems_arr, time_dir, bc_code,
+        mesh.node_to_elems, mesh.node_to_elems_count,
+        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+        neighbors, mesh.elem_center_lon, mesh.elem_center_lat,
+        dp.p, dp.last, dp.bed, areas, u_f, v_f, U, V, ok,
+    )
 
     return U, V, ok
 
@@ -3389,12 +2740,7 @@ def interp_edge_leastsq_single(
     bc_code = _bc_to_int(bc)
     neighbors = build_elem_neighbors(mesh)
 
-    if vel.u.ndim == 1:
-        u_fi = vel.u
-        v_fi = vel.v
-    else:
-        u_fi = vel.u[layer, :]
-        v_fi = vel.v[layer, :]
+    u_fi, v_fi = _one_layer(vel, layer)
 
     return _interp_edge_leastsq_core(
         xp, yp, node_idx, int(elem), time_dir, bc_code,
@@ -3476,73 +2822,28 @@ def interp_edge_leastsq(
     U = np.zeros(P, dtype=np.float64)
     V = np.zeros(P, dtype=np.float64)
     ok = np.zeros(P, dtype=bool)
+    elems_arr = _element_hints(elems, P)
 
-    if elems is None:
-        elems_arr = np.full(P, -1, dtype=np.int32)
-    else:
-        elems_arr = np.asarray(elems, dtype=np.int32)
-
-    per_particle = isinstance(layer, np.ndarray)
-
-    if vel.u.ndim == 1:
-        u_fi = vel.u
-        v_fi = vel.v
-        per_particle = False
-    elif not per_particle:
-        u_fi = vel.u[layer, :]
-        v_fi = vel.v[layer, :]
-
-    if per_particle:
+    if isinstance(layer, np.ndarray) and vel.u.ndim != 1:
         layers = np.asarray(layer, dtype=np.int32)
-        if HAS_NUMBA:
-            _loop_interp_edge_lsq_3d(
-                P, state.alive_mask, state.lon, state.lat, nn_nodes,
-                elems_arr, layers, time_dir, bc_code,
-                mesh.node_to_elems, mesh.node_to_elems_count,
-                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                neighbors, mesh.elem_center_lon, mesh.elem_center_lat,
-                vel.u, vel.v, U, V, ok,
-            )
-        else:
-            for i in range(P):
-                if not state.alive_mask[i]:
-                    continue
-                u, v, success = _interp_edge_leastsq_core(
-                    state.lon[i], state.lat[i], int(nn_nodes[i]),
-                    int(elems_arr[i]), time_dir, bc_code,
-                    mesh.node_to_elems, mesh.node_to_elems_count,
-                    mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                    neighbors, mesh.elem_center_lon, mesh.elem_center_lat,
-                    vel.u[layers[i], :], vel.v[layers[i], :],
-                )
-                U[i] = u
-                V[i] = v
-                ok[i] = success
+        _loop_interp_edge_lsq_3d(
+            P, state.alive_mask, state.lon, state.lat, nn_nodes,
+            elems_arr, layers, time_dir, bc_code,
+            mesh.node_to_elems, mesh.node_to_elems_count,
+            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+            neighbors, mesh.elem_center_lon, mesh.elem_center_lat,
+            vel.u, vel.v, U, V, ok,
+        )
     else:
-        if HAS_NUMBA:
-            _loop_interp_edge_lsq(
-                P, state.alive_mask, state.lon, state.lat, nn_nodes,
-                elems_arr, time_dir, bc_code,
-                mesh.node_to_elems, mesh.node_to_elems_count,
-                mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                neighbors, mesh.elem_center_lon, mesh.elem_center_lat,
-                u_fi, v_fi, U, V, ok,
-            )
-        else:
-            for i in range(P):
-                if not state.alive_mask[i]:
-                    continue
-                u, v, success = _interp_edge_leastsq_core(
-                    state.lon[i], state.lat[i], int(nn_nodes[i]),
-                    int(elems_arr[i]), time_dir, bc_code,
-                    mesh.node_to_elems, mesh.node_to_elems_count,
-                    mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
-                    neighbors, mesh.elem_center_lon, mesh.elem_center_lat,
-                    u_fi, v_fi,
-                )
-                U[i] = u
-                V[i] = v
-                ok[i] = success
+        u_fi, v_fi = _one_layer(vel, layer)
+        _loop_interp_edge_lsq(
+            P, state.alive_mask, state.lon, state.lat, nn_nodes,
+            elems_arr, time_dir, bc_code,
+            mesh.node_to_elems, mesh.node_to_elems_count,
+            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat,
+            neighbors, mesh.elem_center_lon, mesh.elem_center_lat,
+            u_fi, v_fi, U, V, ok,
+        )
 
     return U, V, ok
 

@@ -677,8 +677,8 @@ def test_node_field_refused(placement):
 
 
 def test_python_fallback_equals_numba(monkeypatch):
-    """The pure-Python core (``.py_func``) and the wrapper's no-Numba loop
-    give the compiled bits in every regime."""
+    """The pure-Python core and the wrapper's loop in pure Python
+    (``.py_func``) give the compiled bits in every regime."""
     mesh = _mixed_mesh()
     vel = _linear_field(mesh)
     st = _mixed_state()
@@ -688,7 +688,8 @@ def test_python_fallback_equals_numba(monkeypatch):
     for td in (1.0, -1.0):
         ref = ip.interp_leastsq(st, mesh, vel, nn, td, 0)
         with monkeypatch.context() as mp:
-            mp.setattr(ip, "HAS_NUMBA", False)
+            mp.setattr(ip, "_loop_interp_leastsq_3d_dl",
+                       ip._loop_interp_leastsq_3d_dl.py_func)
             got = ip.interp_leastsq(st, mesh, vel, nn, td, 0)
         for a, b, name in zip(got, ref, ("U", "V", "ok")):
             assert_bitwise(a, b, f"{name} wrapper td={td}")
@@ -1498,8 +1499,8 @@ def test_new_cores_dispatch(kind):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_new_cores_python_fallback_equals_numba(kind, monkeypatch):
-    """The pure-Python core (``.py_func``) and the wrapper's no-Numba loop
-    give the compiled bits in every regime."""
+    """The pure-Python core and the wrapper's loop in pure Python
+    (``.py_func``) give the compiled bits in every regime."""
     mesh = _mixed_mesh()
     vel = _linear_field(mesh)
     st = _mixed_state()
@@ -1510,7 +1511,9 @@ def test_new_cores_python_fallback_equals_numba(kind, monkeypatch):
     for td in (1.0, -1.0):
         ref = _run_kind(kind, mesh, vel, st, td)[:3]
         with monkeypatch.context() as mp:
-            mp.setattr(ip, "HAS_NUMBA", False)
+            loop = ("_loop_interp_bary_elem_dl" if kind == "barycentric"
+                    else "_loop_interp_edge_lsq_3d_dl")
+            mp.setattr(ip, loop, getattr(ip, loop).py_func)
             got = _run_kind(kind, mesh, vel, st, td)[:3]
         for a, b, name in zip(got, ref, ("U", "V", "ok")):
             assert_bitwise(a, b, f"{name} wrapper td={td}")

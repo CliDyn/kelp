@@ -173,12 +173,11 @@ class TestUvInterpWiring:
         ds.close()
 
     def test_default_run_bypasses_python_wrapper(self, tmp_path, monkeypatch):
-        # A correctly-FUSED default 2D run calls neither the integrators-
-        # module leastsq binding NOR the registry entries; a default run
-        # mis-routed through the unfused registry path increments the
-        # leastsq spy; a barycentric run must hit the barycentric spy.
+        # A correctly-FUSED default 2D run does not call the registry
+        # entries; a default run mis-routed through the unfused registry
+        # path increments the leastsq spy; a barycentric run must hit the
+        # barycentric spy.
         pytest.importorskip("numba")
-        import kelp.numerics.integrators as integ
         import kelp.numerics.interpolate as interp_mod
         calls = {"leastsq": 0, "bary": 0}
         real_lsq = interp_mod.interp_leastsq
@@ -192,7 +191,6 @@ class TestUvInterpWiring:
             calls["bary"] += 1
             return real_bary(*a, **k)
 
-        monkeypatch.setattr(integ, "interp_leastsq", spy_lsq)
         monkeypatch.setitem(interp_mod._UV_INTERPOLATORS, "leastsq", spy_lsq)
         monkeypatch.setitem(interp_mod._UV_INTERPOLATORS,
                             "barycentric", spy_bary)

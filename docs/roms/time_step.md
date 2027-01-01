@@ -37,7 +37,7 @@ The table shows the distance to tracks of an independent program ([validation.md
 Half the step gives half the error in the median, with RK4 too, because the speed jumps from cell to cell. The 99 % are large at any step: neighbouring particles are pulled apart by the
 flow itself. Seeds moved by 1 m end up to 1.1 km apart (99 %) with an exact calculation.
 
-With 900 s, 4 of the 2000 particles ended on land or below the bed, with 300 s one, with 120 s and less none.
+With 900 s, 4 of the 2000 particles ended on land or below the bed (measured with KELP 1.6), with 300 s one, with 120 s and less none.
 
 ### Hourly history files, not daily means
 

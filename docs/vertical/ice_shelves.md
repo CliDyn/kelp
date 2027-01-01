@@ -117,7 +117,7 @@ the step with this limit.
 |---|---|
 | came **from open water** into an element where it lies above the base | The face of the ice is a wall, however little the particle lies above the base. |
 | came **from an element under the ice** into another one where it lies above the base | This is a wall when the base there is deeper by **more than the first layer of water** of that element; a smaller step is followed, and the particle is put on the base. |
-| was kicked into the ice by a **horizontal random walk** (`numerics.diffusion` with `kh_zonal`, `kh_meridional`) | The kick is not made, and the particle stays where the current of this step has brought it. This holds at the front and at every step of the base. |
+| was kicked into the ice by a **horizontal random walk** (`numerics.diffusion`, `uniform` or `hastings1970`) | The kick is not made, and the particle stays where the current of this step has brought it. This holds at the front and at every step of the base. |
 | floats at the sea surface (`SURFACED`) and came under the ice | Every element under ice is a wall, however thin the ice is. |
 | rose into the base within its element, by its own speed or with the water | It is put on the base. |
 | was released inside the ice | It is put on the base, also in a later pulse. |

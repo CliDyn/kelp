@@ -34,7 +34,6 @@ latitude, §5.1 independent latitude, longitude, vertical and time axes).
 """
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np

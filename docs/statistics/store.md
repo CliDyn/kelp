@@ -26,9 +26,9 @@ The store is a Zarr v3 directory of parts that are never written over:
 ```
 
 The root attributes describe the run: `kelp_statistics_format` (1 for
-configurations using only `counts`, `failures`, `crossings` without
-`log_properties`, `horizon_crossings` without `log`/`log_properties`, and
-`snapshots` without `by: group`; 2 when the configuration sets `variables`,
+configurations using only `counts`, `failures`, `crossings`, `horizon_crossings`
+and `snapshots` without any of the format-2 keys below; 2 when the configuration
+sets `variables`,
 `quantities`, `beyond_max`, `fields`, `references`, `groups`, `classes`,
 `end_record`, `seed_grid`, a trajectory hash sample, `sums`, `field_events`,
 `regions`, `age_moments`, `budget`, `along_path`, `by: group`, `by: class`,

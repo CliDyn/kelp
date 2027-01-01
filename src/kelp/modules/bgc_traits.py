@@ -49,8 +49,6 @@ Only ``ALIVE`` particles decay; any other status keeps its weight.  The module w
 velocity: with or without it the positions are the same.  The kernels are pure scalar functions
 of :mod:`kelp.api.ops` (:data:`KERNEL_FUNCTIONS`).
 
-This module imports only :mod:`kelp.api`, NumPy and the standard library.
-
 Scheffer, M., Baveco, J. M., DeAngelis, D. L., Rose, K. A., van Nes, E. H. (1995):
 Super-individuals a simple solution for modelling large populations on an individual basis.
 Ecological Modelling 80, 161-170.
@@ -68,6 +66,7 @@ import numpy as np
 from kelp.api import ops
 from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, Preflight, PropertySpec,
                       Resources)
+from kelp.modules._settings import _is_bool, _name, _real, _unknown
 
 __all__ = ["BgcTraits", "KERNEL_FUNCTIONS", "MODULE_ID", "bgc_decay_field", "bgc_decay_plain",
            "bgc_decay_q10", "bgc_draw_m0", "bgc_retire"]
@@ -160,23 +159,6 @@ _SOURCES_TEXT = ("give exactly one mortality source: m0, m0_median, or a rate fi
                  "or rate_stream naming an auxiliary stream)")
 
 
-def _is_bool(value) -> bool:
-    return isinstance(value, (bool, np.bool_))
-
-
-def _real(key: str, value) -> float:
-    """A finite real number (int or float, NumPy's included; a boolean refused) as a float."""
-    if not _is_bool(value) and isinstance(value, numbers.Real) and math.isfinite(value):
-        return float(value)
-    raise ValueError(f"{key}: {value!r}; valid: a finite number")
-
-
-def _name(key: str, value, valid: str) -> str:
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"{key}: {value!r}; valid: {valid}")
-    return value
-
-
 def _parse_seed(value) -> int:
     valid = "valid: an integer in [0, 2**64)"
     if _is_bool(value) or not isinstance(value, numbers.Integral):
@@ -261,10 +243,7 @@ class BgcTraits:
     def parse_config(cls, raw: Mapping[str, Any]) -> "BgcTraits":
         """The configured module; refuses (ValueError) naming the key and the valid values.  A
         key given as null counts as not given."""
-        unknown = sorted(str(k) for k in raw if k not in KEYS)
-        if unknown:
-            raise ValueError(f"unknown key{'s' if len(unknown) > 1 else ''} "
-                             f"{', '.join(unknown)}; valid: {', '.join(KEYS)}")
+        _unknown("", raw, KEYS)
         given = {k: v for k, v in raw.items() if v is not None}
         num = _parse_numbers(given)
         q10 = 1.0 if num["q10"] is None else num["q10"]

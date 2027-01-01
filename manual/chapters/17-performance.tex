@@ -33,7 +33,7 @@ pulse after its age but, in this version, frees no memory. The
 \emph{record} term writes a trajectory record every \conf{output\_freq} steps. The phases inside the
 kernel are not separable in the fused kernels (\cref{ch:fused}); the verbose split is the finest
 the engine reports. A run with in-run statistics adds a fifth term, the statistics hook after each step,
-whose cost grows with the number of particles; the sums, the binning over label layers and the sampling run on all
+whose cost grows with the number of particles; the sums, the binning over label layers, grid and depth-bin lookups, crossing search, geographic conversion and scalar sampling run on all
 threads, the rest on one (\cref{sec:perf-stats}).
 
 Two consequences follow. A step that reads no snapshot and writes no record measures the kernel
@@ -146,6 +146,8 @@ PCHIP row.}
 \fn{\_fused\_rk2\_step\_3d\_bary\_tinterp} and \fn{\_fused\_rk2\_step\_3d\_bary\_pchip} against their
 \code{\_dl} twins, \fn{\_fused\_euler\_step\_3d} against \fn{\_fused\_euler\_step\_3d\_dl}, and
 \fn{\_rk2\_step\_unfused} with the layer and the depth-linear interpolation cores.}
+
+On three-dimensional z-level node and element meshes, enforcing steps of the sea floor as walls adds up to 1--3\,\% in open water (up to 25\,\% where 10\,\% of particles meet a bed step in every step; \srcfile{docs/performance.md}, section~1). Runs whose physics modules declare a \code{velocity\_add} or \code{velocity\_lock} kernel dispatch through the generic RK driver in 16\,384-particle blocks on the ten fused families (measured 1.2--4.1 times the direct fused step, and 8--19\,\% on unfused three-dimensional RK4, with sorted seeds 1.5--2 times faster than random ones; \srcfile{docs/performance.md}, section~1).
 
 \section{The nearest-node anchor}\label{sec:perf-anchor}
 
@@ -421,12 +423,11 @@ kernels reduced job elapsed time from \code{09:59} to \code{06:27}, mean \code{i
 \SIrange{339}{397}{ms}, and warm 6h \code{stat} from \SIrange{7791}{8169}{ms} to \SIrange{1508}{1629}{ms} with
 bit-identical outputs across all four shards.
 
-\paragraph{Output.} The volume grows with the number of particles and records: at most about \SI{66}{B} per
-particle and record uncompressed (positions, status, velocity diagnostics and two sampled fields, the
-velocity diagnostics some 40\,\%), and about \SI{37}{B} on disk in the one measured compressed store
+\paragraph{Output.} The volume grows with the number of particles and records: about \SI{68}{B} per
+particle and record uncompressed in three dimensions (positions, status, velocity diagnostics and two sampled fields, the
+velocity diagnostics about 35\,\%; failure reasons and written module properties add their own columns), and about \SI{37}{B} on disk in the one measured compressed store
 (six million particles, one year); \conf{output\_freq} is the
-lever, and sampled variables add their own columns. \conf{numerics.output\_float32} writes the positions, velocities
-and sampled fields in single precision, which halves their bytes uncompressed (\cref{sec:out-schema}). A pulsed release stores the whole pre-allocated
+lever, and sampled variables add their own columns. \conf{numerics.output\_float32} writes the positions, velocities, sampled fields and written per-record floating-point module properties in single precision, which halves their bytes uncompressed (\cref{sec:out-schema}). A pulsed release stores the whole pre-allocated
 array at every record, released, expired or not.
 
 \paragraph{Resumable runs.} A run continued with \code{kelp run --resume} (\cref{sec:out-restart}) pays for its
@@ -510,7 +511,7 @@ step for all items together, adds about 5~ns per particle-step at 128 threads an
 became a parallel loop it cost about \SI{0.3}{\micro s} on one thread). In these measurements the binning and the
 accumulation ran on one thread, so the phase shrank little with the thread count (by about a fifth from 16 to 128
 threads, while the integrator phase shrank 4.2- to 5.5-fold) and its share of the step grew with the threads. Since
-then the integer accumulation, the per-layer binning of multi-layer \code{counts} items and the scalar endpoint
+then the integer accumulation, the per-layer binning of multi-layer \code{counts} items, grid and depth-bin lookups, and the scalar endpoint
 sampling have become parallel loops, while the flat bin index of the other items is still formed with whole-array
 NumPy operations on one thread; the stored bytes are unchanged, and the rows have not been measured again. And a
 \code{snapshots} item costs 59--82~ns per particle-step at a step where every particle reaches an age and 8--29~ns

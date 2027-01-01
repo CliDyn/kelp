@@ -153,7 +153,7 @@ wet, 64 levels.
 | grains that sink 100 m a day, with vertical mixing, 10 days | median depth gained 1001 m; `thetao` and `so` along the tracks are those of the files |
 | released in the cells beside the coast at the surface, 2-D, 30 days | a step led onto land and ended them: 21 of 5000 with a step of 60 minutes, 12 with 30, 5 with 15, 3 with 5; with `numerics.beaching` (`on_failure`) and 60 minutes the 21 end as `beached` |
 | released beside the coast and beside steps of the sea floor, 3-D, 30 days | ended the same way: 11 of 5000 with a step of 60 minutes, 2 with 15; none below the sea floor |
-| `uv_vertical: linear`, 30 days | median distance to the run with `layer` 0.35 km; one of 5000 stopped behind a step of the sea floor, below the floor of its cell |
+| `uv_vertical: linear`, 30 days | median distance to the run with `layer` 0.35 km |
 | vertical mixing with `difvho` (monthly climatology 1995-2014 of ICON-ESM-LR `historical`, because no monthly values are published), water at rest, 2 days | depths of 4000 particles in each of 6 cells agree with the column diffusion equation (means within 0.4 m) |
 | vertical mixing with the same `difvho` and monthly currents of January to April 2010, 30 days | 5000 particles spread evenly over the volume stay even in depth |
 

@@ -411,9 +411,9 @@ the vectorised batch functions. Both compute the same two facts in the same orde
 
 **Unfused dispatcher paths** do the same with the batch functions over the alive
 (and moved) subset: `find_nearest_nodes` at the start position, then after
-displacement `find_nearest_nodes` at the new position and
-`find_containing_elements` (equivalently `_check_in_domain`) for the domain check
--- failures reverted to OUTSIDE the same way. With `numerics.elem_search: walk`
+displacement (`_arrival`) `find_nearest_nodes` at the new position and
+`find_containing_elements` for the domain check -- failures reverted to OUTSIDE
+the same way. With `numerics.elem_search: walk`
 (section 7), the domain check and the interpolation-time containment search
 (`barycentric`, `edge_leastsq`, and C-grid `side` in 2-D and 3-D) are replaced
 by the edge walk from each particle's carried element.
@@ -498,9 +498,9 @@ C-grid (side-velocity) runs (also with horizontal diffusion kicks and C-grid
 sea-ice stages), `modules.iceberg` on every supported mesh (`engine/coast.py`
 updates `elem` when an iceberg is held, slid, or ended at a coast), and
 `modules.sea_ice` in `mode: pure`. On C-grid meshes, pure sea ice and two-state
-sea-ice locks walk; on node meshes (FESOM2, HEALPix), the pure-ice kernels
-accept `walk` and renew `state.elem` at the end of each step, but search on
-their own so there is no speedup.
+sea-ice locks walk; on node meshes (FESOM2, FESOM 1.4, HEALPix, FVCOM), the
+pure-ice kernels accept `walk` and renew `state.elem` at the end of each step,
+but search on their own so there is no speedup.
 
 **Whole-step ("fused") kernels and when to choose `local` or `walk`.** A
 whole-step ("fused") kernel compiles the full step of one particle -- nearest
@@ -524,7 +524,7 @@ The table below follows `src/kelp/numerics/integrators.py:_fused_choice` (plus
 | Element layout | 2-D | `euler`, `rk2`, `rk4` | `barycentric`, `edge_leastsq` | no | `walk` |
 | Node layout (`fesom2` `unod`/`vnod`, `healpix`, `fesom14`, NEMO `tpoint`) | 2-D | `rk2`, `rk4` | `barycentric` (next snapshot present, linear in time) | yes | `local` (`walk` switches the kernel off) |
 | Node layout | 2-D | `euler`; or steady / PCHIP `rk2`, `rk4` | `barycentric` | no | `walk` |
-| Node layout (`fesom2`, `healpix`), pure sea ice (`modules.sea_ice`, `mode: pure`) | 2-D | `euler`, `rk2`, `rk4` | `barycentric` | yes (masked ice kernel) | `local` (accepted, no gain: kernel searches on its own) |
+| Node layout (`fesom2`, `fesom14`, `healpix`, `fvcom`), pure sea ice (`modules.sea_ice`, `mode: pure`) | 2-D | `euler`, `rk2`, `rk4` | `barycentric` | yes (masked ice kernel) | `local` (accepted, no gain: kernel searches on its own) |
 | Element layout | 3-D z-level | `euler` | `leastsq` with `w_interp` `nearest` or `leastsq` | yes | `local` (`walk` is ignored and warns once) |
 | Element layout | 3-D z-level | `euler` (`w_interp` `barycentric`/`idw`); `rk2`, `rk4` (any `w_interp`) | `barycentric`, `edge_leastsq`, `leastsq` | no (RK4 in 3-D has none) | `walk` (`leastsq` warns once and uses `walk` for the domain check only) |
 | Node layout | 3-D z-level | `rk2` | `barycentric` with `w_interp` `nearest` or `barycentric` (steady, linear, or PCHIP) | yes | `local` (`walk` switches the kernel off) |

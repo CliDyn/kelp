@@ -15,7 +15,7 @@ mode:
   # var_eta: ssh          # ONLY if the store has it: declaring it makes it required
   # max_levels: null      # 3D: null = full column; N inserts an artificial bottom at interface N
   track_failure_reason: true  # per-particle cause of death (crop edge vs interpolation failure); cheap
-  # sample_vars: [temp, salt]   # node-based scalars sampled along tracks
+  # sample_vars: [temp, salt]   # node- or cell-based scalars sampled along tracks
 
 numerics:
   dt: 3600.0              # seconds; omit for auto-detect from the file
