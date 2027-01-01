@@ -1953,7 +1953,7 @@ class StatisticsSet:
 #: ``derived`` entry, and in ``run.data`` by ``resume.run_sections`` when a
 #: module of the run reads it).
 _COMPAT_SKIP = {
-    "data": ("output_path", "inicloud", "particle_offset", "ts_convention"),
+    "data": ("output_path", "inicloud", "particle_offset", "ts_convention", "fill_gaps"),
     "numerics": ("output_freq", "output_flush_every", "checkpoint_freq", "prefetch_size",
                  "prefetch_background",
                  "shared_fields_dir", "shared_fields_generation", "resume",

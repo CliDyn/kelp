@@ -58,7 +58,7 @@ from .readers import (EDDY_POSITION, get_reader, extract_time_info, time_axis_ep
                       _time_metadata, _time_option_kwargs, exact_cycle,
                       load_run_mesh, open_water_kwargs, refuse_stream_only)
 from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
-                      _resolve_start_date, averaging_warnings, default_time_averaging,
+                      _resolve_start_date, averaging_warnings, check_missing_records, default_time_averaging,
                       declared_window, resolved_time_averaging, run_auto_dt, run_record_axis)
 # what a run needs of the files, refused before any output: shared with `kelp info`
 from .readers import _refuse_beaching_inputs, _statistics_variable_error, refuse_unknown_clock
@@ -7020,6 +7020,12 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         start_idx, sim_time_start, num_runs=config.time.num_runs,
         run_interval=config.time.run_interval, file_times=file_times,
         n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt, cyc=cyc)
+    gap = check_missing_records(
+        config, ds, starts=starts, file_times=file_times, n_time_total=n_time_total,
+        n_steps=n_steps, dt=dt, time_dir=config.mode.time_dir, temporal_interp=temporal_interp,
+        on_exhausted=on_exhausted, cyc=cyc)
+    if gap is not None:
+        warnings.warn(gap, RuntimeWarning, stacklevel=2)
     # every realization preflighted at its own start (its context, constants,
     # guards and attributes), all before any output
     module_seed_columns = None

@@ -87,8 +87,8 @@ from ..core.mesh import (apply_grid_hash_cell_rule, find_containing_elements,
 from ..core.particles import make_state
 from ..readers._kh import check_kh_source
 from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
-                       _resolve_start_date, _shift_to_midpoints, _time_option_kwargs,
-                       averaging_warnings, check_az_source, declared_window,
+                       _realization_starts, _resolve_start_date, _shift_to_midpoints, _time_option_kwargs,
+                       averaging_warnings, check_az_source, check_missing_records, declared_window,
                        default_time_averaging, exact_cycle,
                        extract_time_info,
                        get_reader, load_run_mesh, refuse_stream_only)
@@ -281,6 +281,16 @@ class FlowSampler:
                                on_exhausted=self._on_exhausted,
                                temporal_interp=self._temporal, dt=dt, cyc=cycle,
                                n_steps=n_steps)
+            gap = check_missing_records(
+                cfg, ds, file_times=file_times, n_time_total=n_time, n_steps=n_steps, dt=dt,
+                time_dir=self.direction, temporal_interp=self._temporal,
+                on_exhausted=self._on_exhausted, cyc=cycle,
+                starts=_realization_starts(
+                    start_idx, t_start, num_runs=t.num_runs, run_interval=t.run_interval,
+                    file_times=file_times, n_time_total=n_time, on_exhausted=self._on_exhausted,
+                    dt=dt, cyc=cycle))
+            if gap is not None:
+                warnings.warn(gap, RuntimeWarning, stacklevel=2)
             if data.eddy_velocity is not None:
                 from ..readers._eddy import refuse_outside_eddy_records
                 refuse_outside_eddy_records(

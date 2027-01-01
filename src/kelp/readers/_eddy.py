@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import re
 import warnings
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
@@ -285,10 +286,10 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
     """
     from ..core.config import eddy_velocity_paths
     from ..engine.streams import check_mean_stamps, place_stream
-    from . import (centred_mean_text, declared_window, extract_time_info, resolved_time_averaging,
-                   run_record_axis, time_axis_epoch)
+    from . import (centred_mean_text, declared_window, extract_time_info, gap_verdict,
+                   missing_records, resolved_time_averaging, run_record_axis, time_axis_epoch)
 
-    spec = config.data.eddy_velocity
+    spec = replace(config.data.eddy_velocity, fill_gaps=bool(config.data.fill_gaps))
     close_currents, eddy = ds._close, None
     try:
         try:
@@ -306,6 +307,9 @@ def attach_eddy_velocity(ds: "xr.Dataset", reader, mesh, config) -> "xr.Dataset"
                     warnings.warn(centred_mean_text(f"{spec.prefix.removesuffix(': ')}.",
                                                     config.mesh.type, True),
                                   RuntimeWarning, stacklevel=2)
+            elif gap := missing_records(axis.source_seconds, axis.source_labels.__getitem__):
+                warnings.warn(gap_verdict(spec.prefix.removesuffix(": "), gap, fill=spec.fill_gaps),
+                              RuntimeWarning, stacklevel=2)
         except ValueError as exc:
             text = _own_keys(str(exc))
             if text == str(exc):

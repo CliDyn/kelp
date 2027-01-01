@@ -1066,6 +1066,7 @@ class AuxStreamConfig:
     lat_name: Optional[str] = None
     time_name: Optional[str] = None
     healpix_zoom: Optional[int] = None
+    fill_gaps: bool = False     # data.fill_gaps, set by the run: no key of the stream
 
     @property
     def prefix(self) -> str:
@@ -1488,6 +1489,7 @@ class EddyVelocityConfig:
     time_stamp: Optional[str] = None
     time_window: Optional[str] = None
     time_offset: Optional[str] = None
+    fill_gaps: bool = False     # data.fill_gaps, set by the run: no key of the block
     name: ClassVar[str] = "eddy_velocity"
     prefix: ClassVar[str] = "data.eddy_velocity: "
 
@@ -1632,6 +1634,9 @@ class DataConfig:
     time bounds and output schedule, and the offset may also be given
     alone.
 
+    ``fill_gaps`` (default False) lets a run go on over a record that is missing in an
+    otherwise even series (:func:`kelp.readers.check_missing_records`).
+
     ``ts_convention`` says what the model's temperature and salinity are:
     ``"eos80"`` (default; potential temperature and practical salinity, as
     FESOM2, FESOM 1.4, FESOM-C and every model run with EOS-80 write) or
@@ -1692,6 +1697,10 @@ class DataConfig:
     time_stamp: Optional[str] = None
     time_window: Optional[str] = None
     time_offset: Optional[str] = None
+    # a record missing in an otherwise even series stops the run; true: a straight line in
+    # time across the gap, for the currents, the streams and the eddy-induced velocity (not
+    # recorded: what a run computes does not depend on it)
+    fill_gaps: bool = False
     # eos80 | teos10: what the model's temperature and salinity are (only the
     # derived densities of statistics.derived read it)
     ts_convention: str = "eos80"
@@ -1725,6 +1734,8 @@ class DataConfig:
             raise ValueError(
                 "data.time_averaging must be 'mean', 'instant' or null, got "
                 f"{self.time_averaging!r}")
+        if not isinstance(self.fill_gaps, bool):
+            raise ValueError(f"data.fill_gaps must be true or false, got {self.fill_gaps!r}")
         if self.ts_convention not in _VALID_TS_CONVENTIONS:
             raise ValueError(ts_convention_refusal(self.ts_convention))
 

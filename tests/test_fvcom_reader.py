@@ -148,16 +148,15 @@ def test_a_file_of_means_says_so(tmp_path):
 
 @pytest.mark.parametrize("records, days", [([0, 1, 2, 5, 6], 3), ([0, 1, 2, 3, 4], 0)])
 def test_a_missing_file_among_snapshots_is_told(tmp_path, records, days):
-    """The current between the two records is a straight line in time.  Mutant: only means looked at."""
-    from kelp.readers import averaging_warnings
+    """Mutant: only means looked at."""
+    from kelp.readers import check_missing_records
     config = _config(write(tmp_path / "a.nc", _tide(n_times=7), records=records), tmp_path)
     ds = FVCOM.open_dataset(config.data.ncinput, mode_cfg=config.mode, mesh=load_run_mesh(FVCOM, config))
-    texts = [text for text, _ in averaging_warnings(config, ds) if "Where a record is missing" in text]
+    text = check_missing_records(config, ds)
     ds.close()
-    assert len(texts) == bool(days)
+    assert (text is not None) == bool(days)
     if days:
-        assert f"{days * DT / 86400:.6g} days lie between the stamps" in texts[0]
-        assert "straight line" in texts[0] and "too early" not in texts[0]
+        assert f"{days * DT / 3600:.6g} hours lie between the stamps" in text
 
 
 def test_the_mixing_of_momentum_is_told(tmp_path):

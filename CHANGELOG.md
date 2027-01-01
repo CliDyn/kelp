@@ -5,6 +5,19 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [Unreleased]
+
+### Added
+
+- **`data.fill_gaps`** (default `false`; `docs/io_and_time/time_axis.md` §3): `true` lets a run go on over a record that is missing in the
+  forcing, with one warning and a straight line in time across the gap. It holds for the currents, the auxiliary streams and the eddy-induced velocity.
+
+### Changed
+
+- **A record missing in the forcing stops the run before any output**, and `kelp info` says the same. Before, a run with `time_averaging` set
+  went on with a warning. Only records that the run reads count, and an even series of records far apart is no gap. Ways out: complete files, a run on
+  one side of the gap, or `data.fill_gaps: true`.
+
 ## [1.8.1] - 2027-01-01
 
 ### Fixed

@@ -735,12 +735,8 @@ def check_mean_stamps(seconds: np.ndarray, months: np.ndarray, labels: Sequence[
                 f"{where}: time_averaging: mean needs regular record stamps ({what}); "
                 f"the interval between records {i} and {i + 1} ({labels[i]} .. "
                 f"{labels[i + 1]}) is {_interval_text(d)}, month index +{dm}; valid: only the "
-                "records on one side of this interval" + (
-                    # windows of a fixed length refuse this interval too
-                    ", or time_averaging: instant, which takes each record at its stamp"
-                    if form == "fixed" else
-                    ", or the windows declared with time_stamp and time_window, which refuses a "
-                    "missing window"))
+                "records on one side of this interval, or the windows declared with time_stamp and "
+                "time_window (with data.fill_gaps: true where a record is missing)")
     if form in ("month", "year"):
         unit = "calendar_month" if form == "month" else "calendar_year"
         return (f"{where}: time_averaging: mean places these {form}ly means at the "
@@ -1204,7 +1200,8 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
     keys = cadence_keys(resolved)
     if not streams or not all_fields:
         return {}
-    from ..readers import centred_mean_text, get_reader, time_axis_epoch
+    from ..readers import (centred_mean_text, gap_verdict, get_reader, missing_records,
+                           time_axis_epoch)
     from ..readers.streams import source_vars
     from .units import check_units
 
@@ -1218,7 +1215,8 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
         where = _prefix(name)
         roles = {r for r, _ in _roles(fields)}
         spec_run = dataclasses.replace(
-            spec, variables=tuple(v for v in spec.variables if v.role in roles))
+            spec, variables=tuple(v for v in spec.variables if v.role in roles),
+            fill_gaps=bool(config.data.fill_gaps))
         vector_roles = tuple(dict.fromkeys(
             r for f in fields if f.north for r in (f.role, f.north)))
         reader = get_reader(spec.reader)
@@ -1304,6 +1302,10 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                     texts.append(check_mean_stamps(axis.source_seconds, axis.months,
                                                    axis.source_labels, rng, name=name,
                                                    n_records=n_rec))
+                elif rng.size and (gap := missing_records(
+                        axis.source_seconds, axis.source_labels.__getitem__,
+                        (int(rng[0]), int(rng[-1])))):
+                    texts.append(gap_verdict(where, gap, fill=spec_run.fill_gaps))
                 for f in fields:
                     texts.append(check_cadence(
                         axis.source_seconds, axis.source_labels, rng,

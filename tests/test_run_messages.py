@@ -785,34 +785,6 @@ def test_a_mean_stamped_at_the_centre_of_its_bounds(tmp_path, stamp, width, warn
     assert info.err.splitlines() == [f"warning: {text}"]
 
 
-@pytest.mark.parametrize("days, warns", [((0, 1, 3), True), ((0, 31, 59), False)])
-def test_a_gap_between_three_records(days, warns):
-    """Two intervals only: the shorter one is the usual one.  Mutant: the median of the two -> red."""
-    from kelp.readers import missing_record_text
-    ds = xr.Dataset(coords={"time": np.datetime64("2001-01-01", "s") + 86400 * np.array(days)})
-    text = missing_record_text(ds, "instant")
-    assert ("2 days lie between" in text and "usually 1." in text) if warns else text is None, text
-
-
-@pytest.mark.parametrize("missing, warns", [((3,), True), ((), False), ((0,), False)])
-def test_a_mean_after_a_missing_one(tmp_path, missing, warns):
-    """The window of a mean is taken from the stamp before; after a gap that is too long."""
-    case = shelf.build(tmp_path / "in")
-    for path in case.data.glob("*.nc"):
-        with xr.open_dataset(path) as ds:
-            ds = ds.load()
-        ds.isel(time=[k for k in range(ds.sizes["time"]) if k not in missing]).to_netcdf(path)
-    cfg = shelf.config(case, tmp_path, [[*IN, 0.0]], n_steps=2)
-    info, ran = kelp("info", cfg), kelp("run", cfg)
-    assert info.code == ran.code == 0
-    if not warns:
-        assert info.err == "" and not _about(ran.warned, "placed too early")
-        return
-    text, = _about(ran.warned, "placed too early")
-    assert "but 2 days lie between the stamps 2010-01-04" in text and "usually 1. Where" in text
-    assert info.err.splitlines() == [f"warning: {text}"]
-
-
 @pytest.mark.parametrize("coords, told", [([[179.0, 60.2], [-179.0, 60.2]], True),
                                           ([[0.55, 60.0], [0.55, 60.4]], False)])
 def test_section_lines_taken_the_short_way(flat, tmp_path, coords, told):

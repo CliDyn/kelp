@@ -163,8 +163,7 @@ def test_clock_by_stamp_and_window():
 
 def test_means_with_a_gap_are_refused():
     """Monthly means without one month, daily means without one day: the middles of their windows
-    are not known.  The same months as snapshots, or by stamp and window up to the gap, go; the
-    regular ones without a word on the middle of a month.
+    are not known.  The regular ones go without a word on the middle of a month.
     Old source: the gap is bridged and the record behind it put half a month early."""
     months = np.arange("2005-02", "2005-09", dtype="datetime64[M]").astype("datetime64[ns]")
     for stamps in (np.delete(months, 3), np.delete(every_day("2005-02-01", 7), 3)):
@@ -172,11 +171,8 @@ def test_means_with_a_gap_are_refused():
         with pytest.raises(ValueError, match=f"^{HEAD}time_averaging: mean needs regular") as said:
             _attach(reader, every_day("2005-02-02", 3))
         assert "between records 2 and 3 " in str(said.value)
-        # the windows of a fixed length would refuse the gap too: not named as a way out
-        assert ("time_window" in str(said.value)) == (stamps[1] - stamps[0] > np.timedelta64(9, "D"))
+        assert "time_window (with data.fill_gaps: true" in str(said.value)
         assert sorted(reader.closed) == ["currents", "eddy"]
-        _attach(Memory(stamps, np.arange(6.0)), every_day("2005-02-02", 3),
-                time_averaging="instant")
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _attach(Memory(months, np.arange(7.0)), every_day("2005-02-02", 3))

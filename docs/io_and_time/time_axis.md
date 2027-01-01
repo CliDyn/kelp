@@ -168,7 +168,7 @@ exactly in the calendar of the axis (a `datetime64` axis in
 the first of the month at 00:00 with `start` / `calendar_month` sit at
 16 January 12:00, 15 February 00:00 (12:00 in a leap year), and so on. With a
 calendar window a stamp off its boundary (for `centre`, off the centre) is
-refused, as are gaps between windows, overlapping or duplicate records and a
+refused, as are gaps between windows (without `data.fill_gaps: true`, below), overlapping or duplicate records and a
 broken snapshot cadence; the messages name the configured data paths in place of
 a file and a variable. The resolved axis keeps its form — cftime stays cftime
 in its calendar, `datetime64` stays `datetime64` (in nanoseconds while every
@@ -205,6 +205,29 @@ data.time_offset=…]; first …, last …`, which `kelp info` prints too. A cal
 that opens a dataset with `reader.open_dataset` and passes it to
 `run_single_realization` or `track_particles` directly gets the raw stamps, and
 calls `apply_time_options` on it once before.
+
+### Missing records
+
+A record is missing where two neighbours lie more than 1.5 times the usual interval of the series apart (the median; months
+and years of unequal length stay below that). An even series of records far apart has no gap. The rule holds for the
+currents, for each stream of `data.aux_streams` and for `data.eddy_velocity`.
+
+| | `data.fill_gaps: false` (default) | `data.fill_gaps: true` |
+|---|---|---|
+| `time_averaging: instant`, or `time_stamp` + `time_window` | refused before any output, by `kelp info` too | one warning; a straight line in time across the gap |
+| `time_averaging: mean` | refused | refused: the window of the record behind the gap begins at the stamp that is missing. Set `time_stamp: end` and `time_window` in its place |
+
+For the currents and the streams only the records count that the run reads, over all its realizations: a run that ends before the gap or starts
+behind it goes on without a word. Under `time.on_exhausted: cycle` a run that passes the end of the records reads all of
+them. `kelp info` without a number of steps cannot know what is read and gives a warning. With windows that are declared
+(`time_stamp` + `time_window`) or resolved by the reader (`fesom14`), and for the eddy-induced velocity, the whole series is checked
+when it is opened.
+
+A series whose interval changes for good (daily files, then monthly ones) is treated in the same way: give each part to a run of its own.
+
+What lies between the two records is then a guess: over a gap of some days the eddies of both records fade into each other.
+The key is not written to the output or to a restart file; the warning is in the log of the run. Nothing repairs files:
+add the missing record when it exists.
 
 ### Starting from a calendar date
 

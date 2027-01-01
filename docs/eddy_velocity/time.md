@@ -78,7 +78,8 @@ Give the files of the missing years, or shorten the run. When the model run has 
 over the years there are, in one record, is a choice to make with the owner of the experiment and to name in the
 result.
 
-A year or a month missing between the records is refused too, with the two stamps around the gap.
+A year or a month missing between the records is refused too, with the two stamps around the gap. With `time_stamp` and
+`time_window` in place of `time_averaging: mean`, `data.fill_gaps: true` draws a straight line in time across it.
 
 ## 4. Windows of unequal length
 

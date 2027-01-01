@@ -49,7 +49,7 @@ More optional staticmethods; a reader without them needs no change:
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
 import functools
 import gc
@@ -827,7 +827,8 @@ def _time_option_kwargs(config) -> Dict[str, str]:
     dict
         For a mesh type in ``_READER_RESOLVES_TIME``: ``{key: value}`` for
         each of ``time_stamp``, ``time_window`` and ``time_offset`` that is
-        set (empty when none is).  For any other: empty.
+        set, and ``fill_gaps`` when it is true (empty when none is).
+        For any other: empty.
 
     Raises
     ------
@@ -860,6 +861,8 @@ def _time_option_kwargs(config) -> Dict[str, str]:
             "window or the snapshot cadence), and data.time_offset for "
             "stamps that sit early or late")
     _check_cycle_window(config)
+    if getattr(data, "fill_gaps", False):
+        kw["fill_gaps"] = True
     return kw
 
 
@@ -1088,7 +1091,8 @@ def _check_time_options(data_cfg,
     from .fesom14._timeaxis import TimeOptions
     opts = TimeOptions(stamp=kw.get("time_stamp"),
                        window=kw.get("time_window"),
-                       offset=kw.get("time_offset"))
+                       offset=kw.get("time_offset"),
+                       fill_gaps=bool(getattr(data_cfg, "fill_gaps", False)))
     opts.validate()
     value = getattr(data_cfg, "time_averaging", None)
     if value is not None:
@@ -1404,8 +1408,9 @@ def exact_cycle(ds, file_times,
     Returns
     -------
     (period, seam) or None
-        ``period``: the sum of the window lengths of the first
-        ``n_time_total`` records, in seconds; ``seam``: ``period -
+        ``period``: from the start of the first window to the end of the last
+        one of the first ``n_time_total`` records (the windows touch, but at a gap under
+        ``data.fill_gaps``), in seconds; ``seam``: ``period -
         (file_times[n - 1] - file_times[0])``, the time from the last
         record to the first record of the next pass, in seconds.  A tuple
         only when (1) ``ds`` carries ``TIME_WINDOWS``; (2) ``n_time_total
@@ -1429,13 +1434,15 @@ def exact_cycle(ds, file_times,
     if win.dtype == object:                      # cftime: calendar-aware
         lengths = np.array([(e - s).total_seconds() for s, e in win],
                            dtype=np.float64)
+        period = (win[-1, 1] - win[0, 0]).total_seconds()
     else:                                        # datetime64, overflow-safe
         lengths = ((win[:, 1].astype("datetime64[us]")
                     - win[:, 0].astype("datetime64[us]"))
                    / np.timedelta64(1, "s")).astype(np.float64)
+        period = float((win[-1, 1].astype("datetime64[us]") - win[0, 0].astype("datetime64[us]"))
+                       / np.timedelta64(1, "s"))
     if lengths.max() - lengths.min() <= 1e-3:    # equal windows: legacy rule
         return None
-    period = float(lengths.sum())
     return period, period - float(file_times[n - 1] - file_times[0])
 
 
@@ -1596,40 +1603,100 @@ def _stamps_centred(config, ds) -> Optional[bool]:
         return None
 
 
-def missing_record_text(ds, averaging: str) -> Optional[str]:
-    """The warning on an interval between records more than 1.5 times the usual one (a missing record;
-    months and years differ by less); None without one, or where the files declare the window.
-    ``averaging``: ``mean`` takes the interval to the record before as the averaging window,
-    ``instant`` a straight line in time between the two."""
-    if declared_window(ds) is not None:
+def missing_records(seconds, label: Callable[[int], str],
+                    read: Optional[Tuple[int, int]] = None) -> Optional[str]:
+    """Where an otherwise even series of records lacks one: the first interval of more than 1.5
+    times the usual one (of two the shorter; months and years differ by less), in words; None
+    without one.  ``seconds``: the stamps as the files hold them; ``label(k)``: the stamp of
+    record ``k`` in words; ``read``: only between these two records."""
+    if seconds is None or len(seconds) < 3:
         return None
-    times = extract_time_info(ds)[0]
-    if times is None or len(times) < 3:
-        return None
-    gaps = np.diff(times)
-    usual = float(np.sort(gaps)[(gaps.size - 1) // 2])      # of two gaps the shorter
+    gaps = np.diff(np.asarray(seconds, dtype=np.float64))
+    usual = float(np.sort(gaps)[(gaps.size - 1) // 2])
     wide = np.flatnonzero(gaps > 1.5 * usual)
+    if read is not None:
+        wide = wide[(wide >= read[0]) & (wide < read[1])]
     if not wide.size:
         return None
-    k, epoch = int(wide[0]), time_axis_epoch(ds)
+    k = int(wide[0])
     more = f" ({wide.size} such intervals, this is the first)" if wide.size > 1 else ""
-    gap = (f"{gaps[k] / 86400.0:.6g} days lie between the stamps "
-           f"{_instant_text(float(times[k]), epoch)} and {_instant_text(float(times[k + 1]), epoch)}"
-           f"{more}, usually {usual / 86400.0:.6g}. Where a record is missing, ")
-    advice = ": complete the files, or run the parts before and after separately"
-    if averaging == "instant":
-        return (f"{gap}the current of the run is a straight line in time between the two (one record per "
-                f"step without numerics.temporal_interp){advice}")
-    return (f"data.time_averaging is 'mean', which places each record half the interval to the "
-            f"record before it back, but {gap}the one after it is placed too early{advice}")
+    unit, length = ("days", 86400.0) if usual >= 86400.0 else ("hours", 3600.0)
+    return (f"{gaps[k] / length:.6g} {unit} lie between the stamps {label(k)} and {label(k + 1)}"
+            f"{more}, usually {usual / length:.6g}")
+
+
+def gap_verdict(where: str, text: str, *, fill: bool, mean: bool = False) -> str:
+    """What a run is told about the gap ``text`` (:func:`missing_records`) in the records of
+    ``where``: the warning when ``data.fill_gaps`` is true.
+
+    Raises
+    ------
+    ValueError
+        Without the key, and with ``mean`` always: ``data.time_averaging: mean`` takes the window
+        of the record behind the gap from the stamp that is missing.
+    """
+    if fill and not mean:
+        return f"{where}: data.fill_gaps: {text}; the run takes a straight line in time across the gap"
+    head = f"{where}: a record is missing: {text}; "
+    beside = "valid: complete files, a run on one side of the gap, or "
+    if mean:
+        raise ValueError(f"{head}data.time_averaging: mean takes the averaging window of a record from the "
+                         f"stamp before it, which is not there; {beside}data.time_stamp: end and "
+                         "data.time_window (the length of the window) in place of "
+                         "data.time_averaging, with data.fill_gaps: true")
+    raise ValueError(f"{head}{beside}data.fill_gaps: true (a straight line in time across the gap)")
+
+
+def check_missing_records(config, ds, *, starts: Optional[Sequence[tuple]] = None,
+                          **clock) -> Optional[str]:
+    """The rule on a record missing in the run's own currents, over the records that the
+    realizations from ``starts`` read.
+
+    ``clock``: ``file_times``, ``n_time_total``, ``n_steps``, ``dt``, ``time_dir``,
+    ``temporal_interp``, ``on_exhausted`` and ``cyc`` of the run
+    (:func:`kelp.engine.primary_cadence.records_of_start`).  Without ``starts`` the records are
+    not known and the whole axis gives a warning.
+
+    Returns
+    -------
+    str or None
+        The warning.
+
+    Raises
+    ------
+    ValueError
+        :func:`gap_verdict`.
+    """
+    times = extract_time_info(ds)[0]
+    epoch = time_axis_epoch(ds)
+
+    def find(read=None):
+        return missing_records(times, lambda k: _instant_text(float(times[k]), epoch), read)
+
+    text = find()
+    if text is None:
+        return None
+    fill = bool(config.data.fill_gaps)
+    if starts is None:
+        return (f"data.ncinput: {text}; a run that reads both "
+                + ("fills the gap (data.fill_gaps: true)" if fill else
+                   "stops (data.fill_gaps: true fills the gap)"))
+    from ..engine.primary_cadence import records_of_start
+    mean = resolved_time_averaging(config)[0] == "mean" and declared_window(ds) is None
+    for start in starts:
+        records, _ = records_of_start(start, n_records=len(times), mean=mean,
+                                      integrator=config.numerics.integrator, **clock)
+        text = find((int(records[0]), int(records[-1]))) if records.size else None
+        if text is not None:
+            return gap_verdict("data.ncinput", text, fill=fill, mean=mean)
+    return None
 
 
 def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
     """What ``kelp run`` and ``kelp info`` warn about ``data.time_averaging``, each text with
-    its category: the key is not set, the ``cell_methods`` of U say the opposite, the stamps of
-    the means lie at the centre of their windows (:func:`centred_mean_text`), or a record is missing
-    (:func:`missing_record_text`).  Empty when the reader or the stamp options resolved the record
-    times.
+    its category: the key is not set, the ``cell_methods`` of U say the opposite, or the stamps of
+    the means lie at the centre of their windows (:func:`centred_mean_text`).  Empty when the reader
+    or the stamp options resolved the record times.
 
     Raises
     ------
@@ -1690,18 +1757,13 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
                     "at the CENTRE: the records would be placed half a window early. Set "
                     "data.time_stamp: centre and data.time_window (calendar_year, calendar_month, calendar_day or a "
                     "length such as '5 d')")
-        for text in (centred_mean_text("data.", config.mesh.type, centred),
-                     missing_record_text(ds, averaging)):
-            if text is not None:
-                out.append((text, RuntimeWarning))
+        text = centred_mean_text("data.", config.mesh.type, centred)
+        if text is not None:
+            out.append((text, RuntimeWarning))
     elif averaging == "mean" and declared.always_instant:
         out.append((f"data.time_averaging is 'mean', but {declared.time_stamp_hint[0]}. The one record "
                     "of these files stays at its stamp; several records would be placed half a window "
                     "early. Set data.time_averaging: instant", RuntimeWarning))
-    if averaging == "instant":
-        text = missing_record_text(ds, averaging)
-        if text is not None:
-            out.append((text, RuntimeWarning))
     return out
 
 

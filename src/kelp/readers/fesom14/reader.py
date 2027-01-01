@@ -312,7 +312,7 @@ class Fesom14Reader:
                      mode_cfg: Optional["ModeConfig"] = None, *,
                      time_stamp: Optional[str] = None,
                      time_window: Optional[str] = None,
-                     time_offset: Optional[str] = None,
+                     time_offset: Optional[str] = None, fill_gaps: bool = False,
                      dry_mask_var: Optional[str] = None,
                      diffusion: Optional["DiffusionConfig"] = None) -> xr.Dataset:
         """Open the variables a run consumes, on one exactly resolved time axis.
@@ -337,6 +337,8 @@ class Fesom14Reader:
             what each record's stamp means (see
             :mod:`kelp.readers.fesom14._timeaxis`); validated before any file
             is read.
+        fill_gaps : bool
+            ``data.fill_gaps``: a missing record is not refused here.
         dry_mask_var : str, optional
             ``beaching.dry_mask_var`` of a run with beaching enabled: the
             dry mask is opened like a sampled variable (3-D like the
@@ -442,7 +444,7 @@ class Fesom14Reader:
         (bounds, schedule, options) resolved them.
         """
         opts = TimeOptions(stamp=time_stamp, window=time_window,
-                           offset=time_offset)
+                           offset=time_offset, fill_gaps=fill_gaps)
         opts.validate()                  # before any file is read
         sources = [str(p) for p in (path, v_path, w_path) if p]
         heads = [_header(f) for f in _data_files(sources)]
