@@ -505,19 +505,16 @@ def _reconstruct_intervals(
 # Public field_events helpers
 # ---------------------------------------------------------------------------
 
-def _interval_columns(rows: Sequence[Tuple[int, int, _Interval]],
-                      is_jobs: bool) -> Dict[str, np.ndarray]:
-    """The columns of intervals ``(job, particle, interval)``, ``job`` first on
-    a jobs-merged store."""
-    out: Dict[str, np.ndarray] = {}
-    if is_jobs:
-        out["job"] = np.array([jb for jb, _pid, _iv in rows], dtype=np.int64)
-    out["particle"] = np.array([pid for _jb, pid, _iv in rows], dtype=np.int64)
-    for name, dtype in (("begin_g", np.int64), ("begin_frac", np.float64), ("begin_kind", str),
-                        ("end_g", np.int64), ("end_frac", np.float64), ("end_kind", str),
-                        ("side", np.int8)):
-        out[name] = np.array([getattr(iv, name) for _jb, _pid, iv in rows], dtype=dtype)
-    return out
+def _interval_row(job: int, particle: int, iv: _Interval) -> tuple:
+    return (job, particle, iv.begin_g, iv.begin_frac, iv.begin_kind, iv.end_g, iv.end_frac, iv.end_kind, iv.side)
+
+
+def _interval_columns(rows: Sequence[tuple], is_jobs: bool) -> Dict[str, np.ndarray]:
+    """The columns of the rows of :func:`_interval_row`, ``job`` first and only on a jobs-merged store."""
+    columns = (("job", np.int64), ("particle", np.int64), ("begin_g", np.int64), ("begin_frac", np.float64),
+               ("begin_kind", str), ("end_g", np.int64), ("end_frac", np.float64), ("end_kind", str), ("side", np.int8))
+    return {name: np.array([row[i] for row in rows], dtype=dtype)
+            for i, (name, dtype) in enumerate(columns) if is_jobs or name != "job"}
 
 
 def field_intervals(
@@ -585,7 +582,7 @@ def field_intervals(
     fwd = result.clock.direction > 0
     default_s, per_job_s = _censor_steps(result, is_jobs)
 
-    rows: List[Tuple[int, int, _Interval]] = []
+    rows: List[tuple] = []
 
     p_offs: Dict[float, List[int]] = {d: [0] for d in pos_offsets}
     p_g: Dict[float, List[int]] = {d: [] for d in pos_offsets}
@@ -601,7 +598,7 @@ def field_intervals(
         censor_g = (per_job_s[jb] if is_jobs else default_s) + 1
         ivs = _reconstruct_intervals(vg, sg, level_val, val_to_pairs, fwd, censor_g)
         for iv in ivs:
-            rows.append((jb, pid, iv))
+            rows.append(_interval_row(jb, pid, iv))
             for is_pass, dd, ev_g, ev_f, ev_d in iv.events:
                 if is_pass:
                     p_g[dd].append(ev_g)
@@ -965,7 +962,7 @@ def excursions(
     dt = float(result.clock.dt)
     default_s, per_job_s = _censor_steps(result, is_jobs)
 
-    rows: List[Tuple[int, int, _Interval]] = []
+    rows: List[tuple] = []
     dur_out: List[float] = []
     moff_out: List[float] = []
     cens_out: List[bool] = []
@@ -994,7 +991,7 @@ def excursions(
             for is_pass, dd, *_rest in iv.events:
                 if is_pass and dd > max_off:
                     max_off = dd
-            rows.append((jb, pid, iv))
+            rows.append(_interval_row(jb, pid, iv))
             dur_out.append(dur_s)
             moff_out.append(max_off)
             cens_out.append(iv.end_kind != "crossing")

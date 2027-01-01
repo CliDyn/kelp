@@ -1076,6 +1076,7 @@ def _load_mesh_nc(nc_path: Path, r_earth: float = 6_367_500.0,
         lon, lat, lon_c, lat_c, depth, elem_nodes, n2e, n2e_count, sigma, r_earth, rotation_angles,
         metadata={"meshpath": str(nc_path), "source": "netcdf", "ice_asked": False,
                   **elem_levels, **node_levels, **cut})
+    del lon, lat, lon_c, lat_c            # the mesh holds its own, rotated ones: free these before the index
     if elem_areas is not None:
         mesh._elem_areas = elem_areas
 
@@ -1203,6 +1204,7 @@ def _load_mesh_zarr(zarr_path: Path, r_earth: float = 6_367_500.0,
         lon, lat, lon_c, lat_c, depth, elem_nodes, n2e, n2e_count, sigma, r_earth, rotation_angles,
         metadata={"meshpath": str(zarr_path), "source": "zarr", "ice_asked": False,
                   **elem_levels, **node_levels, **cut})
+    del lon, lat, lon_c, lat_c            # the mesh holds its own, rotated ones: free these before the index
     if elem_areas is not None:
         mesh._elem_areas = elem_areas
 
@@ -1816,6 +1818,7 @@ class Fesom2Reader:
         mesh = _mesh_in_its_frame(
             lon, lat, lon_c, lat_c, depth, elem_nodes, n2e, n2e_count, sigma, r_earth, rotation_angles,
             metadata={"meshpath": str(mesh_path), "ice_asked": False})
+        del lon, lat, lon_c, lat_c            # the mesh holds its own, rotated ones: free these before the index
         # ASCII meshes never carry model areas; spherical-excess is used.
         print("    element areas: not in file -> spherical fallback on demand")
         build_search(mesh)
