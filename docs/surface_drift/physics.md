@@ -84,7 +84,7 @@ of a 10 m/s wind over a 0.1 m/s current moved passive particles 14 km in two
 days instead of 69 km (68 km with the `to_surfaced` block above).
 
 When no module lifts the particles in a 3-D run, the run and `kelp info` emit
-up to three warnings from `modules.windage` (`src/kelp/modules/windage.py:_warn_below`):
+up to two of three warnings from `modules.windage` (`src/kelp/modules/windage.py:_warn_below`):
 1. seeds placed below the reach of the wind (`<below> of <n> seeds lie below the reach of the wind, ...`);
 2. vertical diffusion enabled (`the vertical diffusion mixes the particles down and the wind acts only <reach>, ...`);
 3. seeds within the reach of the wind (including `z = 0`) with vertical

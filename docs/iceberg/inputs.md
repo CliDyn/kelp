@@ -285,7 +285,7 @@ On a C-grid (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `icon`, `mom6`, `lonl
 set to `side` automatically, `numerics.sample_interp` is not needed for averages over the draft (they add up
 the layers of the containing cell; the option only chooses how the temperature at the keel is
 read: linear in depth, or `nearest` = the value of the layer), and no vertical-velocity file is needed (`w` comes from continuity of side
-fluxes). The 10-m wind comes from a `reader: cf_latlon` stream; sea ice comes from a
+fluxes). The 10-m wind comes from a `reader: cf_latlon` or `reader: healpix` stream; sea ice comes from a
 `data.aux_streams` entry using the reader of the run's own mesh (sea ice from `cf_latlon` is refused): on NEMO and
 MITgcm with normal ice speeds at the U and V points ([sea_ice/cgrid.md](../sea_ice/cgrid.md) §14.1), on ICON-O, MOM6, ROMS and
 `lonlat_centre` as [sea_ice/more_models.md](../sea_ice/more_models.md) §15 says. Sea-surface

@@ -7,7 +7,7 @@ in the metrics file (`pre_fix`) instead of deleting them; logs → metrics table
 figures as three scripts so any reported number regenerates with one command.
 
 Read when quoting a range or a speed number, splitting a phase per event, or answering
-"is re-running cheaper than storing?". The steady-step rule is in the skill itself.
+"is re-running cheaper than storing?". The steady-step rule is above.
 
 - **Every range, minimum and "at every point" statement is computed from the table by a
   one-line script immediately before it is written** — a range summarised from memory

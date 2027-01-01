@@ -55,9 +55,9 @@ All three configurations share the same ocean output, mesh, start date and time 
 daily means of 2005 carry the end of their day as time stamp, so the first record is that of
 2 January and the runs start there. Run A stops after 360 days, so that runs B and C still
 have forcing for the last fragments and their meltwater. Replace the placeholder paths with
-the files on your system. A regional FESOM2 or HEALPix mesh needs `boundaries_as_coast: true`
-in runs A and B ([§7](inputs.md)); a regional C-grid mesh distinguishes coasts from open edges
-and refuses `boundaries_as_coast: true`.
+the files on your system. A regional FESOM2, FESOM 1.4, HEALPix, FVCOM or FESOM-C mesh needs
+`boundaries_as_coast: true` in runs A and B ([§7](inputs.md)); a regional C-grid mesh
+distinguishes coasts from open edges and refuses `boundaries_as_coast: true`.
 
 **Run A (`config_bergs_a.yaml`) — parent icebergs with breakup:**
 
@@ -458,9 +458,10 @@ narrow strip before it is gone. Run both and give the difference as part of the 
   meltwater plumes along the submerged side of an iceberg is not computed.
 - **Water at the coast.** Water particles that reach a coast leave run C as `outside`
   (§11.5).
-- **A warning of run C about the bed.** On FESOM2 and HEALPix, `berg_water_depth` includes
-  the elevation of the sea surface (on C-grids elevation is 0 m unless the layers move with the surface), so the water of a grounded
-  iceberg can start a few decimetres below the bed of the mesh. Run C says so and moves it to
-  the bed; this is no mistake.
+- **A warning of run C about the bed.** On FESOM2, FESOM 1.4, HEALPix, FVCOM and FESOM-C,
+  `berg_water_depth` includes the elevation of the sea surface (on C-grids elevation is 0 m
+  unless the layers move with the surface), so the water of a grounded iceberg can start a
+  few decimetres below the bed of the mesh. Run C says so and moves it to the bed; this is
+  no mistake.
 - **No sea ice in run C.** Run C is a passive ocean run without `modules.iceberg` and does
   not read sea-ice fields.
