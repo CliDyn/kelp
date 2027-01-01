@@ -429,7 +429,7 @@ the coast: a stopped step reverts to its start position, so the stranding positi
 lies that far from the coast, and with ocean currents only a step longer than a cell
 can pass over a dry cell (section 7). A seed placed on land at release was never in the
 water: it ends `OUTSIDE` (`OUT_OF_BOUNDS`) at the start of its first step
-("started in a land cell") and is never stranded. In the end-of-run summary,
+("started in a land cell of the mesh") and is never stranded. In the end-of-run summary,
 steps that stranded at the coast are reported under `beached`, not `outside`.
 
 **Resuspension.** Every wet cell counts as under water (`H_raw` stays infinite in
@@ -485,7 +485,8 @@ numerics:
   `INTERPOLATION_FAILED` ("interpolation failed"), whereas a step ending
   outside the arrays or stopped for crossing land gets `OUT_OF_BOUNDS`. With
   beaching (`on_failure`), both remap to `BEACHED` with reason `NONE` when the
-  step began in a coastal cell.
+  line meets a closed coast first (or meets neither an open edge nor a coast
+  and the step began in a coastal cell).
 - **Waiting at the coast (`resuspension: auto`).** A particle that waits at the
   coast under `resuspension: auto` can lie a few centimetres over the side of
   its cell: containment counts a point as inside a cell up to `1e-6` of the

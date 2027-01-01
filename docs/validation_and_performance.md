@@ -156,9 +156,10 @@ through the cell and asserts that ψ evaluated at each particle stays bounded
 near its starting value, i.e. that the vertical-velocity interpolation
 (see `vertical.md`) does not inject or destroy mass. It additionally confirms
 the smoother interpolation methods conserve ψ about as well as the nearest-
-node fallback (least squares within 10 % of it on the coarse mesh; barycentric
-strictly better than nearest and idw on the fine one), turning a physical
-conservation law into a numerical ranking.
+node fallback (least squares within 10 % of it on the coarse mesh; on the fine
+one, all four stay within 0.15 % and barycentric matches least squares more
+closely in depth than nearest and idw), turning a physical conservation law into
+a numerical ranking.
 
 ### ROMS: output of a tidal fjord
 

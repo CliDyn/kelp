@@ -301,7 +301,9 @@ to `change_outside`.
 The arrays are int64: `change_n`, `change_invalid`, `change_beyond`,
 `change_sum_<p>`, `change_sum_<a>__<b>`, with the dims `count` has for a `by` equal
 to `change_sums.by` (with `label` and without `label_per_entry` the `layer` dim
-stands before `label`), and `change_outside` with the dims of `count_outside`;
+stands before `label`), and `change_outside` with the dims `count_outside` has for
+`change_sums.by` (`(layer,)` when `label` is in `change_sums.by` without
+`label_per_entry`, else scalar);
 with `weighted: true` the twins `change_n_weight`, `change_invalid_weight`,
 `change_beyond_weight`, `change_outside_weight` and the weighted sums
 `change_wsum_<p>`, `change_wsum_<a>__<b>`. The item attributes

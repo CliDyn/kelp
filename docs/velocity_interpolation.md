@@ -51,13 +51,13 @@ hot loop. `get_interpolator(name, edge_leastsq_bc="freeslip")`
 (`src/kelp/numerics/interpolate.py:get_interpolator`) maps the config string
 to the vectorised function — `"leastsq"` → `interp_leastsq`, `"barycentric"` →
 `interp_barycentric`, `"edge_leastsq"` → `interp_edge_leastsq` (a
-`functools.partial` binding the non-default boundary condition when asked) —
-and raises a `ValueError` listing the valid names if the
-string is anything else. Each method also has a single-particle twin, resolved
-by `get_interpolator_single(name)`
+`functools.partial` binding the non-default boundary condition when asked),
+`"side"` → `interp_side_velocity` — and raises a `ValueError` listing the valid
+names if the string is anything else. Each method also has a single-particle
+twin, resolved by `get_interpolator_single(name)`
 (`src/kelp/numerics/interpolate.py:get_interpolator_single` →
 `interp_leastsq_single` / `interp_barycentric_single` /
-`interp_edge_leastsq_single`); these are kept as the single-point API (tests
+`interp_edge_leastsq_single` / `interp_side_single`); these are kept as the single-point API (tests
 and direct callers); the Runge-Kutta stages go
 through the vectorised `_interp_uv_at`. The registry contract is simply: a name resolves to a
 function with a fixed signature, and the rest of the code never needs to know
@@ -204,8 +204,8 @@ value at each of that element's vertices, and blends them with weights that
 depend on where the particle sits inside the cell.
 
 **The weights** come from `mesh._polygon_weights`
-(`src/kelp/core/mesh.py:_polygon_weights`), the same dispatcher localization
-uses for its containment-test geometry:
+(`src/kelp/core/mesh.py:_polygon_weights`), the same weight dispatcher used by
+barycentric `W`, scalar sampling, and `mesh._polygon_contains`:
 
 - a **triangle** (`nv == 3`) uses classical barycentric weights
   (`_barycentric_weights_tri`);
@@ -314,8 +314,8 @@ substep, per alive particle (dead particles are skipped — see `localization.md
   false` they are gated additionally on the grid-hash density certificate
   (`grid_hash_dense_for_elements` — see `time_integration.md` §5; under the
   default guard they search exactly in-kernel and fuse on any mesh). 3-D RK2
-  on z-level meshes has its own fused barycentric kernel (linear or PCHIP in
-  time). Element-layout barycentric, steady runs, `edge_leastsq`, walk-carried
+  on z-level meshes has its own fused barycentric kernel (steady, linear or
+  PCHIP in time). Element-layout barycentric, steady 2-D runs, `edge_leastsq`, walk-carried
   elements and, with the guard off, certificate-denied meshes (HEALPix polar
   rows) take the **unfused dispatcher path** instead.
 - **Unfused dispatcher path** calls the vectorised registry function —

@@ -50,7 +50,7 @@ The longitude scale is `z0 = cos(lat) · METERS_PER_DEG_LAT` with
 | `numerics.uv_interp` | `leastsq` | horizontal `u, v` | `leastsq` / `barycentric` / `edge_leastsq` / `side` | `numerics.interpolate._interp_leastsq_core`, `._interp_barycentric_core` |
 | `numerics.w_interp` | `leastsq` | horizontal combine for `W` | `nearest` / `leastsq` / `barycentric` / `idw` | `numerics.vertical.interp_w_spatial` |
 | `numerics.sample_interp` | `leastsq` | sampled scalar fields | same four | `numerics.sampling.sample_field` |
-| `numerics.temporal_interp` | `false` | velocity in time | linear lerp | `core.io.VelocityField.lerp` |
+| `numerics.temporal_interp` | `false` | velocity in time | linear lerp (or `pchip` via `numerics.temporal_reconstruction`) | `core.io.VelocityField.lerp`, `numerics.temporal_reconstruct.reconstruct_pchip` |
 | (diffusion `em` / `m1`) | — | `Kh` value + gradient | LSQ plane + central diff | `numerics.diffusion._kh_value_at_xy`, `._kh_gradient_at_xy` |
 | `mesh.rotation` | `None` | coordinate frame | `None` / `fesom2` / `[α,β,γ]` | `core.rotation` |
 
@@ -178,9 +178,9 @@ where the file stores `u, v`:
   the fallback** for area-less sources (e.g. ASCII meshes): each area is then
   **spherical excess × `mesh.r_earth²`** (the area on the unit sphere as a sum of
   fan-triangle spherical excesses, scaled by the radius), which is **pole-safe and
-  frame-invariant**. The radius is by default `6_367_500` m for FESOM2,
-  `6_400_000` m for FESOM-C and `6_371_000` m for the other readers (set another one
-  with `mesh.r_earth`). This is FESOM's own element→node
+  frame-invariant**. The radius is by default `6_367_500` m for FESOM2 and
+  FESOM 1.4, `6_400_000` m for FESOM-C and `6_371_000` m for the other readers
+  (set another one with `mesh.r_earth`). This is FESOM's own element→node
   projection convention, correct on graded meshes; **areas enter only as ratios**,
   so the radius choice cancels here. A vertex whose surrounding areas sum to zero
   makes the interpolation fail (`ok = False`) for that particle.
@@ -225,7 +225,7 @@ additionally gated on the grid-hash density certificate
 (`grid_hash_dense_for_elements`), under which the in-kernel nearest anchor is
 bit-identical to the batch KD-healed one; under the default guard every fused
 kernel searches exactly in-kernel and the gate passes on any mesh. Element
-layout, steady runs, 2-D PCHIP bundles, walk-carried elements and (guard off)
+layout, steady 2-D runs, 2-D PCHIP bundles, walk-carried elements and (guard off)
 certificate-denied meshes (HEALPix polar rows) stay unfused (see
 docs/time_integration.md §5). Choosing a non-default method is not warned
 about, by the same convention as the non-default `W` methods — but a
@@ -245,7 +245,7 @@ cache).
 
 ### Node-based velocity input
 
-`barycentric` is the method for velocities on the **nodes** (FESOM2 `unod`/`vnod`, HEALPix pixels, NEMO at
+`barycentric` is the method for velocities on the **nodes** (FESOM2 `unod`/`vnod`, FESOM 1.4, HEALPix dual mesh, NEMO at
 T points). `core.io.VelocityField.uv_layout` (`"element"`, the default, `"node"`, or `"side"` on a C-grid) tags
 which mesh location `u, v` live on; it is validated in `__post_init__` and a
 layout mismatch between two snapshots raises in `.lerp`. Readers **auto-detect**
@@ -593,8 +593,9 @@ Two derived uses of the same lerp:
 
 **Accuracy cap.** Linear interpolation in time caps the temporal truncation at
 **O(dt²) regardless of RK order** — a higher-order RK scheme cannot beat the
-piecewise-linear-in-time field. Use `dt ≪ dt_to_next` or a denser file cadence to
-shrink the time-truncation error.
+piecewise-linear-in-time field. Use `dt ≪ dt_to_next`, a denser file cadence, or
+`numerics.temporal_reconstruction: pchip` (`time_integration.md` §4) to shrink
+the time-truncation error.
 
 **Code:** `core.io.VelocityField.lerp`, `tracking._build_vel_payload` (builds the
 bracketed payload `vel_a.lerp(vel_b, α)`), `numerics.integrators._make_stage_vels`

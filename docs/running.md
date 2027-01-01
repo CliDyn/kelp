@@ -145,7 +145,7 @@ of its window, as NEMO (XIOS), CMIP6 and ECCO v4r4 means are (`nemo/inputs_and_l
 `time_averaging`, for every mesh type: each record then sits at the centre of its window, and no
 midpoint shift follows (`configuration/data.md` §5, `io_and_time/time_axis.md` §3).
 `kelp run` and `kelp info` warn when `mean` meets stamps at the centre: where the time bounds of the
-files show it, or, in files without bounds, where the model is known to stamp so (NEMO, ROMS). The run
+files show it, or, in files without bounds, where the model is known to stamp so (NEMO, MOM6, ROMS). The run
 goes on with the records half a window early. They warn too when a record is missing (an interval more than
 1.5 times the usual one): `mean` takes the window of the record after the gap from the record before
 it and places it too early; with `instant` the current between the two records is a straight line in time. Complete the files, or run the parts before and after the gap separately.
@@ -203,7 +203,9 @@ number, refused otherwise) and is then marked `expired` (status 5) for the rest
 of the run. Its last position is written once with status 5, then the records
 hold NaN like those of a particle not yet released. With beaching on, a
 stranded particle expires too unless `resuspension: never`; a `LANDFAST`
-particle (`modules.sea_ice`) and a `GROUNDED` iceberg (`modules.iceberg`) always expire. A long pulsed run
+particle (`modules.sea_ice`), a `GROUNDED` iceberg (`modules.iceberg`), and a
+`SETTLED` particle in a run that can lift it off the bed (`modules.buoyancy`
+with `resuspend`) always expire. A long pulsed run
 with a maximum age keeps only the pulses still within their age moving; the
 expired ones no longer cost integrator time, but every particle keeps its row
 in memory and in the output (`performance.md` §3). Monthly releases on a daily

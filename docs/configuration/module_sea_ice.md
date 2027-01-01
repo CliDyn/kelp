@@ -50,7 +50,7 @@ modules:
 ```
 
 ```yaml
-# Two-state sea-ice mode (2-D or 3-D z-level; requires data.aux_streams.ice)
+# Two-state sea-ice mode (2-D or 3-D; requires data.aux_streams.ice)
 modules:
   sea_ice:
     mode: two_state
