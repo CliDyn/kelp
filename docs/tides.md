@@ -202,9 +202,10 @@ The atlas gives one current for the whole depth. Every particle gets it, whateve
 The water that moves up a slope with the tide is squeezed, and it moves down again when the tide turns. A particle that
 only went sideways would run into the slope. The module therefore keeps the share of the depth: a particle half-way
 between surface and bed stays half-way while the tide carries it. The depth comes from the nodes of the mesh, linear in
-the element. On a C-grid the depth at the corner of a cell is the mean of the floors of the wet cells around it. On the sigma
-layers of FESOM-C the step itself keeps that share, with the sea level of the model; the module adds the sideways current
-alone, and of the points below only the first holds.
+the element. On a C-grid the depth at the corner of a cell is the mean of the floors of the wet cells around it.
+On the sigma layers of FESOM-C the step itself keeps the share, for the way of the model's current and the tide together
+and with the sea level of the model. There the module adds the sideways current alone, and the points below do not apply.
+On the other meshes:
 
 - Only the way of the tide counts. The current of the model has its own vertical velocity.
 - The depth used here is smooth, the bed of a run is a staircase: every cell has its own flat bed, and a step of it is a

@@ -141,6 +141,14 @@ def test_modules_refused(name, vertical, text):
     assert "tides" in str(exc.value) and text in str(exc.value), str(exc.value)
 
 
+@pytest.mark.parametrize("sinking", ["biofouling", "regulated_sinking"])
+def test_the_tide_hides_no_second_sinking_speed(sinking):
+    """The exception for the tide is for the tide alone."""
+    with pytest.raises(ValueError, match="buoyancy"):
+        _resolve(others={k: _others(k) for k in (sinking, "buoyancy")}, vertical="z_level", uv_interp="barycentric",
+                 sample_interp="barycentric", var_uv_set=True, clock_declared=True)
+
+
 def test_fields_without_an_atlas_refused(monkeypatch):
     """A module that reads harmonic fields and names no atlas."""
     monkeypatch.setattr(Tides, "harmonics", lambda self: None)
