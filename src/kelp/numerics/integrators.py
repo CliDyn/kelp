@@ -4,7 +4,7 @@ All integrators share the signature::
 
     step(state, vel, mesh, dt, time_dir, layer=0, **kwargs) -> ParticleState
 
-Position update uses the Fortran convention (drift-fesom-3d.f90 lines 383-384)::
+Position update::
 
     lon_new = lon + dt · UU / z0     where z0 = cos(lat·π/180) · METERS_PER_DEG_LAT
     lat_new = lat + dt · VV / METERS_PER_DEG_LAT
@@ -17,12 +17,7 @@ position is also updated::
 with surface/bottom clamping.
 
 Particles whose interpolation fails are marked OUTSIDE and reverted
-to their pre-step position (matching Fortran fix_lon/fix_lat logic).
-
-numba-cache-bust 2026-07-03: the leastsq cores this module inlines gained
-the antimeridian gate; touching THIS file invalidates the fused kernels'
-on-disk cache so a warm clone cannot keep serving the stale (seam-broken)
-inlined callee after a pull.
+to their pre-step position.
 """
 from __future__ import annotations
 
@@ -47,7 +42,7 @@ except ImportError:
 from ..core.geometry import METERS_PER_DEG_LAT, DEG2RAD, wrap_lon, clamp_lat
 from ..core.io import LazyLerpField, _probe_field, _require_same_uv_vertical
 from .interpolate import (
-    interp_leastsq, interp_leastsq_single, VelocityField,
+    VelocityField,
     _interp_leastsq_core, _interp_leastsq_core_tinterp,
     _interp_leastsq_core_pchip4,
     _leastsq_plane_tinterp,
@@ -62,20 +57,19 @@ from .vertical_uv import DL_ELEMENT_UV_INTERP as _DL_ELEMENT_UV_INTERP, depth_po
 from ..core.mesh import (
     Mesh, find_nearest_nodes, find_containing_elements,
     find_containing_elements_walk, grid_hash_dense_for_elements,
-    _local_nearest_node, _find_containing_element_local,
+    _find_containing_element_local,
     _grid_hash_nearest_widened, _grid_hash_nearest_3x3,
-    _grid_hash_nearest_exact, _anchor_provable, _require_node_xyz,
+    _grid_hash_nearest_exact, _require_node_xyz,
     build_elem_areas,
 )
 from ..core.particles import ParticleState, ParticleStatus, FailureReason, make_state
-# The fused 3-D RK2 kernels below inline the W barycentric twins, which take
-# their projection origin from core.mesh._seam_safe_lon0 (dateline fix,
-# 2026-09-24).  Numba re-validates a cached kernel against THIS file only:
-# after changing a callee in vertical.py or mesh.py, touch this file or wipe
-# src/**/__pycache__, or cached fused kernels keep the old callee.
+# The fused kernels below inline callees of interpolate.py, vertical.py and
+# mesh.py.  Numba re-validates a cached kernel against THIS file only: after
+# changing such a callee, touch this file or wipe src/**/__pycache__, or cached
+# fused kernels keep the old callee.
 from .vertical import (
     find_layer, _interp_w_linear_single, _interp_w_leastsq_single,
-    W_NEAREST, W_LEASTSQ, W_BARYCENTRIC, W_IDW, _W_METHOD_MAP,
+    W_NEAREST, W_LEASTSQ, W_BARYCENTRIC, _W_METHOD_MAP,
     _interp_w_linear_single_tinterp, _interp_w_linear_single_pchip4,
     _interp_w_bary_single_tinterp, _interp_w_bary_single_pchip4,
 )
@@ -85,7 +79,6 @@ from .diffusion import (
     _loop_em_combined_2d, _loop_em_split_rk_2d,
     _loop_az_kick_zlevel, _loop_az_kick_sigma, _loop_az_kick_sub_steps,
     _scheme_to_int, _layout_to_int,
-    SCHEME_EM, SCHEME_M1,
     sphere_displace_arrays, R_METRIC, _ANISO_LAT_CAP,
 )
 if TYPE_CHECKING:
@@ -111,10 +104,32 @@ def _z0(lat: np.ndarray) -> np.ndarray:
     return np.maximum(np.cos(np.asarray(lat, dtype=np.float64) * DEG2RAD) * METERS_PER_DEG_LAT, 1.0)
 
 
-def _check_in_domain(mesh, lon_new, lat_new, nn):
-    """The element of each particle after displacement (-1 outside the mesh) and which
-    particles are still inside the mesh."""
-    return find_containing_elements(mesh, lon_new, lat_new, nn)
+def _arrival(mesh, lon, lat, moved, nearest, hint=None):
+    """Where the particles of ``moved`` are at the displaced positions ``lon``, ``lat``.
+
+    Returns
+    -------
+    nearest : (P,)
+        Their nearest nodes; the entries of ``nearest`` (not changed) for the others.
+    elem : int32 (P,)
+        The elements that hold them, -1 outside the mesh and for the others; with the edge walk
+        ``hint`` has the elements the walk starts from, and the others keep theirs.
+    inside : bool (P,)
+        Which of them are in the mesh; False for the others.
+    """
+    nearest = nearest.copy()
+    idx = np.where(moved)[0]
+    if hint is not None:
+        elem, inside = _walk_update_elems(mesh, lon, lat, hint, moved)
+    else:
+        elem = np.full(lon.shape[0], -1, dtype=np.int32)
+        inside = np.zeros(lon.shape[0], dtype=bool)
+    if idx.size > 0:
+        nearest[idx] = find_nearest_nodes(mesh, lon[idx], lat[idx])
+        if hint is None:
+            elem[idx], inside[idx] = find_containing_elements(
+                mesh, lon[idx], lat[idx], nearest[idx])
+    return nearest, elem, inside
 
 
 #: ``end_elem`` of a step without ``bed``: the depth is clamped to the bed of the nearest node
@@ -186,8 +201,8 @@ def _update_failure_reason(prev, masks_to_codes):
     ``{FailureReason.X: bool_mask}`` mapping for *new* failures this
     step.  Masks must be disjoint per step.
 
-    TODO 2.6.  Transient events (surface/bottom clamps that don't kill
-    the particle) are not represented in this field by design — they
+    Transient events (surface/bottom clamps that don't kill the particle)
+    are not represented in this field by design — they
     would conflict with the sticky-on-death semantics.
     """
     if prev is None:
@@ -226,9 +241,8 @@ def _apply_displacement(lon, lat, U, V, dt, mask, z0_lat=None):
     lat_new = np.where(mask, lat + dt * V / METERS_PER_DEG_LAT, lat)
     # Wrap/clamp ONLY the moved entries: a frozen particle (dead,
     # NOT_RELEASED) must come out verbatim — wrap_lon moves +180.0 to
-    # -180.0 and can round a value next to the branch cut (2026-08
-    # review; the fused kernels copy frozen positions verbatim and were
-    # right).
+    # -180.0 and can round a value next to the branch cut (the fused
+    # kernels copy frozen positions verbatim too).
     lon_new = np.where(mask, wrap_lon(lon_new), lon)
     lat_new = np.where(mask, clamp_lat(lat_new), lat)
     return lon_new, lat_new
@@ -257,14 +271,13 @@ def _reject_combined_em_on_rk(diffusion, integrator_name: str) -> None:
 
 
 # Module-level set of (id(vel.kh_zonal), id(vel.kh_meridional))
-# combinations we've already warned about.  Review finding #2:
-# the multidimensional Milstein QV correction implemented here only
-# matches the analytical M1 scheme when the diffusion tensor is
-# *separable* (Kx=Kx(x), Ky=Ky(y)).  For non-separable variable Kh
-# the cross-derivative iterated-integral terms are missing.  We can't
-# cheaply prove separability on an unstructured mesh, so the policy
-# is: warn once per realization whenever m1 + spatially-varying Kh is
-# in use, with an exhortation to fall back to em for general 2-D Kh.
+# combinations we've already warned about: the multidimensional Milstein QV
+# correction implemented here only matches the analytical M1 scheme when the
+# diffusion tensor is *separable* (Kx=Kx(x), Ky=Ky(y)).  For non-separable
+# variable Kh the cross-derivative iterated-integral terms are missing.  We
+# can't cheaply prove separability on an unstructured mesh, so the policy is:
+# warn once per realization whenever m1 + spatially-varying Kh is in use, with
+# an exhortation to fall back to em for general 2-D Kh.
 _M1_VARIABLE_KH_WARNED = set()
 
 
@@ -287,7 +300,6 @@ def _maybe_warn_m1_variable_kh(diffusion: DiffusionStepArgs,
     if key in _M1_VARIABLE_KH_WARNED:
         return
     _M1_VARIABLE_KH_WARNED.add(key)
-    import warnings
     warnings.warn(
         "diffusion.scheme='m1' with spatially-varying Kh assumes a "
         "separable diagonal tensor (Kx=Kx(x), Ky=Ky(y)); the "
@@ -304,8 +316,8 @@ def _zero_dead_velocity(state: ParticleState) -> ParticleState:
     """The all-dead early exit: no particle moves, and — like every kernel
     path, which writes 0 for the non-alive particles — the velocity
     diagnostics are 0, not the last values a particle had before it died.
-    (A shard whose particles all died used to record a stale velocity where
-    the unsharded run, with live particles elsewhere, recorded 0.)"""
+    So a shard whose particles have all died records what the unsharded run,
+    with live particles elsewhere, records."""
     if state.u is None:
         return state
     return state.replace(u=np.zeros_like(state.u), v=np.zeros_like(state.v),
@@ -359,9 +371,7 @@ def _apply_combined_em_step(state: ParticleState,
                             vel: VelocityField,
                             mesh: Mesh, dt: float, time_dir: float,
                             diffusion: DiffusionStepArgs,
-                            *, Dmin: float = 0.5,
-                            z0b_min: float = 0.1,
-                            uv_interp: str = "leastsq") -> ParticleState:
+                            *, uv_interp: str = "leastsq") -> ParticleState:
     """Combined Euler + EM/M1 step.
 
     This *replaces* the deterministic Euler step when
@@ -370,8 +380,7 @@ def _apply_combined_em_step(state: ParticleState,
     1. invokes ``_loop_em_combined_2d`` to compute tentative new
        positions in metre space using the spatially-varying Kh fields
        carried on ``vel``;
-    2. runs the standard ``find_nearest_nodes`` + ``_check_in_domain``
-       re-validation;
+    2. runs the standard re-validation (:func:`_arrival`);
     3. reverts particles that went off-mesh or whose interp failed,
        marking them ``OUTSIDE`` (matches the existing revert-on-failure
        policy the deterministic path uses; docs/diffusion.md §5).
@@ -382,10 +391,9 @@ def _apply_combined_em_step(state: ParticleState,
 
     Bit-identical short-circuit: ``Kh = 0 / ∂K = 0`` is *not*
     short-circuited here because the gradient is field-derived and we
-    don't know it's zero at construction time.  Instead the
-    one-step-formula tests in B4 already proved the kernel reduces to
-    deterministic Euler for ``Kh = 0`` field, and B5's regression test
-    pins it bit-for-bit on the integrator side.
+    don't know it's zero at construction time.  The kernel reduces to
+    deterministic Euler for a ``Kh = 0`` field, which the tests pin bit for
+    bit.
     """
     if vel.kh_zonal is None or vel.kh_meridional is None or vel.kh_layout is None:
         raise ValueError(
@@ -404,8 +412,8 @@ def _apply_combined_em_step(state: ParticleState,
     # The combined EM/M1 kernel evaluates the deterministic drift with the
     # element-centre leastsq core (diffusion._loop_em_combined_2d) — it
     # cannot honour uv_interp="barycentric" and cannot consume node-based
-    # velocities (node arrays would be indexed by element id).  Spec
-    # 2026-06-06: fail fast, no silent fallbacks.
+    # velocities (node arrays would be indexed by element id): fail
+    # fast, no silent fallback.
     if uv_interp != "leastsq":
         raise ValueError(
             "diffusion.composition='combined' (em/m1 + euler) evaluates "
@@ -471,18 +479,7 @@ def _apply_combined_em_step(state: ParticleState,
 
     # Re-validate the survivors only; the kernel set lon_out=state.lon
     # for failed particles so we keep them in place automatically.
-    nn_new = state.nearest_node.copy()
-    in_domain_full = np.ones(P, dtype=bool)
-    survivors_idx = np.where(ok_out)[0]
-    if survivors_idx.size > 0:
-        m_nn = find_nearest_nodes(
-            mesh, lon_out[survivors_idx], lat_out[survivors_idx]
-        )
-        _, m_in = _check_in_domain(
-            mesh, lon_out[survivors_idx], lat_out[survivors_idx], m_nn
-        )
-        nn_new[survivors_idx] = m_nn
-        in_domain_full[survivors_idx] = m_in
+    nn_new, _, in_domain_full = _arrival(mesh, lon_out, lat_out, ok_out, state.nearest_node)
 
     # Failure modes:
     #   * alive but interp failed (~ok_out)         → INTERPOLATION_FAILED
@@ -526,12 +523,10 @@ _SPLIT_RK_WARNED = set()
 def _maybe_warn_split_rk(diffusion: DiffusionStepArgs) -> None:
     """One-time warning per (seed, real_id, scheme) for split_rk.
 
-    review C-#1: keying by ``real_id`` alone meant two
-    consecutive ``run_tracking`` calls in the same Python process
-    that both used ``real_id=0`` would silence the second run's
-    warning.  Adding ``seed`` and ``scheme`` to the key gives a
-    realistic per-run scope without requiring orchestration to
-    explicitly clear state.
+    With ``real_id`` alone as the key, two consecutive ``run_tracking``
+    calls in one Python process that both use ``real_id=0`` would silence
+    the second run's warning; ``seed`` and ``scheme`` give a realistic
+    per-run scope without state to clear.
     """
     if diffusion.composition != "split_rk":
         return
@@ -539,7 +534,6 @@ def _maybe_warn_split_rk(diffusion: DiffusionStepArgs) -> None:
     if key in _SPLIT_RK_WARNED:
         return
     _SPLIT_RK_WARNED.add(key)
-    import warnings
     warnings.warn(
         "diffusion.composition='split_rk' is a pragmatic kelp "
         "extension: the deterministic RK step runs first, then the "
@@ -575,7 +569,7 @@ def _pick_kh_eval_vel(vel: "VelocityField",
     in steady-state runs Kh is constant in time anyway, and in
     discrete mode without ``vel_next`` the user has no other option.
 
-    review C-#3: without this, split-RK + temporal_interp would
+    Without this, split-RK + temporal_interp would
     sample Kh at the start snapshot even when the deterministic RK
     used the time-interpolated u/v.
     """
@@ -595,9 +589,7 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
                             post_det: ParticleState,
                             mesh: Mesh, dt: float, time_dir: float,
                             diffusion: DiffusionStepArgs,
-                            vel: "VelocityField",
-                            *, Dmin: float = 0.5,
-                            z0b_min: float = 0.1) -> ParticleState:
+                            vel: "VelocityField") -> ParticleState:
     """Add an EM/M1 SDE kick on top of a deterministic RK step.
 
     The deterministic RK step (rk2/rk4) has already been performed by
@@ -616,7 +608,7 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
     # 3D belt-and-braces: rk2_step/rk4_step already raise upstream when
     # they detect a 3D vel field, but a direct internal call would
     # bypass that check.  Reject here too — the kernel only knows how
-    # to apply the 2D horizontal kick (review C-#2).
+    # to apply the 2D horizontal kick.
     if _is_3d(vel):
         raise NotImplementedError(
             "diffusion.composition='split_rk' is 2D-only: spatially "
@@ -702,21 +694,8 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
     )
 
     # Re-validate the kicked positions.
-    nn_new = post_det.nearest_node.copy()
-    elem_new = None if post_det.elem is None else post_det.elem.copy()
-    in_domain_full = np.ones(P, dtype=bool)
-    survivors_idx = np.where(ok_out)[0]
-    if survivors_idx.size > 0:
-        m_nn = find_nearest_nodes(
-            mesh, lon_out[survivors_idx], lat_out[survivors_idx]
-        )
-        m_elem, m_in = find_containing_elements(
-            mesh, lon_out[survivors_idx], lat_out[survivors_idx], m_nn
-        )
-        nn_new[survivors_idx] = m_nn
-        in_domain_full[survivors_idx] = m_in
-        if elem_new is not None:
-            elem_new[survivors_idx] = m_elem
+    nn_new, elem_new, in_domain_full = _arrival(mesh, lon_out, lat_out, ok_out,
+                                                post_det.nearest_node)
 
     # Failure modes:
     #   * Kh interp failed at eval position (~ok_out) → INTERPOLATION_FAILED
@@ -732,7 +711,10 @@ def _apply_split_rk_em_kick(pre_state: ParticleState,
     lon_final = np.where(failed, pre_state.lon, lon_out)
     lat_final = np.where(failed, pre_state.lat, lat_out)
     nn_final = np.where(failed, pre_state.nearest_node, nn_new)
-    if elem_new is not None:
+    if post_det.elem is None:
+        elem_new = None
+    else:
+        elem_new = np.where(ok_out, elem_new, post_det.elem)
         elem_new = np.where(failed, pre_state.elem, elem_new)
 
     new_failure_reason = _update_failure_reason(
@@ -772,8 +754,8 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     and raise ``NotImplementedError`` below.
 
     The kick is added to ``post_det`` for every particle that survived
-    the deterministic step.  Re-validation runs ``find_nearest_nodes``
-    + ``_check_in_domain`` once on the kicked positions; particles
+    the deterministic step.  Re-validation runs :func:`_arrival`
+    once on the kicked positions; particles
     whose kicked position lands outside the mesh are reverted to
     ``pre_state`` and marked ``OUTSIDE`` — the same revert-on-failure
     policy the deterministic path already uses (docs/diffusion.md §5).
@@ -856,14 +838,14 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     # The kick moves along the great circle (exponential map of the
     # tangent displacement), not along the lon/lat chart: the chart walk
     # lacks the metric drift -K tan(lat)/R and is not a diffusion on the
-    # sphere (review 2026-09-22).  A diagonal Kx != Ky tensor adds the
+    # sphere.  A diagonal Kx != Ky tensor adds the
     # extra northward drift of anisotropic_metric_drift_m.  Frozen
     # (non-alive) entries come back verbatim.
     kx = float(diffusion.kh_x)
     ky = float(diffusion.kh_y)
     if kx != ky:
         # anisotropic_metric_drift_m, vectorised (a per-particle Python call
-        # cost 0.4 s per 1M particles and step — review 2026-09-23)
+        # costs 0.4 s per 1M particles and step)
         la = np.clip(post_det.lat, -_ANISO_LAT_CAP, _ANISO_LAT_CAP)
         corr = (kx - ky) * np.tan(la * DEG2RAD) / R_METRIC * abs(float(dt))
         dy_m = np.where(alive_post, dy_m + corr, dy_m)
@@ -873,20 +855,8 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
         dx_m, dy_m, np.ascontiguousarray(alive_post))
 
     # Re-validate only the kicked particles.
-    nn_new = post_det.nearest_node.copy()
-    elem_new = None if post_det.elem is None else post_det.elem.copy()
-    elem_kicked = np.full(P, -1, dtype=np.int32)
-    in_domain_full = np.ones(P, dtype=bool)  # untouched slots stay valid
-    moved_idx = np.where(alive_post)[0]
-    if moved_idx.size > 0:
-        m_nn = find_nearest_nodes(mesh, lon_kicked[moved_idx], lat_kicked[moved_idx])
-        m_elem, m_in = find_containing_elements(mesh, lon_kicked[moved_idx],
-                                                lat_kicked[moved_idx], m_nn)
-        nn_new[moved_idx] = m_nn
-        in_domain_full[moved_idx] = m_in
-        elem_kicked[moved_idx] = m_elem
-        if elem_new is not None:
-            elem_new[moved_idx] = m_elem
+    nn_new, elem_kicked, in_domain_full = _arrival(mesh, lon_kicked, lat_kicked, alive_post,
+                                                   post_det.nearest_node)
 
     kick_failed = alive_post & ~in_domain_full
     _note_tried(post_det, kick_failed, lon_kicked, lat_kicked, (post_det.lon, post_det.lat))
@@ -897,7 +867,9 @@ def _apply_split_diffusion_kick(pre_state: ParticleState,
     lat_final = np.where(kick_failed, pre_state.lat, lat_kicked)
     z_final = np.where(kick_failed, pre_state.z, post_det.z)
     nn_final = np.where(kick_failed, pre_state.nearest_node, nn_new)
-    if elem_new is not None:
+    elem_new = None
+    if post_det.elem is not None:
+        elem_new = np.where(alive_post, elem_kicked, post_det.elem)
         elem_new = np.where(kick_failed, pre_state.elem, elem_new)
 
     # 3-D: the depth stays; the bed there tells which kicks end below it
@@ -1014,10 +986,11 @@ def _restore_locked_kick(post_det: ParticleState, kicked: ParticleState,
 def split_kicks(state: ParticleState, start: ParticleState, mesh: Mesh, dt: float,
                 vel: "VelocityField", *, time_dir: float, diffusion: DiffusionStepArgs,
                 terms=None, stretch_end=None, bed=None, **column) -> ParticleState:
-    """The horizontal and the vertical kick of a 3-D step, made outside the step function.
+    """The horizontal and the vertical kick after the flow of a step.
 
-    The step loop calls it where the rules of the coast or of an ice shelf come between the flow
-    and the kicks; the step function gets no diffusion arguments then.
+    The step functions make them here.  Where the rules of the coast or of an ice shelf come
+    between the flow and the kicks of a 3-D step, the step loop calls it after those rules, and
+    the step function gets no diffusion arguments.
 
     Parameters
     ----------
@@ -1050,6 +1023,19 @@ def split_kicks(state: ParticleState, start: ParticleState, mesh: Mesh, dt: floa
         out = _restore_locked_kick(state, out, kh_scale, bed=bed)
     return _apply_split_az_kick(start, out, mesh, dt, diffusion, vel, time_dir=time_dir, bed=bed,
                                 **column)
+
+
+def _split_rk_kick(state, start, mesh, dt, time_dir, diffusion, vel, vel_next, dt_to_next, terms):
+    """The ``em`` / ``m1`` kick of an RK step from ``start`` that has ended in ``state``
+    (composition ``"split_rk"``); a velocity lock takes it back where its ``kh_scale`` is 0.
+
+    For ``kh_eval_position="end"`` between two records the field is blended to the end of the
+    step, so the kick samples Kh at the post-RK time, not in the start record."""
+    vel_kick = vel if _is_3d(vel) else _pick_kh_eval_vel(
+        vel, vel_next, dt_to_next, dt, diffusion.kh_eval_position)
+    out = _apply_split_rk_em_kick(start, state, mesh, dt, time_dir, diffusion, vel_kick)
+    kh_scale = _lock_kh_scale(terms)
+    return out if kh_scale is None else _restore_locked_kick(state, out, kh_scale)
 
 
 #: dummy (1, 1) field handed to the z-level Az loop when the run uses a
@@ -1118,7 +1104,7 @@ def _apply_split_az_kick(pre_state: ParticleState,
                          tops: Optional[np.ndarray] = None,
                          bed=None) -> ParticleState:
     """Apply the vertical Az kick after the deterministic step (+ the
-    horizontal split kick), TODO 2.2b.  On sigma meshes the reflective
+    horizontal split kick).  On sigma meshes the reflective
     bounds are the particle's END-of-step column (``sigma_col = (eta_end,
     w_interp)`` from the step; the nearest node's column from ``vel.eta``
     when absent).  On meshes with velocities on the cell sides ``column``
@@ -1275,7 +1261,7 @@ def _is_3d(vel: VelocityField) -> bool:
     its PARENTS: touching ``vel.w`` / ``vel.u`` directly would
     materialize two whole-field blends per step that the caller may
     never read (measured 30-38 ms/step of pure waste at 196k nodes x
-    K=70 — 2026-08 review).
+    K=70).
     """
     w = _probe_field(vel, "w")
     if w is None:
@@ -1623,20 +1609,20 @@ def _clamp_to_surface(z, mesh, alive):
 
 
 # ---------------------------------------------------------------------------
-# Sigma meshes: the step integrates s = z / H_p (review of PR #102)
+# Sigma meshes: the step integrates s = z / H_p
 # ---------------------------------------------------------------------------
 #
 # On sigma meshes the reader supplies W = -Wvel, the dia-sigma flux (positive
 # down), and the particle's sigma fraction s = z / H_p (H_p = max(depth + eta,
 # Dmin) interpolated at the particle like W) obeys ds/dt = W / H_p.  Every RK
 # stage advances s and places the particle at z = s * H_p(x_stage, t_stage);
-# the end of the step at z = s_new * H_p(x_new, t_end).  The surface motion
-# and the flow along a sloping bottom are then carried exactly, for any
-# temporal interpolation of eta; earlier versions added them as depth rates
-# (first order when combined with a dia-sigma flux, lost on steady-fallback
-# steps).  A depth-linear u/v field is read in s itself: each stage hands its
-# interpolator clip(z / H_p, 0, 1) of its own depth and column
-# (_sigma_uv_coord); W and the layer lookups keep metres.
+# the end of the step at z = s_new * H_p(x_new, t_end).  The surface motion and
+# the flow along a sloping bottom are then carried exactly, for any temporal
+# interpolation of eta (added as depth rates they would be first order when
+# combined with a dia-sigma flux, and lost on steady-fallback steps).  A
+# depth-linear u/v field is read in s itself: each stage hands its interpolator
+# clip(z / H_p, 0, 1) of its own depth and column (_sigma_uv_coord); W and the
+# layer lookups keep metres.
 #
 # Where the levels differ from node to node (mesh.sigma_nodes), s is the share
 # of the column where the step began, ds/dt gets a factor, and W and the layer
@@ -1819,22 +1805,22 @@ _SLM = METERS_PER_DEG_LAT  # alias for Numba kernels
 # the enum at import time (plain ints so numba can bake them)
 _FR_INTERP = int(FailureReason.INTERPOLATION_FAILED)   # 1
 _FR_OOB = int(FailureReason.OUT_OF_BOUNDS)             # 2
+_OUTSIDE = int(ParticleStatus.OUTSIDE)                  # 3
 
 
 # ---------------------------------------------------------------------------
-# Anchor exactness inside the fused kernels (mesh.exact_nearest, 2026-09-12)
+# Anchor exactness inside the fused kernels (mesh.exact_nearest)
 #
 # Every fused kernel anchors each of its evaluation sites (start position,
 # RK stage positions, final position) on a nearest node found in-kernel.
-# Guard off: the historical widened 3x3 search (approximate on an empty
-# window) — byte-identical to the pre-guard kernels.  Guard on: the exact
+# Guard off: the widened 3x3 search (approximate on an empty window).  Guard on: the exact
 # in-kernel search `_grid_hash_nearest_exact` (3x3 accepted only when the
 # certificate proves it, else a rectangle widened by the certificate's
 # deficits) — the same answer the batch path's KD heal gives, with no
 # runner round trip, so a step costs the widened scans of its unprovable
 # anchors and nothing else.  (The fused 3-D RK2 barycentric kernels search
 # exactly in-kernel under the guard too; their flag / runner-KD-heal
-# handshake from 2026-08 serves only the guard-off empty-window case.)
+# handshake serves only the guard-off empty-window case.)
 # ---------------------------------------------------------------------------
 
 @njit(cache=True)
@@ -1857,6 +1843,60 @@ def _fused_site_anchor(
         far_rows)
 
 
+@njit(cache=True)
+def _degrees(U, V, dt, lat):
+    """The way (degrees of longitude, of latitude) a particle at latitude ``lat`` makes with
+    ``U``, ``V`` (m/s) in ``dt`` seconds."""
+    z0 = math.cos(lat * DEG2RAD) * _SLM
+    if z0 < 1.0:
+        z0 = 1.0
+    return dt * U / z0, dt * V / _SLM
+
+
+@njit(cache=True)
+def _on_sphere(lon, lat):
+    """A position after a displacement: the longitude wrapped into [-180, 180), the latitude
+    held at the poles."""
+    lon = ((lon + 180.0) % 360.0) - 180.0
+    if lat > 90.0:
+        lat = 90.0
+    elif lat < -90.0:
+        lat = -90.0
+    return lon, lat
+
+
+@njit(cache=True)
+def _lost_2d(i, code, node, lon, lat, lon_out, lat_out, status_out, fr_out, nn_out):
+    """Particle ``i`` has failed (``code`` says why): it stays at the start of the step,
+    ``OUTSIDE``."""
+    lon_out[i] = lon
+    lat_out[i] = lat
+    status_out[i] = _OUTSIDE
+    fr_out[i] = code
+    nn_out[i] = node
+
+
+@njit(cache=True)
+def _lost_3d(i, code, node, lon, lat, z, lon_out, lat_out, z_out, status_out, fr_out, nn_out):
+    """:func:`_lost_2d` with the depth."""
+    _lost_2d(i, code, node, lon, lat, lon_out, lat_out, status_out, fr_out, nn_out)
+    z_out[i] = z
+
+
+@njit(cache=True)
+def _end_depth(i, z, elem, node, z_surface, node_depths, end_elem):
+    """The depth at the end of a step, not above ``z_surface``.  With ``end_elem`` (not empty)
+    the element of the end is written there; without, the depth is held at the bed of the
+    nearest node, the node at the END of the step, as in the unfused steps."""
+    if z < z_surface:
+        z = z_surface
+    if end_elem.shape[0] > 0:
+        end_elem[i] = elem
+    elif z > node_depths[node]:
+        z = node_depths[node]
+    return z
+
+
 @njit(parallel=True, cache=True)
 def _fused_euler_step_2d(
     P, lons, lats, alive_mask, status_in,
@@ -1871,7 +1911,6 @@ def _fused_euler_step_2d(
 ):
     """Fused Euler step for 2D: nn → interp → displace → nn → domain check."""
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -1899,25 +1938,13 @@ def _fused_euler_step_2d(
         V_out[i] = VV
 
         if not ok:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = nn_i
+            _lost_2d(i, _FR_INTERP, nn_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
         # 3. Compute displacement
-        lat_rad = lats[i] * DEG2RAD
-        z0 = math.cos(lat_rad) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_new = lons[i] + dt * UU / z0
-        lat_new = lats[i] + dt * VV / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(UU, VV, dt, lats[i])
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
 
         # 4. Find nearest node at new position via grid hash
         nn_new = _fused_site_anchor(
@@ -1935,11 +1962,8 @@ def _fused_euler_step_2d(
         )
 
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = nn_i
+            _lost_2d(i, _FR_OOB, nn_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
@@ -1968,7 +1992,6 @@ def _fused_euler_step_2d_tinterp(
     _fused_euler_step_2d on a pre-blended field without ever building it.
     """
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -1996,25 +2019,13 @@ def _fused_euler_step_2d_tinterp(
         V_out[i] = VV
 
         if not ok:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = nn_i
+            _lost_2d(i, _FR_INTERP, nn_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
         # 3. Compute displacement
-        lat_rad = lats[i] * DEG2RAD
-        z0 = math.cos(lat_rad) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_new = lons[i] + dt * UU / z0
-        lat_new = lats[i] + dt * VV / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(UU, VV, dt, lats[i])
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
 
         # 4. Find nearest node at new position via grid hash
         nn_new = _fused_site_anchor(
@@ -2032,11 +2043,8 @@ def _fused_euler_step_2d_tinterp(
         )
 
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = nn_i
+            _lost_2d(i, _FR_OOB, nn_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
@@ -2063,8 +2071,6 @@ def _fused_euler_step_3d(
     ``end_elem`` (as in the RK2 kernels): empty, the depth is clamped to the bed of the
     nearest node; of length ``P``, it is not, and the element of the end is written."""
     ALIVE = 1
-    OUTSIDE = 3
-    _W_NEAREST = 0
     _W_LEASTSQ = 1
     for i in prange(P):
         if not alive_mask[i]:
@@ -2096,7 +2102,7 @@ def _fused_euler_step_3d(
 
         # W for EVERY alive particle, before the u/v verdict — the unfused
         # path computes it with mask=alive and it is also the vel_w
-        # diagnostic of a particle that dies here (parity, 2026-09-12).
+        # diagnostic of a particle that dies here.
         if w_method == _W_LEASTSQ:
             WW, _ = _interp_w_leastsq_single(
                 lons[i], lats[i], z_particles[i], node_i,
@@ -2109,26 +2115,13 @@ def _fused_euler_step_3d(
         W_out[i] = WW
 
         if not ok:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = z_particles[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_INTERP, node_i, lons[i], lats[i], z_particles[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
             continue
 
-        lat_rad = lats[i] * DEG2RAD
-        z0 = math.cos(lat_rad) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_new = lons[i] + dt * UU / z0
-        lat_new = lats[i] + dt * VV / _SLM
+        dlon, dlat = _degrees(UU, VV, dt, lats[i])
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
         z_new = z_particles[i] + WW * dt
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -2144,25 +2137,12 @@ def _fused_euler_step_3d(
         )
 
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = z_particles[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_OOB, node_i, lons[i], lats[i], z_particles[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
-            z_clamped = z_new
-            if z_clamped < z_levels[0]:
-                z_clamped = z_levels[0]
-            if end_elem.shape[0] > 0:
-                end_elem[i] = e_new
-            else:
-                bd = node_depths[nn_new]
-                if z_clamped > bd:
-                    z_clamped = bd
-            z_out[i] = z_clamped
+            z_out[i] = _end_depth(i, z_new, e_new, nn_new, z_levels[0], node_depths, end_elem)
             status_out[i] = ALIVE
             nn_out[i] = nn_new
 
@@ -2192,8 +2172,6 @@ def _fused_euler_step_3d_dl(
     containing element), the core the unfused step runs.  The anchors, W,
     the move, the domain check and the clamp are the layer kernel's."""
     ALIVE = 1
-    OUTSIDE = 3
-    _W_NEAREST = 0
     _W_LEASTSQ = 1
     for i in prange(P):
         if not alive_mask[i]:
@@ -2235,26 +2213,13 @@ def _fused_euler_step_3d_dl(
         W_out[i] = WW
 
         if not ok:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = z_particles[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_INTERP, node_i, lons[i], lats[i], z_particles[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
             continue
 
-        lat_rad = lats[i] * DEG2RAD
-        z0 = math.cos(lat_rad) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_new = lons[i] + dt * UU / z0
-        lat_new = lats[i] + dt * VV / _SLM
+        dlon, dlat = _degrees(UU, VV, dt, lats[i])
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
         z_new = z_particles[i] + WW * dt
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -2270,25 +2235,12 @@ def _fused_euler_step_3d_dl(
         )
 
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = z_particles[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_OOB, node_i, lons[i], lats[i], z_particles[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
-            z_clamped = z_new
-            if z_clamped < z_levels[0]:
-                z_clamped = z_levels[0]
-            if end_elem.shape[0] > 0:
-                end_elem[i] = e_new
-            else:
-                bd = node_depths[nn_new]
-                if z_clamped > bd:
-                    z_clamped = bd
-            z_out[i] = z_clamped
+            z_out[i] = _end_depth(i, z_new, e_new, nn_new, z_levels[0], node_depths, end_elem)
             status_out[i] = ALIVE
             nn_out[i] = nn_new
 
@@ -2311,7 +2263,6 @@ def _fused_rk2_step_2d(
 ):
     """Fused RK2 (midpoint) step for 2D."""
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -2337,24 +2288,12 @@ def _fused_rk2_step_2d(
         V_out[i] = V1
 
         if not ok1:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        lat_rad = lats[i] * DEG2RAD
-        z0 = math.cos(lat_rad) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_mid = lons[i] + 0.5 * dt * U1 / z0
-        lat_mid = lats[i] + 0.5 * dt * V1 / _SLM
-        lon_mid = ((lon_mid + 180.0) % 360.0) - 180.0
-        if lat_mid > 90.0:
-            lat_mid = 90.0
-        elif lat_mid < -90.0:
-            lat_mid = -90.0
+        dlon, dlat = _degrees(U1, V1, 0.5 * dt, lats[i])
+        lon_mid, lat_mid = _on_sphere(lons[i] + dlon, lats[i] + dlat)
 
         nn_mid = _fused_site_anchor(
             lon_mid, lat_mid,
@@ -2372,23 +2311,12 @@ def _fused_rk2_step_2d(
         )
 
         if not ok2:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        z0m = math.cos(lat_mid * DEG2RAD) * _SLM
-        if z0m < 1.0:
-            z0m = 1.0
-        lon_new = lons[i] + dt * U2 / z0m
-        lat_new = lats[i] + dt * V2 / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(U2, V2, dt, lat_mid)
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -2403,11 +2331,8 @@ def _fused_rk2_step_2d(
         )
 
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_OOB, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
@@ -2443,7 +2368,6 @@ def _fused_rk2_step_2d_tinterp(
     TestFusedVsUnfused covers the steady kernel only.
     """
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -2470,24 +2394,12 @@ def _fused_rk2_step_2d_tinterp(
         V_out[i] = V1
 
         if not ok1:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        lat_rad = lats[i] * DEG2RAD
-        z0 = math.cos(lat_rad) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_mid = lons[i] + 0.5 * dt * U1 / z0
-        lat_mid = lats[i] + 0.5 * dt * V1 / _SLM
-        lon_mid = ((lon_mid + 180.0) % 360.0) - 180.0
-        if lat_mid > 90.0:
-            lat_mid = 90.0
-        elif lat_mid < -90.0:
-            lat_mid = -90.0
+        dlon, dlat = _degrees(U1, V1, 0.5 * dt, lats[i])
+        lon_mid, lat_mid = _on_sphere(lons[i] + dlon, lats[i] + dlat)
 
         nn_mid = _fused_site_anchor(
             lon_mid, lat_mid,
@@ -2506,23 +2418,12 @@ def _fused_rk2_step_2d_tinterp(
         )
 
         if not ok2:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        z0m = math.cos(lat_mid * DEG2RAD) * _SLM
-        if z0m < 1.0:
-            z0m = 1.0
-        lon_new = lons[i] + dt * U2 / z0m
-        lat_new = lats[i] + dt * V2 / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(U2, V2, dt, lat_mid)
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -2537,11 +2438,8 @@ def _fused_rk2_step_2d_tinterp(
         )
 
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_OOB, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
@@ -2567,7 +2465,6 @@ def _fused_rk4_step_2d(
 ):
     """Fused RK4 step for 2D: all 4 stages per particle in one prange loop."""
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -2595,26 +2492,14 @@ def _fused_rk4_step_2d(
         U_out[i] = U1
         V_out[i] = V1
         if not ok1:
-            lon_out[i] = lon0
-            lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        z0_1 = math.cos(lat0 * DEG2RAD) * _SLM
-        if z0_1 < 1.0:
-            z0_1 = 1.0
-        dlon1 = dt * U1 / z0_1
-        dlat1 = dt * V1 / _SLM
+        dlon1, dlat1 = _degrees(U1, V1, dt, lat0)
 
         # K2
-        lon2 = ((lon0 + 0.5 * dlon1) + 180.0) % 360.0 - 180.0
-        lat2 = lat0 + 0.5 * dlat1
-        if lat2 > 90.0:
-            lat2 = 90.0
-        elif lat2 < -90.0:
-            lat2 = -90.0
+        lon2, lat2 = _on_sphere(lon0 + 0.5 * dlon1, lat0 + 0.5 * dlat1)
         nn2 = _fused_site_anchor(
             lon2, lat2,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -2628,19 +2513,13 @@ def _fused_rk4_step_2d(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok2:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_2 = math.cos(lat2 * DEG2RAD) * _SLM
-        if z0_2 < 1.0: z0_2 = 1.0
-        dlon2 = dt * U2 / z0_2
-        dlat2 = dt * V2 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon2, dlat2 = _degrees(U2, V2, dt, lat2)
 
         # K3
-        lon3 = ((lon0 + 0.5 * dlon2) + 180.0) % 360.0 - 180.0
-        lat3 = lat0 + 0.5 * dlat2
-        if lat3 > 90.0: lat3 = 90.0
-        elif lat3 < -90.0: lat3 = -90.0
+        lon3, lat3 = _on_sphere(lon0 + 0.5 * dlon2, lat0 + 0.5 * dlat2)
         nn3 = _fused_site_anchor(
             lon3, lat3,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -2654,19 +2533,13 @@ def _fused_rk4_step_2d(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok3:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_3 = math.cos(lat3 * DEG2RAD) * _SLM
-        if z0_3 < 1.0: z0_3 = 1.0
-        dlon3 = dt * U3 / z0_3
-        dlat3 = dt * V3 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon3, dlat3 = _degrees(U3, V3, dt, lat3)
 
         # K4
-        lon4 = ((lon0 + dlon3) + 180.0) % 360.0 - 180.0
-        lat4 = lat0 + dlat3
-        if lat4 > 90.0: lat4 = 90.0
-        elif lat4 < -90.0: lat4 = -90.0
+        lon4, lat4 = _on_sphere(lon0 + dlon3, lat0 + dlat3)
         nn4 = _fused_site_anchor(
             lon4, lat4,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -2680,21 +2553,15 @@ def _fused_rk4_step_2d(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok4:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_4 = math.cos(lat4 * DEG2RAD) * _SLM
-        if z0_4 < 1.0: z0_4 = 1.0
-        dlon4 = dt * U4 / z0_4
-        dlat4 = dt * V4 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon4, dlat4 = _degrees(U4, V4, dt, lat4)
 
         # Weighted average
         dlon = (dlon1 + 2.0 * dlon2 + 2.0 * dlon3 + dlon4) / 6.0
         dlat = (dlat1 + 2.0 * dlat2 + 2.0 * dlat3 + dlat4) / 6.0
-        lon_new = ((lon0 + dlon) + 180.0) % 360.0 - 180.0
-        lat_new = lat0 + dlat
-        if lat_new > 90.0: lat_new = 90.0
-        elif lat_new < -90.0: lat_new = -90.0
+        lon_new, lat_new = _on_sphere(lon0 + dlon, lat0 + dlat)
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -2709,11 +2576,8 @@ def _fused_rk4_step_2d(
         )
 
         if not in_dom:
-            lon_out[i] = lon0
-            lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_OOB, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
@@ -2748,7 +2612,6 @@ def _fused_rk4_step_2d_tinterp(
     byte-for-byte elsewhere; this one is used only when vel_next is provided.
     """
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -2776,24 +2639,14 @@ def _fused_rk4_step_2d_tinterp(
         U_out[i] = U1
         V_out[i] = V1
         if not ok1:
-            lon_out[i] = lon0
-            lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        z0_1 = math.cos(lat0 * DEG2RAD) * _SLM
-        if z0_1 < 1.0:
-            z0_1 = 1.0
-        dlon1 = dt * U1 / z0_1
-        dlat1 = dt * V1 / _SLM
+        dlon1, dlat1 = _degrees(U1, V1, dt, lat0)
 
         # K2 at (lon0 + dlon1/2, lat0 + dlat1/2), time alpha_k2
-        lon2 = ((lon0 + 0.5 * dlon1) + 180.0) % 360.0 - 180.0
-        lat2 = lat0 + 0.5 * dlat1
-        if lat2 > 90.0: lat2 = 90.0
-        elif lat2 < -90.0: lat2 = -90.0
+        lon2, lat2 = _on_sphere(lon0 + 0.5 * dlon1, lat0 + 0.5 * dlat1)
         nn2 = _fused_site_anchor(
             lon2, lat2,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -2808,19 +2661,13 @@ def _fused_rk4_step_2d_tinterp(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok2:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_2 = math.cos(lat2 * DEG2RAD) * _SLM
-        if z0_2 < 1.0: z0_2 = 1.0
-        dlon2 = dt * U2 / z0_2
-        dlat2 = dt * V2 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon2, dlat2 = _degrees(U2, V2, dt, lat2)
 
         # K3 at (lon0 + dlon2/2, lat0 + dlat2/2), time alpha_k3
-        lon3 = ((lon0 + 0.5 * dlon2) + 180.0) % 360.0 - 180.0
-        lat3 = lat0 + 0.5 * dlat2
-        if lat3 > 90.0: lat3 = 90.0
-        elif lat3 < -90.0: lat3 = -90.0
+        lon3, lat3 = _on_sphere(lon0 + 0.5 * dlon2, lat0 + 0.5 * dlat2)
         nn3 = _fused_site_anchor(
             lon3, lat3,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -2835,19 +2682,13 @@ def _fused_rk4_step_2d_tinterp(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok3:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_3 = math.cos(lat3 * DEG2RAD) * _SLM
-        if z0_3 < 1.0: z0_3 = 1.0
-        dlon3 = dt * U3 / z0_3
-        dlat3 = dt * V3 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon3, dlat3 = _degrees(U3, V3, dt, lat3)
 
         # K4 at (lon0 + dlon3, lat0 + dlat3), time alpha_k4
-        lon4 = ((lon0 + dlon3) + 180.0) % 360.0 - 180.0
-        lat4 = lat0 + dlat3
-        if lat4 > 90.0: lat4 = 90.0
-        elif lat4 < -90.0: lat4 = -90.0
+        lon4, lat4 = _on_sphere(lon0 + dlon3, lat0 + dlat3)
         nn4 = _fused_site_anchor(
             lon4, lat4,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -2862,21 +2703,15 @@ def _fused_rk4_step_2d_tinterp(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok4:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_4 = math.cos(lat4 * DEG2RAD) * _SLM
-        if z0_4 < 1.0: z0_4 = 1.0
-        dlon4 = dt * U4 / z0_4
-        dlat4 = dt * V4 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon4, dlat4 = _degrees(U4, V4, dt, lat4)
 
         # Weighted average
         dlon = (dlon1 + 2.0 * dlon2 + 2.0 * dlon3 + dlon4) / 6.0
         dlat = (dlat1 + 2.0 * dlat2 + 2.0 * dlat3 + dlat4) / 6.0
-        lon_new = ((lon0 + dlon) + 180.0) % 360.0 - 180.0
-        lat_new = lat0 + dlat
-        if lat_new > 90.0: lat_new = 90.0
-        elif lat_new < -90.0: lat_new = -90.0
+        lon_new, lat_new = _on_sphere(lon0 + dlon, lat0 + dlat)
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -2891,11 +2726,8 @@ def _fused_rk4_step_2d_tinterp(
         )
 
         if not in_dom:
-            lon_out[i] = lon0
-            lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_OOB, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
@@ -2907,12 +2739,11 @@ def _fused_rk4_step_2d_tinterp(
 # Fused barycentric (NODE-layout) time-aware kernels
 #
 # Twins of the *_tinterp kernels above for uv_interp="barycentric" on
-# node-layout velocities (FESOM2 unod/vnod, C-grid output averaged onto the
-# cell centres): each stage blends the
-# two snapshots inline per VERTEX via _interp_barycentric_core_tinterp instead
-# of materializing a whole node-field lerp per stage on the unfused path.
-# Node layout only (the dispatch gate enforces it); element-layout
-# barycentric, walk-carried elems, steady and PCHIP runs stay unfused.
+# node-layout velocities: each stage blends the two snapshots inline per VERTEX
+# via _interp_barycentric_core_tinterp instead of materializing a whole
+# node-field lerp per stage on the unfused path. Node layout only (the dispatch
+# gate enforces it); element-layout barycentric, walk-carried elems, steady and
+# PCHIP runs stay unfused.
 # ---------------------------------------------------------------------------
 
 @njit(parallel=True, cache=True)
@@ -2931,7 +2762,6 @@ def _fused_rk2_step_2d_bary_tinterp(
     with intra-substep time interpolation (same stage-alpha convention as
     :func:`_fused_rk2_step_2d_tinterp`)."""
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -2957,24 +2787,12 @@ def _fused_rk2_step_2d_bary_tinterp(
         V_out[i] = V1
 
         if not ok1:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        lat_rad = lats[i] * DEG2RAD
-        z0 = math.cos(lat_rad) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_mid = lons[i] + 0.5 * dt * U1 / z0
-        lat_mid = lats[i] + 0.5 * dt * V1 / _SLM
-        lon_mid = ((lon_mid + 180.0) % 360.0) - 180.0
-        if lat_mid > 90.0:
-            lat_mid = 90.0
-        elif lat_mid < -90.0:
-            lat_mid = -90.0
+        dlon, dlat = _degrees(U1, V1, 0.5 * dt, lats[i])
+        lon_mid, lat_mid = _on_sphere(lons[i] + dlon, lats[i] + dlat)
 
         nn_mid = _fused_site_anchor(
             lon_mid, lat_mid,
@@ -2992,23 +2810,12 @@ def _fused_rk2_step_2d_bary_tinterp(
         )
 
         if not ok2:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        z0m = math.cos(lat_mid * DEG2RAD) * _SLM
-        if z0m < 1.0:
-            z0m = 1.0
-        lon_new = lons[i] + dt * U2 / z0m
-        lat_new = lats[i] + dt * V2 / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(U2, V2, dt, lat_mid)
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -3023,11 +2830,8 @@ def _fused_rk2_step_2d_bary_tinterp(
         )
 
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_OOB, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
@@ -3051,7 +2855,6 @@ def _fused_rk4_step_2d_bary_tinterp(
     intra-substep time interpolation (same stage-alpha convention as
     :func:`_fused_rk4_step_2d_tinterp`)."""
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -3078,24 +2881,14 @@ def _fused_rk4_step_2d_bary_tinterp(
         U_out[i] = U1
         V_out[i] = V1
         if not ok1:
-            lon_out[i] = lon0
-            lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        z0_1 = math.cos(lat0 * DEG2RAD) * _SLM
-        if z0_1 < 1.0:
-            z0_1 = 1.0
-        dlon1 = dt * U1 / z0_1
-        dlat1 = dt * V1 / _SLM
+        dlon1, dlat1 = _degrees(U1, V1, dt, lat0)
 
         # K2 at (lon0 + dlon1/2, lat0 + dlat1/2), time alpha_k2
-        lon2 = ((lon0 + 0.5 * dlon1) + 180.0) % 360.0 - 180.0
-        lat2 = lat0 + 0.5 * dlat1
-        if lat2 > 90.0: lat2 = 90.0
-        elif lat2 < -90.0: lat2 = -90.0
+        lon2, lat2 = _on_sphere(lon0 + 0.5 * dlon1, lat0 + 0.5 * dlat1)
         nn2 = _fused_site_anchor(
             lon2, lat2,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -3109,19 +2902,13 @@ def _fused_rk4_step_2d_bary_tinterp(
             u_a, v_a, u_b, v_b, u_t, v_t, r_earth,
         )
         if not ok2:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_2 = math.cos(lat2 * DEG2RAD) * _SLM
-        if z0_2 < 1.0: z0_2 = 1.0
-        dlon2 = dt * U2 / z0_2
-        dlat2 = dt * V2 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon2, dlat2 = _degrees(U2, V2, dt, lat2)
 
         # K3 at (lon0 + dlon2/2, lat0 + dlat2/2), time alpha_k3
-        lon3 = ((lon0 + 0.5 * dlon2) + 180.0) % 360.0 - 180.0
-        lat3 = lat0 + 0.5 * dlat2
-        if lat3 > 90.0: lat3 = 90.0
-        elif lat3 < -90.0: lat3 = -90.0
+        lon3, lat3 = _on_sphere(lon0 + 0.5 * dlon2, lat0 + 0.5 * dlat2)
         nn3 = _fused_site_anchor(
             lon3, lat3,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -3135,19 +2922,13 @@ def _fused_rk4_step_2d_bary_tinterp(
             u_a, v_a, u_b, v_b, u_t, v_t, r_earth,
         )
         if not ok3:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_3 = math.cos(lat3 * DEG2RAD) * _SLM
-        if z0_3 < 1.0: z0_3 = 1.0
-        dlon3 = dt * U3 / z0_3
-        dlat3 = dt * V3 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon3, dlat3 = _degrees(U3, V3, dt, lat3)
 
         # K4 at (lon0 + dlon3, lat0 + dlat3), time alpha_k4
-        lon4 = ((lon0 + dlon3) + 180.0) % 360.0 - 180.0
-        lat4 = lat0 + dlat3
-        if lat4 > 90.0: lat4 = 90.0
-        elif lat4 < -90.0: lat4 = -90.0
+        lon4, lat4 = _on_sphere(lon0 + dlon3, lat0 + dlat3)
         nn4 = _fused_site_anchor(
             lon4, lat4,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -3161,21 +2942,15 @@ def _fused_rk4_step_2d_bary_tinterp(
             u_a, v_a, u_b, v_b, u_t, v_t, r_earth,
         )
         if not ok4:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_4 = math.cos(lat4 * DEG2RAD) * _SLM
-        if z0_4 < 1.0: z0_4 = 1.0
-        dlon4 = dt * U4 / z0_4
-        dlat4 = dt * V4 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon4, dlat4 = _degrees(U4, V4, dt, lat4)
 
         # Weighted average
         dlon = (dlon1 + 2.0 * dlon2 + 2.0 * dlon3 + dlon4) / 6.0
         dlat = (dlat1 + 2.0 * dlat2 + 2.0 * dlat3 + dlat4) / 6.0
-        lon_new = ((lon0 + dlon) + 180.0) % 360.0 - 180.0
-        lat_new = lat0 + dlat
-        if lat_new > 90.0: lat_new = 90.0
-        elif lat_new < -90.0: lat_new = -90.0
+        lon_new, lat_new = _on_sphere(lon0 + dlon, lat0 + dlat)
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -3190,11 +2965,8 @@ def _fused_rk4_step_2d_bary_tinterp(
         )
 
         if not in_dom:
-            lon_out[i] = lon0
-            lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_OOB, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
@@ -3235,7 +3007,6 @@ def _fused_rk2_step_2d_pchip(
     time_dir * c_k * dt`` with ``c_k = (0, 0.5)`` — computed by the wrapper.
     """
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -3262,24 +3033,12 @@ def _fused_rk2_step_2d_pchip(
         V_out[i] = V1
 
         if not ok1:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        lat_rad = lats[i] * DEG2RAD
-        z0 = math.cos(lat_rad) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_mid = lons[i] + 0.5 * dt * U1 / z0
-        lat_mid = lats[i] + 0.5 * dt * V1 / _SLM
-        lon_mid = ((lon_mid + 180.0) % 360.0) - 180.0
-        if lat_mid > 90.0:
-            lat_mid = 90.0
-        elif lat_mid < -90.0:
-            lat_mid = -90.0
+        dlon, dlat = _degrees(U1, V1, 0.5 * dt, lats[i])
+        lon_mid, lat_mid = _on_sphere(lons[i] + dlon, lats[i] + dlat)
 
         nn_mid = _fused_site_anchor(
             lon_mid, lat_mid,
@@ -3298,23 +3057,12 @@ def _fused_rk2_step_2d_pchip(
         )
 
         if not ok2:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        z0m = math.cos(lat_mid * DEG2RAD) * _SLM
-        if z0m < 1.0:
-            z0m = 1.0
-        lon_new = lons[i] + dt * U2 / z0m
-        lat_new = lats[i] + dt * V2 / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(U2, V2, dt, lat_mid)
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -3329,11 +3077,8 @@ def _fused_rk2_step_2d_pchip(
         )
 
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_OOB, node_i, lons[i], lats[i],
+                     lon_out, lat_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
@@ -3362,7 +3107,6 @@ def _fused_rk4_step_2d_pchip(
     of :func:`_fused_rk4_step_2d_tinterp`.
     """
     ALIVE = 1
-    OUTSIDE = 3
     for i in prange(P):
         if not alive_mask[i]:
             lon_out[i] = lons[i]
@@ -3390,24 +3134,14 @@ def _fused_rk4_step_2d_pchip(
         U_out[i] = U1
         V_out[i] = V1
         if not ok1:
-            lon_out[i] = lon0
-            lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
             continue
 
-        z0_1 = math.cos(lat0 * DEG2RAD) * _SLM
-        if z0_1 < 1.0:
-            z0_1 = 1.0
-        dlon1 = dt * U1 / z0_1
-        dlat1 = dt * V1 / _SLM
+        dlon1, dlat1 = _degrees(U1, V1, dt, lat0)
 
         # K2 at (lon0 + dlon1/2, lat0 + dlat1/2), query time tq_k2
-        lon2 = ((lon0 + 0.5 * dlon1) + 180.0) % 360.0 - 180.0
-        lat2 = lat0 + 0.5 * dlat1
-        if lat2 > 90.0: lat2 = 90.0
-        elif lat2 < -90.0: lat2 = -90.0
+        lon2, lat2 = _on_sphere(lon0 + 0.5 * dlon1, lat0 + 0.5 * dlat1)
         nn2 = _fused_site_anchor(
             lon2, lat2,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -3422,19 +3156,13 @@ def _fused_rk4_step_2d_pchip(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok2:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_2 = math.cos(lat2 * DEG2RAD) * _SLM
-        if z0_2 < 1.0: z0_2 = 1.0
-        dlon2 = dt * U2 / z0_2
-        dlat2 = dt * V2 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon2, dlat2 = _degrees(U2, V2, dt, lat2)
 
         # K3 at (lon0 + dlon2/2, lat0 + dlat2/2), query time tq_k3
-        lon3 = ((lon0 + 0.5 * dlon2) + 180.0) % 360.0 - 180.0
-        lat3 = lat0 + 0.5 * dlat2
-        if lat3 > 90.0: lat3 = 90.0
-        elif lat3 < -90.0: lat3 = -90.0
+        lon3, lat3 = _on_sphere(lon0 + 0.5 * dlon2, lat0 + 0.5 * dlat2)
         nn3 = _fused_site_anchor(
             lon3, lat3,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -3449,19 +3177,13 @@ def _fused_rk4_step_2d_pchip(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok3:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_3 = math.cos(lat3 * DEG2RAD) * _SLM
-        if z0_3 < 1.0: z0_3 = 1.0
-        dlon3 = dt * U3 / z0_3
-        dlat3 = dt * V3 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon3, dlat3 = _degrees(U3, V3, dt, lat3)
 
         # K4 at (lon0 + dlon3, lat0 + dlat3), query time tq_k4
-        lon4 = ((lon0 + dlon3) + 180.0) % 360.0 - 180.0
-        lat4 = lat0 + dlat3
-        if lat4 > 90.0: lat4 = 90.0
-        elif lat4 < -90.0: lat4 = -90.0
+        lon4, lat4 = _on_sphere(lon0 + dlon3, lat0 + dlat3)
         nn4 = _fused_site_anchor(
             lon4, lat4,
             gh_offsets, gh_node_ids, gh_cell_size,
@@ -3476,21 +3198,15 @@ def _fused_rk4_step_2d_pchip(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not ok4:
-            lon_out[i] = lon0; lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP; nn_out[i] = node_i; continue
-        z0_4 = math.cos(lat4 * DEG2RAD) * _SLM
-        if z0_4 < 1.0: z0_4 = 1.0
-        dlon4 = dt * U4 / z0_4
-        dlat4 = dt * V4 / _SLM
+            _lost_2d(i, _FR_INTERP, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
+            continue
+        dlon4, dlat4 = _degrees(U4, V4, dt, lat4)
 
         # Weighted average
         dlon = (dlon1 + 2.0 * dlon2 + 2.0 * dlon3 + dlon4) / 6.0
         dlat = (dlat1 + 2.0 * dlat2 + 2.0 * dlat3 + dlat4) / 6.0
-        lon_new = ((lon0 + dlon) + 180.0) % 360.0 - 180.0
-        lat_new = lat0 + dlat
-        if lat_new > 90.0: lat_new = 90.0
-        elif lat_new < -90.0: lat_new = -90.0
+        lon_new, lat_new = _on_sphere(lon0 + dlon, lat0 + dlat)
 
         nn_new = _fused_site_anchor(
             lon_new, lat_new,
@@ -3505,11 +3221,8 @@ def _fused_rk4_step_2d_pchip(
         )
 
         if not in_dom:
-            lon_out[i] = lon0
-            lat_out[i] = lat0
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_2d(i, _FR_OOB, node_i, lon0, lat0,
+                     lon_out, lat_out, status_out, fr_out, nn_out)
         else:
             lon_out[i] = lon_new
             lat_out[i] = lat_new
@@ -3527,42 +3240,69 @@ def _mesh_gh_args(mesh):
             mesh._gh_wrap_lon, int(mesh._gh_far_rows))
 
 
-def _run_fused_2d(state, vel, mesh, dt, time_dir, layer, fused_kernel):
-    """Run a fused 2D kernel and return the new ParticleState."""
+def _layer_row(field, layer):
+    """The row ``layer`` of a field with a layer axis; a field without one as it is."""
+    return field if field.ndim == 1 else field[layer, :]
+
+
+def _bracket_rows(vel, target, layer):
+    """``(u_a, v_a, u_b, v_b, u_t, v_t, alpha0)``, the fields of a kernel that blends in time.
+
+    A ``LazyLerpField`` gives the RAW pair of its bracket and the bracket fraction ``alpha0``:
+    the kernel's nested blend reproduces the materialized start-of-step field bitwise without
+    ever building it.  The STAGE TARGET (``u_t``, ``v_t``) is the record the step moves toward:
+    the bracket's upper snapshot forward, but its LOWER one for backward integration, so the pair
+    and the target are threaded separately.  A plain field has ``alpha0 = 0.0``, which collapses
+    the nested blend to the blend of ``vel`` and ``target`` (the then unused second field of the
+    bracket is ``target``)."""
+    a, b = getattr(vel, "vel_a", vel), getattr(vel, "vel_b", target)
+    return (_layer_row(a.u, layer), _layer_row(a.v, layer),
+            _layer_row(b.u, layer), _layer_row(b.v, layer),
+            _layer_row(target.u, layer), _layer_row(target.v, layer),
+            float(getattr(vel, "alpha", 0.0)))
+
+
+def _outputs_2d(state):
+    """The output arrays of a 2-D kernel in its order: longitude, latitude, status, nearest node,
+    U, V, failure code."""
     P = state.n_particles
-    alive = state.alive_mask
+    return (state.lon.copy(), state.lat.copy(), state.status.copy(), state.nearest_node.copy(),
+            np.zeros(P, dtype=np.float64), np.zeros(P, dtype=np.float64),
+            np.zeros(P, dtype=np.int8))
 
-    # Pre-slice velocity to layer
-    u_fi = vel.u if vel.u.ndim == 1 else vel.u[layer, :]
-    v_fi = vel.v if vel.v.ndim == 1 else vel.v[layer, :]
 
-    # Pre-allocate output arrays
-    lon_out = state.lon.copy()
-    lat_out = state.lat.copy()
-    status_out = state.status.copy()
-    nn_out = state.nearest_node.copy()
-    U_out = np.zeros(P, dtype=np.float64)
-    V_out = np.zeros(P, dtype=np.float64)
+def _state_2d(state, outputs):
+    """The state after the step whose kernel has filled ``outputs`` (:func:`_outputs_2d`)."""
+    lon, lat, status, nn, U, V, fr = outputs
+    return state.replace(
+        lon=lon, lat=lat, z=state.z.copy(),
+        status=status, nearest_node=nn,
+        u=U, v=V, w=None,
+        failure_reason=_merge_fused_failure(state.failure_reason, fr),
+    )
 
-    fr_out = np.zeros(P, dtype=np.int8)
+
+def _run_leastsq_2d(state, mesh, dt, time_dir, fused_kernel, fields):
+    """Run a fused 2-D least-squares kernel and return the new ParticleState; ``fields`` are the
+    arguments between the mesh and ``dt``: the velocities and what blends them in time."""
+    outputs = _outputs_2d(state)
     fused_kernel(
-        P, state.lon, state.lat, alive, state.status,
+        state.n_particles, state.lon, state.lat, state.alive_mask, state.status,
         *_mesh_gh_args(mesh),
         mesh.node_to_elems_count, mesh.node_to_elems,
         mesh.elem_center_lon, mesh.elem_center_lat,
         mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
-        u_fi, v_fi,
+        *fields,
         dt, time_dir,
-        lon_out, lat_out, status_out, nn_out, U_out, V_out, fr_out,
-        _exact_nearest_on(mesh),
+        *outputs, _exact_nearest_on(mesh),
     )
+    return _state_2d(state, outputs)
 
-    return state.replace(
-        lon=lon_out, lat=lat_out, z=state.z.copy(),
-        status=status_out, nearest_node=nn_out,
-        u=U_out, v=V_out, w=None,
-        failure_reason=_merge_fused_failure(state.failure_reason, fr_out),
-    )
+
+def _run_fused_2d(state, vel, mesh, dt, time_dir, layer, fused_kernel):
+    """Run a fused 2D kernel and return the new ParticleState."""
+    return _run_leastsq_2d(state, mesh, dt, time_dir, fused_kernel,
+                           (_layer_row(vel.u, layer), _layer_row(vel.v, layer)))
 
 
 def _run_fused_euler_2d_pair(state, vel, mesh, dt, time_dir, layer):
@@ -3571,43 +3311,11 @@ def _run_fused_euler_2d_pair(state, vel, mesh, dt, time_dir, layer):
     Same plumbing as _run_fused_2d but the kernel receives the RAW
     bracket pair + alpha0 instead of a materialized field.
     """
-    P = state.n_particles
-    alive = state.alive_mask
-
-    vel_a_full, vel_b_full = vel.vel_a, vel.vel_b
-    alpha0 = float(vel.alpha)
-
-    u_a = vel_a_full.u if vel_a_full.u.ndim == 1 else vel_a_full.u[layer, :]
-    v_a = vel_a_full.v if vel_a_full.v.ndim == 1 else vel_a_full.v[layer, :]
-    u_b = vel_b_full.u if vel_b_full.u.ndim == 1 else vel_b_full.u[layer, :]
-    v_b = vel_b_full.v if vel_b_full.v.ndim == 1 else vel_b_full.v[layer, :]
-
-    lon_out = state.lon.copy()
-    lat_out = state.lat.copy()
-    status_out = state.status.copy()
-    nn_out = state.nearest_node.copy()
-    U_out = np.zeros(P, dtype=np.float64)
-    V_out = np.zeros(P, dtype=np.float64)
-
-    fr_out = np.zeros(P, dtype=np.int8)
-    _fused_euler_step_2d_tinterp(
-        P, state.lon, state.lat, alive, state.status,
-        *_mesh_gh_args(mesh),
-        mesh.node_to_elems_count, mesh.node_to_elems,
-        mesh.elem_center_lon, mesh.elem_center_lat,
-        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
-        u_a, v_a, u_b, v_b, alpha0,
-        dt, time_dir,
-        lon_out, lat_out, status_out, nn_out, U_out, V_out, fr_out,
-        _exact_nearest_on(mesh),
-    )
-
-    return state.replace(
-        lon=lon_out, lat=lat_out, z=state.z.copy(),
-        status=status_out, nearest_node=nn_out,
-        u=U_out, v=V_out, w=None,
-        failure_reason=_merge_fused_failure(state.failure_reason, fr_out),
-    )
+    a, b = vel.vel_a, vel.vel_b
+    return _run_leastsq_2d(
+        state, mesh, dt, time_dir, _fused_euler_step_2d_tinterp,
+        (_layer_row(a.u, layer), _layer_row(a.v, layer),
+         _layer_row(b.u, layer), _layer_row(b.v, layer), float(vel.alpha)))
 
 
 def _run_fused_2d_tinterp(state, vel, vel_next, dt_to_next, mesh, dt,
@@ -3626,61 +3334,9 @@ def _run_fused_2d_tinterp(state, vel, vel_next, dt_to_next, mesh, dt,
     # that _make_stage_vels would do.  Kernel blends inline per element.
     _validate_time_aware_inputs(vel, vel_next, dt_to_next, dt)
 
-    P = state.n_particles
-
-    # LazyLerpField fast path: hand the kernel the RAW bracket pair plus
-    # the bracket fraction alpha0 — the kernel's nested blend reproduces
-    # the materialized start-of-step field bitwise without ever building
-    # it.  The STAGE TARGET (u_t/v_t) is vel_next: the bracket's upper
-    # snapshot forward, but its LOWER one for backward integration — so
-    # the bracket pair and the target must be threaded separately.
-    # A plain (materialized or raw-snapshot) field passes alpha0=0.0,
-    # which collapses the nested blend to the old arithmetic exactly
-    # (the then-unused bracket-B slot is fed vel_next).
-    vel_a_full = getattr(vel, "vel_a", vel)
-    vel_b_full = getattr(vel, "vel_b", vel_next)
-    alpha0 = float(getattr(vel, "alpha", 0.0))
-
-    # Pre-slice bracket pair and stage target to the chosen layer
-    u_a = vel_a_full.u if vel_a_full.u.ndim == 1 else vel_a_full.u[layer, :]
-    v_a = vel_a_full.v if vel_a_full.v.ndim == 1 else vel_a_full.v[layer, :]
-    u_b = vel_b_full.u if vel_b_full.u.ndim == 1 else vel_b_full.u[layer, :]
-    v_b = vel_b_full.v if vel_b_full.v.ndim == 1 else vel_b_full.v[layer, :]
-    u_t = vel_next.u if vel_next.u.ndim == 1 else vel_next.u[layer, :]
-    v_t = vel_next.v if vel_next.v.ndim == 1 else vel_next.v[layer, :]
-
-    # Compute stage alphas
     alphas = [float(c) * dt / dt_to_next for c in c_coeffs]
-
-    alive = state.alive_mask
-    lon_out = state.lon.copy()
-    lat_out = state.lat.copy()
-    status_out = state.status.copy()
-    nn_out = state.nearest_node.copy()
-    U_out = np.zeros(P, dtype=np.float64)
-    V_out = np.zeros(P, dtype=np.float64)
-    fr_out = np.zeros(P, dtype=np.int8)
-
-    fused_kernel(
-        P, state.lon, state.lat, alive, state.status,
-        *_mesh_gh_args(mesh),
-        mesh.node_to_elems_count, mesh.node_to_elems,
-        mesh.elem_center_lon, mesh.elem_center_lat,
-        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
-        u_a, v_a, u_b, v_b, u_t, v_t, alpha0,
-        *alphas,
-        dt, time_dir,
-        lon_out, lat_out, status_out, nn_out, U_out, V_out, fr_out,
-        _exact_nearest_on(mesh),
-    )
-
-    return state.replace(
-        lon=lon_out, lat=lat_out, z=state.z.copy(),
-        status=status_out, nearest_node=nn_out,
-        u=U_out, v=V_out, w=None,
-        failure_reason=_merge_fused_failure(state.failure_reason, fr_out),
-    )
-
+    return _run_leastsq_2d(state, mesh, dt, time_dir, fused_kernel,
+                           (*_bracket_rows(vel, vel_next, layer), *alphas))
 
 
 def _exact_nearest_on(mesh) -> bool:
@@ -3720,13 +3376,12 @@ def _bary_fused_anchor_exact(mesh):
 
 def _leastsq_fused_anchor_exact(mesh):
     """Certificate gate for the fused LEASTSQ kernels — consulted only
-    for meshes that declare HEALPix PIXEL geometry (2026-08 review: the
-    pixel mesh fails the density certificate on its polar rows exactly
-    like the dual mesh, and the fused in-kernel widened anchor measurably
-    diverges from the batch KD-healed one there).  FESOM-family meshes
-    keep the historical ungated fused path: quasi-uniform grids satisfy
-    the certificate trivially and are not re-checked, so their behaviour
-    and cost are untouched."""
+    for meshes that declare HEALPix PIXEL geometry (the pixel mesh fails the
+    density certificate on its polar rows exactly like the dual mesh, and the
+    fused in-kernel widened anchor measurably diverges from the batch KD-healed
+    one there).  Other meshes take the fused path without a gate: quasi-uniform
+    grids satisfy the certificate trivially and are not re-checked, so their
+    behaviour and cost are untouched."""
     if _exact_nearest_on(mesh):
         return True     # in-kernel exact search (see above)
     md = getattr(mesh, "metadata", None)
@@ -3766,21 +3421,7 @@ def _run_fused_2d_bary_tinterp(state, vel, vel_next, dt_to_next, mesh, dt,
             f"got {getattr(vel_next, 'uv_layout', 'element')!r}"
         )
 
-    P = state.n_particles
-
-    vel_a_full = getattr(vel, "vel_a", vel)
-    vel_b_full = getattr(vel, "vel_b", vel_next)
-    alpha0 = float(getattr(vel, "alpha", 0.0))
-
-    # 2D node-layout fields are (N,); keep the layer guard for symmetry
-    # with the leastsq wrapper (harmless on 1-D input).
-    u_a = vel_a_full.u if vel_a_full.u.ndim == 1 else vel_a_full.u[layer, :]
-    v_a = vel_a_full.v if vel_a_full.v.ndim == 1 else vel_a_full.v[layer, :]
-    u_b = vel_b_full.u if vel_b_full.u.ndim == 1 else vel_b_full.u[layer, :]
-    v_b = vel_b_full.v if vel_b_full.v.ndim == 1 else vel_b_full.v[layer, :]
-    u_t = vel_next.u if vel_next.u.ndim == 1 else vel_next.u[layer, :]
-    v_t = vel_next.v if vel_next.v.ndim == 1 else vel_next.v[layer, :]
-
+    u_a, v_a, u_b, v_b, u_t, v_t, alpha0 = _bracket_rows(vel, vel_next, layer)
     n_nodes = mesh.nodes_lon.shape[0]
     for name, arr in (("u_a", u_a), ("v_a", v_a), ("u_b", u_b),
                       ("v_b", v_b), ("u_t", u_t), ("v_t", v_t)):
@@ -3791,35 +3432,18 @@ def _run_fused_2d_bary_tinterp(state, vel, vel_next, dt_to_next, mesh, dt,
             )
 
     alphas = [float(c) * dt / dt_to_next for c in c_coeffs]
-
-    alive = state.alive_mask
-    lon_out = state.lon.copy()
-    lat_out = state.lat.copy()
-    status_out = state.status.copy()
-    nn_out = state.nearest_node.copy()
-    U_out = np.zeros(P, dtype=np.float64)
-    V_out = np.zeros(P, dtype=np.float64)
-    fr_out = np.zeros(P, dtype=np.int8)
-
+    outputs = _outputs_2d(state)
     fused_kernel(
-        P, state.lon, state.lat, alive, state.status,
+        state.n_particles, state.lon, state.lat, state.alive_mask, state.status,
         *_mesh_gh_args(mesh),
         mesh.node_to_elems_count, mesh.node_to_elems,
         mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
         u_a, v_a, u_b, v_b, u_t, v_t, alpha0,
         *alphas,
         dt, time_dir, float(mesh.r_earth),
-        lon_out, lat_out, status_out, nn_out, U_out, V_out, fr_out,
-        _exact_nearest_on(mesh),
+        *outputs, _exact_nearest_on(mesh),
     )
-
-    return state.replace(
-        lon=lon_out, lat=lat_out, z=state.z.copy(),
-        status=status_out, nearest_node=nn_out,
-        u=U_out, v=V_out, w=None,
-        failure_reason=_merge_fused_failure(state.failure_reason, fr_out),
-    )
-
+    return _state_2d(state, outputs)
 
 
 def _run_fused_2d_pchip(state, recon, mesh, dt, time_dir, layer,
@@ -3882,22 +3506,14 @@ def _run_fused_2d_pchip(state, recon, mesh, dt, time_dir, layer,
                 f"uv_layout={s.uv_layout!r}; node layout must use the unfused "
                 f"barycentric path (uv_interp='barycentric').")
 
-    def _slice(field):
-        # 2D element-layout fields are 1-D (E,); be defensive about a layer
-        # axis even though the fused path is 2D-only (the dispatch guards is3d).
-        return field if field.ndim == 1 else field[layer, :]
-
-    u0 = _slice(snaps4[0].u); v0 = _slice(snaps4[0].v)
-    u1 = _slice(snaps4[1].u); v1 = _slice(snaps4[1].v)
-    u2 = _slice(snaps4[2].u); v2 = _slice(snaps4[2].v)
-    u3 = _slice(snaps4[3].u); v3 = _slice(snaps4[3].v)
+    values = [_layer_row(field, layer) for snap in snaps4 for field in (snap.u, snap.v)]
 
     # Every component array must be exactly (n_elements,): the kernel indexes
     # by element id (0 .. n_elements-1) from node_to_elems, so a shorter array
     # (e.g. all four snapshots one element short) or a node-sized / leftover-3D
     # array would read out of bounds (unchecked) inside Numba.
     ne = mesh.n_elements
-    shapes = {a.shape for a in (u0, v0, u1, v1, u2, v2, u3, v3)}
+    shapes = {a.shape for a in values}
     if shapes != {(ne,)}:
         raise ValueError(
             f"_run_fused_2d_pchip: snapshot u/v shapes {shapes} must all be "
@@ -3916,37 +3532,8 @@ def _run_fused_2d_pchip(state, recon, mesh, dt, time_dir, layer,
                 f"bracket); pass dt <= the snapshot spacing, or let the "
                 f"tracking layer fall back to linear.")
 
-    P = state.n_particles
-    alive = state.alive_mask
-    lon_out = state.lon.copy()
-    lat_out = state.lat.copy()
-    status_out = state.status.copy()
-    nn_out = state.nearest_node.copy()
-    U_out = np.zeros(P, dtype=np.float64)
-    V_out = np.zeros(P, dtype=np.float64)
-    fr_out = np.zeros(P, dtype=np.int8)
-
-    fused_kernel(
-        P, state.lon, state.lat, alive, state.status,
-        *_mesh_gh_args(mesh),
-        mesh.node_to_elems_count, mesh.node_to_elems,
-        mesh.elem_center_lon, mesh.elem_center_lat,
-        mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
-        u0, v0, u1, v1, u2, v2, u3, v3,
-        t0, t1, t2, t3,
-        *tqs,
-        dt, time_dir,
-        lon_out, lat_out, status_out, nn_out, U_out, V_out, fr_out,
-        _exact_nearest_on(mesh),
-    )
-
-    return state.replace(
-        lon=lon_out, lat=lat_out, z=state.z.copy(),
-        status=status_out, nearest_node=nn_out,
-        u=U_out, v=V_out, w=None,
-        failure_reason=_merge_fused_failure(state.failure_reason, fr_out),
-    )
-
+    return _run_leastsq_2d(state, mesh, dt, time_dir, fused_kernel,
+                           (*values, t0, t1, t2, t3, *tqs))
 
 
 def _fused_euler_3d_dl_table(vel, mesh, placement):
@@ -4028,7 +3615,7 @@ def _run_fused_euler_3d(state, vel, mesh, dt, time_dir, w_interp="leastsq",
 
 
 # ---------------------------------------------------------------------------
-# Fused 3-D RK2 for NODE-layout barycentric velocities (2026-08)
+# Fused 3-D RK2 for NODE-layout barycentric velocities
 #
 # The z-level 3-D twin of the 2-D barycentric kernels: per particle, both
 # stages run entirely in-loop — per-stage layer find, per-vertex
@@ -4065,7 +3652,6 @@ def _fused_rk2_step_3d_bary_tinterp(
     end_elem,
 ):
     ALIVE = 1
-    OUTSIDE = 3
     z_surface = z_levels[0]
     for i in prange(P):
         if not alive_mask[i]:
@@ -4079,8 +3665,7 @@ def _fused_rk2_step_3d_bary_tinterp(
         # the runner like the unfused path) — the widened in-kernel search
         # is certificate-exact only for containable queries, and an alive
         # particle already off the element footprint (regional extracts,
-        # direct callers) would otherwise diverge in its nn/W diagnostics
-        # (2026-08 review).
+        # direct callers) would otherwise diverge in its nn/W diagnostics.
         node_i = nn1[i]
         layer1 = find_layer(z_levels, zs[i], node_depths[node_i])
 
@@ -4108,34 +3693,22 @@ def _fused_rk2_step_3d_bary_tinterp(
         W_out[i] = W1
 
         if not ok1:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_INTERP, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
             continue
 
-        z0 = math.cos(lats[i] * DEG2RAD) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_mid = lons[i] + 0.5 * dt * U1 / z0
-        lat_mid = lats[i] + 0.5 * dt * V1 / _SLM
-        lon_mid = ((lon_mid + 180.0) % 360.0) - 180.0
-        if lat_mid > 90.0:
-            lat_mid = 90.0
-        elif lat_mid < -90.0:
-            lat_mid = -90.0
+        dlon, dlat = _degrees(U1, V1, 0.5 * dt, lats[i])
+        lon_mid, lat_mid = _on_sphere(lons[i] + dlon, lats[i] + dlat)
         z_mid = zs[i] + W1 * 0.5 * dt
 
         # 3x3-first: a non-empty window is bit-identical to the batch
         # KD-healed nearest; an EMPTY window is the only case where the
         # in-kernel search could diverge — flag the particle for the
-        # exact unfused rerun instead (hybrid exactness, 2026-08:
-        # replaces the density-certificate gate for the 3-D kernels).
+        # exact rerun instead (hybrid exactness, in place of a
+        # density-certificate gate).
         if exact:
-            # the in-kernel exact search (round 4: the flag/runner-heal
-            # rounds were slower than the unfused path here too)
+            # the in-kernel exact search (flag/runner-heal rounds would be
+            # slower than the unfused path here)
             nn_mid = _grid_hash_nearest_exact(
                 lon_mid, lat_mid,
                 gh_offsets, gh_node_ids, gh_cell_size,
@@ -4150,7 +3723,7 @@ def _fused_rk2_step_3d_bary_tinterp(
                 nodes_lon, nodes_lat, node_xyz,
             )
         if nn_mid < 0:
-            # anchor-heal handshake (subset-cost hybrid, 2026-08): the
+            # anchor-heal handshake (subset-cost hybrid): the
             # runner KD-heals the flagged position and re-runs JUST the
             # flagged particles with the exact anchor injected — the
             # whole-field unfused splice stays a terminal fallback only
@@ -4174,12 +3747,8 @@ def _fused_rk2_step_3d_bary_tinterp(
             u_a, v_a, u_b, v_b, u_t, v_t, r_earth,
         )
         if not ok2:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_INTERP, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
             continue
 
         if w_code == W_NEAREST:
@@ -4194,21 +3763,13 @@ def _fused_rk2_step_3d_bary_tinterp(
                 nodes_lon, nodes_lat,
                 node_to_elems, node_to_elems_count, elem_nodes)
 
-        z0m = math.cos(lat_mid * DEG2RAD) * _SLM
-        if z0m < 1.0:
-            z0m = 1.0
-        lon_new = lons[i] + dt * U2 / z0m
-        lat_new = lats[i] + dt * V2 / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(U2, V2, dt, lat_mid)
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
         z_new = zs[i] + W2 * dt
 
         if exact:
-            # the in-kernel exact search (round 4: the flag/runner-heal
-            # rounds were slower than the unfused path here too)
+            # the in-kernel exact search (flag/runner-heal rounds would be
+            # slower than the unfused path here)
             nn_new = _grid_hash_nearest_exact(
                 lon_new, lat_new,
                 gh_offsets, gh_node_ids, gh_cell_size,
@@ -4240,26 +3801,12 @@ def _fused_rk2_step_3d_bary_tinterp(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_OOB, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
         else:
-            # surface/bottom clamp (the _loop_clamp_depth arithmetic,
-            # applied — like the unfused path — with the FINAL anchor)
-            if z_new < z_surface:
-                z_new = z_surface
-            if end_elem.shape[0] > 0:
-                end_elem[i] = e_new
-            else:
-                bottom = node_depths[nn_new]
-                if z_new > bottom:
-                    z_new = bottom
             lon_out[i] = lon_new
             lat_out[i] = lat_new
-            z_out[i] = z_new
+            z_out[i] = _end_depth(i, z_new, e_new, nn_new, z_surface, node_depths, end_elem)
             status_out[i] = ALIVE
             nn_out[i] = nn_new
 
@@ -4283,7 +3830,6 @@ def _fused_rk2_step_3d_bary_pchip(
     """PCHIP twin of :func:`_fused_rk2_step_3d_bary_tinterp` (4-snapshot
     monotone-cubic inline blend at the two stage times ``tq1``/``tq2``)."""
     ALIVE = 1
-    OUTSIDE = 3
     z_surface = z_levels[0]
     for i in prange(P):
         if not alive_mask[i]:
@@ -4297,8 +3843,7 @@ def _fused_rk2_step_3d_bary_pchip(
         # the runner like the unfused path) — the widened in-kernel search
         # is certificate-exact only for containable queries, and an alive
         # particle already off the element footprint (regional extracts,
-        # direct callers) would otherwise diverge in its nn/W diagnostics
-        # (2026-08 review).
+        # direct callers) would otherwise diverge in its nn/W diagnostics.
         node_i = nn1[i]
         layer1 = find_layer(z_levels, zs[i], node_depths[node_i])
 
@@ -4325,34 +3870,22 @@ def _fused_rk2_step_3d_bary_pchip(
         W_out[i] = W1
 
         if not ok1:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_INTERP, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
             continue
 
-        z0 = math.cos(lats[i] * DEG2RAD) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_mid = lons[i] + 0.5 * dt * U1 / z0
-        lat_mid = lats[i] + 0.5 * dt * V1 / _SLM
-        lon_mid = ((lon_mid + 180.0) % 360.0) - 180.0
-        if lat_mid > 90.0:
-            lat_mid = 90.0
-        elif lat_mid < -90.0:
-            lat_mid = -90.0
+        dlon, dlat = _degrees(U1, V1, 0.5 * dt, lats[i])
+        lon_mid, lat_mid = _on_sphere(lons[i] + dlon, lats[i] + dlat)
         z_mid = zs[i] + W1 * 0.5 * dt
 
         # 3x3-first: a non-empty window is bit-identical to the batch
         # KD-healed nearest; an EMPTY window is the only case where the
         # in-kernel search could diverge — flag the particle for the
-        # exact unfused rerun instead (hybrid exactness, 2026-08:
-        # replaces the density-certificate gate for the 3-D kernels).
+        # exact rerun instead (hybrid exactness, in place of a
+        # density-certificate gate).
         if exact:
-            # the in-kernel exact search (round 4: the flag/runner-heal
-            # rounds were slower than the unfused path here too)
+            # the in-kernel exact search (flag/runner-heal rounds would be
+            # slower than the unfused path here)
             nn_mid = _grid_hash_nearest_exact(
                 lon_mid, lat_mid,
                 gh_offsets, gh_node_ids, gh_cell_size,
@@ -4367,7 +3900,7 @@ def _fused_rk2_step_3d_bary_pchip(
                 nodes_lon, nodes_lat, node_xyz,
             )
         if nn_mid < 0:
-            # anchor-heal handshake (subset-cost hybrid, 2026-08): the
+            # anchor-heal handshake (subset-cost hybrid): the
             # runner KD-heals the flagged position and re-runs JUST the
             # flagged particles with the exact anchor injected — the
             # whole-field unfused splice stays a terminal fallback only
@@ -4392,12 +3925,8 @@ def _fused_rk2_step_3d_bary_pchip(
             t0, t1, t2, t3, tq2, r_earth,
         )
         if not ok2:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_INTERP, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
             continue
 
         if w_code == W_NEAREST:
@@ -4412,21 +3941,13 @@ def _fused_rk2_step_3d_bary_pchip(
                 nodes_lon, nodes_lat,
                 node_to_elems, node_to_elems_count, elem_nodes)
 
-        z0m = math.cos(lat_mid * DEG2RAD) * _SLM
-        if z0m < 1.0:
-            z0m = 1.0
-        lon_new = lons[i] + dt * U2 / z0m
-        lat_new = lats[i] + dt * V2 / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(U2, V2, dt, lat_mid)
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
         z_new = zs[i] + W2 * dt
 
         if exact:
-            # the in-kernel exact search (round 4: the flag/runner-heal
-            # rounds were slower than the unfused path here too)
+            # the in-kernel exact search (flag/runner-heal rounds would be
+            # slower than the unfused path here)
             nn_new = _grid_hash_nearest_exact(
                 lon_new, lat_new,
                 gh_offsets, gh_node_ids, gh_cell_size,
@@ -4458,24 +3979,12 @@ def _fused_rk2_step_3d_bary_pchip(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_OOB, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
         else:
-            if z_new < z_surface:
-                z_new = z_surface
-            if end_elem.shape[0] > 0:
-                end_elem[i] = e_new
-            else:
-                bottom = node_depths[nn_new]
-                if z_new > bottom:
-                    z_new = bottom
             lon_out[i] = lon_new
             lat_out[i] = lat_new
-            z_out[i] = z_new
+            z_out[i] = _end_depth(i, z_new, e_new, nn_new, z_surface, node_depths, end_elem)
             status_out[i] = ALIVE
             nn_out[i] = nn_new
 
@@ -4506,7 +4015,6 @@ def _fused_rk2_step_3d_bary_tinterp_dl(
     then the barycentric sum, a vertex dry at the stage depth left out).
     W, anchors, flags and the clamp are untouched."""
     ALIVE = 1
-    OUTSIDE = 3
     z_surface = z_levels[0]
     for i in prange(P):
         if not alive_mask[i]:
@@ -4520,8 +4028,7 @@ def _fused_rk2_step_3d_bary_tinterp_dl(
         # the runner like the unfused path) — the widened in-kernel search
         # is certificate-exact only for containable queries, and an alive
         # particle already off the element footprint (regional extracts,
-        # direct callers) would otherwise diverge in its nn/W diagnostics
-        # (2026-08 review).
+        # direct callers) would otherwise diverge in its nn/W diagnostics.
         node_i = nn1[i]
 
         U1, V1, ok1 = _interp_barycentric_core_tinterp_dl(
@@ -4548,34 +4055,22 @@ def _fused_rk2_step_3d_bary_tinterp_dl(
         W_out[i] = W1
 
         if not ok1:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_INTERP, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
             continue
 
-        z0 = math.cos(lats[i] * DEG2RAD) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_mid = lons[i] + 0.5 * dt * U1 / z0
-        lat_mid = lats[i] + 0.5 * dt * V1 / _SLM
-        lon_mid = ((lon_mid + 180.0) % 360.0) - 180.0
-        if lat_mid > 90.0:
-            lat_mid = 90.0
-        elif lat_mid < -90.0:
-            lat_mid = -90.0
+        dlon, dlat = _degrees(U1, V1, 0.5 * dt, lats[i])
+        lon_mid, lat_mid = _on_sphere(lons[i] + dlon, lats[i] + dlat)
         z_mid = zs[i] + W1 * 0.5 * dt
 
         # 3x3-first: a non-empty window is bit-identical to the batch
         # KD-healed nearest; an EMPTY window is the only case where the
         # in-kernel search could diverge — flag the particle for the
-        # exact unfused rerun instead (hybrid exactness, 2026-08:
-        # replaces the density-certificate gate for the 3-D kernels).
+        # exact rerun instead (hybrid exactness, in place of a
+        # density-certificate gate).
         if exact:
-            # the in-kernel exact search (round 4: the flag/runner-heal
-            # rounds were slower than the unfused path here too)
+            # the in-kernel exact search (flag/runner-heal rounds would be
+            # slower than the unfused path here)
             nn_mid = _grid_hash_nearest_exact(
                 lon_mid, lat_mid,
                 gh_offsets, gh_node_ids, gh_cell_size,
@@ -4590,7 +4085,7 @@ def _fused_rk2_step_3d_bary_tinterp_dl(
                 nodes_lon, nodes_lat, node_xyz,
             )
         if nn_mid < 0:
-            # anchor-heal handshake (subset-cost hybrid, 2026-08): the
+            # anchor-heal handshake (subset-cost hybrid): the
             # runner KD-heals the flagged position and re-runs JUST the
             # flagged particles with the exact anchor injected — the
             # whole-field unfused splice stays a terminal fallback only
@@ -4613,12 +4108,8 @@ def _fused_rk2_step_3d_bary_tinterp_dl(
             u_a, v_a, u_b, v_b, u_t, v_t, r_earth,
         )
         if not ok2:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_INTERP, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
             continue
 
         if w_code == W_NEAREST:
@@ -4633,21 +4124,13 @@ def _fused_rk2_step_3d_bary_tinterp_dl(
                 nodes_lon, nodes_lat,
                 node_to_elems, node_to_elems_count, elem_nodes)
 
-        z0m = math.cos(lat_mid * DEG2RAD) * _SLM
-        if z0m < 1.0:
-            z0m = 1.0
-        lon_new = lons[i] + dt * U2 / z0m
-        lat_new = lats[i] + dt * V2 / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(U2, V2, dt, lat_mid)
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
         z_new = zs[i] + W2 * dt
 
         if exact:
-            # the in-kernel exact search (round 4: the flag/runner-heal
-            # rounds were slower than the unfused path here too)
+            # the in-kernel exact search (flag/runner-heal rounds would be
+            # slower than the unfused path here)
             nn_new = _grid_hash_nearest_exact(
                 lon_new, lat_new,
                 gh_offsets, gh_node_ids, gh_cell_size,
@@ -4679,26 +4162,12 @@ def _fused_rk2_step_3d_bary_tinterp_dl(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_OOB, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
         else:
-            # surface/bottom clamp (the _loop_clamp_depth arithmetic,
-            # applied — like the unfused path — with the FINAL anchor)
-            if z_new < z_surface:
-                z_new = z_surface
-            if end_elem.shape[0] > 0:
-                end_elem[i] = e_new
-            else:
-                bottom = node_depths[nn_new]
-                if z_new > bottom:
-                    z_new = bottom
             lon_out[i] = lon_new
             lat_out[i] = lat_new
-            z_out[i] = z_new
+            z_out[i] = _end_depth(i, z_new, e_new, nn_new, z_surface, node_depths, end_elem)
             status_out[i] = ALIVE
             nn_out[i] = nn_new
 
@@ -4728,7 +4197,6 @@ def _fused_rk2_step_3d_bary_pchip_dl(
     4-snapshot PCHIP of each stored value first, then depth, then the
     barycentric sum, a vertex dry at the stage depth left out)."""
     ALIVE = 1
-    OUTSIDE = 3
     z_surface = z_levels[0]
     for i in prange(P):
         if not alive_mask[i]:
@@ -4742,8 +4210,7 @@ def _fused_rk2_step_3d_bary_pchip_dl(
         # the runner like the unfused path) — the widened in-kernel search
         # is certificate-exact only for containable queries, and an alive
         # particle already off the element footprint (regional extracts,
-        # direct callers) would otherwise diverge in its nn/W diagnostics
-        # (2026-08 review).
+        # direct callers) would otherwise diverge in its nn/W diagnostics.
         node_i = nn1[i]
 
         U1, V1, ok1 = _interp_barycentric_core_pchip4_dl(
@@ -4769,34 +4236,22 @@ def _fused_rk2_step_3d_bary_pchip_dl(
         W_out[i] = W1
 
         if not ok1:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_INTERP, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
             continue
 
-        z0 = math.cos(lats[i] * DEG2RAD) * _SLM
-        if z0 < 1.0:
-            z0 = 1.0
-        lon_mid = lons[i] + 0.5 * dt * U1 / z0
-        lat_mid = lats[i] + 0.5 * dt * V1 / _SLM
-        lon_mid = ((lon_mid + 180.0) % 360.0) - 180.0
-        if lat_mid > 90.0:
-            lat_mid = 90.0
-        elif lat_mid < -90.0:
-            lat_mid = -90.0
+        dlon, dlat = _degrees(U1, V1, 0.5 * dt, lats[i])
+        lon_mid, lat_mid = _on_sphere(lons[i] + dlon, lats[i] + dlat)
         z_mid = zs[i] + W1 * 0.5 * dt
 
         # 3x3-first: a non-empty window is bit-identical to the batch
         # KD-healed nearest; an EMPTY window is the only case where the
         # in-kernel search could diverge — flag the particle for the
-        # exact unfused rerun instead (hybrid exactness, 2026-08:
-        # replaces the density-certificate gate for the 3-D kernels).
+        # exact rerun instead (hybrid exactness, in place of a
+        # density-certificate gate).
         if exact:
-            # the in-kernel exact search (round 4: the flag/runner-heal
-            # rounds were slower than the unfused path here too)
+            # the in-kernel exact search (flag/runner-heal rounds would be
+            # slower than the unfused path here)
             nn_mid = _grid_hash_nearest_exact(
                 lon_mid, lat_mid,
                 gh_offsets, gh_node_ids, gh_cell_size,
@@ -4811,7 +4266,7 @@ def _fused_rk2_step_3d_bary_pchip_dl(
                 nodes_lon, nodes_lat, node_xyz,
             )
         if nn_mid < 0:
-            # anchor-heal handshake (subset-cost hybrid, 2026-08): the
+            # anchor-heal handshake (subset-cost hybrid): the
             # runner KD-heals the flagged position and re-runs JUST the
             # flagged particles with the exact anchor injected — the
             # whole-field unfused splice stays a terminal fallback only
@@ -4835,12 +4290,8 @@ def _fused_rk2_step_3d_bary_pchip_dl(
             t0, t1, t2, t3, tq2, r_earth,
         )
         if not ok2:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_INTERP
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_INTERP, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
             continue
 
         if w_code == W_NEAREST:
@@ -4855,21 +4306,13 @@ def _fused_rk2_step_3d_bary_pchip_dl(
                 nodes_lon, nodes_lat,
                 node_to_elems, node_to_elems_count, elem_nodes)
 
-        z0m = math.cos(lat_mid * DEG2RAD) * _SLM
-        if z0m < 1.0:
-            z0m = 1.0
-        lon_new = lons[i] + dt * U2 / z0m
-        lat_new = lats[i] + dt * V2 / _SLM
-        lon_new = ((lon_new + 180.0) % 360.0) - 180.0
-        if lat_new > 90.0:
-            lat_new = 90.0
-        elif lat_new < -90.0:
-            lat_new = -90.0
+        dlon, dlat = _degrees(U2, V2, dt, lat_mid)
+        lon_new, lat_new = _on_sphere(lons[i] + dlon, lats[i] + dlat)
         z_new = zs[i] + W2 * dt
 
         if exact:
-            # the in-kernel exact search (round 4: the flag/runner-heal
-            # rounds were slower than the unfused path here too)
+            # the in-kernel exact search (flag/runner-heal rounds would be
+            # slower than the unfused path here)
             nn_new = _grid_hash_nearest_exact(
                 lon_new, lat_new,
                 gh_offsets, gh_node_ids, gh_cell_size,
@@ -4901,24 +4344,12 @@ def _fused_rk2_step_3d_bary_pchip_dl(
             elem_nodes, nodes_lon, nodes_lat,
         )
         if not in_dom:
-            lon_out[i] = lons[i]
-            lat_out[i] = lats[i]
-            z_out[i] = zs[i]
-            status_out[i] = OUTSIDE
-            fr_out[i] = _FR_OOB
-            nn_out[i] = node_i
+            _lost_3d(i, _FR_OOB, node_i, lons[i], lats[i], zs[i],
+                     lon_out, lat_out, z_out, status_out, fr_out, nn_out)
         else:
-            if z_new < z_surface:
-                z_new = z_surface
-            if end_elem.shape[0] > 0:
-                end_elem[i] = e_new
-            else:
-                bottom = node_depths[nn_new]
-                if z_new > bottom:
-                    z_new = bottom
             lon_out[i] = lon_new
             lat_out[i] = lat_new
-            z_out[i] = z_new
+            z_out[i] = _end_depth(i, z_new, e_new, nn_new, z_surface, node_depths, end_elem)
             status_out[i] = ALIVE
             nn_out[i] = nn_new
 
@@ -5006,7 +4437,7 @@ def _run_fused_3d_with_heal(run_kernel, state, mesh, P):
     the flagged subset re-runs through the same fused kernel.  Cost is
     proportional to the flagged count; the whole-field unfused splice
     (which blends stage fields over the entire mesh even for one
-    particle — the 2026-08 zoom-10 scan anomaly) remains only as the
+    particle) remains only as the
     terminal fallback for anything still flagged after the rounds.
 
     Returns ``(outs, flagged)`` — merged outputs and the still-flagged
@@ -5066,8 +4497,8 @@ def _fused_3d_optional_payload_checks(a, b):
     """Error-parity guards for optional payload fields the fused kernel
     never reads: the unfused stage build materializes ``a.lerp(b, ...)``,
     which RAISES on mismatched scalars / Kh / Az — a malformed direct
-    payload must not silently enter the fused kernel instead (2026-08
-    review).  No allocation, shape/key checks only."""
+    payload must not silently enter the fused kernel instead.  No allocation,
+    shape/key checks only."""
     sa = getattr(a, "scalars", None)
     sb = getattr(b, "scalars", None)
     if sa and sb:
@@ -5095,6 +4526,56 @@ def _fused_3d_optional_payload_checks(a, b):
         raise ValueError("Kh layout/shape mismatch between the pair")
 
 
+def _run_fused_rk2_3d(state, mesh, dt, time_dir, w_code, end_elem, fused_kernel, fields,
+                      unfused_fn):
+    """Run a fused 3-D barycentric RK2 kernel and return the new ParticleState; ``fields`` are
+    the arguments between ``z_levels`` and ``dt``: the table of a depth-linear field, the
+    velocities and what blends them in time.  ``unfused_fn`` makes the same step by the unfused
+    path, for the particles still flagged at the end (:func:`_splice_exact_rerun`)."""
+    P = state.n_particles
+    # exact stage-1 anchor, same call the unfused path makes
+    alive_idx = np.where(state.alive_mask)[0]
+    nn1 = state.nearest_node.copy()
+    if alive_idx.size > 0:
+        nn1[alive_idx] = find_nearest_nodes(
+            mesh, state.lon[alive_idx], state.lat[alive_idx])
+
+    def run_kernel(alive_arr, ov_mid, ov_new):
+        out = {"lon": state.lon.copy(), "lat": state.lat.copy(), "z": state.z.copy(),
+               "status": state.status.copy(), "nn": state.nearest_node.copy()}
+        for name in ("U", "V", "W", "flag_lon", "flag_lat"):
+            out[name] = np.zeros(P, dtype=np.float64)
+        for name in ("fr", "need_exact", "flag_site"):
+            out[name] = np.zeros(P, dtype=np.int8)
+        fused_kernel(
+            P, state.lon, state.lat, state.z, alive_arr, state.status,
+            nn1,
+            *_mesh_gh_args(mesh),
+            mesh.node_to_elems_count, mesh.node_to_elems,
+            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
+            mesh.depth, _get_z_levels(mesh),
+            *fields,
+            dt, time_dir, float(mesh.r_earth), w_code,
+            out["lon"], out["lat"], out["z"], out["status"], out["nn"],
+            out["U"], out["V"], out["W"], out["fr"], out["need_exact"],
+            ov_mid, ov_new, out["flag_lon"], out["flag_lat"], out["flag_site"],
+            _exact_nearest_on(mesh), end_elem,
+        )
+        return out
+
+    outs, flagged = _run_fused_3d_with_heal(run_kernel, state, mesh, P)
+    result = state.replace(
+        lon=outs["lon"], lat=outs["lat"], z=outs["z"],
+        status=outs["status"], nearest_node=outs["nn"],
+        u=outs["U"], v=outs["V"], w=outs["W"],
+        failure_reason=_merge_fused_failure(state.failure_reason,
+                                            outs["fr"]),
+    )
+    if flagged.any():
+        result = _splice_exact_rerun(result, state, flagged, unfused_fn)
+    return result
+
+
 def _run_fused_rk2_3d_bary_tinterp(state, vel, vel_next, dt_to_next, mesh,
                                    dt, time_dir, w_code, end_elem=_NO_ELEM):
     """Run the fused 3-D barycentric RK2 kernel (steady or linear tinterp).
@@ -5109,8 +4590,6 @@ def _run_fused_rk2_3d_bary_tinterp(state, vel, vel_next, dt_to_next, mesh,
     its -1 until the run that makes its step (a heal round, or the unfused
     rerun) writes its element; these runs write no other particle's.
     """
-    P = state.n_particles
-    alive = state.alive_mask
     if w_code not in (W_NEAREST, W_BARYCENTRIC):
         raise ValueError(f"unsupported w_code {w_code} for the fused 3-D "
                          "barycentric kernel (nearest/barycentric only)")
@@ -5124,7 +4603,7 @@ def _run_fused_rk2_3d_bary_tinterp(state, vel, vel_next, dt_to_next, mesh,
         # an endpoint LazyLerpField materializes through _blend with
         # 0*B semantics (non-finite B -> NaN) — direct callers must use
         # the unfused path for that exotic payload (the rk2_step
-        # dispatch already routes it there; 2026-08 review round 2).
+        # dispatch already routes it there).
         raise ValueError(
             "_run_fused_rk2_3d_bary_tinterp: endpoint LazyLerpField "
             "payload (alpha0 == 0.0) is not supported by the fused "
@@ -5185,70 +4664,14 @@ def _run_fused_rk2_3d_bary_tinterp(state, vel, vel_next, dt_to_next, mesh,
     else:
         fused_kernel = _fused_rk2_step_3d_bary_tinterp_dl
         table = (dp.p, dp.last, dp.bed)
-
-    z_levels = _get_z_levels(mesh)
-    # exact stage-1 anchor, same call the unfused path makes
-    alive_idx = np.where(alive)[0]
-    nn1 = state.nearest_node.copy()
-    if alive_idx.size > 0:
-        nn1[alive_idx] = find_nearest_nodes(
-            mesh, state.lon[alive_idx], state.lat[alive_idx])
-
-    def run_kernel(alive_arr, ov_mid, ov_new):
-        lon_out = state.lon.copy()
-        lat_out = state.lat.copy()
-        z_out = state.z.copy()
-        status_out = state.status.copy()
-        nn_out = state.nearest_node.copy()
-        U_out = np.zeros(P, dtype=np.float64)
-        V_out = np.zeros(P, dtype=np.float64)
-        W_out = np.zeros(P, dtype=np.float64)
-        fr_out = np.zeros(P, dtype=np.int8)
-        need_exact = np.zeros(P, dtype=np.int8)
-        flag_lon = np.zeros(P, dtype=np.float64)
-        flag_lat = np.zeros(P, dtype=np.float64)
-        flag_site = np.zeros(P, dtype=np.int8)
-        fused_kernel(
-            P, state.lon, state.lat, state.z, alive_arr, state.status,
-            nn1,
-            mesh._gh_offsets, mesh._gh_node_ids, mesh._gh_cell_size,
-            mesh._gh_lon_min, mesh._gh_lat_min, mesh._gh_nx, mesh._gh_ny,
-            mesh._gh_wrap_lon, int(mesh._gh_far_rows),
-            mesh.node_to_elems_count, mesh.node_to_elems,
-            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
-            mesh.depth, z_levels, *table,
-            u_a, v_a, u_b, v_b, u_t, v_t, w_a, w_b, w_t, alpha0,
-            alphas[0], alphas[1],
-            dt, time_dir, float(mesh.r_earth), w_code,
-            lon_out, lat_out, z_out, status_out, nn_out,
-            U_out, V_out, W_out, fr_out, need_exact,
-            ov_mid, ov_new, flag_lon, flag_lat, flag_site,
-            bool((mesh.metadata or {}).get("exact_nearest", False)),
-            end_elem,
-        )
-        return {"lon": lon_out, "lat": lat_out, "z": z_out,
-                "status": status_out, "nn": nn_out, "U": U_out,
-                "V": V_out, "W": W_out, "fr": fr_out,
-                "need_exact": need_exact, "flag_lon": flag_lon,
-                "flag_lat": flag_lat, "flag_site": flag_site}
-
-    outs, flagged = _run_fused_3d_with_heal(run_kernel, state, mesh, P)
-    result = state.replace(
-        lon=outs["lon"], lat=outs["lat"], z=outs["z"],
-        status=outs["status"], nearest_node=outs["nn"],
-        u=outs["U"], v=outs["V"], w=outs["W"],
-        failure_reason=_merge_fused_failure(state.failure_reason,
-                                            outs["fr"]),
-    )
-    if flagged.any():
-        result = _splice_exact_rerun(
-            result, state, flagged,
-            lambda sub: _rk2_step_unfused(
-                sub, vel, mesh, dt, time_dir, 0, True,
-                w_interp=_W_CODE_NAME[int(w_code)],
-                vel_next=vel_next, dt_to_next=dt_to_next,
-                uv_interp="barycentric", end_elem=end_elem))
-    return result
+    return _run_fused_rk2_3d(
+        state, mesh, dt, time_dir, w_code, end_elem, fused_kernel,
+        (*table, u_a, v_a, u_b, v_b, u_t, v_t, w_a, w_b, w_t, alpha0, *alphas),
+        lambda sub: _rk2_step_unfused(
+            sub, vel, mesh, dt, time_dir, 0, True,
+            w_interp=_W_CODE_NAME[int(w_code)],
+            vel_next=vel_next, dt_to_next=dt_to_next,
+            uv_interp="barycentric", end_elem=end_elem))
 
 
 def _run_fused_rk2_3d_bary_pchip(state, recon, mesh, dt, time_dir, w_code,
@@ -5310,7 +4733,7 @@ def _run_fused_rk2_3d_bary_pchip(state, recon, mesh, dt, time_dir, w_code,
         site, ([("vel", vel)] if vel is not None else []) + named)
 
     a, b, c_, d = snaps4
-    # error-parity with reconstruct_pchip EXACTLY (round 3): it validates
+    # error-parity with reconstruct_pchip EXACTLY: it validates
     # scalars (keys identical across all four, or all absent; shapes
     # equal) and eta — and deliberately IGNORES Kh/Az (not
     # reconstructed), so this guard must not be stricter there.
@@ -5352,70 +4775,14 @@ def _run_fused_rk2_3d_bary_pchip(state, recon, mesh, dt, time_dir, w_code,
     else:
         fused_kernel = _fused_rk2_step_3d_bary_pchip_dl
         table = (dp.p, dp.last, dp.bed)
-
-    P = state.n_particles
-    z_levels = _get_z_levels(mesh)
-    alive = state.alive_mask
-    alive_idx = np.where(alive)[0]
-    nn1 = state.nearest_node.copy()
-    if alive_idx.size > 0:
-        nn1[alive_idx] = find_nearest_nodes(
-            mesh, state.lon[alive_idx], state.lat[alive_idx])
-    def run_kernel(alive_arr, ov_mid, ov_new):
-        lon_out = state.lon.copy()
-        lat_out = state.lat.copy()
-        z_out = state.z.copy()
-        status_out = state.status.copy()
-        nn_out = state.nearest_node.copy()
-        U_out = np.zeros(P, dtype=np.float64)
-        V_out = np.zeros(P, dtype=np.float64)
-        W_out = np.zeros(P, dtype=np.float64)
-        fr_out = np.zeros(P, dtype=np.int8)
-        need_exact = np.zeros(P, dtype=np.int8)
-        flag_lon = np.zeros(P, dtype=np.float64)
-        flag_lat = np.zeros(P, dtype=np.float64)
-        flag_site = np.zeros(P, dtype=np.int8)
-        fused_kernel(
-            P, state.lon, state.lat, state.z, alive_arr, state.status,
-            nn1,
-            mesh._gh_offsets, mesh._gh_node_ids, mesh._gh_cell_size,
-            mesh._gh_lon_min, mesh._gh_lat_min, mesh._gh_nx, mesh._gh_ny,
-            mesh._gh_wrap_lon, int(mesh._gh_far_rows),
-            mesh.node_to_elems_count, mesh.node_to_elems,
-            mesh.elem_nodes, mesh.nodes_lon, mesh.nodes_lat, _require_node_xyz(mesh),
-            mesh.depth, z_levels, *table,
-            a.u, a.v, b.u, b.v, c_.u, c_.v, d.u, d.v,
-            a.w, b.w, c_.w, d.w,
-            t0, t1, t2, t3, tqs[0], tqs[1],
-            dt, time_dir, float(mesh.r_earth), w_code,
-            lon_out, lat_out, z_out, status_out, nn_out,
-            U_out, V_out, W_out, fr_out, need_exact,
-            ov_mid, ov_new, flag_lon, flag_lat, flag_site,
-            bool((mesh.metadata or {}).get("exact_nearest", False)),
-            end_elem,
-        )
-        return {"lon": lon_out, "lat": lat_out, "z": z_out,
-                "status": status_out, "nn": nn_out, "U": U_out,
-                "V": V_out, "W": W_out, "fr": fr_out,
-                "need_exact": need_exact, "flag_lon": flag_lon,
-                "flag_lat": flag_lat, "flag_site": flag_site}
-
-    outs, flagged = _run_fused_3d_with_heal(run_kernel, state, mesh, P)
-    result = state.replace(
-        lon=outs["lon"], lat=outs["lat"], z=outs["z"],
-        status=outs["status"], nearest_node=outs["nn"],
-        u=outs["U"], v=outs["V"], w=outs["W"],
-        failure_reason=_merge_fused_failure(state.failure_reason,
-                                            outs["fr"]),
-    )
-    if flagged.any():
-        result = _splice_exact_rerun(
-            result, state, flagged,
-            lambda sub: _rk2_step_unfused(
-                sub, snaps4[1], mesh, dt, time_dir, 0, True,
-                w_interp=_W_CODE_NAME[int(w_code)],
-                uv_interp="barycentric", recon=recon, end_elem=end_elem))
-    return result
+    return _run_fused_rk2_3d(
+        state, mesh, dt, time_dir, w_code, end_elem, fused_kernel,
+        (*table, a.u, a.v, b.u, b.v, c_.u, c_.v, d.u, d.v,
+         a.w, b.w, c_.w, d.w, t0, t1, t2, t3, *tqs),
+        lambda sub: _rk2_step_unfused(
+            sub, snaps4[1], mesh, dt, time_dir, 0, True,
+            w_interp=_W_CODE_NAME[int(w_code)],
+            uv_interp="barycentric", recon=recon, end_elem=end_elem))
 
 
 # ---------------------------------------------------------------------------
@@ -5423,24 +4790,70 @@ def _run_fused_rk2_3d_bary_pchip(state, recon, mesh, dt, time_dir, w_code,
 # ---------------------------------------------------------------------------
 
 
-def _hold_at_start(hold, alive, old_lon, old_lat, old_z, lon_new, lat_new,
-                   z_new, nn_new, nn_start, elem_new, elem_start):
-    """The unfused steps' ``final_hook`` hold: where ``hold`` is true the
-    position and depth are the incoming state's; an alive held particle gets
-    the step-start anchor ``nn_start`` (the nearest node the step computed at
-    the start position, never the incoming value, which is -1 for a particle
-    released this step) and, with the edge walk, the step-start element
-    ``elem_start``.  A particle that is not alive already carries its
-    incoming ``nearest_node`` and ``elem``.  The caller has kept the held
-    particles out of the arrival check and the failure verdict."""
-    lon_new = np.where(hold, old_lon, lon_new)
-    lat_new = np.where(hold, old_lat, lat_new)
-    z_new = np.where(hold, old_z, z_new)
-    held = hold & alive
-    nn_new = np.where(held, nn_start, nn_new).astype(nn_new.dtype)
-    if elem_new is not None:
-        elem_new = np.where(held, elem_start, elem_new).astype(np.int32)
-    return lon_new, lat_new, z_new, nn_new, elem_new
+def _stage_uv_depth(mesh, vel, is3d, layer, z, z_w, nn_full, mask, H, columns, Dmin, z0b_min):
+    """``(layer, z)`` by which the interpolator reads u and v of a stage at the depths ``z``.
+
+    2-D: the ``layer`` of the step.  A layer field: the layer of every particle, found by
+    ``z_w``.  A depth-linear field reads the depth and no layer; on a sigma mesh (``H`` the
+    height of the water at the particles, else None) its sigma fraction in the column of the
+    stage."""
+    if not is3d:
+        return layer, z
+    if getattr(vel, "uv_vertical", "layer") == "layer":
+        return _compute_layers(mesh, vel, z_w, nn_full, mask,
+                               Dmin=Dmin, z0b_min=z0b_min, H_col=H), z
+    return 0, z if H is None else _sigma_uv_coord(mesh, columns, z, H)
+
+
+def _finish_unfused(state, mesh, ok, final_hook, lon, lat, z, nn_start, elem_start, hint,
+                    end_elem):
+    """The end of an unfused step: what becomes of the displaced positions.
+
+    ``ok`` says where every stage had a velocity.  ``final_hook`` (or None) is asked which
+    particles are held (contract in :func:`_rk4_step_unfused`).  The others that are ``ok`` must
+    have arrived inside the mesh.  A particle that failed or is held gets back the position and
+    depth of ``state``, its step-start anchor ``nn_start`` (the nearest node the step computed
+    there, never the incoming value, which is -1 for a particle released this step) and, with
+    the edge walk, its step-start element ``elem_start``; a failed one becomes ``OUTSIDE``.
+    Particles that are not alive keep what they carried.  ``hint`` (None without the edge walk)
+    has the elements the walk starts from; ``end_elem`` as in :func:`_rk4_step_unfused`.
+
+    Returns
+    -------
+    new : ParticleState
+        Without the velocities, and with ``z`` not yet clamped.
+    moved : bool (P,)
+        The particles that have made the step."""
+    alive = state.alive_mask
+    moves = alive & ok
+    interp_failed = alive & ~ok
+    hold = None
+    if final_hook is not None:
+        hold = np.asarray(final_hook(lon, lat, z, interp_failed), dtype=bool)
+        moves = moves & ~hold
+        interp_failed = interp_failed & ~hold
+    nn, elem, inside = _arrival(mesh, lon, lat, moves, nn_start, hint)
+    if end_elem.size:
+        end_elem[moves] = elem[moves]
+    domain_failed = moves & ~inside
+    _note_tried(state, domain_failed, lon, lat)
+    failed = interp_failed | domain_failed
+    status = state.status.copy()
+    status[failed] = ParticleStatus.OUTSIDE
+    back = failed if hold is None else failed | hold
+    new = state.replace(
+        lon=np.where(back, state.lon, lon), lat=np.where(back, state.lat, lat),
+        z=np.where(back, state.z, z), status=status,
+        nearest_node=np.where(alive, np.where(back, nn_start, nn), state.nearest_node),
+        failure_reason=_update_failure_reason(
+            state.failure_reason,
+            {FailureReason.INTERPOLATION_FAILED: interp_failed,
+             FailureReason.OUT_OF_BOUNDS: domain_failed}),
+    )
+    if hint is not None:
+        new = new.replace(elem=np.where(alive, np.where(back, elem_start, elem),
+                                        state.elem).astype(np.int32))
+    return new, alive & ~back
 
 
 def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
@@ -5449,7 +4862,7 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                         edge_leastsq_bc="freeslip", sigma_eta_end=None,
                         sigma_eta_start=None, stage_hook=None,
                         final_hook=None, w_hold=None, end_elem=_NO_ELEM):
-    """Original multi-pass Euler implementation (fallback).
+    """Multi-pass Euler implementation (fallback).
 
     Forward Euler is a single-stage method evaluating velocity at t_step.
     The vel_next/dt_to_next parameters are accepted for API symmetry with
@@ -5475,8 +4888,7 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
 
     # Edge-walk element tracking is ON when the state carries elems
     # (seeded once at release by the tracking layer, elem_search: walk).
-    use_walk = state.elem is not None
-    walk_interp = use_walk and uv_interp in UV_INTERP_USES_ELEMS
+    walk_interp = state.elem is not None and uv_interp in UV_INTERP_USES_ELEMS
 
     a_lon = state.lon[alive_idx]
     a_lat = state.lat[alive_idx]
@@ -5484,7 +4896,7 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     nn_full = _scatter(nn, alive_idx, P)
 
     sig3d = is3d and mesh.vertical_coord == "sigma"
-    H0 = None
+    H0 = col0 = None
     vel_w, z_w = vel, state.z
     if sig3d:
         eta0 = _sigma_given(sigma_eta_start, vel.eta)
@@ -5493,20 +4905,9 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                           w_interp, Dmin)
         col0, z_w = _sigma_columns(mesh, state.lon, state.lat, nn_full, alive,
                                    state.z, H0)
-    uv_state = state
-    if is3d and getattr(vel, "uv_vertical", "layer") == "layer":
-        interp_layer = _compute_layers(
-            mesh, vel_w, z_w, nn_full, alive,
-            Dmin=Dmin, z0b_min=z0b_min, H_col=H0,
-        )
-    elif is3d:
-        # depth-linear u/v read the stage depth (state.z), not a layer;
-        # on a sigma mesh its sigma fraction s = z / H_p
-        interp_layer = 0
-        if sig3d:
-            uv_state = state.replace(z=_sigma_uv_coord(mesh, col0, state.z, H0))
-    else:
-        interp_layer = layer
+    interp_layer, zs_uv = _stage_uv_depth(mesh, vel_w, is3d, layer, state.z, z_w, nn_full, alive,
+                                          H0, col0, Dmin, z0b_min)
+    uv_state = state.replace(z=zs_uv)
 
     cur_elems = state.elem
     if walk_interp:
@@ -5522,9 +4923,6 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                               alive)
     moves = alive & ok
 
-    old_lon = state.lon.copy()
-    old_lat = state.lat.copy()
-    old_z = state.z.copy()
     lon_new, lat_new = _apply_displacement(state.lon, state.lat, U, V, dt, moves)
 
     z_new = state.z.copy()
@@ -5543,93 +4941,23 @@ def _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         else:
             z_new = np.where(moves, state.z + W * dt, state.z)
 
-    hold = None
-    if final_hook is not None:
-        hold = np.asarray(final_hook(lon_new, lat_new, z_new, alive & ~ok),
-                          dtype=bool)
-        moves = moves & ~hold
-
-    moved_idx = np.where(moves)[0]
-    nn_new_full = np.zeros(P, dtype=np.int32)
-    in_domain_full = np.zeros(P, dtype=bool)
-    elem_new = None
-    if use_walk:
-        start_elems = cur_elems if walk_interp else state.elem
-        elem_new, walk_ok = _walk_update_elems(
-            mesh, lon_new, lat_new, start_elems, moves)
-    if moved_idx.size > 0:
-        m_nn = find_nearest_nodes(mesh, lon_new[moved_idx], lat_new[moved_idx])
-        nn_new_full[moved_idx] = m_nn
-        if use_walk:
-            m_elem, m_in = elem_new[moved_idx], walk_ok[moved_idx]
-        else:
-            m_elem, m_in = _check_in_domain(mesh, lon_new[moved_idx],
-                                            lat_new[moved_idx], m_nn)
-        in_domain_full[moved_idx] = m_in
-        if end_elem.size:
-            end_elem[moved_idx] = m_elem
-
-    interp_failed = alive & ~ok
-    if hold is not None:
-        interp_failed = interp_failed & ~hold
-    domain_failed = alive & ok & moves & ~in_domain_full
-    failed = interp_failed | domain_failed
-    _note_tried(state, domain_failed, lon_new, lat_new)
-    new_status = state.status.copy()
-    new_status[failed] = ParticleStatus.OUTSIDE
-    lon_new = np.where(failed, old_lon, lon_new)
-    lat_new = np.where(failed, old_lat, lat_new)
-    z_new = np.where(failed, old_z, z_new)
-    nn_new_full = np.where(moves & ~failed, nn_new_full, nn_full)
-    nn_new_full = np.where(~alive, state.nearest_node, nn_new_full)
-    if use_walk:
-        # reverted particles keep their start-of-step element; dead ones
-        # keep whatever they carried
-        elem_new = np.where(failed, start_elems, elem_new)
-        elem_new = np.where(~alive, state.elem, elem_new).astype(np.int32)
-    if hold is not None:
-        lon_new, lat_new, z_new, nn_new_full, elem_new = _hold_at_start(
-            hold, alive, old_lon, old_lat, old_z, lon_new, lat_new, z_new,
-            nn_new_full, nn_full, elem_new,
-            start_elems if use_walk else None)
-
+    new, moved = _finish_unfused(state, mesh, ok, final_hook, lon_new, lat_new, z_new, nn_full,
+                                 cur_elems, cur_elems, end_elem)
+    z_new = new.z
     if sig3d:
-        ok_mv = alive & ~failed
-        if hold is not None:
-            ok_mv = ok_mv & ~hold
-        H_end = _sigma_col_H(mesh, lon_new, lat_new, nn_new_full, eta_end,
-                             ok_mv, w_interp, Dmin)
-        _, s_new, _, _ = _sigma_carry(mesh, col0, s_new, lon_new, lat_new,
-                                      nn_new_full, ok_mv, H_end)
-        z_new = np.where(ok_mv, s_new * H_end, z_new)
-        z_new = _clamp_z(z_new, vel, mesh, nn_new_full, ok_mv,
+        H_end = _sigma_col_H(mesh, new.lon, new.lat, new.nearest_node, eta_end,
+                             moved, w_interp, Dmin)
+        _, s_new, _, _ = _sigma_carry(mesh, col0, s_new, new.lon, new.lat,
+                                      new.nearest_node, moved, H_end)
+        z_new = np.where(moved, s_new * H_end, z_new)
+        z_new = _clamp_z(z_new, vel, mesh, new.nearest_node, moved,
                          Dmin=Dmin, z0b_min=z0b_min, H_col=H_end)
     elif is3d and end_elem.size:
-        z_new = _clamp_to_surface(
-            z_new, mesh,
-            alive & ~failed if hold is None else alive & ~failed & ~hold)
+        z_new = _clamp_to_surface(z_new, mesh, moved)
     elif is3d:
-        z_new = _clamp_z(
-            z_new, vel, mesh, nn_new_full,
-            alive & ~failed if hold is None else alive & ~failed & ~hold,
-            Dmin=Dmin, z0b_min=z0b_min,
-        )
-
-    new_failure_reason = _update_failure_reason(
-        state.failure_reason,
-        {FailureReason.INTERPOLATION_FAILED: interp_failed,
-         FailureReason.OUT_OF_BOUNDS: domain_failed},
-    )
-
-    out = state.replace(
-        lon=lon_new, lat=lat_new, z=z_new,
-        status=new_status, nearest_node=nn_new_full,
-        u=U, v=V, w=W,
-        failure_reason=new_failure_reason,
-    )
-    if use_walk:
-        out = out.replace(elem=elem_new)
-    return out
+        z_new = _clamp_z(z_new, vel, mesh, new.nearest_node, moved,
+                         Dmin=Dmin, z0b_min=z0b_min)
+    return new.replace(z=z_new, u=U, v=V, w=W)
 
 
 # ---------------------------------------------------------------------------
@@ -5881,9 +5209,9 @@ def euler_step(
     _validate_time_aware_kwargs(vel_next, dt_to_next)
     is3d = _is_3d(vel)
 
-    # The family of this step (_fused_choice: today's conditions in today's
-    # order, evaluated on this step's arguments); each branch below is the
-    # runner call of that family with its own arguments.
+    # The family of this step (_fused_choice, evaluated on this step's
+    # arguments); each branch below is the runner call of that family with its
+    # own arguments.
     family = _fused_choice(state, vel, vel_next, mesh, "euler",
                            uv_interp=uv_interp, w_interp=w_interp,
                            diffusion=diffusion)
@@ -5894,8 +5222,7 @@ def euler_step(
     # Combined-mode dispatch: EM/M1 schemes that the
     # tracking layer auto-resolved to ``composition="combined"`` *replace*
     # the deterministic Euler step rather than running afterwards.  3D
-    # combined-mode is not supported in this phase — fail fast with a
-    # phase pointer.
+    # combined mode is not supported: fail fast.
     if terms is None and family == "euler_combined_em":
         if is3d:
             raise NotImplementedError(
@@ -5904,9 +5231,7 @@ def euler_step(
                 "path.  See docs/diffusion.md §5."
             )
         return _apply_combined_em_step(
-            state, vel, mesh, dt, time_dir, diffusion,
-            Dmin=Dmin, z0b_min=z0b_min, uv_interp=uv_interp,
-        )
+            state, vel, mesh, dt, time_dir, diffusion, uv_interp=uv_interp)
 
     # Euler is single-stage: vel_next/dt_to_next are no-ops for the
     # velocity (documented in _euler_step_unfused); on sigma meshes they
@@ -5937,14 +5262,6 @@ def euler_step(
     elif family == "euler_2d_ls":
         result = _run_fused_2d(state, vel, mesh, dt, time_dir, layer,
                                _fused_euler_step_2d)
-    elif HAS_NUMBA and not is3d:
-        # the 2-D unfused call of the compiled dispatch (no time-aware or
-        # sigma arguments: Euler reads neither in 2-D)
-        result = _euler_step_unfused(state, vel, mesh, dt, time_dir, layer,
-                                     is3d, w_interp=w_interp,
-                                     Dmin=Dmin, z0b_min=z0b_min,
-                                     uv_interp=uv_interp,
-                                     edge_leastsq_bc=edge_leastsq_bc)
     else:
         result = _euler_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                                      w_interp=w_interp,
@@ -5962,20 +5279,8 @@ def euler_step(
         sigma_col = _sigma_kick_col(state, vel, mesh, dt, is3d, w_interp,
                                     vel_next, dt_to_next, None,
                                     sigma_eta_end, sigma_eta_start)
-        post_det = result
-        result = _apply_split_diffusion_kick(
-            state, result, mesh, dt, diffusion, vel,
-            Dmin=Dmin, z0b_min=z0b_min, sigma_col=sigma_col, bed=bed,
-        )
-        kh_scale = _lock_kh_scale(terms)
-        if kh_scale is not None:
-            # a velocity lock's kh_scale = 0 takes the horizontal kick back
-            result = _restore_locked_kick(post_det, result, kh_scale, bed=bed)
-        result = _apply_split_az_kick(
-            state, result, mesh, dt, diffusion, vel,
-            time_dir=time_dir, Dmin=Dmin, z0b_min=z0b_min,
-            sigma_col=sigma_col, bed=bed,
-        )
+        result = split_kicks(result, state, mesh, dt, vel, time_dir=time_dir, diffusion=diffusion,
+                             terms=terms, bed=bed, Dmin=Dmin, z0b_min=z0b_min, sigma_col=sigma_col)
     return result
 
 
@@ -5988,10 +5293,10 @@ def _interp_uv_at(interp_fn, state, mesh, vel, lons, lats, mask,
     """Vectorised (parallel) u/v interpolation at explicit stage positions.
 
     RK stages after the first evaluate u/v at the midpoint / stage positions,
-    which are *not* ``state.lon``/``state.lat``.  The original unfused 3D
-    RK2/RK4 path therefore looped the single-point interpolator over particles
-    (serial Python) — the one part of the step that did not run in parallel and
-    that dominated wall time at millions of particles.
+    which are *not* ``state.lon``/``state.lat``.  A loop of the
+    single-point interpolator over particles (serial Python) would be the one
+    part of the step that does not run in parallel, and would dominate wall time
+    at millions of particles.
 
     This reuses the registry's *vectorised* interpolator (its
     ``@njit(parallel=True)`` kernels) by handing it a shallow stage state whose
@@ -6060,13 +5365,13 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                       edge_leastsq_bc="freeslip", sigma_eta_end=None,
                       sigma_eta_start=None, stage_hook=None, final_hook=None,
                       w_hold=None, end_elem=_NO_ELEM):
-    """Original multi-pass RK2 (midpoint) implementation (fallback).
+    """Multi-pass RK2 (midpoint) implementation (fallback).
 
     Time-aware mode: stages use vel_k = lerp(vel, vel_next, c_k * dt / dt_to_next)
     with c_k = (0, 0.5).  Steady mode (vel_next=None): both stages reuse vel.
 
     ``uv_interp`` selects the horizontal u/v interpolator from the registry;
-    both stages now use the vectorised (parallel) form.
+    both stages use the vectorised (parallel) form.
 
     ``stage_hook`` and ``final_hook`` (``None``: the step is unchanged, bit
     for bit) are the hook points of the generic RK driver, described in
@@ -6093,15 +5398,8 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                                       c_coeffs=(0.0, 0.5), lazy=is3d)
     vel_k1, vel_k2 = stage_vels
 
-    # The final clamp's field: z-level clamps ignore eta, and on sigma meshes
-    # the clamp takes the particle's end-of-step column (H_col, from the
-    # step's own end-of-step surface, below) — no whole-field end-of-step
-    # lerp/reconstruction is needed (it was built and discarded before).
-    vel_end = vel
-
     # Edge-walk element tracking (elem_search: walk)
-    use_walk = state.elem is not None
-    walk_interp = use_walk and uv_interp in UV_INTERP_USES_ELEMS
+    walk_interp = state.elem is not None and uv_interp in UV_INTERP_USES_ELEMS
 
     a_lon = state.lon[alive_idx]
     a_lat = state.lat[alive_idx]
@@ -6113,7 +5411,7 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     sig3d = is3d and mesh.vertical_coord == "sigma"
     steady = recon is None and (vel_next is None or dt_to_next is None
                                 or dt_to_next <= 0)
-    H1 = None
+    H1 = col1 = None
     z_w = state.z
     if sig3d:
         eta0 = _sigma_given(sigma_eta_start, vel_k1.eta)
@@ -6126,20 +5424,9 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                           w_interp, Dmin)
         col1, z_w = _sigma_columns(mesh, state.lon, state.lat, nn1, alive,
                                    state.z, H1)
-    uv_state = state
-    if is3d and getattr(vel_k1, "uv_vertical", "layer") == "layer":
-        interp_layer1 = _compute_layers(
-            mesh, vel_k1, z_w, nn1, alive,
-            Dmin=Dmin, z0b_min=z0b_min, H_col=H1,
-        )
-    elif is3d:
-        # depth-linear u/v read the stage depth (state.z), not a layer;
-        # on a sigma mesh its sigma fraction s = z / H_p
-        interp_layer1 = 0
-        if sig3d:
-            uv_state = state.replace(z=_sigma_uv_coord(mesh, col1, state.z, H1))
-    else:
-        interp_layer1 = layer
+    interp_layer1, zs_uv = _stage_uv_depth(mesh, vel_k1, is3d, layer, state.z, z_w, nn1, alive,
+                                           H1, col1, Dmin, z0b_min)
+    uv_state = state.replace(z=zs_uv)
 
     cur_elems = state.elem
     if walk_interp:
@@ -6186,29 +5473,16 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         nn_mid_full = nn1.copy()
         nn_mid_full[moves1_idx] = m_nn
 
-        vel_k2_w, z_w = vel_k2, z_mid
+        vel_k2_w, z_w, H_col, col2 = vel_k2, z_mid, None, None
         if sig3d:
-            H2 = _sigma_col_H(mesh, lon_mid, lat_mid, nn_mid_full, eta_mid,
-                              moves1, w_interp, Dmin)
+            H_col = H2 = _sigma_col_H(mesh, lon_mid, lat_mid, nn_mid_full, eta_mid,
+                                      moves1, w_interp, Dmin)
             col2, s_mid, z_w, ratio2 = _sigma_carry(
                 mesh, col1, s_mid, lon_mid, lat_mid, nn_mid_full, moves1, H2)
             z_mid = np.where(moves1, s_mid * H2, state.z)
             vel_k2_w = _sigma_stage_field(vel_k2, eta_mid)
-        zs_uv = z_mid
-        if is3d and getattr(vel_k2, "uv_vertical", "layer") == "layer":
-            layers_mid = _compute_layers(
-                mesh, vel_k2_w, z_w, nn_mid_full, moves1,
-                Dmin=Dmin, z0b_min=z0b_min, H_col=H2 if sig3d else None,
-            )
-            layer_arg = layers_mid
-        elif is3d:
-            # depth-linear u/v read the stage depth (z_mid), not a layer;
-            # on a sigma mesh its sigma fraction in the stage column
-            layer_arg = 0
-            if sig3d:
-                zs_uv = _sigma_uv_coord(mesh, col2, z_mid, H2)
-        else:
-            layer_arg = layer
+        layer_arg, zs_uv = _stage_uv_depth(mesh, vel_k2_w, is3d, layer, z_mid, z_w, nn_mid_full,
+                                           moves1, H_col, col2, Dmin, z0b_min)
 
         mid_elems = None
         if walk_interp:
@@ -6216,7 +5490,7 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                 mesh, lon_mid, lat_mid, cur_elems, moves1)
             last_elems = mid_elems
 
-        # Stage-2 u/v in parallel (was a serial per-particle loop), at
+        # Stage-2 u/v in parallel, at
         # the stage depth z_mid (read by depth-linear fields only).
         U2, V2, ok2 = _interp_uv_at(
             interp_fn, state, mesh, vel_k2,
@@ -6237,9 +5511,6 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
 
     ok = ok1 & ok2
     moves = alive & ok
-    old_lon = state.lon.copy()
-    old_lat = state.lat.copy()
-    old_z = state.z.copy()
     lon_new, lat_new = _apply_displacement(state.lon, state.lat, U2, V2, dt, moves,
                                            z0_lat=lat_mid)
 
@@ -6249,92 +5520,27 @@ def _rk2_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     elif is3d:
         z_new = np.where(moves, state.z + W2 * dt, state.z)
 
-    hold = None
-    if final_hook is not None:
-        hold = np.asarray(final_hook(lon_new, lat_new, z_new, alive & ~ok),
-                          dtype=bool)
-        moves = moves & ~hold
-
-    moved_idx = np.where(moves)[0]
-    nn_new = np.copy(nn1)
-    in_domain_full = np.zeros(P, dtype=bool)
-    elem_new = None
-    if use_walk:
-        start_elems = cur_elems if walk_interp else state.elem
-        elem_new, walk_ok = _walk_update_elems(
-            mesh, lon_new, lat_new,
-            last_elems if walk_interp else state.elem, moves)
-    if moved_idx.size > 0:
-        m_nn = find_nearest_nodes(mesh, lon_new[moved_idx], lat_new[moved_idx])
-        nn_new[moved_idx] = m_nn
-        if use_walk:
-            m_elem, m_in = elem_new[moved_idx], walk_ok[moved_idx]
-        else:
-            m_elem, m_in = _check_in_domain(mesh, lon_new[moved_idx],
-                                            lat_new[moved_idx], m_nn)
-        in_domain_full[moved_idx] = m_in
-        if end_elem.size:
-            end_elem[moved_idx] = m_elem
-
-    interp_failed = alive & ~ok
-    if hold is not None:
-        interp_failed = interp_failed & ~hold
-    domain_failed = alive & ok & moves & ~in_domain_full
-    failed = interp_failed | domain_failed
     _note_tried(state, moves1 & ~ok2, lon_mid, lat_mid)
-    _note_tried(state, domain_failed, lon_new, lat_new)
-    new_status = state.status.copy()
-    new_status[failed] = ParticleStatus.OUTSIDE
-    lon_new = np.where(failed, old_lon, lon_new)
-    lat_new = np.where(failed, old_lat, lat_new)
-    z_new = np.where(failed, old_z, z_new)
-    nn_new = np.where(failed, nn1, nn_new)
-    nn_new = np.where(~alive, state.nearest_node, nn_new)
-    if use_walk:
-        elem_new = np.where(failed, start_elems, elem_new)
-        elem_new = np.where(~alive, state.elem, elem_new).astype(np.int32)
-    if hold is not None:
-        lon_new, lat_new, z_new, nn_new, elem_new = _hold_at_start(
-            hold, alive, old_lon, old_lat, old_z, lon_new, lat_new, z_new,
-            nn_new, nn1, elem_new, start_elems if use_walk else None)
-
+    new, moved = _finish_unfused(state, mesh, ok, final_hook, lon_new, lat_new, z_new, nn1,
+                                 cur_elems, last_elems, end_elem)
+    # The final clamp takes the start field: z-level clamps ignore eta, and on
+    # sigma meshes the clamp takes the particle's end-of-step column (H_end,
+    # from the step's own end-of-step surface).
+    z_new = new.z
     if sig3d:
-        ok_mv = alive & ~failed
-        if hold is not None:
-            ok_mv = ok_mv & ~hold
-        H_end = _sigma_col_H(mesh, lon_new, lat_new, nn_new, eta_end, ok_mv,
-                             w_interp, Dmin)
-        _, s_new, _, _ = _sigma_carry(mesh, col1, s_new, lon_new, lat_new,
-                                      nn_new, ok_mv, H_end)
-        z_new = np.where(ok_mv, s_new * H_end, z_new)
-        z_new = _clamp_z(z_new, vel_end, mesh, nn_new, ok_mv,
+        H_end = _sigma_col_H(mesh, new.lon, new.lat, new.nearest_node, eta_end,
+                             moved, w_interp, Dmin)
+        _, s_new, _, _ = _sigma_carry(mesh, col1, s_new, new.lon, new.lat,
+                                      new.nearest_node, moved, H_end)
+        z_new = np.where(moved, s_new * H_end, z_new)
+        z_new = _clamp_z(z_new, vel, mesh, new.nearest_node, moved,
                          Dmin=Dmin, z0b_min=z0b_min, H_col=H_end)
     elif is3d and end_elem.size:
-        z_new = _clamp_to_surface(
-            z_new, mesh,
-            alive & ~failed if hold is None else alive & ~failed & ~hold)
+        z_new = _clamp_to_surface(z_new, mesh, moved)
     elif is3d:
-        z_new = _clamp_z(
-            z_new, vel_end, mesh, nn_new,
-            alive & ~failed if hold is None else alive & ~failed & ~hold,
-            Dmin=Dmin, z0b_min=z0b_min,
-        )
-
-    new_failure_reason = _update_failure_reason(
-        state.failure_reason,
-        {FailureReason.INTERPOLATION_FAILED: interp_failed,
-         FailureReason.OUT_OF_BOUNDS: domain_failed},
-    )
-
-    out = state.replace(
-        lon=lon_new, lat=lat_new, z=z_new,
-        status=new_status, nearest_node=nn_new,
-        u=U1, v=V1, w=W1,
-        failure_reason=new_failure_reason,
-    )
-    if use_walk:
-        out = out.replace(elem=elem_new)
-    return out
+        z_new = _clamp_z(z_new, vel, mesh, new.nearest_node, moved,
+                         Dmin=Dmin, z0b_min=z0b_min)
+    return new.replace(z=z_new, u=U1, v=V1, w=W1)
 
 
 def rk2_step(
@@ -6396,7 +5602,7 @@ def rk2_step(
     is3d = _is_3d(vel)
 
     # The fused 2D RK2 kernels bake leastsq u/v math; eligible only when
-    # uv_interp is leastsq and the field is 2D.  A PCHIP recon bundle now has
+    # uv_interp is leastsq and the field is 2D.  A PCHIP recon bundle has
     # its own fused 4-snapshot cubic kernel; the steady and 2-snapshot linear
     # blends keep their kernels.  Node-layout barycentric with temporal
     # interpolation has a fused twin too (per-vertex inline blend — no
@@ -6432,7 +5638,7 @@ def rk2_step(
         )
     elif family in ("pchip_rk2_3d_bary", "pchip_rk2_3d_bary_dl",
                     "rk2_3d_bary_tinterp", "rk2_3d_bary_tinterp_dl"):
-        # Fused 3-D barycentric RK2 (2026-08): z-level node-layout only;
+        # Fused 3-D barycentric RK2: z-level node-layout only;
         # NO density-certificate gate — the kernels detect empty-window
         # anchors per particle and the runners rerun those few through
         # the exact unfused path (hybrid exactness), so the fused route
@@ -6465,51 +5671,16 @@ def rk2_step(
 
     if bed is not None:
         result = bed.keep(state, result)
-    if diffusion is not None:
-        if (diffusion.scheme in ("em", "m1")
-                and diffusion.composition == "split_rk"):
-            if is3d:
-                raise NotImplementedError(
-                    "diffusion.composition='split_rk' is 2D-only: "
-                    "spatially varying horizontal Kh in 3D is not "
-                    "implemented.  See docs/diffusion.md §5."
-                )
-            # Pick the Kh-evaluation field — for kh_eval_position='end'
-            # with temporal-interp available, lerp to sim_time + dt so
-            # the kick samples Kh at the post-RK time, not the start
-            # snapshot (review C-#3).
-            vel_kick = _pick_kh_eval_vel(
-                vel, vel_next, dt_to_next, dt,
-                diffusion.kh_eval_position,
-            )
-            post_det = result
-            result = _apply_split_rk_em_kick(
-                state, result, mesh, dt, time_dir, diffusion, vel_kick,
-                Dmin=Dmin, z0b_min=z0b_min,
-            )
-            kh_scale = _lock_kh_scale(terms)
-            if kh_scale is not None:
-                # a velocity lock's kh_scale = 0 takes the horizontal kick back
-                result = _restore_locked_kick(post_det, result, kh_scale)
-        else:
-            sigma_col = _sigma_kick_col(state, vel, mesh, dt, is3d, w_interp,
-                                        vel_next, dt_to_next, recon,
-                                        sigma_eta_end, sigma_eta_start)
-            post_det = result
-            result = _apply_split_diffusion_kick(
-                state, result, mesh, dt, diffusion, vel,
-                Dmin=Dmin, z0b_min=z0b_min, sigma_col=sigma_col, bed=bed,
-            )
-            kh_scale = _lock_kh_scale(terms)
-            if kh_scale is not None:
-                # a velocity lock's kh_scale = 0 takes the horizontal kick back
-                result = _restore_locked_kick(post_det, result, kh_scale, bed=bed)
-            result = _apply_split_az_kick(
-                state, result, mesh, dt, diffusion, vel,
-                time_dir=time_dir, Dmin=Dmin, z0b_min=z0b_min,
-                sigma_col=sigma_col, bed=bed,
-            )
-    return result
+    if diffusion is None:
+        return result
+    if diffusion.scheme in ("em", "m1") and diffusion.composition == "split_rk":
+        return _split_rk_kick(result, state, mesh, dt, time_dir, diffusion, vel, vel_next,
+                              dt_to_next, terms)
+    sigma_col = _sigma_kick_col(state, vel, mesh, dt, is3d, w_interp,
+                                vel_next, dt_to_next, recon,
+                                sigma_eta_end, sigma_eta_start)
+    return split_kicks(result, state, mesh, dt, vel, time_dir=time_dir, diffusion=diffusion,
+                       terms=terms, bed=bed, Dmin=Dmin, z0b_min=z0b_min, sigma_col=sigma_col)
 
 
 # ---------------------------------------------------------------------------
@@ -6522,18 +5693,18 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                       edge_leastsq_bc="freeslip", sigma_eta_end=None,
                       sigma_eta_start=None, stage_hook=None, final_hook=None,
                       w_hold=None, end_elem=_NO_ELEM):
-    """Original multi-pass RK4 implementation (fallback).
+    """Multi-pass RK4 implementation (fallback).
 
     Time-aware mode (vel_next + dt_to_next given): each RK4 stage materializes
     velocity at its substep time via lerp(vel, vel_next, alpha_k) where
     alpha_k = c_k * dt / dt_to_next, c_k = (0, 0.5, 0.5, 1).
 
     Steady mode (vel_next=None or dt_to_next=None): all stages reuse `vel`,
-    equivalent to original behavior — first-order in time for non-autonomous
+    first-order in time for non-autonomous
     fields.
 
     ``uv_interp`` selects the u/v interpolator from the registry; every RK4
-    stage now uses the vectorised (parallel) form.
+    stage uses the vectorised (parallel) form.
 
     Hooks of the generic RK driver (the same in the Euler and RK2 unfused
     functions; both ``None`` by default, and then the step is unchanged,
@@ -6592,8 +5763,7 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                                       c_coeffs=(0.0, 0.5, 0.5, 1.0), lazy=is3d)
 
     # Edge-walk element tracking (elem_search: walk)
-    use_walk = state.elem is not None
-    walk_interp = use_walk and uv_interp in UV_INTERP_USES_ELEMS
+    walk_interp = state.elem is not None and uv_interp in UV_INTERP_USES_ELEMS
 
     # sigma meshes: integrate s = z / H_p (see _sigma_col_H); stage k sits
     # at z = s_k * H_p(x_k, t_k); a steady fallback step blends the surface
@@ -6624,10 +5794,9 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
             U_out = np.zeros(P, dtype=np.float64)
             V_out = np.zeros(P, dtype=np.float64)
             ok_out = np.zeros(P, dtype=bool)
-            return U_out, V_out, W_out, ok_out, prev_elems, H_out, 1.0, None
-        nn = find_nearest_nodes(mesh, lon[idx], lat[idx])
-        nn_full_local = np.zeros(P, dtype=np.int32)
-        nn_full_local[idx] = nn
+            return (U_out, V_out, W_out, ok_out, prev_elems, H_out, 1.0, None,
+                    np.zeros(P, dtype=np.int32))
+        nn_full_local = _scatter(find_nearest_nodes(mesh, lon[idx], lat[idx]), idx, P)
         H_col = columns = None
         ratio = 1.0
         z_w = z
@@ -6643,26 +5812,13 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                     mesh, start, s, lon, lat, nn_full_local, mask, H_out)
                 z = np.where(mask, s * H_out, z)
             vel_at_stage = _sigma_stage_field(vel_at_stage, eta_stage)
-        zs_uv = z
-        if is3d and getattr(vel_at_stage, "uv_vertical", "layer") == "layer":
-            layers_local = _compute_layers(
-                mesh, vel_at_stage, z_w, nn_full_local, mask,
-                Dmin=Dmin, z0b_min=z0b_min, H_col=H_col,
-            )
-            layer_arg = layers_local
-        elif is3d:
-            # depth-linear u/v read the stage depth (z), not a layer; on a
-            # sigma mesh its sigma fraction in the stage column
-            layer_arg = 0
-            if sig3d:
-                zs_uv = _sigma_uv_coord(mesh, columns, z, H_out)
-        else:
-            layer_arg = layer
+        layer_arg, zs_uv = _stage_uv_depth(mesh, vel_at_stage, is3d, layer, z, z_w, nn_full_local,
+                                           mask, H_col, columns, Dmin, z0b_min)
         stage_elems = prev_elems
         if walk_interp:
             stage_elems, _ = _walk_update_elems(
                 mesh, lon, lat, prev_elems, mask)
-        # Per-stage u/v in parallel (was a serial per-particle loop), at
+        # Per-stage u/v in parallel, at
         # the stage depth z (read by depth-linear fields only).
         U_out, V_out, ok_out = _interp_uv_at(
             interp_fn, state, mesh, vel_at_stage,
@@ -6675,10 +5831,11 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
                               Dmin=Dmin, z0b_min=z0b_min)
             if w_hold is not None:
                 W_out = np.where(w_hold, 0.0, W_out)
-        return U_out, V_out, W_out, ok_out, stage_elems, H_out, ratio, columns
+        return (U_out, V_out, W_out, ok_out, stage_elems, H_out, ratio, columns,
+                nn_full_local)
 
     et = stage_etas if sig3d else [None] * 4
-    U1, V1, W1, ok1, el1, H1, _, col1 = _vel_at(
+    U1, V1, W1, ok1, el1, H1, _, col1, nn1 = _vel_at(
         state.lon, state.lat, state.z, alive, stage_vels[0], state.elem,
         eta_stage=et[0])
     if stage_hook is not None:
@@ -6696,7 +5853,7 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     lon2 = wrap_lon(state.lon + 0.5 * dlon1)
     lat2 = clamp_lat(state.lat + 0.5 * dlat1)
     z2 = state.z + 0.5 * dz1
-    U2, V2, W2, ok2, el2, H2, r2, _ = _vel_at(
+    U2, V2, W2, ok2, el2, H2, r2, _, _ = _vel_at(
         lon2, lat2, z2, mask2, stage_vels[1], el1,
         s=(s0 + 0.5 * dt * f1) if sig3d else None, eta_stage=et[1],
         start=col1)
@@ -6713,7 +5870,7 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     lon3 = wrap_lon(state.lon + 0.5 * dlon2)
     lat3 = clamp_lat(state.lat + 0.5 * dlat2)
     z3 = state.z + 0.5 * dz2
-    U3, V3, W3, ok3, el3, H3, r3, _ = _vel_at(
+    U3, V3, W3, ok3, el3, H3, r3, _, _ = _vel_at(
         lon3, lat3, z3, mask3, stage_vels[2], el2,
         s=(s0 + 0.5 * dt * f2) if sig3d else None, eta_stage=et[2],
         start=col1)
@@ -6730,7 +5887,7 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     lon4 = wrap_lon(state.lon + dlon3)
     lat4 = clamp_lat(state.lat + dlat3)
     z4 = state.z + dz3
-    U4, V4, W4, ok4, el4, H4, r4, _ = _vel_at(
+    U4, V4, W4, ok4, el4, H4, r4, _, _ = _vel_at(
         lon4, lat4, z4, mask4, stage_vels[3], el3,
         s=(s0 + dt * f3) if sig3d else None, eta_stage=et[3],
         start=col1)
@@ -6749,11 +5906,8 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
     dlat = (dlat1 + 2.0 * dlat2 + 2.0 * dlat3 + dlat4) / 6.0
     dz = (dz1 + 2.0 * dz2 + 2.0 * dz3 + dz4) / 6.0
 
-    old_lon = state.lon.copy()
-    old_lat = state.lat.copy()
-    old_z = state.z.copy()
     # wrap/clamp ONLY the moved entries — a frozen particle comes out verbatim
-    # (same rule as _apply_displacement; review 2026-09-12)
+    # (same rule as _apply_displacement)
     lon_new = np.where(moves, wrap_lon(state.lon + dlon), state.lon)
     lat_new = np.where(moves, clamp_lat(state.lat + dlat), state.lat)
     if sig3d:
@@ -6763,107 +5917,26 @@ def _rk4_step_unfused(state, vel, mesh, dt, time_dir, layer, is3d,
         z_new = (np.where(moves, state.z + dz, state.z) if is3d
                  else state.z.copy())
 
-    hold = None
-    if final_hook is not None:
-        hold = np.asarray(final_hook(lon_new, lat_new, z_new, alive & ~ok),
-                          dtype=bool)
-        moves = moves & ~hold
-
-    moved_idx = np.where(moves)[0]
-    nn_full = np.copy(state.nearest_node)
-    in_domain_full = np.zeros(P, dtype=bool)
-    elem_new = None
-    if use_walk:
-        start_elems = el1 if walk_interp else state.elem
-        elem_new, walk_ok = _walk_update_elems(
-            mesh, lon_new, lat_new,
-            el4 if walk_interp else state.elem, moves)
-    if moved_idx.size > 0:
-        m_nn = find_nearest_nodes(mesh, lon_new[moved_idx], lat_new[moved_idx])
-        nn_full[moved_idx] = m_nn
-        if use_walk:
-            m_elem, m_in = elem_new[moved_idx], walk_ok[moved_idx]
-        else:
-            m_elem, m_in = _check_in_domain(mesh, lon_new[moved_idx],
-                                            lat_new[moved_idx], m_nn)
-        in_domain_full[moved_idx] = m_in
-        if end_elem.size:
-            end_elem[moved_idx] = m_elem
-
-    interp_failed = alive & ~ok
-    if hold is not None:
-        interp_failed = interp_failed & ~hold
-    domain_failed = alive & ok & moves & ~in_domain_full
-    failed = interp_failed | domain_failed
     for missed, lon_k, lat_k in ((mask2 & ~ok2, lon2, lat2), (mask3 & ~ok3, lon3, lat3),
-                                 (mask4 & ~ok4, lon4, lat4), (domain_failed, lon_new, lat_new)):
+                                 (mask4 & ~ok4, lon4, lat4)):
         _note_tried(state, missed, lon_k, lat_k)
-    new_status = state.status.copy()
-    new_status[failed] = ParticleStatus.OUTSIDE
-    lon_new = np.where(failed, old_lon, lon_new)
-    lat_new = np.where(failed, old_lat, lat_new)
-    z_new = np.where(failed, old_z, z_new)
-    # Failed particles revert position; refresh their nearest_node at the
-    # (unchanged) start position — matching the RK2 unfused restore (nn1)
-    # and the fused kernels' start anchor, instead of echoing a possibly
-    # stale/-1 incoming value (round-2 review: the only bitwise
-    # fused/unfused divergence left was dead particles' nearest_node).
-    fail_idx = np.where(failed)[0]
-    if fail_idx.size:
-        nn_full[fail_idx] = find_nearest_nodes(
-            mesh, state.lon[fail_idx], state.lat[fail_idx])
-    if use_walk:
-        elem_new = np.where(failed, start_elems, elem_new)
-        elem_new = np.where(~alive, state.elem, elem_new).astype(np.int32)
-    if hold is not None:
-        # the step-start anchor of the held particles, the call stage 0
-        # made at the same positions (as for the failed ones above)
-        nn_start = nn_full.copy()
-        held_idx = np.where(alive & hold)[0]
-        if held_idx.size:
-            nn_start[held_idx] = find_nearest_nodes(
-                mesh, state.lon[held_idx], state.lat[held_idx])
-        lon_new, lat_new, z_new, nn_full, elem_new = _hold_at_start(
-            hold, alive, old_lon, old_lat, old_z, lon_new, lat_new, z_new,
-            nn_full, nn_start, elem_new, start_elems if use_walk else None)
-
+    new, moved = _finish_unfused(state, mesh, ok, final_hook, lon_new, lat_new, z_new, nn1,
+                                 el1, el4, end_elem)
+    z_new = new.z
     if sig3d:
-        ok_mv = alive & ~failed
-        if hold is not None:
-            ok_mv = ok_mv & ~hold
-        H_end = _sigma_col_H(mesh, lon_new, lat_new, nn_full, eta_end,
-                             ok_mv, w_interp, Dmin)
-        _, s_new, _, _ = _sigma_carry(mesh, col1, s_new, lon_new, lat_new,
-                                      nn_full, ok_mv, H_end)
-        z_new = np.where(ok_mv, s_new * H_end, z_new)
-        z_new = _clamp_z(z_new, stage_vels[3], mesh, nn_full, ok_mv,
+        H_end = _sigma_col_H(mesh, new.lon, new.lat, new.nearest_node, eta_end,
+                             moved, w_interp, Dmin)
+        _, s_new, _, _ = _sigma_carry(mesh, col1, s_new, new.lon, new.lat,
+                                      new.nearest_node, moved, H_end)
+        z_new = np.where(moved, s_new * H_end, z_new)
+        z_new = _clamp_z(z_new, stage_vels[3], mesh, new.nearest_node, moved,
                          Dmin=Dmin, z0b_min=z0b_min, H_col=H_end)
     elif is3d and end_elem.size:
-        z_new = _clamp_to_surface(
-            z_new, mesh,
-            alive & ~failed if hold is None else alive & ~failed & ~hold)
+        z_new = _clamp_to_surface(z_new, mesh, moved)
     elif is3d:
-        z_new = _clamp_z(
-            z_new, stage_vels[3], mesh, nn_full,
-            alive & ~failed if hold is None else alive & ~failed & ~hold,
-            Dmin=Dmin, z0b_min=z0b_min,
-        )
-
-    new_failure_reason = _update_failure_reason(
-        state.failure_reason,
-        {FailureReason.INTERPOLATION_FAILED: interp_failed,
-         FailureReason.OUT_OF_BOUNDS: domain_failed},
-    )
-
-    out = state.replace(
-        lon=lon_new, lat=lat_new, z=z_new,
-        status=new_status, nearest_node=nn_full,
-        u=U1, v=V1, w=W1 if is3d else None,
-        failure_reason=new_failure_reason,
-    )
-    if use_walk:
-        out = out.replace(elem=elem_new)
-    return out
+        z_new = _clamp_z(z_new, stage_vels[3], mesh, new.nearest_node, moved,
+                         Dmin=Dmin, z0b_min=z0b_min)
+    return new.replace(z=z_new, u=U1, v=V1, w=W1 if is3d else None)
 
 
 def rk4_step(
@@ -6925,7 +5998,7 @@ def rk4_step(
     is3d = _is_3d(vel)
 
     # The fused 2D RK4 kernels bake leastsq u/v math; eligible only when
-    # uv_interp is leastsq and the field is 2D.  A PCHIP recon bundle now has
+    # uv_interp is leastsq and the field is 2D.  A PCHIP recon bundle has
     # its own fused 4-snapshot cubic kernel; the steady and 2-snapshot linear
     # blends keep their kernels.  Node-layout barycentric with temporal
     # interpolation has a fused twin too (per-vertex inline blend — no
@@ -6972,60 +6045,21 @@ def rk4_step(
 
     if bed is not None:
         result = bed.keep(state, result)
-    if diffusion is not None:
-        if (diffusion.scheme in ("em", "m1")
-                and diffusion.composition == "split_rk"):
-            if is3d:
-                raise NotImplementedError(
-                    "diffusion.composition='split_rk' is 2D-only: "
-                    "spatially varying horizontal Kh in 3D is not "
-                    "implemented.  See docs/diffusion.md §5."
-                )
-            # Pick the Kh-evaluation field — for kh_eval_position='end'
-            # with temporal-interp available, lerp to sim_time + dt so
-            # the kick samples Kh at the post-RK time, not the start
-            # snapshot (review C-#3).
-            vel_kick = _pick_kh_eval_vel(
-                vel, vel_next, dt_to_next, dt,
-                diffusion.kh_eval_position,
-            )
-            post_det = result
-            result = _apply_split_rk_em_kick(
-                state, result, mesh, dt, time_dir, diffusion, vel_kick,
-                Dmin=Dmin, z0b_min=z0b_min,
-            )
-            kh_scale = _lock_kh_scale(terms)
-            if kh_scale is not None:
-                # a velocity lock's kh_scale = 0 takes the horizontal kick back
-                result = _restore_locked_kick(post_det, result, kh_scale)
-        else:
-            sigma_col = _sigma_kick_col(state, vel, mesh, dt, is3d, w_interp,
-                                        vel_next, dt_to_next, recon,
-                                        sigma_eta_end, sigma_eta_start)
-            post_det = result
-            result = _apply_split_diffusion_kick(
-                state, result, mesh, dt, diffusion, vel,
-                Dmin=Dmin, z0b_min=z0b_min, sigma_col=sigma_col, bed=bed,
-            )
-            kh_scale = _lock_kh_scale(terms)
-            if kh_scale is not None:
-                # a velocity lock's kh_scale = 0 takes the horizontal kick back
-                result = _restore_locked_kick(post_det, result, kh_scale, bed=bed)
-            result = _apply_split_az_kick(
-                state, result, mesh, dt, diffusion, vel,
-                time_dir=time_dir, Dmin=Dmin, z0b_min=z0b_min,
-                sigma_col=sigma_col, bed=bed,
-            )
-    return result
+    if diffusion is None:
+        return result
+    if diffusion.scheme in ("em", "m1") and diffusion.composition == "split_rk":
+        return _split_rk_kick(result, state, mesh, dt, time_dir, diffusion, vel, vel_next,
+                              dt_to_next, terms)
+    sigma_col = _sigma_kick_col(state, vel, mesh, dt, is3d, w_interp,
+                                vel_next, dt_to_next, recon,
+                                sigma_eta_end, sigma_eta_start)
+    return split_kicks(result, state, mesh, dt, vel, time_dir=time_dir, diffusion=diffusion,
+                       terms=terms, bed=bed, Dmin=Dmin, z0b_min=z0b_min, sigma_col=sigma_col)
 
-
-# ---------------------------------------------------------------------------
-# Registry
-# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # RK45 — Dormand-Prince 5(4) with per-particle adaptive substepping
-# (TODO 2.3; design notes in docs/time_integration.md section 7)
+# (design notes in docs/time_integration.md section 7)
 # ---------------------------------------------------------------------------
 
 # DP54 Butcher tableau (Dormand & Prince 1980; the ode45 coefficients).
@@ -7107,7 +6141,7 @@ def _rk45_eval(lon, lat, alpha, time_dir,
         nodes_lon, nodes_lat, node_xyz, exact, far_rows)
     if nn < 0:
         # defensive: both searches return -1 only when the whole hash is
-        # empty (the widened one ring-heals ordinary misses since 2026-08)
+        # empty (the widened one ring-heals ordinary misses)
         return 0.0, 0.0, 0.0, 0.0, False
     if own:
         U, V, ok = _interp_leastsq_core_tinterp(
@@ -7308,7 +6342,7 @@ def _rk45_kernel_2d(P, lons, lats, alive,
             if not okst:
                 # A failed stage is a REJECTED attempt, not a death: a
                 # too-large trial can probe past a concave coast where a
-                # smaller substep stays valid (review 2026-08-16).  Only
+                # smaller substep stays valid.  Only
                 # a failure at the h_min floor (or the cap) is terminal.
                 if nsub > max_sub:
                     ok_out[i] = False
@@ -7352,7 +6386,6 @@ def _rk45_kernel_2d(P, lons, lats, alive,
                     # count (and later warn about) only substeps that were
                     # genuinely forced through ABOVE tolerance — an exact
                     # step that merely ran at the floor is not a problem
-                    # (review 2026-08-16)
                     clamp_out[i] += 1
 
             # controller (both accept and reject)
@@ -7386,7 +6419,7 @@ def rk45_step(
     """Adaptive Dormand-Prince 5(4) step over exactly ``dt`` seconds.
 
     Per-particle adaptive substepping inside the fixed tracking step —
-    externally a drop-in for euler/rk2/rk4 (TODO 2.3).  v1 supports 2-D
+    externally a drop-in for euler/rk2/rk4.  v1 supports 2-D
     element-layout velocities with ``uv_interp='leastsq'``, steady or
     linearly time-interpolated (``vel_next``/``dt_to_next``); everything
     else fails fast.  Stage times sample the same nested tinterp blend
@@ -7443,8 +6476,7 @@ def rk45_step(
         # rk45 has NO unfused fallback (per-particle adaptive kernel with
         # the widened in-kernel anchor) — a pixel-geometry mesh that fails
         # the grid-hash density certificate would get the same polar-row
-        # anchor divergence the euler/rk2/rk4 gate prevents (2026-08
-        # review round 3).
+        # anchor divergence the euler/rk2/rk4 gate prevents.
         raise ValueError(
             "rk45 on a HEALPix pixel-geometry mesh requires the grid-hash "
             "density certificate, which this mesh fails (polar rows in "
@@ -7464,28 +6496,16 @@ def rk45_step(
     # The cap must EXCEED the worst legitimate substep count — covering
     # dt in h_min-clamped accepts plus their rejections — or the default
     # h_min = dt*1e-4 collides with a fixed 1e4 cap and kills particles
-    # the docs promise get force-accepted + warned (review 2026-08-16).
+    # the docs promise get force-accepted + warned.
     max_sub = max(_RK45_MAX_SUBSTEPS, 2 * int(float(dt) / h_min) + 16)
     diag = kwargs.get("rk45_diag", None)
     Dmin = kwargs.get("Dmin", 0.5)
     z0b_min = kwargs.get("z0b_min", 0.1)
 
-    # Bracket pair / stage target (mirrors _run_fused_2d_tinterp).
-    vel_a_full = getattr(vel, "vel_a", vel)
-    vel_b_full = getattr(vel, "vel_b", vel_next if vel_next is not None
-                         else vel)
-    alpha0 = float(getattr(vel, "alpha", 0.0))
-    u_a = vel_a_full.u if vel_a_full.u.ndim == 1 else vel_a_full.u[layer, :]
-    v_a = vel_a_full.v if vel_a_full.v.ndim == 1 else vel_a_full.v[layer, :]
-    u_b = vel_b_full.u if vel_b_full.u.ndim == 1 else vel_b_full.u[layer, :]
-    v_b = vel_b_full.v if vel_b_full.v.ndim == 1 else vel_b_full.v[layer, :]
-    if vel_next is not None:
-        u_t = vel_next.u if vel_next.u.ndim == 1 else vel_next.u[layer, :]
-        v_t = vel_next.v if vel_next.v.ndim == 1 else vel_next.v[layer, :]
-        inv_dtn = 1.0 / float(dt_to_next)
-    else:
-        u_t, v_t = u_a, v_a
-        inv_dtn = 0.0
+    # without a next record the stage target is the first field of the bracket, at rest
+    target = vel_next if vel_next is not None else getattr(vel, "vel_a", vel)
+    u_a, v_a, u_b, v_b, u_t, v_t, alpha0 = _bracket_rows(vel, target, layer)
+    inv_dtn = 0.0 if vel_next is None else 1.0 / float(dt_to_next)
 
     P = state.n_particles
     alive = state.alive_mask
@@ -7513,7 +6533,6 @@ def rk45_step(
 
     clamp_total = int(clamp_out.sum())
     if clamp_total > 0:
-        import warnings
         warnings.warn(
             f"rk45: {clamp_total} substep(s) hit rk45_h_min={h_min:.3g}s "
             "and were force-accepted above rk45_tol_m — tighten h_min or "
@@ -7521,15 +6540,7 @@ def rk45_step(
             RuntimeWarning, stacklevel=2)
 
     # Re-validate final positions (unfused-style): nearest node + domain.
-    nn_new = state.nearest_node.copy()
-    in_domain = np.ones(P, dtype=bool)
-    moved = alive & ok_out
-    idx = np.where(moved)[0]
-    if idx.size > 0:
-        m_nn = find_nearest_nodes(mesh, lon_out[idx], lat_out[idx])
-        _, m_in = _check_in_domain(mesh, lon_out[idx], lat_out[idx], m_nn)
-        nn_new[idx] = m_nn
-        in_domain[idx] = m_in
+    nn_new, _, in_domain = _arrival(mesh, lon_out, lat_out, alive & ok_out, state.nearest_node)
 
     interp_failed = alive & ~ok_out
     domain_failed = alive & ok_out & ~in_domain
@@ -7558,14 +6569,8 @@ def rk45_step(
         diag["lat_end"] = lat_final.copy()
 
     if diffusion is not None:
-        result = _apply_split_diffusion_kick(
-            state, result, mesh, dt, diffusion, vel,
-            Dmin=Dmin, z0b_min=z0b_min,
-        )
-        result = _apply_split_az_kick(
-            state, result, mesh, dt, diffusion, vel,
-            time_dir=time_dir, Dmin=Dmin, z0b_min=z0b_min,
-        )
+        result = split_kicks(result, state, mesh, dt, vel, time_dir=time_dir, diffusion=diffusion,
+                             Dmin=Dmin, z0b_min=z0b_min)
     return result
 
 

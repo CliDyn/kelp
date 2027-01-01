@@ -411,9 +411,9 @@ the vectorised batch functions. Both compute the same two facts in the same orde
 
 **Unfused dispatcher paths** do the same with the batch functions over the alive
 (and moved) subset: `find_nearest_nodes` at the start position, then after
-displacement `find_nearest_nodes` at the new position and
-`find_containing_elements` (equivalently `_check_in_domain`) for the domain check
--- failures reverted to OUTSIDE the same way. With `numerics.elem_search: walk`
+displacement (`_arrival`) `find_nearest_nodes` at the new position and
+`find_containing_elements` for the domain check -- failures reverted to OUTSIDE
+the same way. With `numerics.elem_search: walk`
 (section 7), the domain check and the interpolation-time containment search
 (`barycentric`, `edge_leastsq`, and C-grid `side` in 2-D and 3-D) are replaced
 by the edge walk from each particle's carried element.
