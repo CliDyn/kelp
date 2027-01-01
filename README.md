@@ -689,9 +689,8 @@ warranties of merchantability and fitness for a particular purpose. In no event 
 contributors liable for any damage that arises from the use of the software, its documentation or its results. The
 binding text is the licence ([`LICENSE`](LICENSE)).
 
-Whoever uses KELP checks whether it suits the purpose and whether the results are right. It is not made for decisions on
-which the safety of people, ships or the environment depends, such as navigation, search and rescue or the response to
-an oil spill.
+KELP may be used for any purpose, the assessment of an oil spill or another accident included. Whoever uses it checks
+whether it suits the purpose and whether the results are right, and is alone responsible for the decisions based on them.
 
 ## Licence and citation
 
