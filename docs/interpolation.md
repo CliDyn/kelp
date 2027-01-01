@@ -136,9 +136,8 @@ velocity inside the fit, so backward tracking reverses the velocity field.
 **Antimeridian.** Each stencil element's longitude delta carries a **gated
 wrap** (applied only when the raw centre-minus-particle difference exceeds
 180°): a stencil that straddles ±180° is corrected by one full turn
-(translation-invariance tests: `tests/test_leastsq_seam.py`). The same gate
-lives in the time-aware and PCHIP twins; the comparison kernel
-`_interp_leastsq_core_fortran` has none.
+(translation-invariance tests: `tests/test_leastsq_seam.py`). The time-aware and
+PCHIP twins use the same gate (`_centre_offset`).
 
 **Code:** `numerics.interpolate._interp_leastsq_core` (steady: the fit
 `_leastsq_plane`, then the containing element), and the

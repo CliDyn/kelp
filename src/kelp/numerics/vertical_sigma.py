@@ -66,6 +66,16 @@ def sigma_interfaces_to_z(sigma_lev: np.ndarray, H_col: float) -> np.ndarray:
     return (1.0 - np.asarray(sigma_lev, dtype=np.float64)) * float(H_col)
 
 
+@njit(cache=True)
+def _col_H(node: int, node_depths: np.ndarray, eta_nodes: np.ndarray,
+           Dmin: float) -> float:
+    """Column height ``max(depth + eta, Dmin)`` of one node."""
+    H = node_depths[node] + eta_nodes[node]
+    if H < Dmin:
+        H = Dmin
+    return H
+
+
 # ---------------------------------------------------------------------------
 # Single-particle layer detection (sigma)
 # ---------------------------------------------------------------------------
@@ -125,9 +135,7 @@ def _loop_find_layers_sigma(
         if not alive_mask[i]:
             continue
         node = nn_nodes[i]
-        H = node_depths[node] + eta_nodes[node]
-        if H < Dmin:
-            H = Dmin
+        H = _col_H(node, node_depths, eta_nodes, Dmin)
         layers_out[i] = find_layer_sigma(sigma_lev, z_particles[i], H)
 
 
@@ -217,9 +225,7 @@ def _loop_clamp_depth_sigma(
             z_out[i] = z[i]
             continue
         node = nn_nodes[i]
-        H = node_depths[node] + eta_nodes[node]
-        if H < Dmin:
-            H = Dmin
+        H = _col_H(node, node_depths, eta_nodes, Dmin)
         # Surface boundary (positive-down convention → surface is z = 0)
         z_val = z[i]
         if z_val < 0.0:
@@ -334,6 +340,17 @@ def _interp_w_sigma_linear_single(
     return time_dir * w_val
 
 
+@njit(cache=True)
+def _w_own_column(w_field, sigma_lev, z, node, node_depths, eta_nodes, Dmin,
+                  time_dir):
+    """W of one node's column at ``min(z, H)``: the value a particle gets
+    where its neighbourhood gives none."""
+    H = _col_H(node, node_depths, eta_nodes, Dmin)
+    z_clamped = z if z < H else H
+    return _interp_w_sigma_linear_single(
+        w_field, sigma_lev, z_clamped, node, H, time_dir)
+
+
 @njit(parallel=True, cache=True)
 def _loop_interp_w_sigma_linear(
     w_field: np.ndarray,
@@ -352,9 +369,7 @@ def _loop_interp_w_sigma_linear(
         if not alive_mask[i]:
             continue
         node = nn_nodes[i]
-        H = node_depths[node] + eta_nodes[node]
-        if H < Dmin:
-            H = Dmin
+        H = _col_H(node, node_depths, eta_nodes, Dmin)
         W_out[i] = _interp_w_sigma_linear_single(
             w_field, sigma_lev, z_particles[i], node, H, time_dir,
         )
@@ -424,9 +439,8 @@ def _collect_neighbour_nodes_sigma(
 ):
     """Collect unique neighbour nodes around ``node_idx`` (1-ring stencil).
 
-    Duplicate of ``vertical._collect_neighbour_nodes`` — kept here so
-    Numba can jit the sigma horizontal kernels without importing the
-    z-level module (which would otherwise try to compile together).
+    Duplicate of ``vertical._collect_neighbour_nodes``: a cached kernel
+    of this file would not see a change made in another file.
     """
     buf = np.empty(_MAX_NEIGHBOURS, dtype=np.int32)
     count = 0
@@ -456,27 +470,18 @@ def _collect_neighbour_nodes_sigma(
 
 
 # ---------------------------------------------------------------------------
-# Column height at the particle (sigma-following sampling, review 2026-09-23)
+# Column height at the particle (sigma-following sampling)
 # ---------------------------------------------------------------------------
 #
 # Fields of a sigma model are smooth along the sigma surfaces, not along
 # levels of constant depth: combining the neighbour columns at the particle's
 # DEPTH mixes different sigma levels wherever the bottom slopes, and a
-# particle carried along a sigma surface drifts off it (review round 2).  The
-# kernels therefore evaluate every neighbour at the particle's sigma,
+# particle carried along a sigma surface drifts off it.  The kernels
+# therefore evaluate every neighbour at the particle's sigma,
 # ``z_j = (z / H_p) * H_j``, with ``H_p`` the column height interpolated at
 # the particle by the SAME horizontal method (exact for a linear bottom with
 # leastsq and barycentric).  The own-node fallbacks are unchanged
 # (``z / H_p * H_p = z``).
-
-@njit(cache=True)
-def _col_H(node: int, node_depths: np.ndarray, eta_nodes: np.ndarray,
-           Dmin: float) -> float:
-    H = node_depths[node] + eta_nodes[node]
-    if H < Dmin:
-        H = Dmin
-    return H
-
 
 @njit(cache=True)
 def _sigma_frac(z: float, H_p: float) -> float:
@@ -487,6 +492,29 @@ def _sigma_frac(z: float, H_p: float) -> float:
     elif f > 1.0:
         f = 1.0
     return f
+
+
+@njit(cache=True)
+def _plane_constant(a11, a12, a13, a22, a23, a33, f, f1, f2):
+    """Constant term of the least-squares plane, ``(a0, ok)``: the value at
+    the particle, where the coordinates have their origin.  ``a*`` are the
+    sums of ``1, x, y`` and their products, ``f, f1, f2`` those of the
+    values and of the values times x and y.  ``ok`` False: singular matrix
+    (scale-relative guard, see ``interpolate._plane_at_origin``)."""
+    a21 = a12; a31 = a13; a32 = a23
+    det = (a11 * a22 * a33
+           + a12 * a23 * a31
+           + a13 * a21 * a32
+           - a13 * a22 * a31
+           - a12 * a21 * a33
+           - a11 * a23 * a32)
+    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
+        return 0.0, False
+    inv = 1.0 / abs(det)
+    b11 = a22 * a33 - a23 * a32
+    b12 = a13 * a32 - a12 * a33
+    b13 = a12 * a23 - a13 * a22
+    return (b11 * f + b12 * f1 + b13 * f2) * inv, True
 
 
 @njit(cache=True)
@@ -515,16 +543,9 @@ def _H_leastsq_single(xp, yp, node_idx, node_depths, eta_nodes, Dmin,
         a11 += 1.0; a12 += ex; a13 += ey
         a22 += ex * ex; a23 += ex * ey; a33 += ey * ey
         fw += h; f1w += h * ex; f2w += h * ey
-    a21 = a12; a31 = a13; a32 = a23
-    det = (a11 * a22 * a33 + a12 * a23 * a31 + a13 * a21 * a32
-           - a13 * a22 * a31 - a12 * a21 * a33 - a11 * a23 * a32)
-    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
+    H, ok = _plane_constant(a11, a12, a13, a22, a23, a33, fw, f1w, f2w)
+    if not ok:
         return _col_H(node_idx, node_depths, eta_nodes, Dmin)
-    inv = 1.0 / abs(det)
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
-    H = (b11 * fw + b12 * f1w + b13 * f2w) * inv
     if H < Dmin:
         H = Dmin
     return H
@@ -589,7 +610,7 @@ def _bary_locate_ring(xp, yp, node_idx, nodes_lon, nodes_lat, node_to_elems,
         if n_valid < 3:
             continue
         # seam-safe origin: the raw vertex mean, or the first vertex plus the
-        # mean wrapped offset for an element straddling +-180 (2026-09-24)
+        # mean wrapped offset for an element straddling +-180
         lon0 = _seam_safe_lon0(nodes_lon, verts, n_valid)
         lat0 = 0.0
         for v in range(n_valid):
@@ -692,9 +713,9 @@ def _interp_w_sigma_leastsq_single(
     Collects 1-ring neighbour nodes, samples W in each column at the
     particle's SIGMA (``z_j = (z / H_p) H_j``, ``H_p`` the plane-fitted
     column height at the particle, ``H = max(depth + eta, Dmin)``) and fits
-    ``W = a0 + a1*x + a2*y`` via Cramer's rule.  Sigma-following since
-    2026-09-23: sampling at the particle's depth mixed sigma levels on a
-    sloping bottom and moved particles off their sigma surface.
+    ``W = a0 + a1*x + a2*y`` via Cramer's rule.  Sigma-following: sampling
+    at the particle's depth would mix sigma levels on a sloping bottom and
+    move particles off their sigma surface.
     """
     SLM = 111120.0
     DEG2R = 0.017453292519943295
@@ -704,14 +725,8 @@ def _interp_w_sigma_leastsq_single(
     )
 
     if count < 3:
-        H = node_depths[node_idx] + eta_nodes[node_idx]
-        if H < Dmin:
-            H = Dmin
-        z_clamped = z if z < H else H
-        w_val = _interp_w_sigma_linear_single(
-            w_field, sigma_lev, z_clamped, node_idx, H, time_dir
-        )
-        return w_val, False
+        return _w_own_column(w_field, sigma_lev, z, node_idx, node_depths,
+                             eta_nodes, Dmin, time_dir), False
 
     z0 = np.cos(yp * DEG2R) * SLM
     if z0 < 1.0:
@@ -727,9 +742,7 @@ def _interp_w_sigma_leastsq_single(
 
     for i in range(count):
         nd = buf[i]
-        H = node_depths[nd] + eta_nodes[nd]
-        if H < Dmin:
-            H = Dmin
+        H = _col_H(nd, node_depths, eta_nodes, Dmin)
         z_eval = frac * H
         w_val = _interp_w_sigma_linear_single(
             w_field, sigma_lev, z_eval, nd, H, time_dir
@@ -749,30 +762,10 @@ def _interp_w_sigma_leastsq_single(
         f1w += w_val * ex
         f2w += w_val * ey
 
-    a21 = a12; a31 = a13; a32 = a23
-    det = (a11 * a22 * a33
-           + a12 * a23 * a31
-           + a13 * a21 * a32
-           - a13 * a22 * a31
-           - a12 * a21 * a33
-           - a11 * a23 * a32)
-
-    # scale-relative singularity guard — see _interp_leastsq_core
-    if abs(det) < 1e-30 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
-        H = node_depths[node_idx] + eta_nodes[node_idx]
-        if H < Dmin:
-            H = Dmin
-        z_clamped = z if z < H else H
-        w_val = _interp_w_sigma_linear_single(
-            w_field, sigma_lev, z_clamped, node_idx, H, time_dir
-        )
-        return w_val, False
-
-    inv = 1.0 / abs(det)
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
-    a0W = (b11 * fw + b12 * f1w + b13 * f2w) * inv
+    a0W, ok = _plane_constant(a11, a12, a13, a22, a23, a33, fw, f1w, f2w)
+    if not ok:
+        return _w_own_column(w_field, sigma_lev, z, node_idx, node_depths,
+                             eta_nodes, Dmin, time_dir), False
     return a0W, True
 
 
@@ -802,20 +795,14 @@ def _interp_w_sigma_barycentric_single(
     element (tris: barycentric weights, quads: Wachspress).  Each vertex
     column is sampled at the particle's SIGMA, ``z_v = (z / H_p) H_v`` with
     ``H_p`` the column height blended with the same weights
-    (sigma-following, 2026-09-23); outside every element near the nearest
+    (sigma-following); outside every element near the nearest
     node its own column is used at ``min(z, H)``."""
     verts, wts, n_valid = _bary_locate(
         xp, yp, node_idx, nodes_lon, nodes_lat, node_to_elems,
         node_to_elems_count, elem_nodes)
     if n_valid == 0:
-        H = node_depths[node_idx] + eta_nodes[node_idx]
-        if H < Dmin:
-            H = Dmin
-        z_clamped = z if z < H else H
-        w_val = _interp_w_sigma_linear_single(
-            w_field, sigma_lev, z_clamped, node_idx, H, time_dir
-        )
-        return w_val, False
+        return _w_own_column(w_field, sigma_lev, z, node_idx, node_depths,
+                             eta_nodes, Dmin, time_dir), False
     H_p = 0.0
     for v in range(n_valid):
         H_p += wts[v] * _col_H(verts[v], node_depths, eta_nodes, Dmin)
@@ -862,14 +849,8 @@ def _interp_w_sigma_idw_single(
     )
 
     if count < 1:
-        H = node_depths[node_idx] + eta_nodes[node_idx]
-        if H < Dmin:
-            H = Dmin
-        z_clamped = z if z < H else H
-        w_val = _interp_w_sigma_linear_single(
-            w_field, sigma_lev, z_clamped, node_idx, H, time_dir
-        )
-        return w_val, False
+        return _w_own_column(w_field, sigma_lev, z, node_idx, node_depths,
+                             eta_nodes, Dmin, time_dir), False
 
     z0 = np.cos(yp * DEG2R) * SLM
     if z0 < 1.0:
@@ -884,9 +865,7 @@ def _interp_w_sigma_idw_single(
 
     for i in range(count):
         nd = buf[i]
-        H = node_depths[nd] + eta_nodes[nd]
-        if H < Dmin:
-            H = Dmin
+        H = _col_H(nd, node_depths, eta_nodes, Dmin)
         z_eval = frac * H
         w_val = _interp_w_sigma_linear_single(
             w_field, sigma_lev, z_eval, nd, H, time_dir
@@ -905,14 +884,8 @@ def _interp_w_sigma_idw_single(
         sum_wv += weight * w_val
 
     if sum_w < 1e-30:
-        H = node_depths[node_idx] + eta_nodes[node_idx]
-        if H < Dmin:
-            H = Dmin
-        z_clamped = z if z < H else H
-        w_val = _interp_w_sigma_linear_single(
-            w_field, sigma_lev, z_clamped, node_idx, H, time_dir
-        )
-        return w_val, False
+        return _w_own_column(w_field, sigma_lev, z, node_idx, node_depths,
+                             eta_nodes, Dmin, time_dir), False
 
     return sum_wv / sum_w, True
 

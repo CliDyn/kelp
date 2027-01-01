@@ -366,7 +366,7 @@ def test_straight_coast_2d(integrator, path, engine, monkeypatch):
     if engine in ("unfused", "walk", "python"):
         monkeypatch.setattr(ig, "HAS_NUMBA", False)
     if engine == "python":
-        monkeypatch.setattr(ip, "HAS_NUMBA", False)
+        monkeypatch.setattr(ip, "_loop_interp_leastsq", ip._loop_interp_leastsq.py_func)
     mesh = _grid(20, 5, 0.05, 5.0, 50.0)
     set_exact_nearest(mesh, engine == "exact")
     cnt = mesh.node_to_elems_count[mesh.nodes_lat == 50.0]
@@ -442,7 +442,7 @@ def test_engines_agree_beside_the_coast(integrator, path, quads, monkeypatch):
 
 def _without_containing_element(monkeypatch):
     """The step as it was: a particle ends where no plane can be fitted."""
-    monkeypatch.setattr(ip, "HAS_NUMBA", False)
+    monkeypatch.setattr(ip, "_loop_interp_leastsq", ip._loop_interp_leastsq.py_func)
     monkeypatch.setattr(ip, "_interp_leastsq_core", lambda *a: ip._leastsq_plane(*a[:-3]))
 
 

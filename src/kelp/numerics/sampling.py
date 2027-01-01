@@ -53,12 +53,11 @@ except ImportError:  # pragma: no cover
         return 0
 
 
-from ..core.mesh import Mesh, find_nearest_nodes, _polygon_weights, _seam_safe_lon0
+from ..core.mesh import Mesh, find_nearest_nodes, _seam_safe_lon0
 from .diffusion import _interface
 from .side_velocity import sample_side_cells
 from .vertical import (
     _MAX_NEIGHBOURS,
-    _collect_neighbour_nodes,
     _collect_neighbour_nodes_into,
     interp_w_spatial,
 )
@@ -83,6 +82,10 @@ _METHOD_CODES = {
 
 _VALID_METHODS = sorted(_METHOD_CODES)
 
+# Unused columns at the end of a thread's short scratch row (64 bytes or
+# more): rows of two threads in one cache line slow both threads down.
+_ROW_GAP = 16
+
 
 # ---------------------------------------------------------------------------
 # Core 2D horizontal combine kernel
@@ -94,303 +97,6 @@ _VALID_METHODS = sorted(_METHOD_CODES)
 # and needs the vertical interp done separately (with per-neighbour bottom-aware
 # clamping in the 3D loops), so it operates on already-vertically-resolved node
 # values — hence this standalone horizontal-only combine.
-
-@njit(cache=True)
-def _combine_horizontal(
-    node_vals: np.ndarray,
-    neigh: np.ndarray,
-    n_neigh: int,
-    lon_p: float,
-    lat_p: float,
-    nodes_lon: np.ndarray,
-    nodes_lat: np.ndarray,
-    nn: int,
-    method_code: int,
-    elem_nodes: np.ndarray,
-    node_to_elems: np.ndarray,
-    node_to_elems_count: np.ndarray,
-) -> float:
-    """Combine 1-ring node values at particle position using chosen method.
-
-    Parameters
-    ----------
-    node_vals : np.ndarray, shape ``(n_neigh,)``
-        Scalar values at each neighbour node (same order as ``neigh``).
-    neigh : np.ndarray, shape ``(64,)``
-        Fixed-size neighbour node index array (first ``n_neigh`` valid).
-    n_neigh : int
-        Number of valid entries in ``neigh``.
-    lon_p, lat_p : float
-        Particle position in degrees.
-    nodes_lon, nodes_lat : np.ndarray, shape ``(N,)``
-        Mesh node coordinates in degrees.
-    nn : int
-        Nearest node index (= neigh[0]).
-    method_code : int
-        One of ``S_NEAREST``, ``S_LEASTSQ``, ``S_BARYCENTRIC``, ``S_IDW``.
-    elem_nodes : np.ndarray, shape ``(E, max_verts)``
-        Element connectivity (0-based, -1 padded).
-    node_to_elems, node_to_elems_count : np.ndarray
-        Node-to-element adjacency.
-
-    Returns
-    -------
-    float
-        Interpolated scalar value.  Falls back to ``node_vals[0]`` (the
-        nearest-node value) on any degenerate case.
-    """
-    SLM = 111120.0  # METERS_PER_DEG_LAT
-    DEG2R = 0.017453292519943295  # DEG2RAD
-
-    # Fallback value: nearest-node
-    fallback = node_vals[0]
-
-    if method_code == S_NEAREST:
-        return fallback
-
-    # -----------------------------------------------------------------
-    # IDW: inverse-distance-squared weighting over the 1-ring
-    # -----------------------------------------------------------------
-    if method_code == S_IDW:
-        z0 = np.cos(lat_p * DEG2R) * SLM
-        if z0 < 1.0:
-            z0 = 1.0
-
-        sum_w = 0.0
-        sum_wv = 0.0
-        for i in range(n_neigh):
-            nd = neigh[i]
-            dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
-            dx = dlon * z0
-            dy = (nodes_lat[nd] - lat_p) * SLM
-            d2 = dx * dx + dy * dy
-
-            if d2 < 1e-12:
-                # Coincident with a node — return its RAW value, even a
-                # fill NaN: the sample point IS that node, and blending
-                # the remaining ring would invent water on a dry spot
-                # (same raw contract as method='nearest'; review
-                # 2026-08-16).
-                return node_vals[i]
-
-            if not np.isfinite(node_vals[i]):
-                # coastal/bottom fill value — skip, don't poison the sum
-                continue
-
-            w = 1.0 / d2
-            sum_w += w
-            sum_wv += w * node_vals[i]
-
-        if sum_w < 1e-30:
-            return fallback
-        return sum_wv / sum_w
-
-    # -----------------------------------------------------------------
-    # BARYCENTRIC: find the containing element via the 1-ring of nn
-    # -----------------------------------------------------------------
-    if method_code == S_BARYCENTRIC:
-        R = 6371000.0  # R_EARTH_STANDARD
-
-        n_elems = int(node_to_elems_count[nn])
-        max_v = elem_nodes.shape[1]
-
-        for k in range(n_elems):
-            e = int(node_to_elems[nn, k])
-            if e < 0:
-                continue
-
-            # Collect valid distinct vertices
-            verts = np.empty(max_v, dtype=np.int32)
-            n_valid = 0
-            for v in range(max_v):
-                nd = int(elem_nodes[e, v])
-                if nd < 0:
-                    continue
-                if n_valid > 0 and nd == verts[0]:
-                    continue
-                verts[n_valid] = nd
-                n_valid += 1
-
-            if n_valid < 3:
-                continue
-
-            # seam-safe origin: the raw vertex mean, or the first vertex plus the
-            # mean wrapped offset for an element straddling +-180 (2026-09-24)
-            lon0 = _seam_safe_lon0(nodes_lon, verts, n_valid)
-            lat0 = 0.0
-            for v in range(n_valid):
-                lat0 += nodes_lat[verts[v]]
-            lat0 /= n_valid
-
-            cos_lat0 = np.cos(lat0 * DEG2R)
-
-            vx = np.empty(n_valid, dtype=np.float64)
-            vy = np.empty(n_valid, dtype=np.float64)
-            for v in range(n_valid):
-                dlon = ((nodes_lon[verts[v]] - lon0 + 180.0) % 360.0) - 180.0
-                dlat = nodes_lat[verts[v]] - lat0
-                vx[v] = dlon * DEG2R * R * cos_lat0
-                vy[v] = dlat * DEG2R * R
-
-            dlon_p = ((lon_p - lon0 + 180.0) % 360.0) - 180.0
-            dlat_p = lat_p - lat0
-            px = dlon_p * DEG2R * R * cos_lat0
-            py = dlat_p * DEG2R * R
-
-            # Fan triangulation from vertex 0
-            for t in range(n_valid - 2):
-                i0 = 0
-                i1 = t + 1
-                i2 = t + 2
-
-                ax, ay = vx[i0], vy[i0]
-                bx, by = vx[i1], vy[i1]
-                cx, cy = vx[i2], vy[i2]
-
-                denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
-                if abs(denom) < 1e-14:
-                    continue
-
-                w1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom
-                w2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom
-                w3 = 1.0 - w1 - w2
-
-                eps = -1e-6
-                if w1 >= eps and w2 >= eps and w3 >= eps:
-                    # PERFORMANCE GATE: quads (n_valid == 4) use Wachspress
-                    # weights (all four vertices, smooth, order-independent);
-                    # triangles keep the inline 3-vertex blend below.
-                    if n_valid == 4:
-                        # Product-form Wachspress: no sentinel, valid on
-                        # edges and vertices too (guard chain removed
-                        # 2026-07).
-                        wts = _polygon_weights(px, py, vx, vy, n_valid)
-                        acc = 0.0
-                        ok = True
-                        for vi in range(n_valid):
-                            nvtx = verts[vi]
-                            vval = node_vals[0]
-                            fnd = False
-                            for j in range(n_neigh):
-                                if neigh[j] == nvtx:
-                                    vval = node_vals[j]
-                                    fnd = True
-                                    break
-                            if not fnd or not np.isfinite(vval):
-                                # missing vertex (defensive) or a
-                                # coastal/bottom fill vertex — fall back
-                                ok = False
-                                break
-                            acc += wts[vi] * vval
-                        if ok:
-                            return acc
-                        return fallback
-
-                    # Triangle path: blend the (i0, i1, i2) sub-triangle
-                    # vertices.
-                    n0v = verts[i0]
-                    n1v = verts[i1]
-                    n2v = verts[i2]
-
-                    # Look up values for these vertex nodes from neigh array
-                    val0 = node_vals[0]  # will be overwritten if found
-                    val1 = node_vals[0]
-                    val2 = node_vals[0]
-                    found0 = False; found1 = False; found2 = False
-                    for j in range(n_neigh):
-                        if neigh[j] == n0v:
-                            val0 = node_vals[j]; found0 = True
-                        if neigh[j] == n1v:
-                            val1 = node_vals[j]; found1 = True
-                        if neigh[j] == n2v:
-                            val2 = node_vals[j]; found2 = True
-
-                    if not (found0 and found1 and found2):
-                        # Missing vertex in 1-ring — fallback
-                        # defensive: unreachable — 1-ring construction guarantees all vertices of nn's elements are in neigh
-                        return fallback
-                    if not (np.isfinite(val0) and np.isfinite(val1)
-                            and np.isfinite(val2)):
-                        # coastal/bottom fill vertex — fall back to nearest
-                        return fallback
-
-                    return w1 * val0 + w2 * val1 + w3 * val2
-
-        # No containing element found in 1-ring — fallback
-        return fallback
-
-    # -----------------------------------------------------------------
-    # LEASTSQ: planar fit a0 + a1*dx + a2*dy over the 1-ring in
-    # CENTERED metric coords (dx, dy relative to particle position —
-    # eliminates catastrophic cancellation; see CATASTROPHIC_CANCELLATION.md)
-    # -----------------------------------------------------------------
-    if method_code == S_LEASTSQ:
-        if n_neigh < 3:
-            return fallback
-
-        z0 = np.cos(lat_p * DEG2R) * SLM
-        if z0 < 1.0:
-            z0 = 1.0
-
-        # Build symmetric 3×3 normal matrix and RHS
-        a11 = 0.0; a12 = 0.0; a13 = 0.0
-        a22 = 0.0; a23 = 0.0; a33 = 0.0
-        f0 = 0.0; f1 = 0.0; f2 = 0.0
-
-        n_fin = 0
-        for i in range(n_neigh):
-            nd = neigh[i]
-            val = node_vals[i]
-            if not np.isfinite(val):
-                # coastal/bottom fill value — skip, don't poison the fit
-                continue
-            n_fin += 1
-
-            # Centered metric coords relative to particle
-            dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
-            ex = dlon * z0
-            ey = (nodes_lat[nd] - lat_p) * SLM
-
-            a11 += 1.0
-            a12 += ex
-            a13 += ey
-            a22 += ex * ex
-            a23 += ex * ey
-            a33 += ey * ey
-            f0 += val
-            f1 += val * ex
-            f2 += val * ey
-
-        if n_fin < 3:
-            return fallback          # not enough finite points for a plane
-
-        a21 = a12; a31 = a13; a32 = a23
-
-        det = (a11 * a22 * a33
-               + a12 * a23 * a31
-               + a13 * a21 * a32
-               - a13 * a22 * a31
-               - a12 * a21 * a33
-               - a11 * a23 * a32)
-
-        # scale-relative singularity guard — see _interp_leastsq_core
-        # (the node-1-ring stencil here is rarely rank-deficient, unlike
-        # the element rings; hygiene alignment with the 2026-08 fix)
-        if abs(det) < 1e-12 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
-            return fallback
-
-        inv = 1.0 / abs(det)
-        b11 = a22 * a33 - a23 * a32
-        b12 = a13 * a32 - a12 * a33
-        b13 = a12 * a23 - a13 * a22
-
-        # At the particle (dx=dy=0), result is just a0
-        a0 = (b11 * f0 + b12 * f1 + b13 * f2) * inv
-        return a0
-
-    # Unknown code — should not reach here
-    return fallback
-
 
 @njit(cache=True)
 def _wachspress_weights_quad_into(
@@ -429,7 +135,53 @@ def _wachspress_weights_quad_into(
 
 
 @njit(cache=True)
-def _combine_horizontal_scratch(
+def _plane_cofactors(a11, a12, a13, a22, a23, a33):
+    """What the constant term of a least-squares plane needs of its symmetric
+    normal matrix: ``(b11, b12, b13, inv, ok)``, the term being
+    ``(b11 * f + b12 * f1 + b13 * f2) * inv``.  ``ok`` False: singular."""
+    a21 = a12; a31 = a13; a32 = a23
+    det = (a11 * a22 * a33
+           + a12 * a23 * a31
+           + a13 * a21 * a32
+           - a13 * a22 * a31
+           - a12 * a21 * a33
+           - a11 * a23 * a32)
+    # scale-relative singularity guard — see interpolate._plane_at_origin
+    if abs(det) < 1e-12 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
+        return 0.0, 0.0, 0.0, 0.0, False
+    inv = 1.0 / abs(det)
+    b11 = a22 * a33 - a23 * a32
+    b12 = a13 * a32 - a12 * a33
+    b13 = a12 * a23 - a13 * a22
+    return b11, b12, b13, inv, True
+
+
+@njit(cache=True)
+def _blend_stencil(vals, pos, w, nv):
+    """Blend of the ``nv`` vertices (4, 3 or 0) of :func:`_find_bary_stencil`.
+
+    ``vals[pos[k]]`` is the value of vertex ``k``; the result is ``vals[0]``,
+    the nearest node's, without a stencil or where a vertex has no finite
+    value (a coastal or bottom fill)."""
+    if nv == 4:
+        acc = 0.0
+        for k in range(4):
+            val = vals[pos[k]]
+            if not np.isfinite(val):
+                return vals[0]
+            acc += w[k] * val
+        return acc
+    if nv == 3:
+        v0 = vals[pos[0]]
+        v1 = vals[pos[1]]
+        v2 = vals[pos[2]]
+        if np.isfinite(v0) and np.isfinite(v1) and np.isfinite(v2):
+            return w[0] * v0 + w[1] * v1 + w[2] * v2
+    return vals[0]
+
+
+@njit(cache=True)
+def _combine_horizontal(
     node_vals: np.ndarray,
     neigh: np.ndarray,
     n_neigh: int,
@@ -447,15 +199,49 @@ def _combine_horizontal_scratch(
     vy: np.ndarray,
     wts: np.ndarray,
 ) -> float:
-    """Allocation-free twin of :func:`_combine_horizontal` using caller scratch."""
-    SLM = 111120.0
-    DEG2R = 0.017453292519943295
+    """Combine 1-ring node values at particle position using chosen method.
 
+    Parameters
+    ----------
+    node_vals : np.ndarray, shape ``(n_neigh,)``
+        Scalar values at each neighbour node (same order as ``neigh``).
+    neigh : np.ndarray, shape ``(64,)``
+        Fixed-size neighbour node index array (first ``n_neigh`` valid).
+    n_neigh : int
+        Number of valid entries in ``neigh``.
+    lon_p, lat_p : float
+        Particle position in degrees.
+    nodes_lon, nodes_lat : np.ndarray, shape ``(N,)``
+        Mesh node coordinates in degrees.
+    nn : int
+        Nearest node index (= neigh[0]).
+    method_code : int
+        One of ``S_NEAREST``, ``S_LEASTSQ``, ``S_BARYCENTRIC``, ``S_IDW``.
+    elem_nodes : np.ndarray, shape ``(E, max_verts)``
+        Element connectivity (0-based, -1 padded).
+    node_to_elems, node_to_elems_count : np.ndarray
+        Node-to-element adjacency.
+    verts, vx, vy, wts : np.ndarray
+        Scratch of the caller for the barycentric method (nothing is
+        allocated per particle): ``(max_verts,)`` the first three, ``(4,)``
+        the last.
+
+    Returns
+    -------
+    float
+        Interpolated scalar value.  Falls back to ``node_vals[0]`` (the
+        nearest-node value) on any degenerate case.
+    """
+    SLM = 111120.0  # METERS_PER_DEG_LAT
+    DEG2R = 0.017453292519943295  # DEG2RAD
+
+    # Fallback value: nearest-node
     fallback = node_vals[0]
 
     if method_code == S_NEAREST:
         return fallback
 
+    # IDW: inverse-distance-squared weighting over the 1-ring
     if method_code == S_IDW:
         z0 = np.cos(lat_p * DEG2R) * SLM
         if z0 < 1.0:
@@ -471,9 +257,14 @@ def _combine_horizontal_scratch(
             d2 = dx * dx + dy * dy
 
             if d2 < 1e-12:
+                # Coincident with a node — return its RAW value, even a
+                # fill NaN: the sample point IS that node, and blending
+                # the remaining ring would invent water on a dry spot
+                # (same raw contract as method='nearest').
                 return node_vals[i]
 
             if not np.isfinite(node_vals[i]):
+                # coastal/bottom fill value — skip, don't poison the sum
                 continue
 
             w = 1.0 / d2
@@ -484,119 +275,18 @@ def _combine_horizontal_scratch(
             return fallback
         return sum_wv / sum_w
 
+    # BARYCENTRIC: the containing element in the 1-ring of nn
     if method_code == S_BARYCENTRIC:
-        R = 6371000.0
-        n_elems = int(node_to_elems_count[nn])
-        max_v = elem_nodes.shape[1]
+        # the positions in neigh replace the vertices in verts
+        nv = _find_bary_stencil(
+            lon_p, lat_p, nn, neigh, n_neigh, nodes_lon, nodes_lat,
+            elem_nodes, node_to_elems, node_to_elems_count,
+            verts, vx, vy, verts, wts)
+        return _blend_stencil(node_vals, verts, wts, nv)
 
-        for k in range(n_elems):
-            e = int(node_to_elems[nn, k])
-            if e < 0:
-                continue
-
-            n_valid = 0
-            for v in range(max_v):
-                nd = int(elem_nodes[e, v])
-                if nd < 0:
-                    continue
-                if n_valid > 0 and nd == verts[0]:
-                    continue
-                verts[n_valid] = nd
-                n_valid += 1
-
-            if n_valid < 3:
-                continue
-
-            lon0 = _seam_safe_lon0(nodes_lon, verts, n_valid)
-            lat0 = 0.0
-            for v in range(n_valid):
-                lat0 += nodes_lat[verts[v]]
-            lat0 /= n_valid
-
-            cos_lat0 = np.cos(lat0 * DEG2R)
-
-            for v in range(n_valid):
-                dlon = ((nodes_lon[verts[v]] - lon0 + 180.0) % 360.0) - 180.0
-                dlat = nodes_lat[verts[v]] - lat0
-                vx[v] = dlon * DEG2R * R * cos_lat0
-                vy[v] = dlat * DEG2R * R
-
-            dlon_p = ((lon_p - lon0 + 180.0) % 360.0) - 180.0
-            dlat_p = lat_p - lat0
-            px = dlon_p * DEG2R * R * cos_lat0
-            py = dlat_p * DEG2R * R
-
-            for t in range(n_valid - 2):
-                i0 = 0
-                i1 = t + 1
-                i2 = t + 2
-
-                ax, ay = vx[i0], vy[i0]
-                bx, by = vx[i1], vy[i1]
-                cx, cy = vx[i2], vy[i2]
-
-                denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
-                if abs(denom) < 1e-14:
-                    continue
-
-                w1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom
-                w2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom
-                w3 = 1.0 - w1 - w2
-
-                eps = -1e-6
-                if w1 >= eps and w2 >= eps and w3 >= eps:
-                    if n_valid == 4:
-                        _wachspress_weights_quad_into(px, py, vx, vy, wts)
-                        acc = 0.0
-                        ok = True
-                        for vi in range(4):
-                            nvtx = verts[vi]
-                            vval = node_vals[0]
-                            fnd = False
-                            for j in range(n_neigh):
-                                if neigh[j] == nvtx:
-                                    vval = node_vals[j]
-                                    fnd = True
-                                    break
-                            if not fnd or not np.isfinite(vval):
-                                ok = False
-                                break
-                            acc += wts[vi] * vval
-                        if ok:
-                            return acc
-                        return fallback
-
-                    n0v = verts[i0]
-                    n1v = verts[i1]
-                    n2v = verts[i2]
-
-                    val0 = node_vals[0]
-                    val1 = node_vals[0]
-                    val2 = node_vals[0]
-                    found0 = False
-                    found1 = False
-                    found2 = False
-                    for j in range(n_neigh):
-                        if neigh[j] == n0v:
-                            val0 = node_vals[j]
-                            found0 = True
-                        if neigh[j] == n1v:
-                            val1 = node_vals[j]
-                            found1 = True
-                        if neigh[j] == n2v:
-                            val2 = node_vals[j]
-                            found2 = True
-
-                    if not (found0 and found1 and found2):
-                        return fallback
-                    if not (np.isfinite(val0) and np.isfinite(val1)
-                            and np.isfinite(val2)):
-                        return fallback
-
-                    return w1 * val0 + w2 * val1 + w3 * val2
-
-        return fallback
-
+    # LEASTSQ: planar fit a0 + a1*dx + a2*dy over the 1-ring in
+    # CENTERED metric coords (dx, dy relative to particle position —
+    # eliminates catastrophic cancellation)
     if method_code == S_LEASTSQ:
         if n_neigh < 3:
             return fallback
@@ -605,6 +295,7 @@ def _combine_horizontal_scratch(
         if z0 < 1.0:
             z0 = 1.0
 
+        # Build symmetric 3×3 normal matrix and RHS
         a11 = 0.0; a12 = 0.0; a13 = 0.0
         a22 = 0.0; a23 = 0.0; a33 = 0.0
         f0 = 0.0; f1 = 0.0; f2 = 0.0
@@ -614,6 +305,7 @@ def _combine_horizontal_scratch(
             nd = neigh[i]
             val = node_vals[i]
             if not np.isfinite(val):
+                # coastal/bottom fill value — skip, don't poison the fit
                 continue
             n_fin += 1
 
@@ -632,28 +324,15 @@ def _combine_horizontal_scratch(
             f2 += val * ey
 
         if n_fin < 3:
+            return fallback          # not enough finite points for a plane
+
+        b11, b12, b13, inv, ok = _plane_cofactors(a11, a12, a13, a22, a23, a33)
+        if not ok:
             return fallback
+        # At the particle (dx=dy=0), result is just a0
+        return (b11 * f0 + b12 * f1 + b13 * f2) * inv
 
-        a21 = a12; a31 = a13; a32 = a23
-
-        det = (a11 * a22 * a33
-               + a12 * a23 * a31
-               + a13 * a21 * a32
-               - a13 * a22 * a31
-               - a12 * a21 * a33
-               - a11 * a23 * a32)
-
-        if abs(det) < 1e-12 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
-            return fallback
-
-        inv = 1.0 / abs(det)
-        b11 = a22 * a33 - a23 * a32
-        b12 = a13 * a32 - a12 * a33
-        b13 = a12 * a23 - a13 * a22
-
-        a0 = (b11 * f0 + b12 * f1 + b13 * f2) * inv
-        return a0
-
+    # Unknown code — should not reach here
     return fallback
 
 
@@ -685,10 +364,10 @@ def _loop_sample_2d_jit(
         mv = 1
     sc_buf = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
     sc_vals = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
-    sc_verts = np.empty((nt, mv), dtype=np.int32)
-    sc_vx = np.empty((nt, mv), dtype=np.float64)
-    sc_vy = np.empty((nt, mv), dtype=np.float64)
-    sc_wts = np.empty((nt, 4), dtype=np.float64)
+    sc_verts = np.empty((nt, mv + _ROW_GAP), dtype=np.int32)
+    sc_vx = np.empty((nt, mv + _ROW_GAP), dtype=np.float64)
+    sc_vy = np.empty((nt, mv + _ROW_GAP), dtype=np.float64)
+    sc_wts = np.empty((nt, 4 + _ROW_GAP), dtype=np.float64)
 
     for i in prange(P):
         if not alive[i] or nearest[i] < 0:
@@ -707,7 +386,7 @@ def _loop_sample_2d_jit(
         for k in range(count):
             node_vals[k] = values[buf[k]]
 
-        out[i] = _combine_horizontal_scratch(
+        out[i] = _combine_horizontal(
             node_vals, buf, count,
             lons[i], lats[i],
             nodes_lon, nodes_lat, nn,
@@ -775,6 +454,19 @@ def _mid_z_bracket(z_mids: np.ndarray, z: float) -> tuple[int, float]:
     if dz < 1e-12:
         return lo, -1.0
     return lo, (z - z_mids[lo]) / dz
+
+
+# inline="always" on the small helpers of the bracketed samplers: as
+# ordinary functions they cost those 10 to 30 % (measured).
+@njit(cache=True, inline="always")
+def _at_bracket(field, k, w, node):
+    """Value of ``field`` ``(K-1, N)`` at one node in the bracket ``(k, w)`` of
+    :func:`_mid_z_bracket`."""
+    if k < 0:
+        return 0.0
+    if w < 0.0:
+        return field[k, node]
+    return (1.0 - w) * field[k, node] + w * field[k + 1, node]
 
 
 @njit(cache=True)
@@ -859,10 +551,10 @@ def _loop_sample_mid_3d_jit(
         mv = 1
     sc_buf = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
     sc_vals = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
-    sc_verts = np.empty((nt, mv), dtype=np.int32)
-    sc_vx = np.empty((nt, mv), dtype=np.float64)
-    sc_vy = np.empty((nt, mv), dtype=np.float64)
-    sc_wts = np.empty((nt, 4), dtype=np.float64)
+    sc_verts = np.empty((nt, mv + _ROW_GAP), dtype=np.int32)
+    sc_vx = np.empty((nt, mv + _ROW_GAP), dtype=np.float64)
+    sc_vy = np.empty((nt, mv + _ROW_GAP), dtype=np.float64)
+    sc_wts = np.empty((nt, 4 + _ROW_GAP), dtype=np.float64)
 
     for i in prange(P):
         if not alive[i] or nearest[i] < 0:
@@ -891,14 +583,9 @@ def _loop_sample_mid_3d_jit(
                 wj = wp
             else:
                 kj, wj = _mid_z_bracket(z_mids, d_nd)
-            if kj < 0:
-                node_vals[k] = 0.0
-            elif wj < 0.0:
-                node_vals[k] = field[kj, nd]
-            else:
-                node_vals[k] = (1.0 - wj) * field[kj, nd] + wj * field[kj + 1, nd]
+            node_vals[k] = _at_bracket(field, kj, wj, nd)
 
-        out[i] = _combine_horizontal_scratch(
+        out[i] = _combine_horizontal(
             node_vals, buf, count,
             lons[i], lats[i],
             nodes_lon, nodes_lat, nn,
@@ -975,10 +662,10 @@ def _loop_sample_mid_sigma_jit(
     sc_buf = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
     sc_vals = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
     sc_zmids = np.empty((nt, k_cap), dtype=np.float64)
-    sc_verts = np.empty((nt, mv), dtype=np.int32)
-    sc_vx = np.empty((nt, mv), dtype=np.float64)
-    sc_vy = np.empty((nt, mv), dtype=np.float64)
-    sc_wts = np.empty((nt, 4), dtype=np.float64)
+    sc_verts = np.empty((nt, mv + _ROW_GAP), dtype=np.int32)
+    sc_vx = np.empty((nt, mv + _ROW_GAP), dtype=np.float64)
+    sc_vy = np.empty((nt, mv + _ROW_GAP), dtype=np.float64)
+    sc_wts = np.empty((nt, 4 + _ROW_GAP), dtype=np.float64)
 
     for i in prange(P):
         if not alive[i] or nearest[i] < 0:
@@ -1011,7 +698,7 @@ def _loop_sample_mid_sigma_jit(
                 field, z_mids_col, z_eval, nd
             )
 
-        out[i] = _combine_horizontal_scratch(
+        out[i] = _combine_horizontal(
             node_vals, buf, count,
             lons[i], lats[i],
             nodes_lon, nodes_lat, nn,
@@ -1089,20 +776,140 @@ def _leastsq_from_coords(
         f2 += val * y
     if n_fin < 3:
         return fallback
-    a21 = a12; a31 = a13; a32 = a23
-    det = (a11 * a22 * a33
-           + a12 * a23 * a31
-           + a13 * a21 * a32
-           - a13 * a22 * a31
-           - a12 * a21 * a33
-           - a11 * a23 * a32)
-    if abs(det) < 1e-12 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
+    b11, b12, b13, inv, ok = _plane_cofactors(a11, a12, a13, a22, a23, a33)
+    if not ok:
         return fallback
-    inv = 1.0 / abs(det)
-    b11 = a22 * a33 - a23 * a32
-    b12 = a13 * a32 - a12 * a33
-    b13 = a12 * a23 - a13 * a22
     return (b11 * f0 + b12 * f1 + b13 * f2) * inv
+
+
+@njit(cache=True, inline="always")
+def _ring_fit(nodes, count, lon_p, lat_p, nodes_lon, nodes_lat, ex, ey):
+    """Offsets (m) of the ring's nodes from the particle, written to ``ex``,
+    ``ey``, and the :func:`_plane_cofactors` of the plane fit over all of
+    them (``ok`` False with fewer than three)."""
+    SLM = 111120.0
+    DEG2R = 0.017453292519943295
+    z0 = np.cos(lat_p * DEG2R) * SLM
+    if z0 < 1.0:
+        z0 = 1.0
+    a11 = 0.0; a12 = 0.0; a13 = 0.0
+    a22 = 0.0; a23 = 0.0; a33 = 0.0
+    for j in range(count):
+        nd = nodes[j]
+        dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
+        x = dlon * z0
+        y = (nodes_lat[nd] - lat_p) * SLM
+        ex[j] = x
+        ey[j] = y
+        a11 += 1.0
+        a12 += x
+        a13 += y
+        a22 += x * x
+        a23 += x * y
+        a33 += y * y
+    if count < 3:
+        return 0.0, 0.0, 0.0, 0.0, False
+    return _plane_cofactors(a11, a12, a13, a22, a23, a33)
+
+
+@njit(cache=True, inline="always")
+def _fit_at_nodes(field, nodes, ex, ey, count, fit, vals):
+    """The plane of :func:`_ring_fit` (``fit``) through ``field`` ``(N,)`` at
+    the particle; a fit of its own where a value is not finite; the nearest
+    node's value where there is none.  ``vals`` is scratch."""
+    all_finite = True
+    f0 = 0.0; f1 = 0.0; f2 = 0.0
+    for j in range(count):
+        val = field[nodes[j]]
+        vals[j] = val
+        if np.isfinite(val):
+            f0 += val
+            f1 += val * ex[j]
+            f2 += val * ey[j]
+        else:
+            all_finite = False
+    if not all_finite:
+        return _leastsq_from_coords(vals, ex, ey, count)
+    b11, b12, b13, inv, ok = fit
+    if not ok:
+        return vals[0]
+    return (b11 * f0 + b12 * f1 + b13 * f2) * inv
+
+
+@njit(cache=True, inline="always")
+def _fit_at_brackets(field, nodes, k, w, ex, ey, count, fit, vals):
+    """:func:`_fit_at_nodes` for ``field`` ``(K-1, N)`` in the brackets
+    ``(k, w)`` of :func:`_node_brackets`."""
+    all_finite = True
+    f0 = 0.0; f1 = 0.0; f2 = 0.0
+    for j in range(count):
+        val = _at_bracket(field, k[j], w[j], nodes[j])
+        vals[j] = val
+        if np.isfinite(val):
+            f0 += val
+            f1 += val * ex[j]
+            f2 += val * ey[j]
+        else:
+            all_finite = False
+    if not all_finite:
+        return _leastsq_from_coords(vals, ex, ey, count)
+    b11, b12, b13, inv, ok = fit
+    if not ok:
+        return vals[0]
+    return (b11 * f0 + b12 * f1 + b13 * f2) * inv
+
+
+@njit(cache=True, inline="always")
+def _inverse_distances(nodes, count, lon_p, lat_p, nodes_lon, nodes_lat, iw):
+    """Inverse squared distances (1/m2) of the ring's nodes, written to
+    ``iw``; returns the position of a node the particle sits on, else -1."""
+    SLM = 111120.0
+    DEG2R = 0.017453292519943295
+    z0 = np.cos(lat_p * DEG2R) * SLM
+    if z0 < 1.0:
+        z0 = 1.0
+    for j in range(count):
+        nd = nodes[j]
+        dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
+        dx = dlon * z0
+        dy = (nodes_lat[nd] - lat_p) * SLM
+        d2 = dx * dx + dy * dy
+        if d2 < 1e-12:
+            return j
+        iw[j] = 1.0 / d2
+    return -1
+
+
+@njit(cache=True, inline="always")
+def _idw_at_nodes(field, nodes, iw, count):
+    """Mean of the finite values of ``field`` ``(N,)`` at ``nodes`` with the
+    weights ``iw``; the nearest node's value where there is none."""
+    sum_w = 0.0
+    sum_wv = 0.0
+    for j in range(count):
+        val = field[nodes[j]]
+        if np.isfinite(val):
+            sum_w += iw[j]
+            sum_wv += iw[j] * val
+    if sum_w < 1e-30:
+        return field[nodes[0]]
+    return sum_wv / sum_w
+
+
+@njit(cache=True, inline="always")
+def _idw_at_brackets(field, nodes, k, w, iw, count):
+    """:func:`_idw_at_nodes` for ``field`` ``(K-1, N)`` in the brackets
+    ``(k, w)`` of :func:`_node_brackets`."""
+    sum_w = 0.0
+    sum_wv = 0.0
+    for j in range(count):
+        val = _at_bracket(field, k[j], w[j], nodes[j])
+        if np.isfinite(val):
+            sum_w += iw[j]
+            sum_wv += iw[j] * val
+    if sum_w < 1e-30:
+        return _at_bracket(field, k[0], w[0], nodes[0])
+    return sum_wv / sum_w
 
 
 @njit(cache=True)
@@ -1127,7 +934,8 @@ def _find_bary_stencil(
 
     Returns ``4`` (quad Wachspress weights in ``out_w[:4]``), ``3`` (triangle
     weights in ``out_w[:3]``), or ``0`` (fallback to nearest node ``buf[0]``).
-    ``out_idx[:nv]`` stores the positions of the stencil vertices in ``buf``.
+    ``out_idx[:nv]`` stores the positions of the stencil vertices in ``buf``;
+    it may be ``verts`` itself.
     """
     DEG2R = 0.017453292519943295
     R = 6371000.0
@@ -1241,6 +1049,38 @@ def _deep_bracket(z_mids: np.ndarray, d_nd: float, held: np.ndarray, node: int
     return _mid_z_bracket(z_mids, d_nd)
 
 
+@njit(cache=True, inline="always")
+def _node_brackets(nodes, count, z_p, node_depths, z_mids, held, k_out, w_out):
+    """Vertical bracket of every node at the particle's depth, or at the
+    node's own limit depth where that is higher (:func:`_deep_bracket`)."""
+    kp = -2              # the particle's own bracket, searched once
+    wp = -1.0
+    for j in range(count):
+        nd = nodes[j]
+        d_nd = node_depths[nd]
+        if z_p < d_nd:
+            if kp == -2:
+                kp, wp = _mid_z_bracket(z_mids, z_p)
+            k_out[j] = kp
+            w_out[j] = wp
+        else:
+            k_out[j], w_out[j] = _deep_bracket(z_mids, d_nd, held, nd)
+
+
+@njit(cache=True, inline="always")
+def _values_at_brackets(field, nodes, k, w, count, vals):
+    """``field`` ``(K-1, N)`` at ``nodes`` in the brackets ``(k, w)``."""
+    for j in range(count):
+        vals[j] = _at_bracket(field, k[j], w[j], nodes[j])
+
+
+@njit(cache=True, inline="always")
+def _values_at_nodes(field, nodes, count, vals):
+    """``field`` ``(N,)`` at ``nodes``."""
+    for j in range(count):
+        vals[j] = field[nodes[j]]
+
+
 @njit(parallel=True, cache=True)
 def _loop_sample_mid_3d_bracketed(
     fields_a,
@@ -1268,8 +1108,6 @@ def _loop_sample_mid_3d_bracketed(
 
     ``held`` (int32) is empty, or one layer per node (:func:`_bed_columns`).
     """
-    SLM = 111120.0
-    DEG2R = 0.017453292519943295
     S = len(fields_a)
     M = idx.shape[0]
     beta = 1.0 - alpha
@@ -1289,21 +1127,9 @@ def _loop_sample_mid_3d_bracketed(
             else:
                 kj, wj = _deep_bracket(z_mids, d_nd, held, nn)
             for s in range(S):
-                fa = fields_a[s]
-                if kj < 0:
-                    ra = 0.0
-                elif wj < 0.0:
-                    ra = fa[kj, nn]
-                else:
-                    ra = (1.0 - wj) * fa[kj, nn] + wj * fa[kj + 1, nn]
+                ra = _at_bracket(fields_a[s], kj, wj, nn)
                 if use_two:
-                    fb = fields_b[s]
-                    if kj < 0:
-                        rb = 0.0
-                    elif wj < 0.0:
-                        rb = fb[kj, nn]
-                    else:
-                        rb = (1.0 - wj) * fb[kj, nn] + wj * fb[kj + 1, nn]
+                    rb = _at_bracket(fields_b[s], kj, wj, nn)
                     out[s, m] = beta * ra + alpha * rb
                 else:
                     out[s, m] = ra
@@ -1311,13 +1137,13 @@ def _loop_sample_mid_3d_bracketed(
 
     nt = n_threads if n_threads > 0 else 1
     sc_buf = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
+    sc_vals = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
     sc_k = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
     sc_w = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
 
     if method_code == S_LEASTSQ:
         sc_ex = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
         sc_ey = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
-        sc_nv = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
 
         for m in prange(M):
             i = idx[m]
@@ -1328,121 +1154,24 @@ def _loop_sample_mid_3d_bracketed(
                 continue
             tid = get_thread_id()
             buf = sc_buf[tid]
-            ex = sc_ex[tid]
-            ey = sc_ey[tid]
-            kl = sc_k[tid]
-            wl = sc_w[tid]
-            nv_buf = sc_nv[tid]
-
+            vals = sc_vals[tid]
             count = _collect_neighbour_nodes_into(
                 nn, node_to_elems, node_to_elems_count, elem_nodes, buf
             )
-            lon_p = lons[i]
-            lat_p = lats[i]
-            z_p = zs[i]
-            z0 = np.cos(lat_p * DEG2R) * SLM
-            if z0 < 1.0:
-                z0 = 1.0
-
-            kp = -2
-            wp = -1.0
-            for j in range(count):
-                nd = buf[j]
-                dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
-                ex[j] = dlon * z0
-                ey[j] = (nodes_lat[nd] - lat_p) * SLM
-                d_nd = node_depths[nd]
-                if z_p < d_nd:
-                    if kp == -2:
-                        kp, wp = _mid_z_bracket(z_mids, z_p)
-                    kl[j] = kp
-                    wl[j] = wp
-                else:
-                    kl[j], wl[j] = _deep_bracket(z_mids, d_nd, held, nd)
-
-            mat_ok = False
-            b11 = 0.0; b12 = 0.0; b13 = 0.0; inv = 0.0
-            if count >= 3:
-                a11 = 0.0; a12 = 0.0; a13 = 0.0
-                a22 = 0.0; a23 = 0.0; a33 = 0.0
-                for j in range(count):
-                    x = ex[j]
-                    y = ey[j]
-                    a11 += 1.0
-                    a12 += x
-                    a13 += y
-                    a22 += x * x
-                    a23 += x * y
-                    a33 += y * y
-                a21 = a12; a31 = a13; a32 = a23
-                det = (a11 * a22 * a33
-                       + a12 * a23 * a31
-                       + a13 * a21 * a32
-                       - a13 * a22 * a31
-                       - a12 * a21 * a33
-                       - a11 * a23 * a32)
-                if not (abs(det) < 1e-12 or abs(det) < 1e-12 * abs(a11 * a22 * a33)):
-                    inv = 1.0 / abs(det)
-                    b11 = a22 * a33 - a23 * a32
-                    b12 = a13 * a32 - a12 * a33
-                    b13 = a12 * a23 - a13 * a22
-                    mat_ok = True
-
+            ex = sc_ex[tid]
+            ey = sc_ey[tid]
+            fit = _ring_fit(
+                buf, count, lons[i], lats[i], nodes_lon, nodes_lat, ex, ey)
+            kl = sc_k[tid]
+            wl = sc_w[tid]
+            _node_brackets(buf, count, zs[i], node_depths, z_mids, held,
+                           kl, wl)
             for s in range(S):
-                fa = fields_a[s]
-                all_fin = True
-                f0 = 0.0; f1 = 0.0; f2 = 0.0
-                for j in range(count):
-                    nd = buf[j]
-                    kj = kl[j]
-                    wj = wl[j]
-                    if kj < 0:
-                        val = 0.0
-                    elif wj < 0.0:
-                        val = fa[kj, nd]
-                    else:
-                        val = (1.0 - wj) * fa[kj, nd] + wj * fa[kj + 1, nd]
-                    nv_buf[j] = val
-                    if np.isfinite(val):
-                        f0 += val
-                        f1 += val * ex[j]
-                        f2 += val * ey[j]
-                    else:
-                        all_fin = False
-                if count < 3:
-                    ra = nv_buf[0]
-                elif all_fin:
-                    ra = (b11 * f0 + b12 * f1 + b13 * f2) * inv if mat_ok else nv_buf[0]
-                else:
-                    ra = _leastsq_from_coords(nv_buf, ex, ey, count)
-
+                ra = _fit_at_brackets(fields_a[s], buf, kl, wl, ex, ey,
+                                      count, fit, vals)
                 if use_two:
-                    fb = fields_b[s]
-                    all_fin_b = True
-                    f0b = 0.0; f1b = 0.0; f2b = 0.0
-                    for j in range(count):
-                        nd = buf[j]
-                        kj = kl[j]
-                        wj = wl[j]
-                        if kj < 0:
-                            val = 0.0
-                        elif wj < 0.0:
-                            val = fb[kj, nd]
-                        else:
-                            val = (1.0 - wj) * fb[kj, nd] + wj * fb[kj + 1, nd]
-                        nv_buf[j] = val
-                        if np.isfinite(val):
-                            f0b += val
-                            f1b += val * ex[j]
-                            f2b += val * ey[j]
-                        else:
-                            all_fin_b = False
-                    if count < 3:
-                        rb = nv_buf[0]
-                    elif all_fin_b:
-                        rb = (b11 * f0b + b12 * f1b + b13 * f2b) * inv if mat_ok else nv_buf[0]
-                    else:
-                        rb = _leastsq_from_coords(nv_buf, ex, ey, count)
+                    rb = _fit_at_brackets(fields_b[s], buf, kl, wl, ex, ey,
+                                          count, fit, vals)
                     out[s, m] = beta * ra + alpha * rb
                 else:
                     out[s, m] = ra
@@ -1452,15 +1181,14 @@ def _loop_sample_mid_3d_bracketed(
         mv = elem_nodes.shape[1]
         if mv < 1:
             mv = 1
-        sc_verts = np.empty((nt, mv), dtype=np.int32)
-        sc_vx = np.empty((nt, mv), dtype=np.float64)
-        sc_vy = np.empty((nt, mv), dtype=np.float64)
-        sc_bidx = np.empty((nt, 4), dtype=np.int32)
-        sc_bw = np.empty((nt, 4), dtype=np.float64)
-        # Slot 0 holds nearest node; slots 1..4 hold stencil vertices
-        sc_nds = np.empty((nt, 5), dtype=np.int32)
-        sc_bk = np.empty((nt, 5), dtype=np.int32)
-        sc_bwl = np.empty((nt, 5), dtype=np.float64)
+        sc_verts = np.empty((nt, mv + _ROW_GAP), dtype=np.int32)
+        sc_vx = np.empty((nt, mv + _ROW_GAP), dtype=np.float64)
+        sc_vy = np.empty((nt, mv + _ROW_GAP), dtype=np.float64)
+        sc_bidx = np.empty((nt, 4 + _ROW_GAP), dtype=np.int32)
+        sc_bw = np.empty((nt, 4 + _ROW_GAP), dtype=np.float64)
+        # Slot 0 holds the nearest node; slots 1..4 hold the stencil vertices
+        sc_nds = np.empty((nt, 5 + _ROW_GAP), dtype=np.int32)
+        slots = np.arange(1, 5)
 
         for m in prange(M):
             i = idx[m]
@@ -1471,118 +1199,32 @@ def _loop_sample_mid_3d_bracketed(
                 continue
             tid = get_thread_id()
             buf = sc_buf[tid]
-            bidx = sc_bidx[tid]
-            bw = sc_bw[tid]
-            nds = sc_nds[tid]
-            bk = sc_bk[tid]
-            bwl = sc_bwl[tid]
-
+            vals = sc_vals[tid]
             count = _collect_neighbour_nodes_into(
                 nn, node_to_elems, node_to_elems_count, elem_nodes, buf
             )
+            bidx = sc_bidx[tid]
+            bw = sc_bw[tid]
+            nds = sc_nds[tid]
             nv = _find_bary_stencil(
                 lons[i], lats[i], nn, buf, count,
                 nodes_lon, nodes_lat,
                 elem_nodes, node_to_elems, node_to_elems_count,
                 sc_verts[tid], sc_vx[tid], sc_vy[tid], bidx, bw,
             )
-            z_p = zs[i]
             nds[0] = buf[0]
-            n_eval = 1 + nv
             for vi in range(nv):
                 nds[1 + vi] = buf[bidx[vi]]
-
-            kp = -2
-            wp = -1.0
-            for t in range(n_eval):
-                nd = nds[t]
-                d_nd = node_depths[nd]
-                if z_p < d_nd:
-                    if kp == -2:
-                        kp, wp = _mid_z_bracket(z_mids, z_p)
-                    bk[t] = kp
-                    bwl[t] = wp
-                else:
-                    bk[t], bwl[t] = _deep_bracket(z_mids, d_nd, held, nd)
-
+            kl = sc_k[tid]
+            wl = sc_w[tid]
+            _node_brackets(nds, 1 + nv, zs[i], node_depths, z_mids, held,
+                           kl, wl)
             for s in range(S):
-                fa = fields_a[s]
-                k0 = bk[0]; w0 = bwl[0]; nd0 = nds[0]
-                if k0 < 0:
-                    fb_a = 0.0
-                elif w0 < 0.0:
-                    fb_a = fa[k0, nd0]
-                else:
-                    fb_a = (1.0 - w0) * fa[k0, nd0] + w0 * fa[k0 + 1, nd0]
-
-                if nv == 4:
-                    acc = 0.0
-                    ok = True
-                    for vi in range(4):
-                        kt = bk[1 + vi]; wt = bwl[1 + vi]; ndt = nds[1 + vi]
-                        if kt < 0:
-                            vv = 0.0
-                        elif wt < 0.0:
-                            vv = fa[kt, ndt]
-                        else:
-                            vv = (1.0 - wt) * fa[kt, ndt] + wt * fa[kt + 1, ndt]
-                        if not np.isfinite(vv):
-                            ok = False
-                            break
-                        acc += bw[vi] * vv
-                    ra = acc if ok else fb_a
-                elif nv == 3:
-                    kt = bk[1]; wt = bwl[1]; ndt = nds[1]
-                    v0 = 0.0 if kt < 0 else (fa[kt, ndt] if wt < 0.0 else (1.0 - wt) * fa[kt, ndt] + wt * fa[kt + 1, ndt])
-                    kt = bk[2]; wt = bwl[2]; ndt = nds[2]
-                    v1 = 0.0 if kt < 0 else (fa[kt, ndt] if wt < 0.0 else (1.0 - wt) * fa[kt, ndt] + wt * fa[kt + 1, ndt])
-                    kt = bk[3]; wt = bwl[3]; ndt = nds[3]
-                    v2 = 0.0 if kt < 0 else (fa[kt, ndt] if wt < 0.0 else (1.0 - wt) * fa[kt, ndt] + wt * fa[kt + 1, ndt])
-                    if np.isfinite(v0) and np.isfinite(v1) and np.isfinite(v2):
-                        ra = bw[0] * v0 + bw[1] * v1 + bw[2] * v2
-                    else:
-                        ra = fb_a
-                else:
-                    ra = fb_a
-
+                _values_at_brackets(fields_a[s], nds, kl, wl, 1 + nv, vals)
+                ra = _blend_stencil(vals, slots, bw, nv)
                 if use_two:
-                    fb = fields_b[s]
-                    if k0 < 0:
-                        fb_b = 0.0
-                    elif w0 < 0.0:
-                        fb_b = fb[k0, nd0]
-                    else:
-                        fb_b = (1.0 - w0) * fb[k0, nd0] + w0 * fb[k0 + 1, nd0]
-
-                    if nv == 4:
-                        acc = 0.0
-                        ok = True
-                        for vi in range(4):
-                            kt = bk[1 + vi]; wt = bwl[1 + vi]; ndt = nds[1 + vi]
-                            if kt < 0:
-                                vv = 0.0
-                            elif wt < 0.0:
-                                vv = fb[kt, ndt]
-                            else:
-                                vv = (1.0 - wt) * fb[kt, ndt] + wt * fb[kt + 1, ndt]
-                            if not np.isfinite(vv):
-                                ok = False
-                                break
-                            acc += bw[vi] * vv
-                        rb = acc if ok else fb_b
-                    elif nv == 3:
-                        kt = bk[1]; wt = bwl[1]; ndt = nds[1]
-                        v0 = 0.0 if kt < 0 else (fb[kt, ndt] if wt < 0.0 else (1.0 - wt) * fb[kt, ndt] + wt * fb[kt + 1, ndt])
-                        kt = bk[2]; wt = bwl[2]; ndt = nds[2]
-                        v1 = 0.0 if kt < 0 else (fb[kt, ndt] if wt < 0.0 else (1.0 - wt) * fb[kt, ndt] + wt * fb[kt + 1, ndt])
-                        kt = bk[3]; wt = bwl[3]; ndt = nds[3]
-                        v2 = 0.0 if kt < 0 else (fb[kt, ndt] if wt < 0.0 else (1.0 - wt) * fb[kt, ndt] + wt * fb[kt + 1, ndt])
-                        if np.isfinite(v0) and np.isfinite(v1) and np.isfinite(v2):
-                            rb = bw[0] * v0 + bw[1] * v1 + bw[2] * v2
-                        else:
-                            rb = fb_b
-                    else:
-                        rb = fb_b
+                    _values_at_brackets(fields_b[s], nds, kl, wl, 1 + nv, vals)
+                    rb = _blend_stencil(vals, slots, bw, nv)
                     out[s, m] = beta * ra + alpha * rb
                 else:
                     out[s, m] = ra
@@ -1599,98 +1241,26 @@ def _loop_sample_mid_3d_bracketed(
             continue
         tid = get_thread_id()
         buf = sc_buf[tid]
-        kl = sc_k[tid]
-        wl = sc_w[tid]
-        iw = sc_iw[tid]
-
         count = _collect_neighbour_nodes_into(
             nn, node_to_elems, node_to_elems_count, elem_nodes, buf
         )
-        lon_p = lons[i]
-        lat_p = lats[i]
-        z_p = zs[i]
-        z0 = np.cos(lat_p * DEG2R) * SLM
-        if z0 < 1.0:
-            z0 = 1.0
-
-        coinc_j = -1
-        for j in range(count):
-            nd = buf[j]
-            dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
-            dx = dlon * z0
-            dy = (nodes_lat[nd] - lat_p) * SLM
-            d2 = dx * dx + dy * dy
-            if d2 < 1e-12:
-                coinc_j = j
-                break
-            iw[j] = 1.0 / d2
-
-        if coinc_j >= 0:
-            nd = buf[coinc_j]
-            d_nd = node_depths[nd]
-            if z_p < d_nd:
-                kc, wc = _mid_z_bracket(z_mids, z_p)
-            else:
-                kc, wc = _deep_bracket(z_mids, d_nd, held, nd)
-            for s in range(S):
-                fa = fields_a[s]
-                ra = 0.0 if kc < 0 else (fa[kc, nd] if wc < 0.0 else (1.0 - wc) * fa[kc, nd] + wc * fa[kc + 1, nd])
-                if use_two:
-                    fb = fields_b[s]
-                    rb = 0.0 if kc < 0 else (fb[kc, nd] if wc < 0.0 else (1.0 - wc) * fb[kc, nd] + wc * fb[kc + 1, nd])
-                    out[s, m] = beta * ra + alpha * rb
-                else:
-                    out[s, m] = ra
-            continue
-
-        kp = -2
-        wp = -1.0
-        for j in range(count):
-            nd = buf[j]
-            d_nd = node_depths[nd]
-            if z_p < d_nd:
-                if kp == -2:
-                    kp, wp = _mid_z_bracket(z_mids, z_p)
-                kl[j] = kp
-                wl[j] = wp
-            else:
-                kl[j], wl[j] = _deep_bracket(z_mids, d_nd, held, nd)
-
+        iw = sc_iw[tid]
+        coinc = _inverse_distances(buf, count, lons[i], lats[i],
+                                   nodes_lon, nodes_lat, iw)
+        if coinc >= 0:
+            # on a node: its value alone, finite or not (without a
+            # weight the value of the first node is returned)
+            buf[0] = buf[coinc]
+            count = 1
+            iw[0] = 0.0
+        kl = sc_k[tid]
+        wl = sc_w[tid]
+        _node_brackets(buf, count, zs[i], node_depths, z_mids, held,
+                       kl, wl)
         for s in range(S):
-            fa = fields_a[s]
-            sum_w = 0.0
-            sum_wv = 0.0
-            fb_a = 0.0
-            for j in range(count):
-                nd = buf[j]
-                kj = kl[j]; wj = wl[j]
-                val = 0.0 if kj < 0 else (fa[kj, nd] if wj < 0.0 else (1.0 - wj) * fa[kj, nd] + wj * fa[kj + 1, nd])
-                if j == 0:
-                    fb_a = val
-                if not np.isfinite(val):
-                    continue
-                w = iw[j]
-                sum_w += w
-                sum_wv += w * val
-            ra = fb_a if sum_w < 1e-30 else (sum_wv / sum_w)
-
+            ra = _idw_at_brackets(fields_a[s], buf, kl, wl, iw, count)
             if use_two:
-                fb = fields_b[s]
-                sum_wb = 0.0
-                sum_wvb = 0.0
-                fb_b = 0.0
-                for j in range(count):
-                    nd = buf[j]
-                    kj = kl[j]; wj = wl[j]
-                    val = 0.0 if kj < 0 else (fb[kj, nd] if wj < 0.0 else (1.0 - wj) * fb[kj, nd] + wj * fb[kj + 1, nd])
-                    if j == 0:
-                        fb_b = val
-                    if not np.isfinite(val):
-                        continue
-                    w = iw[j]
-                    sum_wb += w
-                    sum_wvb += w * val
-                rb = fb_b if sum_wb < 1e-30 else (sum_wvb / sum_wb)
+                rb = _idw_at_brackets(fields_b[s], buf, kl, wl, iw, count)
                 out[s, m] = beta * ra + alpha * rb
             else:
                 out[s, m] = ra
@@ -1716,8 +1286,6 @@ def _loop_sample_2d_bracketed(
     n_threads: int,
 ) -> None:
     """Fused parallel 2-D bracketed sampler over ``idx``."""
-    SLM = 111120.0
-    DEG2R = 0.017453292519943295
     S = len(fields_a)
     M = idx.shape[0]
     beta = 1.0 - alpha
@@ -1741,11 +1309,11 @@ def _loop_sample_2d_bracketed(
 
     nt = n_threads if n_threads > 0 else 1
     sc_buf = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
+    sc_vals = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
 
     if method_code == S_LEASTSQ:
         sc_ex = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
         sc_ey = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
-        sc_nv = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
 
         for m in prange(M):
             i = idx[m]
@@ -1756,92 +1324,18 @@ def _loop_sample_2d_bracketed(
                 continue
             tid = get_thread_id()
             buf = sc_buf[tid]
-            ex = sc_ex[tid]
-            ey = sc_ey[tid]
-            nv_buf = sc_nv[tid]
-
+            vals = sc_vals[tid]
             count = _collect_neighbour_nodes_into(
                 nn, node_to_elems, node_to_elems_count, elem_nodes, buf
             )
-            lon_p = lons[i]
-            lat_p = lats[i]
-            z0 = np.cos(lat_p * DEG2R) * SLM
-            if z0 < 1.0:
-                z0 = 1.0
-
-            for j in range(count):
-                nd = buf[j]
-                dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
-                ex[j] = dlon * z0
-                ey[j] = (nodes_lat[nd] - lat_p) * SLM
-
-            mat_ok = False
-            b11 = 0.0; b12 = 0.0; b13 = 0.0; inv = 0.0
-            if count >= 3:
-                a11 = 0.0; a12 = 0.0; a13 = 0.0
-                a22 = 0.0; a23 = 0.0; a33 = 0.0
-                for j in range(count):
-                    x = ex[j]
-                    y = ey[j]
-                    a11 += 1.0
-                    a12 += x
-                    a13 += y
-                    a22 += x * x
-                    a23 += x * y
-                    a33 += y * y
-                a21 = a12; a31 = a13; a32 = a23
-                det = (a11 * a22 * a33
-                       + a12 * a23 * a31
-                       + a13 * a21 * a32
-                       - a13 * a22 * a31
-                       - a12 * a21 * a33
-                       - a11 * a23 * a32)
-                if not (abs(det) < 1e-12 or abs(det) < 1e-12 * abs(a11 * a22 * a33)):
-                    inv = 1.0 / abs(det)
-                    b11 = a22 * a33 - a23 * a32
-                    b12 = a13 * a32 - a12 * a33
-                    b13 = a12 * a23 - a13 * a22
-                    mat_ok = True
-
+            ex = sc_ex[tid]
+            ey = sc_ey[tid]
+            fit = _ring_fit(
+                buf, count, lons[i], lats[i], nodes_lon, nodes_lat, ex, ey)
             for s in range(S):
-                fa = fields_a[s]
-                all_fin = True
-                f0 = 0.0; f1 = 0.0; f2 = 0.0
-                for j in range(count):
-                    val = fa[buf[j]]
-                    nv_buf[j] = val
-                    if np.isfinite(val):
-                        f0 += val
-                        f1 += val * ex[j]
-                        f2 += val * ey[j]
-                    else:
-                        all_fin = False
-                if count < 3:
-                    ra = nv_buf[0]
-                elif all_fin:
-                    ra = (b11 * f0 + b12 * f1 + b13 * f2) * inv if mat_ok else nv_buf[0]
-                else:
-                    ra = _leastsq_from_coords(nv_buf, ex, ey, count)
-
+                ra = _fit_at_nodes(fields_a[s], buf, ex, ey, count, fit, vals)
                 if use_two:
-                    fb = fields_b[s]
-                    all_fin_b = True
-                    f0b = 0.0; f1b = 0.0; f2b = 0.0
-                    for j in range(count):
-                        val = fb[buf[j]]
-                        nv_buf[j] = val
-                        if np.isfinite(val):
-                            f0b += val
-                            f1b += val * ex[j]
-                            f2b += val * ey[j]
-                        else:
-                            all_fin_b = False
-                    if count < 3:
-                        rb = nv_buf[0]
-                    elif all_fin_b:
-                        rb = (b11 * f0b + b12 * f1b + b13 * f2b) * inv if mat_ok else nv_buf[0]
-                    else:
-                        rb = _leastsq_from_coords(nv_buf, ex, ey, count)
+                    rb = _fit_at_nodes(fields_b[s], buf, ex, ey, count, fit, vals)
                     out[s, m] = beta * ra + alpha * rb
                 else:
                     out[s, m] = ra
@@ -1851,11 +1345,14 @@ def _loop_sample_2d_bracketed(
         mv = elem_nodes.shape[1]
         if mv < 1:
             mv = 1
-        sc_verts = np.empty((nt, mv), dtype=np.int32)
-        sc_vx = np.empty((nt, mv), dtype=np.float64)
-        sc_vy = np.empty((nt, mv), dtype=np.float64)
-        sc_bidx = np.empty((nt, 4), dtype=np.int32)
-        sc_bw = np.empty((nt, 4), dtype=np.float64)
+        sc_verts = np.empty((nt, mv + _ROW_GAP), dtype=np.int32)
+        sc_vx = np.empty((nt, mv + _ROW_GAP), dtype=np.float64)
+        sc_vy = np.empty((nt, mv + _ROW_GAP), dtype=np.float64)
+        sc_bidx = np.empty((nt, 4 + _ROW_GAP), dtype=np.int32)
+        sc_bw = np.empty((nt, 4 + _ROW_GAP), dtype=np.float64)
+        # Slot 0 holds the nearest node; slots 1..4 hold the stencil vertices
+        sc_nds = np.empty((nt, 5 + _ROW_GAP), dtype=np.int32)
+        slots = np.arange(1, 5)
 
         for m in prange(M):
             i = idx[m]
@@ -1866,66 +1363,28 @@ def _loop_sample_2d_bracketed(
                 continue
             tid = get_thread_id()
             buf = sc_buf[tid]
-            bidx = sc_bidx[tid]
-            bw = sc_bw[tid]
-
+            vals = sc_vals[tid]
             count = _collect_neighbour_nodes_into(
                 nn, node_to_elems, node_to_elems_count, elem_nodes, buf
             )
+            bidx = sc_bidx[tid]
+            bw = sc_bw[tid]
+            nds = sc_nds[tid]
             nv = _find_bary_stencil(
                 lons[i], lats[i], nn, buf, count,
                 nodes_lon, nodes_lat,
                 elem_nodes, node_to_elems, node_to_elems_count,
                 sc_verts[tid], sc_vx[tid], sc_vy[tid], bidx, bw,
             )
-            nd0 = buf[0]
+            nds[0] = buf[0]
+            for vi in range(nv):
+                nds[1 + vi] = buf[bidx[vi]]
             for s in range(S):
-                fa = fields_a[s]
-                fb_a = fa[nd0]
-                if nv == 4:
-                    acc = 0.0
-                    ok = True
-                    for vi in range(4):
-                        vv = fa[buf[bidx[vi]]]
-                        if not np.isfinite(vv):
-                            ok = False
-                            break
-                        acc += bw[vi] * vv
-                    ra = acc if ok else fb_a
-                elif nv == 3:
-                    v0 = fa[buf[bidx[0]]]
-                    v1 = fa[buf[bidx[1]]]
-                    v2 = fa[buf[bidx[2]]]
-                    if np.isfinite(v0) and np.isfinite(v1) and np.isfinite(v2):
-                        ra = bw[0] * v0 + bw[1] * v1 + bw[2] * v2
-                    else:
-                        ra = fb_a
-                else:
-                    ra = fb_a
-
+                _values_at_nodes(fields_a[s], nds, 1 + nv, vals)
+                ra = _blend_stencil(vals, slots, bw, nv)
                 if use_two:
-                    fb = fields_b[s]
-                    fb_b = fb[nd0]
-                    if nv == 4:
-                        acc = 0.0
-                        ok = True
-                        for vi in range(4):
-                            vv = fb[buf[bidx[vi]]]
-                            if not np.isfinite(vv):
-                                ok = False
-                                break
-                            acc += bw[vi] * vv
-                        rb = acc if ok else fb_b
-                    elif nv == 3:
-                        v0 = fb[buf[bidx[0]]]
-                        v1 = fb[buf[bidx[1]]]
-                        v2 = fb[buf[bidx[2]]]
-                        if np.isfinite(v0) and np.isfinite(v1) and np.isfinite(v2):
-                            rb = bw[0] * v0 + bw[1] * v1 + bw[2] * v2
-                        else:
-                            rb = fb_b
-                    else:
-                        rb = fb_b
+                    _values_at_nodes(fields_b[s], nds, 1 + nv, vals)
+                    rb = _blend_stencil(vals, slots, bw, nv)
                     out[s, m] = beta * ra + alpha * rb
                 else:
                     out[s, m] = ra
@@ -1942,67 +1401,22 @@ def _loop_sample_2d_bracketed(
             continue
         tid = get_thread_id()
         buf = sc_buf[tid]
-        iw = sc_iw[tid]
-
         count = _collect_neighbour_nodes_into(
             nn, node_to_elems, node_to_elems_count, elem_nodes, buf
         )
-        lon_p = lons[i]
-        lat_p = lats[i]
-        z0 = np.cos(lat_p * DEG2R) * SLM
-        if z0 < 1.0:
-            z0 = 1.0
-
-        coinc_j = -1
-        for j in range(count):
-            nd = buf[j]
-            dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
-            dx = dlon * z0
-            dy = (nodes_lat[nd] - lat_p) * SLM
-            d2 = dx * dx + dy * dy
-            if d2 < 1e-12:
-                coinc_j = j
-                break
-            iw[j] = 1.0 / d2
-
-        if coinc_j >= 0:
-            nd = buf[coinc_j]
-            for s in range(S):
-                ra = fields_a[s][nd]
-                if use_two:
-                    rb = fields_b[s][nd]
-                    out[s, m] = beta * ra + alpha * rb
-                else:
-                    out[s, m] = ra
-            continue
-
+        iw = sc_iw[tid]
+        coinc = _inverse_distances(buf, count, lons[i], lats[i],
+                                   nodes_lon, nodes_lat, iw)
+        if coinc >= 0:
+            # on a node: its value alone, finite or not (without a
+            # weight the value of the first node is returned)
+            buf[0] = buf[coinc]
+            count = 1
+            iw[0] = 0.0
         for s in range(S):
-            fa = fields_a[s]
-            sum_w = 0.0
-            sum_wv = 0.0
-            fb_a = fa[buf[0]]
-            for j in range(count):
-                val = fa[buf[j]]
-                if not np.isfinite(val):
-                    continue
-                w = iw[j]
-                sum_w += w
-                sum_wv += w * val
-            ra = fb_a if sum_w < 1e-30 else (sum_wv / sum_w)
-
+            ra = _idw_at_nodes(fields_a[s], buf, iw, count)
             if use_two:
-                fb = fields_b[s]
-                sum_wb = 0.0
-                sum_wvb = 0.0
-                fb_b = fb[buf[0]]
-                for j in range(count):
-                    val = fb[buf[j]]
-                    if not np.isfinite(val):
-                        continue
-                    w = iw[j]
-                    sum_wb += w
-                    sum_wvb += w * val
-                rb = fb_b if sum_wb < 1e-30 else (sum_wvb / sum_wb)
+                rb = _idw_at_nodes(fields_b[s], buf, iw, count)
                 out[s, m] = beta * ra + alpha * rb
             else:
                 out[s, m] = ra
@@ -2206,10 +1620,10 @@ def sample_field(
     Notes
     -----
     Source-data NaNs (decoded ``_FillValue`` / masked cells, e.g. below-bottom
-    padding) are FILTERED from the horizontal stencils (2026-08-16, review
-    finding of 2026-06-05): leastsq skips non-finite neighbours and needs
-    >= 3 finite points (else nearest fallback), idw skips them (>= 1), a
-    barycentric containing-element with a non-finite vertex falls back to
+    padding) are FILTERED from the horizontal stencils: leastsq skips
+    non-finite neighbours and needs >= 3 finite points (else nearest
+    fallback), idw skips them (>= 1), a barycentric containing-element
+    with a non-finite vertex falls back to
     the nearest value.  The nearest value itself is returned RAW — if the
     particle's own node carries fill, the honest answer is that fill.
     All-finite stencils are bit-identical to the unfiltered path.
