@@ -429,7 +429,7 @@ def _tide_lines(config, mesh, ds, resolved, seeds=None):
     import os
 
     from ..engine.harmonics import info_lines, load_run_harmonics
-    from ..readers import time_axis_epoch
+    from ..readers import run_axis, time_axis_epoch
     from ..statistics.config import _info_steps
     path = config.data.inicloud
     if seeds is None and path and os.path.isfile(path):
@@ -437,7 +437,7 @@ def _tide_lines(config, mesh, ds, resolved, seeds=None):
         seeds = read_seeds_with_release(path)
     source = load_run_harmonics(config, mesh, resolved, time_axis_epoch(ds))
     return info_lines(source, None if seeds is None else tuple(seeds[:2]),
-                      dt=_info_steps(config, ds)[1], warn=False)
+                      dt=_info_steps(config, ds)[1], record_dt=run_axis(config, ds)[1], warn=False)
 
 
 def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):

@@ -403,12 +403,22 @@ def _long_step(source: HarmonicSource, dt: Optional[float]) -> Optional[str]:
             "follows the tide well")
 
 
+def _own_tides(source: HarmonicSource, record_dt: Optional[float]) -> Optional[str]:
+    """The warning about files whose records are close enough to hold the tide of the model itself, or None."""
+    if not record_dt or abs(record_dt) >= 86400.0:
+        return None
+    return (f"modules.{source.use.module}: the files have a record every {abs(record_dt) / 3600.0:.3g} h, so a tide of "
+            "the model itself would be in them and count twice here; look at the sea level or the current of the "
+            "files at a place on the shelf over two days: with two highs a day, or one, leave the section out")
+
+
 def info_lines(source: Optional[HarmonicSource], particles=None, *, dt: Optional[float],
-               warn: bool) -> List[str]:
+               record_dt: Optional[float], warn: bool) -> List[str]:
     """The ``Tides`` block of ``kelp info`` and of the run summary (empty without an atlas).
 
-    ``particles``: the geographic ``(lon, lat)`` of the release (None: not said).  The warning about
-    a long step is a ``UserWarning`` with ``warn``, else a line of the block.
+    ``particles``: the geographic ``(lon, lat)`` of the release (None: not said); ``record_dt``: the
+    seconds between two records of the files (None: unknown).  The warnings (files that can hold the tide
+    of the model, a long step) are ``UserWarning`` with ``warn``, else lines of the block.
     """
     if source is None:
         return []
@@ -432,11 +442,11 @@ def info_lines(source: Optional[HarmonicSource], particles=None, *, dt: Optional
                         "there the tide of the nearest one, up to "
                         f"{source.borrowed_from(lon, lat).max() / 1e3:.0f} km away)")
                      + (f", {ice} below an ice shelf" if ice else ""))
-    text = _long_step(source, dt)
-    if text is not None and warn:
-        warnings.warn(text, UserWarning, stacklevel=2)
-    elif text is not None:
-        lines.append(f"  warning: {text}")
+    for text in (_own_tides(source, record_dt), _long_step(source, dt)):
+        if text is not None and warn:
+            warnings.warn(text, UserWarning, stacklevel=2)
+        elif text is not None:
+            lines.append(f"  warning: {text}")
     return lines
 
 

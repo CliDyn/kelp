@@ -63,6 +63,7 @@ A complete file with vertical mixing and samples: `examples/config_roms.yaml`.
 - **`outside` at the end** means left through an open edge, apart from those that line counts. Report the share.
 - **Rivers** through a side are found by themselves and counted in the layout line. Rivers from above (`LwSrc`) push no particle.
 - **Modules**: `buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `oil`, `sea_ice` (`mode: two_state`, give `z_entrain`), `iceberg` run in 3-D. `buoyancy.resuspend` needs `roughness` (m) or `drag_coefficient`. Sea ice, and `lock` of an iceberg, need `uice`, `vice`, `aice`, `hice` in the files (`docs/sea_ice/more_models.md` §15); without them an iceberg takes `lock: false`.
+- **"Add tides to this run"** (`modules.tides`): most ROMS and CROCO files hold the tide already. `SSH_TIDES`, `UV_TIDES` or `POT_TIDES` in `CPP_options` say so; without them look at `zeta` over two days. Do not add it then (`kelp-modules`, `references/tides.md`).
 - **Vectors of the files** (wind, stress) point along the axes of the grid; sampled values are not turned.
 - **Refused keys**: `mesh.crop_bbox`, `mode.sigma_layer`, `mode.sigma_mean`, `mode.max_levels` in 3-D, `mode.w_source: file`, `mode.w_positive`, `rk45`, `temporal_reconstruction: pchip`, diffusion `em`/`m1`.
 

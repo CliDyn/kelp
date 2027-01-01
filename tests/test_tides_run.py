@@ -282,6 +282,26 @@ def test_attributes_and_info(tmp_path):
     assert not any(str(folder) in str(v) for v in a.values())
 
 
+def test_records_that_can_hold_a_tide(tmp_path):
+    """Files with several records a day hold the tide of the model, if it has one, and the run would count it
+    twice: ``kelp info`` and the run say so and name a check.  Files with a record a day pass without it."""
+    from kelp.core.config import load_config
+    from kelp.tracking import run_tracking
+    module = tides(atlas(tmp_path / "atlas"))
+    mesh, hourly = patch(tmp_path)
+    daily = sd.fesom2_flow(tmp_path / "data" / "daily.nc", mesh, sd.hourly(4) * 24, 0.0, 0.0)
+    for name, data, hours in (("hourly", hourly, 1), ("daily", daily, 24)):
+        cfg = sd.config(tmp_path / name, mesh, data, modules=module, streams=None, dt=3600.0, n_steps=2,
+                        seeds=[(10.0, 40.0)], integrator="euler")
+        text = _info(cfg)
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            with redirect_stdout(io.StringIO()):
+                run_tracking(load_config(str(cfg)))
+        said = [str(w.message) for w in seen if "two highs a day" in str(w.message)]
+        assert ("a record every 1 h" in text, len(said)) == ((True, 1) if hours == 1 else (False, 0)), (name, said)
+
+
 def test_all_constituents_by_default(tmp_path):
     """Without a list a run takes the whole folder, and says what it took and left out.  The step is judged by
     the tides that matter: M8, a hundredth of M2, asks for none of 15 minutes."""

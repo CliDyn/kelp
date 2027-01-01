@@ -7065,7 +7065,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             # the atlas of tidal currents, read once for all realizations
             from .engine.harmonics import info_lines as tide_lines, load_run_harmonics
             harmonics = load_run_harmonics(config, mesh, run_modules, time_axis_epoch(ds))
-            for line in tide_lines(harmonics, _starting_positions(init_state, mesh), dt=dt, warn=True):
+            for line in tide_lines(harmonics, _starting_positions(init_state, mesh), dt=dt,
+                                   record_dt=display_file_dt, warn=True):
                 print(line)
         # present, with their units, and readable at the start record, before a
         # module's preflight asks for the units

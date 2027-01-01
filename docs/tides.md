@@ -16,7 +16,7 @@ the current of the model.
 
 **To set up a run:**
 
-1. Make sure that the model had no tides (§1). KELP cannot see it, and with them the tide would count twice.
+1. Make sure that the model had no tides (§1). With them the tide would count twice, and KELP does not find out by itself.
 2. Get an atlas (§2). KELP does not bring one: every atlas has its own terms, and the permission is yours to get.
 3. Write the section (§3) and run `kelp info config.yaml` (§4).
 4. Run the experiment with and without the section. The difference tells how much the tide matters.
@@ -34,8 +34,12 @@ the current of the model.
 
 ## 1. When to use it
 
-- **The model has no tides.** Most global runs have none, most regional ones do. Look into the settings of the model run,
-  not into the output:
+- **The model has no tides.** Most global runs have none, most regional ones do. Two looks tell it:
+  - **The output**, when it has a record every few hours. Draw the sea level, or the current, at one place on the shelf
+    over two days. Two highs a day, or one, are the tide, whatever the settings or the header of the file say. Daily means
+    hold next to nothing of it, so they prove nothing.
+  - **The settings of the model run.** The tide can also come in with hourly data at the boundary, from a larger model that
+    has it; then none of the switches below is on.
 
 | Model | Tides are on when |
 |---|---|
@@ -45,8 +49,8 @@ the current of the model.
 | MOM6 | `TIDES = True`, or `OBC_TIDE_N_CONSTITUENTS` above 0 (open boundaries), in `MOM_parameter_doc` |
 | ICON-O | `use_tides = .TRUE.` in `&ocean_forcing_nml` |
 | FESOM-C | `key_obc = T` in `fv_run.dat` with the constituents in `Harmonics_tf` (open boundaries), or `T_potential = T` |
-| FVCOM | `OBC_ON = T` with `OBC_ELEVATION_FORCING_ON = T` in the namelist of the run (the sea level at the open boundary), or the compiler key `-DEQUI_TIDE` in `make.inc` (potential) |
-| ROMS, CROCO | the compiler keys `SSH_TIDES`, `UV_TIDES` (open boundaries) or `POT_TIDES` (potential). The output names them in its attribute `CPP_options` or `CPP-options`. A model inside a larger one can also get the tide with hourly data at its boundary, without these keys |
+| FVCOM | `OBC_ON = T` with `OBC_ELEVATION_FORCING_ON = T` in the namelist of the run (the sea level at the open boundary), or the compiler key `-DEQUI_TIDE` in `make.inc` (potential), or `NESTING_ON = T` with a larger model that has the tide. The attribute `Tidal_Forcing` of the output names the first switch alone: `TIDAL ELEVATION FORCING IS OFF!` also stands in files of a nested run that are full of tides |
+| ROMS, CROCO | the compiler keys `SSH_TIDES`, `UV_TIDES` (open boundaries) or `POT_TIDES` (potential). The output names them in its attribute `CPP_options` or `CPP-options`. |
 | Oceananigans | the script of the run: a tidal forcing or a tidal speed at its open boundaries |
 | Copernicus Marine | the manual of the product. In the merged surface currents (SMOC) `uo` and `vo` are without tides, `utotal` and `vtotal` hold them. Products for one shelf sea often hold the tide |
 | HEALPix stores | the settings of the model the store was made from |
@@ -190,6 +194,8 @@ numerics:
     min_wet_steps: 1
 ```
 
+- **warning**: with more than one record a day a tide of the model itself would be in the files, and KELP says so; do the
+  look of §1. This line comes for every such file, also when the model has no tides.
 - **warning**: a step longer than 1/12 of the shortest period follows the tide badly (about 3600 s for the half-daily
   tides, 1800 s for `m4`). A constituent counts here when its current over the mesh is at least a tenth of that of the
   strongest. The run goes on.
@@ -213,8 +219,9 @@ place in it, for the way of the model's current and the tide together and with t
 module adds the sideways current alone, and the points below do not apply. On z-levels:
 
 - Only the way of the tide counts. The current of the model has its own vertical velocity.
-- The depth used here is smooth, the bed of a run is a staircase: every cell has its own flat bed, and a step of it is a
-  wall ([vertical/bounds.md](vertical/bounds.md) §4). A particle just above the bed is stopped where the tide presses it
+- The depth used here is smooth, the bed of a run is a staircase: every cell has its own flat bed. On a coarse mesh the
+  smooth depth beside a steep slope can be twice the bed of the cell, and the share that is kept is that of the smooth one.
+  A step of the bed is a wall ([vertical/bounds.md](vertical/bounds.md) §4). A particle just above the bed is stopped where the tide presses it
   onto the bed of its cell or against a step. When the tide turns it leaves from there, so it can rise a little with
   time. In a test with M2 alone in still water, on steep triangles of a real mesh, 13 of 1000 particles rose by more than
   2 % of the depth in 14 days when they were released at nine tenths of the depth of the bed of their cell. None of the
@@ -242,7 +249,11 @@ module adds the sideways current alone, and the points below do not apply. On z-
 - **Warning: the current of the atlas is not adapted to the depth of the mesh.** The same tide moves the same water, so
   its current is faster where the water is shallower: where the mesh has 50 m and the atlas 100 m, the current should be
   twice that of the atlas, and KELP takes that of the atlas. Such places are narrow straits, banks, the shelf edge, a
-  smoothed or coarse mesh, and the water below ice shelves. Compare the depths there before you trust the speed. Near
+  smoothed or coarse mesh, and the water below ice shelves. Compare the depths there before you trust the speed.
+  This holds where the mesh is right. Where a coarse mesh is wrong, the atlas is nearer to the sea: a global mesh can have
+  1000 m on a bank that lies at 40 m, and a tide scaled to 1000 m would be far too weak there. The folder of TPXO holds the
+  depth of the atlas (`hz` in its grid file), the currents of FES2014 come without one: take a chart or a global
+  bathymetry. Near
   coasts the flow across the mesh is then not closed: particles can come closer to the coast than water would, and the
   coast rule of the run decides ([beaching.md](beaching.md)).
 

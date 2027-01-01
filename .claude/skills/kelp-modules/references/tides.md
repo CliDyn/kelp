@@ -1,11 +1,14 @@
 # `tides`: tidal currents of an atlas
 
 The guide is `docs/tides.md`, the keys `docs/configuration/module_tides.md`. It runs on every mesh
-in 2-D and 3-D, NEMO as `cgrid` and HEALPix as `dual`. Runs of FESOM-C, FVCOM, ROMS and CROCO have tides of their own as a rule: ask, and for
-ROMS and CROCO look for `SSH_TIDES`, `UV_TIDES`, `POT_TIDES` in the attribute `CPP_options` (`CPP-options`) of the files.
+in 2-D and 3-D, NEMO as `cgrid` and HEALPix as `dual`. Runs of FESOM-C, FVCOM, ROMS and CROCO have tides of their own as a rule.
 
-1. **Ask or look up whether the model run had tides** (the switch of each
-   model is in `docs/tides.md` §1, e.g. `ln_tide` for NEMO, `TIDES` for MOM6). With tides in the
+1. **Find out whether the model run had tides.** With a record every few hours look into the files: the sea level or the
+   current at one place on the shelf over two days. Two highs a day, or one, are the tide: do not add the section, and
+   tell the owner. With daily means the files do not show it: ask, or look up the switch of the model (`docs/tides.md` §1,
+   e.g. `ln_tide` for NEMO, `TIDES` for MOM6). A header proves tides and never their absence: `SSH_TIDES`, `UV_TIDES`,
+   `POT_TIDES` in `CPP_options` of ROMS and CROCO mean tides, but `Tidal_Forcing: ... OFF` of FVCOM also stands in nested
+   runs full of tides. KELP warns for every file with several records a day; it does not look itself. With tides in the
    model and output every few hours the section would count them twice. Daily means hold only a few per cent of the
    daily and shorter tides, so the section is a fair approximation there; then write `constituents` out without `mf mm
    msf mtm msqm ssa sa`, which such means keep.
@@ -35,8 +38,10 @@ modules:
    the ellipse is taken for drift. 12.42 h is not enough: the daily tide is then half-way round.
 8. A configuration to copy: `examples/config_tides.yaml`.
 9. **Warn the owner that the speed is not adapted to the depth of the mesh.** Where the mesh is shallower or deeper than
-   the atlas (straits, banks, the shelf edge, coarse meshes, below ice shelves) the true current is faster or slower by
-   the ratio of the depths. Compare the depths where the result hangs on it.
+   the atlas (straits, banks, the shelf edge, coarse meshes, below ice shelves) the two do not fit: the current of the
+   same tide goes with one over the depth. Compare the depths where the result hangs on it, and say which one is right. Is
+   the mesh right, the true current differs from the atlas by about the ratio of the depths. Is a coarse mesh wrong (a
+   bank it does not have), the atlas is nearer to the sea: do not scale.
 10. With `buoyancy.resuspend` and `iceberg` the tide is in the stress on the bed and in the water around the berg. Set
    `slip_background` of a berg without the tides then.
 11. **Say what the sum cannot do.** A model with tides has another slow current too, in shallow seas above all. There the
@@ -47,7 +52,8 @@ modules:
 
 ## Near a coast: what the owner has to know and choose
 
-KELP does not change the coast rule by itself when `tides` is on, and prints nothing about it. So say it before the run.
+KELP does not change the coast rule by itself when `tides` is on. `kelp info` says nothing about it, and the hint that a
+run prints at its end for particles that are `outside` does not name the tide. So say it before the run.
 
 **What to tell the owner, in plain words:** "The atlas does not know the coastline of your model. Near land its current
 can push a particle onto land. KELP then ends that particle there, and it is missing in everything after. On real grids
@@ -70,6 +76,9 @@ who has already set `numerics.beaching` keeps that.
   counted as `beached`. Say so, and keep the region so large that few reach its edge. On C-grids the open edge stays open.
 - **On these meshes the current alone loses particles at the coast as well.** With the setting those stay too, so give
   the run without tides the same setting, or the two cannot be compared.
+- **A particle that is held at the coast stands still until a step leads it away.** Residence times at the shore come out
+  too long with the first setting. In a test with releases within 30 km of a coast, 3 days, particles stood still for 13 %
+  of the time (median), the worst for half of it; without the tide for 44 %. Name this beside a residence time.
 - A step longer than a cell can still end as `outside`: make `numerics.dt` smaller.
 - `on_missing` is another question: it says which tide holds where the atlas has land, not what happens at the coast.
 - **After the run** count `outside` and `beached` by the distance of the release from land, and give the numbers with the

@@ -1264,8 +1264,9 @@ modules:
 
 Many ocean models run without tides, and daily means hold only a few per cent of the daily and half-daily ones. The module \conf{tides} (id~42) adds the
 tidal current of an atlas to the current of a run on FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix or a C-grid. Its source has no records: the constants of the atlas are
-summed at the place and the time of every stage of the integrator. The model must not contain tides of its own, which
-KELP cannot check.
+summed at the place and the time of every stage of the integrator. The model must not contain tides of its own.
+KELP warns when the files have more than one record a day, since such files would hold them; the look at the sea level
+over two days is left to the user.
 
 \subsection{Sum of the constituents}\label{sec:surf-tides-sum}
 
