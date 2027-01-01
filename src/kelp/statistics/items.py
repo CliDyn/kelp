@@ -44,7 +44,7 @@ per-particle summary and the event rows carry no weight.
 from __future__ import annotations
 
 import math
-from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -53,7 +53,9 @@ from ..core.particles import (MOBILE_STATUSES, ParticleStatus, StatusReason, in_
 from ..engine.status import declared_codes
 from . import clock as _clock
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
-                   StepView, StreamSpec, njit, prange, register_item, scatter_add)
+                   StepView, StreamSpec, _coord_dims, _n_classes, _n_cohorts,
+                   _n_groups, _scatter_weights, _strides, _weighted, njit, prange, register_item,
+                   scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec, snapshot_steps, status_codes
 from .grids import DerivedLabels, band_label, boxes_label, label_layer
@@ -212,6 +214,7 @@ def reason_lut(codes: Sequence[int]) -> np.ndarray:
     lut[np.asarray(codes, dtype=np.int64)] = np.arange(len(codes), dtype=np.int64)
     return lut
 
+
 #: The dim each coordinate of a binned item belongs to (cohort table columns: ``cohort``).
 _COORD_DIM = {"cell_lon": "cell", "cell_lat": "cell", "pixel": "cell",
               "label": "label", "label_name": "label",
@@ -223,81 +226,6 @@ _COORD_DIM = {"cell_lon": "cell", "cell_lat": "cell", "pixel": "cell",
               "ages_days": "snapshot_age", "end_state": "end_state"}
 
 
-def _n_groups(inputs: ResolvedInputs, name: str) -> int:
-    vals = (getattr(inputs, "groups", None) or {}).get("values")
-    if vals is None:
-        raise ValueError(f"statistics item {name!r}: by: group needs statistics.groups "
-                         "(no group values)")
-    return int(np.asarray(vals).shape[0])
-
-
-def _group_values(inputs: ResolvedInputs, name: str) -> np.ndarray:
-    vals = (getattr(inputs, "groups", None) or {}).get("values")
-    if vals is None:
-        raise ValueError(f"statistics item {name!r}: by: group needs statistics.groups "
-                         "(no group values)")
-    return np.array(vals, dtype=np.int32, copy=True)
-
-
-def _require_group(name: str, ctx: RunContext) -> np.ndarray:
-    g = ctx.group
-    if g is None or np.shape(g) != (int(ctx.n_particles),):
-        got = "none" if g is None else f"the shape {np.shape(g)}"
-        raise ValueError(f"statistics item {name!r}: by: group needs the group index of the "
-                         f"call's {int(ctx.n_particles)} particles in the run context "
-                         f"(RunContext.group), got {got}; valid: build the set with "
-                         "statistics.groups")
-    return g
-
-
-def _n_classes(inputs: ResolvedInputs, name: str) -> int:
-    k = int(getattr(inputs, "n_classes", 0) or 0)
-    if k < 2:
-        raise ValueError(f"statistics item {name!r}: by: class needs statistics.classes "
-                         "(no class count)")
-    return k
-
-
-def _class_values(inputs: ResolvedInputs, name: str) -> np.ndarray:
-    return np.arange(_n_classes(inputs, name), dtype=np.int32)
-
-
-def _require_hash_class(name: str, ctx: RunContext) -> np.ndarray:
-    c = ctx.hash_class
-    if c is None or np.shape(c) != (int(ctx.n_particles),):
-        got = "none" if c is None else f"the shape {np.shape(c)}"
-        raise ValueError(f"statistics item {name!r}: by: class needs the hash class of the "
-                         f"call's {int(ctx.n_particles)} particles in the run context "
-                         f"(RunContext.hash_class), got {got}; valid: build the set with "
-                         "statistics.classes")
-    return c
-
-
-def _n_cohorts(table: Optional[Dict[str, np.ndarray]], name: str) -> int:
-    if not table:
-        raise ValueError(f"statistics item {name!r}: by: cohort needs statistics.cohorts "
-                         "(no cohort table)")
-    return int(np.asarray(next(iter(table.values()))).shape[0])
-
-
-def _coord_dims(names: Iterable[str], cohort_table: Optional[Dict[str, np.ndarray]],
-                by: Sequence[str], dim_of: Mapping[str, str]) -> Dict[str, str]:
-    """The dim of each coordinate name: ``cohort`` for a cohort table column
-    (with ``cohort`` in ``by``), else ``dim_of[name]``; a name ``dim_of`` does
-    not list raises ``KeyError``."""
-    cohort_cols = set(cohort_table or ()) if "cohort" in by else set()
-    return {name: "cohort" if name in cohort_cols else dim_of[name] for name in names}
-
-
-def _strides(shape: Sequence[int]) -> List[int]:
-    """C-order element strides of ``shape`` (Python integers)."""
-    out, acc = [], 1
-    for n in reversed(shape):
-        out.append(acc)
-        acc *= int(n)
-    return out[::-1]
-
-
 #: The weight twin of each count array of an item with ``weighted: true``, in
 #: this order: same dims and shape, int64, ``q_p`` where the count adds 1.
 WEIGHT_TWINS: Tuple[Tuple[str, str], ...] = (
@@ -306,11 +234,6 @@ WEIGHT_TWINS: Tuple[Tuple[str, str], ...] = (
 )
 _TWIN_OF = dict(WEIGHT_TWINS)
 _TWIN_NAMES = frozenset(_TWIN_OF.values())
-
-
-def _weighted(spec: ItemSpec) -> bool:
-    """The item's ``weighted`` option (``False`` when the spec has no such key)."""
-    return bool(spec.options.get("weighted", False))
 
 
 def _with_weight_twins(shapes: Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]],
@@ -334,31 +257,6 @@ def _with_weight_accumulators(accs: List[Accumulator], weighted: bool,
         return accs
     return accs + [Accumulator(_TWIN_OF[a.name], a.multiplicity, int(weight_term))
                    for a in accs]
-
-
-def _require_weight_q(name: str, ctx: RunContext) -> np.ndarray:
-    """The run's ``q_p`` for a weighted item; refused when the context has none
-    of the call's particles."""
-    q = ctx.weight_q
-    if q is None or np.shape(q) != (int(ctx.n_particles),):
-        got = "none" if q is None else f"the shape {np.shape(q)}"
-        raise ValueError(f"statistics item {name!r}: weighted: true needs the integer weights "
-                         f"of the call's {int(ctx.n_particles)} particles in the run context "
-                         f"(RunContext.weight_q), got {got}; valid: build the set with "
-                         "particle_weights")
-    return q
-
-
-def _scatter_weights(acc: np.ndarray, idx: np.ndarray, q: np.ndarray) -> None:
-    """Add ``q[j]`` at ``idx[..., j]``: ``idx`` is ``(n,)`` or, for a label
-    item, ``(L, n)`` (one row per layer, layer-major), where every particle
-    adds its ``q`` once per layer, row by row (no ``(L, n)`` weight array)."""
-    idx = idx.astype(np.int64, copy=False)
-    if idx.ndim == 1:
-        scatter_add(acc, idx, q)
-        return
-    for row in idx:
-        scatter_add(acc, row, q)
 
 
 @njit(parallel=True, cache=True, nogil=True)
@@ -401,6 +299,35 @@ def _add_label_layers(count, outside, weight, outside_weight, sel, labels, flat,
             outside_weight[lay] += missed_weight
 
 
+def _start_counts(item: Statistic, ctx: RunContext) -> None:
+    """Give ``item`` the dense arrays of its leg: ``count``, ``outside`` and,
+    weighted, their twins, with the strides of ``count``."""
+    sh = item.shapes(windows=ctx.windows, cohort_table=ctx.cohort_table,
+                     three_d=ctx.three_d, track_reason=ctx.track_reason)
+    item._ctx = ctx
+    item._dims = {name: dims for name, (dims, _shape) in sh.items()}
+    (cdims, cshape), (_odims, oshape) = sh["count"], sh["outside"]
+    item._count = np.zeros(cshape, dtype=np.int64)
+    item._outside = np.zeros(oshape, dtype=np.int64)
+    item._stride = dict(zip(cdims, _strides(cshape)))
+    item._require_run_columns(ctx, item._weighted)
+    if item._weighted:
+        item._weight = np.zeros(cshape, dtype=np.int64)
+        item._outside_weight = np.zeros(oshape, dtype=np.int64)
+
+
+def _commit_counts(item: Statistic) -> Dict[str, DenseArray]:
+    """Copies of the arrays of :func:`_start_counts`."""
+    item._require()
+    out = {"count": DenseArray(item._count.copy(), item._dims["count"]),
+           "outside": DenseArray(item._outside.copy(), item._dims["outside"])}
+    if item._weighted:
+        out["weight"] = DenseArray(item._weight.copy(), item._dims["weight"])
+        out["outside_weight"] = DenseArray(item._outside_weight.copy(),
+                                           item._dims["outside_weight"])
+    return out
+
+
 class _Binned(Statistic):
     """Dense int64 counts binned by the ``by`` keys at the post-step position.
 
@@ -417,7 +344,6 @@ class _Binned(Statistic):
         self._n_layers = labels.n_layers if labels is not None else 1
         self._band = labels if isinstance(labels, DerivedLabels) else None
         self._weighted = _weighted(spec)
-        self._ctx: Optional[RunContext] = None
         self._count: Optional[np.ndarray] = None
         self._outside: Optional[np.ndarray] = None
         self._weight: Optional[np.ndarray] = None
@@ -448,27 +374,9 @@ class _Binned(Statistic):
                 lab = inp.labels[sp.labels]
                 dims += ["layer", "label"]
                 shape += [int(lab.n_layers), int(lab.n_labels)]
-            elif key == "depth":
-                dims.append("depth")
-                shape.append(int(inp.depth_bins[sp.depth_bins].n))
-            elif key == "window":
-                dims.append("window")
-                shape.append(int(windows[sp.window].keys.size))
-            elif key == "cohort":
-                dims.append("cohort")
-                shape.append(_n_cohorts(cohort_table, self.name))
-            elif key == "age":
-                dims.append("age")
-                shape.append(int(inp.age_bins[sp.age_bins].n))
-            elif key == "group":
-                dims.append("group")
-                shape.append(_n_groups(inp, self.name))
-            elif key == "class":
-                dims.append("class")
-                shape.append(_n_classes(inp, self.name))
             else:
-                raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
-                                 f"available for a {self.type} item")
+                dims.append(key)
+                shape.append(self._by_key_size(key, windows, cohort_table))
         for d, n in self._extra_dims(track_reason):
             dims.append(d)
             shape.append(int(n))
@@ -488,27 +396,7 @@ class _Binned(Statistic):
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
         """Allocate the dense arrays of this leg (the item keeps no per-particle state)."""
-        sh = self.shapes(windows=ctx.windows, cohort_table=ctx.cohort_table,
-                         three_d=ctx.three_d, track_reason=ctx.track_reason)
-        self._ctx = ctx
-        self._dims = {name: dims for name, (dims, _shape) in sh.items()}
-        cdims, cshape = sh["count"]
-        self._count = np.zeros(cshape, dtype=np.int64)
-        self._outside = np.zeros(sh["outside"][1], dtype=np.int64)
-        self._stride = dict(zip(cdims, _strides(cshape)))
-        if "group" in self.spec.by:
-            _require_group(self.name, ctx)
-        if "class" in self.spec.by:
-            _require_hash_class(self.name, ctx)
-        if self._weighted:
-            _require_weight_q(self.name, ctx)
-            self._weight = np.zeros(cshape, dtype=np.int64)
-            self._outside_weight = np.zeros(sh["outside"][1], dtype=np.int64)
-
-    def _require(self) -> RunContext:
-        if self._ctx is None:
-            raise RuntimeError(f"statistics item {self.name!r}: start() was not called")
-        return self._ctx
+        _start_counts(self, ctx)
 
     def _add(self, view: StepView, sel: np.ndarray,
              extra: Sequence[Tuple[str, np.ndarray]] = ()) -> None:
@@ -610,50 +498,21 @@ class _Binned(Statistic):
 
     def commit(self) -> Dict[str, DenseArray]:
         """Copies of ``count`` and ``outside`` and, weighted, of their twins (this leg)."""
-        self._require()
-        out = {"count": DenseArray(self._count.copy(), self._dims["count"]),
-               "outside": DenseArray(self._outside.copy(), self._dims["outside"])}
-        if self._weighted:
-            out["weight"] = DenseArray(self._weight.copy(), self._dims["weight"])
-            out["outside_weight"] = DenseArray(self._outside_weight.copy(),
-                                               self._dims["outside_weight"])
-        return out
+        return _commit_counts(self)
 
     def _extra_coords(self) -> Dict[str, np.ndarray]:
         return {}
 
     def coords(self) -> Dict[str, np.ndarray]:
         """The coordinates of the dense dims (see :meth:`coord_dims`)."""
-        ctx = self._require()
-        sp, inp = self.spec, self.inputs
+        self._require()
         out: Dict[str, np.ndarray] = {}
-        for key in sp.by:
+        for key in self.spec.by:
             if key == "cell":
                 out.update({k: np.asarray(v).copy()
-                            for k, v in inp.grids[sp.grid].coords().items()})
-            elif key == "label":
-                lab = inp.labels[sp.labels]
-                out["label"] = np.arange(lab.n_labels, dtype=np.int32)
-                if lab.names is not None:
-                    out["label_name"] = np.array(lab.names, dtype=str)
-            elif key == "depth":
-                e = inp.depth_bins[sp.depth_bins].edges
-                out["depth_lo"], out["depth_hi"] = e[:-1].copy(), e[1:].copy()
-            elif key == "window":
-                w = ctx.windows[sp.window]
-                out["window"] = w.keys.copy()
-                out["window_start"] = w.start.copy()
-                out["window_end"] = w.end.copy()
-            elif key == "cohort":
-                for col, v in ctx.cohort_table.items():
-                    out[col] = np.asarray(v).copy()
-            elif key == "age":
-                e = inp.age_bins[sp.age_bins].edges_days
-                out["age_lo_days"], out["age_hi_days"] = e[:-1].copy(), e[1:].copy()
-            elif key == "group":
-                out["group"] = _group_values(inp, self.name)
-            elif key == "class":
-                out["class"] = _class_values(inp, self.name)
+                            for k, v in self.inputs.grids[self.spec.grid].coords().items()})
+            else:
+                out.update(self._by_key_coords(key))
         out.update(self._extra_coords())
         return out
 
@@ -1396,7 +1255,6 @@ class _EventItem(Statistic):
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         super().__init__(spec, inputs)
         self._weighted = _weighted(spec)
-        self._ctx: Optional[RunContext] = None
         self._count: Optional[np.ndarray] = None
         self._outside: Optional[np.ndarray] = None
         self._weight: Optional[np.ndarray] = None
@@ -1404,10 +1262,10 @@ class _EventItem(Statistic):
         self._stride: Dict[str, int] = {}
         self._dims: Dict[str, Tuple[str, ...]] = {}
 
-    def _own_key_size(self, key: str) -> int:
-        """Length of a ``by`` dim that only this item type has."""
-        raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not available "
-                         f"for a {self.type} item")
+    def _own_key_size(self, key: str) -> Optional[int]:
+        """Length of a ``by`` dim that :meth:`_by_key_size` does not know; None
+        for any other key."""
+        return 2 if key == "direction" else None
 
     def _multiplicity(self) -> int:
         """Events one particle can make in one step."""
@@ -1418,30 +1276,12 @@ class _EventItem(Statistic):
                track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
         """``count``: one dim per ``by`` key, in the listed order; ``outside``: ``()``;
         a weighted item adds their twins ``weight`` and ``outside_weight``."""
-        sp, inp = self.spec, self.inputs
-        dims: List[str] = []
         shape: List[int] = []
-        for key in sp.by:
-            if key == "direction":
-                n = 2
-            elif key == "depth":
-                n = inp.depth_bins[sp.depth_bins].n
-            elif key == "window":
-                n = windows[sp.window].keys.size
-            elif key == "cohort":
-                n = _n_cohorts(cohort_table, self.name)
-            elif key == "age":
-                n = inp.age_bins[sp.age_bins].n
-            elif key == "group":
-                n = _n_groups(inp, self.name)
-            elif key == "class":
-                n = _n_classes(inp, self.name)
-            else:
-                n = self._own_key_size(key)
-            dims.append(key)
-            shape.append(int(n))
-        return _with_weight_twins({"count": (tuple(dims), tuple(shape)), "outside": ((), ())},
-                                  self._weighted)
+        for key in self.spec.by:
+            n = self._own_key_size(key)
+            shape.append(int(self._by_key_size(key, windows, cohort_table) if n is None else n))
+        return _with_weight_twins({"count": (tuple(self.spec.by), tuple(shape)),
+                                   "outside": ((), ())}, self._weighted)
 
     def accumulators(self, weight_term: int = 1) -> List[Accumulator]:
         """``count`` and ``outside``, each with the item's events per particle and
@@ -1453,27 +1293,7 @@ class _EventItem(Statistic):
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
         """Allocate the dense arrays of this leg."""
-        sh = self.shapes(windows=ctx.windows, cohort_table=ctx.cohort_table,
-                         three_d=ctx.three_d, track_reason=ctx.track_reason)
-        self._ctx = ctx
-        self._dims = {name: dims for name, (dims, _shape) in sh.items()}
-        cdims, cshape = sh["count"]
-        self._count = np.zeros(cshape, dtype=np.int64)
-        self._outside = np.zeros((), dtype=np.int64)
-        self._stride = dict(zip(cdims, _strides(cshape)))
-        if "group" in self.spec.by:
-            _require_group(self.name, ctx)
-        if "class" in self.spec.by:
-            _require_hash_class(self.name, ctx)
-        if self._weighted:
-            _require_weight_q(self.name, ctx)
-            self._weight = np.zeros(cshape, dtype=np.int64)
-            self._outside_weight = np.zeros((), dtype=np.int64)
-
-    def _require(self) -> RunContext:
-        if self._ctx is None:
-            raise RuntimeError(f"statistics item {self.name!r}: start() was not called")
-        return self._ctx
+        _start_counts(self, ctx)
 
     def _bin(self, g: int, particle: np.ndarray, frac: np.ndarray,
              keys: Mapping[str, np.ndarray], bad: Optional[np.ndarray] = None) -> None:
@@ -1521,69 +1341,32 @@ class _EventItem(Statistic):
             strides of ``self._stride`` (0 without ``by`` keys; meaningless
             where bad), and bool: a key of ``-1`` or ``bad``.
         """
-        ctx, sp, inp, st = self._ctx, self.spec, self.inputs, self._stride
         n = int(particle.size)
         flat = np.zeros(n, dtype=np.int64)
         bad = np.zeros(n, dtype=bool) if bad is None else np.array(bad, dtype=bool)
-        for key in sp.by:
-            if key == "window":
-                idx = ctx.windows[sp.window].index(ctx.clock.time(g, frac))
-            elif key == "cohort":
-                idx = ctx.cohort[particle]
-            elif key == "group":
-                idx = ctx.group[particle]
-            elif key == "class":
-                idx = ctx.hash_class[particle]
-            elif key == "age":
-                idx = inp.age_bins[sp.age_bins].index(
-                    _clock.age_seconds(g, frac, ctx.release_step[particle], ctx.clock.dt))
-            else:
-                idx = keys[key]
-            idx = np.asarray(idx).astype(np.int64, copy=False)
-            flat += idx * st[key]
+        for key in self.spec.by:
+            idx = (np.asarray(keys[key]).astype(np.int64, copy=False) if key in keys
+                   else self._by_key_index(key, g, frac, particle))
+            flat += idx * self._stride[key]
             bad |= idx < 0
         return flat, bad
 
     def commit(self) -> Dict[str, DenseArray]:
         """Copies of ``count`` and ``outside`` and, weighted, of their twins (this leg)."""
-        self._require()
-        out = {"count": DenseArray(self._count.copy(), self._dims["count"]),
-               "outside": DenseArray(self._outside.copy(), self._dims["outside"])}
-        if self._weighted:
-            out["weight"] = DenseArray(self._weight.copy(), self._dims["weight"])
-            out["outside_weight"] = DenseArray(self._outside_weight.copy(),
-                                               self._dims["outside_weight"])
-        return out
+        return _commit_counts(self)
 
     def _own_coords(self) -> Dict[str, np.ndarray]:
         return {}
 
     def coords(self) -> Dict[str, np.ndarray]:
         """The coordinates of the dense dims (see :meth:`coord_dims`)."""
-        ctx = self._require()
-        sp, inp = self.spec, self.inputs
+        self._require()
         out: Dict[str, np.ndarray] = self._own_coords()
-        for key in sp.by:
+        for key in self.spec.by:
             if key == "direction":
                 out["direction"] = np.array([0, 1], dtype=np.int8)
-            elif key == "depth":
-                e = inp.depth_bins[sp.depth_bins].edges
-                out["depth_lo"], out["depth_hi"] = e[:-1].copy(), e[1:].copy()
-            elif key == "window":
-                w = ctx.windows[sp.window]
-                out["window"] = w.keys.copy()
-                out["window_start"] = w.start.copy()
-                out["window_end"] = w.end.copy()
-            elif key == "cohort":
-                for col, v in ctx.cohort_table.items():
-                    out[col] = np.asarray(v).copy()
-            elif key == "age":
-                e = inp.age_bins[sp.age_bins].edges_days
-                out["age_lo_days"], out["age_hi_days"] = e[:-1].copy(), e[1:].copy()
-            elif key == "group":
-                out["group"] = _group_values(inp, self.name)
-            elif key == "class":
-                out["class"] = _class_values(inp, self.name)
+            elif key != "label":           # the label of an area is a coordinate of the item's own
+                out.update(self._by_key_coords(key))
         return out
 
     def coord_dims(self) -> Dict[str, str]:
@@ -1648,7 +1431,6 @@ class Crossings(_EventItem):
         self._has_log_properties = "log_properties" in spec.options
         self._log_properties: Tuple[str, ...] = tuple(spec.options.get("log_properties", ()))
         self._table: Optional[Dict[str, np.ndarray]] = None
-        self._rows: List[Dict[str, np.ndarray]] = []
 
     def sample_needs(self) -> Tuple[FrozenSet[str], bool]:
         """The configured ``log_properties`` (start and end) when rows are
@@ -1657,7 +1439,7 @@ class Crossings(_EventItem):
             return frozenset(self._log_properties), True
         return frozenset(), False
 
-    def _own_key_size(self, key: str) -> int:
+    def _own_key_size(self, key: str) -> Optional[int]:
         if key == "line":
             return self._ls.n_lines
         if key == "line_segment":
@@ -1934,22 +1716,11 @@ class Crossings(_EventItem):
         return self.state_out()
 
     def stream_columns(self) -> Optional[Dict[str, np.dtype]]:
-        """The row columns with ``log``, else None."""
+        """The row columns with ``log`` (rows by step, then particle, then
+        ordinal), else None."""
         if not self._log:
             return None
         return _row_columns_with_props(ROW_COLUMNS, self._log_properties)
-
-    def take_rows(self) -> Optional[Dict[str, np.ndarray]]:
-        """The rows since the last call, by step, then particle, then ordinal
-        (empty columns when there are none); None without ``log``."""
-        cols = self.stream_columns()
-        if cols is None:
-            return None
-        rows, self._rows = self._rows, []
-        if not rows:
-            return {col: np.zeros(0, dtype=dt) for col, dt in cols.items()}
-        return {col: np.concatenate([r[col] for r in rows]).astype(dt, copy=False)
-                for col, dt in cols.items()}
 
 
 @register_item("horizon_crossings")
@@ -1974,7 +1745,6 @@ class HorizonCrossings(_EventItem):
         self._log = bool(spec.options.get("log", False))
         self._has_log_properties = "log_properties" in spec.options
         self._log_properties: Tuple[str, ...] = tuple(spec.options.get("log_properties", ()))
-        self._rows: List[Dict[str, np.ndarray]] = []
         self._boxes: Optional[List[Tuple[float, float, float, float]]] = None
         self._labels = None
         self._layer: Optional[int] = None
@@ -1996,7 +1766,7 @@ class HorizonCrossings(_EventItem):
             return frozenset(self._log_properties), True
         return frozenset(), False
 
-    def _own_key_size(self, key: str) -> int:
+    def _own_key_size(self, key: str) -> Optional[int]:
         if key == "label" and self._area is not None:
             return self._n_labels
         return super()._own_key_size(key)
@@ -2072,7 +1842,7 @@ class HorizonCrossings(_EventItem):
         return out
 
     def stream_columns(self) -> Optional[Dict[str, np.dtype]]:
-        """The row columns with ``log``, else None."""
+        """The row columns with ``log`` (rows by step, then particle), else None."""
         if not self._log:
             return None
         return _row_columns_with_props(HORIZON_ROW_COLUMNS, self._log_properties)
@@ -2083,15 +1853,3 @@ class HorizonCrossings(_EventItem):
         if cols is None:
             return {}
         return {None: StreamSpec(cols, (), ("g",))}
-
-    def take_rows(self) -> Optional[Dict[str, np.ndarray]]:
-        """The rows since the last call, by step, then particle (empty columns
-        when there are none); None without ``log``."""
-        cols = self.stream_columns()
-        if cols is None:
-            return None
-        rows, self._rows = self._rows, []
-        if not rows:
-            return {col: np.zeros(0, dtype=dt) for col, dt in cols.items()}
-        return {col: np.concatenate([r[col] for r in rows]).astype(dt, copy=False)
-                for col, dt in cols.items()}

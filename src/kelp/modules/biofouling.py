@@ -63,13 +63,10 @@ and ``mu_max`` are given in d-1.  The units of the algae and the production
 come from their ``units`` attributes or from ``algae_units`` and ``npp_units``.
 Every field must have a vertical dimension.  The module needs a 3-D z-level
 run and refuses backward runs.
-
-This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
 from __future__ import annotations
 
 import math
-import numbers
 from types import MappingProxyType
 from typing import Any, Dict, Mapping, Optional, Tuple
 
@@ -79,6 +76,7 @@ from kelp.api import ops, seawater
 from kelp.api import (BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, OuterGuard,
                       Outcome, Preflight, PropertySpec, Resources, SubstepGuard)
 from kelp.api.preflight import START_SAMPLE_TEXT
+from kelp.modules._settings import _choice, _is_bool, _name, _real, _unknown
 
 __all__ = ["Biofouling", "KERNEL_FUNCTIONS", "LAWS", "MODULE_ID", "OUTER_STEP_LIMITS", "DAY",
            "K_BOLTZMANN", "PHI1_MID", "PHI1_SMALL", "PI",
@@ -619,36 +617,6 @@ _UPDATE = MappingProxyType({
     "stokes": {"none": bf_stokes_none, "npp": bf_stokes_npp, "npp_denom": bf_stokes_npp_denom},
     "cheng2009": {"none": bf_cheng2009_none, "npp": bf_cheng2009_npp,
                   "npp_denom": bf_cheng2009_npp_denom}})
-
-
-def _is_bool(value) -> bool:
-    return isinstance(value, (bool, np.bool_))
-
-
-def _real(key: str, value) -> float:
-    """A finite real number (int or float, NumPy's included; a boolean refused) as a float."""
-    if not _is_bool(value) and isinstance(value, numbers.Real) and math.isfinite(value):
-        return float(value)
-    raise ValueError(f"{key}: {value!r}; valid: a finite number")
-
-
-def _unknown(where: str, raw: Mapping, valid) -> None:
-    unknown = sorted(str(k) for k in raw if k not in valid)
-    if unknown:
-        raise ValueError(f"{where}unknown key{'s' if len(unknown) > 1 else ''} "
-                         f"{', '.join(unknown)}; valid: {', '.join(valid)}")
-
-
-def _choice(key: str, value, valid) -> str:
-    if not isinstance(value, str) or value not in valid:
-        raise ValueError(f"{key}: {value!r}; valid: {', '.join(valid)}")
-    return value
-
-
-def _name(key: str, value, valid: str) -> str:
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"{key}: {value!r}; valid: {valid}")
-    return value
 
 
 def _parse_numbers(raw: Mapping[str, Any]) -> Dict[str, float]:

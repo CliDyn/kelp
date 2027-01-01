@@ -99,6 +99,7 @@ Entries: [modules/physics.md](modules/physics.md).
 | Module | What it holds | Notes |
 |---|---|---|
 | `modules/__init__.py` | empty package | [engine](engine.md) |
+| `modules/_settings.py` | checks of configuration values shared by the modules | [modules/physics.md](modules/physics.md) |
 | `modules/buoyancy.py` | settling and rising particles | [engine](engine.md) |
 | `modules/dvm.py` | diel vertical migration | [engine](engine.md) |
 | `modules/sea_ice.py` | drift with the sea ice, alone or in turn with the ocean | [engine](engine.md) |

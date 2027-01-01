@@ -109,8 +109,6 @@ names an outer step with ``|dt| > dt_switch`` (the held light is not refined
 by sub-steps); a warning names an outer step with ``max(w_down, w_up)·|dt| >
 0.5·Δz_min``.  The module has no random stream and no state.  The kernels
 are pure scalar functions of :mod:`kelp.api.ops` (:data:`KERNEL_FUNCTIONS`).
-
-This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
 from __future__ import annotations
 
@@ -127,6 +125,7 @@ from kelp.api import ops
 from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, OuterGuard, Preflight,
                       PropertySpec, Resources, SubstepGuard)
 from kelp.api.preflight import START_DEPTH_TEXT
+from kelp.modules._settings import _is_bool, _unknown
 
 __all__ = ["CALENDAR_MAPPINGS", "D2R", "DielMigration", "GAMMA", "KERNEL_FUNCTIONS",
            "MODULE_ID", "TWO_PI", "band_velocity", "chl_attenuation", "dvm_phase_of",
@@ -336,8 +335,6 @@ RULE_KEYS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                 "z_min", "z_max", "dt_switch"),
     "fixed_band": ("rule", "w_down", "w_up", "band"),
 })
-#: the rules that may read the solar time (solar_switch always, isolume with light.source: solar)
-SOLAR_RULES = ("solar_switch", "isolume")
 #: calendar name (lower case) -> how its dates map to a Gregorian instant; the table of the
 #: core's solar time (kelp.engine.solar_time.CALENDAR_MAPPINGS), which this module may not import
 CALENDAR_MAPPINGS: Mapping[str, str] = MappingProxyType({
@@ -397,10 +394,6 @@ _BAND_VALID = "valid: [z_t, z_b] in m with 0 <= z_t <= z_b"
 _POSITIVE = "valid: a finite number > 0"
 
 
-def _is_bool(value) -> bool:
-    return isinstance(value, (bool, np.bool_))
-
-
 def _real(key: str, value, valid: str = "valid: a finite number") -> float:
     """A finite real number (int or float, NumPy's included; a boolean refused) as a float."""
     if _is_bool(value):
@@ -417,13 +410,6 @@ def _mapping(key: str, value, valid: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError(f"{key}: {value!r}; {valid}")
     return value
-
-
-def _unknown(where: str, raw: Mapping, valid) -> None:
-    unknown = sorted(str(k) for k in raw if k not in valid)
-    if unknown:
-        raise ValueError(f"{where}unknown key{'s' if len(unknown) > 1 else ''} "
-                         f"{', '.join(unknown)}; valid: {', '.join(valid)}")
 
 
 #: a key of every rule outside RULE_KEYS (checked by _write_phase; appended to the canonical

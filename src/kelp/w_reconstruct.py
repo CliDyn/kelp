@@ -87,6 +87,70 @@ def compute_ssh_tendency(
 # ---------------------------------------------------------------------------
 
 @njit(cache=True)
+def _element_flux(
+    n: int,
+    e: int,
+    cos_lat: float,
+    u_layer: np.ndarray,
+    v_layer: np.ndarray,
+    elem_nodes: np.ndarray,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+):
+    """``(flux, two_A)``: what element ``e`` takes from the weak-form flux sum of its node
+    ``n``, and twice its signed area (> 0 counter-clockwise).  ``(0, 0)`` for an element
+    without area."""
+    n0 = elem_nodes[e, 0]
+    n1 = elem_nodes[e, 1]
+    n2 = elem_nodes[e, 2]
+
+    # Identify which vertex is node n, get the other two
+    if n0 == n:
+        i_next, i_prev = n1, n2
+    elif n1 == n:
+        i_next, i_prev = n2, n0
+    else:
+        i_next, i_prev = n0, n1
+
+    # Metric coordinates (flat-Earth at node latitude).  Antimeridian
+    # gate: a raw neighbour longitude more than 180 deg from node n means
+    # the element straddles the seam — shift that neighbour by one full
+    # turn.  Off-seam elements never take the branch.
+    lon_next = nodes_lon[i_next]
+    d = lon_next - nodes_lon[n]
+    if d > 180.0:
+        lon_next -= 360.0
+    elif d < -180.0:
+        lon_next += 360.0
+    lon_prev = nodes_lon[i_prev]
+    d = lon_prev - nodes_lon[n]
+    if d > 180.0:
+        lon_prev -= 360.0
+    elif d < -180.0:
+        lon_prev += 360.0
+    x_next = lon_next * cos_lat * _SLM
+    y_next = nodes_lat[i_next] * _SLM
+    x_prev = lon_prev * cos_lat * _SLM
+    y_prev = nodes_lat[i_prev] * _SLM
+    x_n = nodes_lon[n] * cos_lat * _SLM
+    y_n = nodes_lat[n] * _SLM
+
+    two_A = ((x_next - x_n) * (y_prev - y_n)
+             - (x_prev - x_n) * (y_next - y_n))
+    if two_A == 0.0:
+        return 0.0, 0.0                  # degenerate: no area, no gradient
+    sgn = 1.0 if two_A > 0.0 else -1.0
+
+    # Weak-form divergence: ∫ div(u) N_n = -∫ u·∇N_n + boundary
+    # δ_n = -sign(2A)·[u(y_next-y_prev) + v(x_prev-x_next)] / 2 —
+    # ∇N_n carries 1/(2A), so the term flips with the vertex order
+    # (FESOM2 writes its triangles clockwise)
+    flux = sgn * (u_layer[e] * (y_next - y_prev)
+                  + v_layer[e] * (x_prev - x_next)) / 2.0
+    return flux, two_A
+
+
+@njit(cache=True)
 def _divergence_layer_single_node(
     n: int,
     u_layer: np.ndarray,
@@ -112,58 +176,11 @@ def _divergence_layer_single_node(
         if e < 0:
             break
 
-        n0 = elem_nodes[e, 0]
-        n1 = elem_nodes[e, 1]
-        n2 = elem_nodes[e, 2]
-
-        # Identify which vertex is node n, get the other two
-        if n0 == n:
-            i_next, i_prev = n1, n2
-        elif n1 == n:
-            i_next, i_prev = n2, n0
-        else:
-            i_next, i_prev = n0, n1
-
-        # Metric coordinates (flat-Earth at node latitude).  Antimeridian
-        # gate (2026-07, idiom of the leastsq cores): a raw neighbour
-        # longitude more than 180 deg from node n means the element
-        # straddles the seam — shift that neighbour by one full turn.
-        # Off-seam elements never take the branch (bit-identical).
-        lon_next = nodes_lon[i_next]
-        d = lon_next - nodes_lon[n]
-        if d > 180.0:
-            lon_next -= 360.0
-        elif d < -180.0:
-            lon_next += 360.0
-        lon_prev = nodes_lon[i_prev]
-        d = lon_prev - nodes_lon[n]
-        if d > 180.0:
-            lon_prev -= 360.0
-        elif d < -180.0:
-            lon_prev += 360.0
-        x_next = lon_next * cos_lat * _SLM
-        y_next = nodes_lat[i_next] * _SLM
-        x_prev = lon_prev * cos_lat * _SLM
-        y_prev = nodes_lat[i_prev] * _SLM
-        x_n = nodes_lon[n] * cos_lat * _SLM
-        y_n = nodes_lat[n] * _SLM
-
-        # Element area (signed: > 0 counter-clockwise)
-        dx1 = x_next - x_n
-        dy1 = y_next - y_n
-        dx2 = x_prev - x_n
-        dy2 = y_prev - y_n
-        two_A = dx1 * dy2 - dx2 * dy1
+        flux, two_A = _element_flux(n, e, cos_lat, u_layer, v_layer,
+                                    elem_nodes, nodes_lon, nodes_lat)
         if two_A == 0.0:
-            continue                  # degenerate: no area, no gradient
-        sgn = 1.0 if two_A > 0.0 else -1.0
-
-        # Weak-form divergence: ∫ div(u) N_n = -∫ u·∇N_n + boundary
-        # δ_n = -sign(2A)·[u(y_next-y_prev) + v(x_prev-x_next)] / 2 —
-        # ∇N_n carries 1/(2A), so the term flips with the vertex order
-        # (FESOM2 writes its triangles clockwise)
-        flux_sum -= sgn * (u_layer[e] * (y_next - y_prev)
-                           + v_layer[e] * (x_prev - x_next)) / 2.0
+            continue
+        flux_sum -= flux
         area_sum += abs(two_A) / 6.0  # |A_e| / 3
 
     if area_sum > 0:
@@ -326,47 +343,11 @@ def _divergence_layer_with_area(
             if layer_idx >= nlevels_elem[e] - 1:
                 continue
 
-            n0 = elem_nodes[e, 0]
-            n1 = elem_nodes[e, 1]
-            n2 = elem_nodes[e, 2]
-
-            if n0 == n:
-                i_next, i_prev = n1, n2
-            elif n1 == n:
-                i_next, i_prev = n2, n0
-            else:
-                i_next, i_prev = n0, n1
-
-            # Same antimeridian gate as the Tier-1 kernel above.
-            lon_next = nodes_lon[i_next]
-            d = lon_next - nodes_lon[n]
-            if d > 180.0:
-                lon_next -= 360.0
-            elif d < -180.0:
-                lon_next += 360.0
-            lon_prev = nodes_lon[i_prev]
-            d = lon_prev - nodes_lon[n]
-            if d > 180.0:
-                lon_prev -= 360.0
-            elif d < -180.0:
-                lon_prev += 360.0
-            x_next = lon_next * cos_lat * _SLM
-            y_next = nodes_lat[i_next] * _SLM
-            x_prev = lon_prev * cos_lat * _SLM
-            y_prev = nodes_lat[i_prev] * _SLM
-            x_n = nodes_lon[n] * cos_lat * _SLM
-            y_n = nodes_lat[n] * _SLM
-
-            # Same winding sign as the Tier-1 kernel: the flux term
-            # carries sign(2A), FESOM2's triangles are clockwise
-            two_A = ((x_next - x_n) * (y_prev - y_n)
-                     - (x_prev - x_n) * (y_next - y_n))
+            flux, two_A = _element_flux(n, e, cos_lat, u_layer, v_layer,
+                                        elem_nodes, nodes_lon, nodes_lat)
             if two_A == 0.0:
                 continue
-            sgn = 1.0 if two_A > 0.0 else -1.0
-
-            flux_sum -= sgn * (u_layer[e] * (y_next - y_prev)
-                               + v_layer[e] * (x_prev - x_next)) / 2.0
+            flux_sum -= flux
 
         div_out[n] = flux_sum / area_n
 
@@ -488,12 +469,12 @@ def integrate_continuity(
     # Linear bottom correction: w_corr(D) = w_raw(D) - (D/H) × w_raw(H), with
     # the residual read at the LOCAL bottom H (linear between the bracketing
     # interfaces — a partial bottom layer included) BEFORE any masking, and
-    # applied to the interfaces at or above H only.  Until 2026-09-23 the
-    # residual came from the global last interface (w(H) != 0 on shallow
-    # nodes) and the correction re-filled masked below-bottom interfaces
-    # (review 2026-09-22, F05).  A node deeper than the last interface (a
-    # level cut) has no bottom in the column: np.interp would clamp R to the
-    # cut interface and pull it to zero as if it were the bed — left as is.
+    # applied to the interfaces at or above H only: the residual of the
+    # global last interface would leave w(H) != 0 on shallow nodes, and a
+    # correction below H would refill masked interfaces.  A node deeper than
+    # the last interface (a level cut) has no bottom in the column: np.interp
+    # would clamp R to the cut interface and pull it to zero as if it were
+    # the bed — left as is.
     if correct_bottom:
         for n in range(N):
             H = node_depths[n]
@@ -688,8 +669,6 @@ def reconstruct_w(
 
     z_levels = np.abs(mesh.sigma)
     node_depths = mesh.depth
-    K = len(z_levels)
-    N = mesh.n_nodes
 
     # SSH tendency
     ssh_t = compute_ssh_tendency(eta_prev, eta_next, dt_real)
@@ -726,7 +705,7 @@ def reconstruct_w(
         diag = compare_variants(
             w_div, w_ale_cart, z_levels, ssh_t, w_ale, node_depths,
         )
-        print(f"  W reconstruction diagnostics (divergence vs ALE heuristic):")
+        print("  W reconstruction diagnostics (divergence vs ALE heuristic):")
         print(f"    |w_div - w_ale_cart| max={diag['err_abs_max']:.2e} m/s"
               f"  mean={diag['err_abs_mean']:.2e} m/s")
         print(f"    chi_ALE (ALE correction significance)"

@@ -36,26 +36,12 @@ import numpy as np
 from ..core.geometry import METERS_PER_DEG_LAT
 from ..core.particles import ParticleStatus
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
-                   StepView, StreamSpec, register_item, scatter_add)
+                   StepView, StreamSpec, _beyond_bound, _concat_rows, _coord_dims,
+                   _strides, njit, prange, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec, snapshot_steps
-from .items import (_coord_dims, _group_values, _n_cohorts, _n_groups, _require_group,
-                    _strides)
 from .pairs import ParticlePairs
 from .quantities import Quantity, integer_samples
-
-try:
-    from numba import njit, prange
-    _HAVE_NUMBA = True
-except ImportError:  # pragma: no cover - the environment ships numba
-    _HAVE_NUMBA = False
-
-    def njit(*args, **kwargs):
-        def decorator(func):
-            return func
-        return decorator
-
-    prange = range
 
 __all__ = [
     "R_ARC",
@@ -498,7 +484,6 @@ class PairSeparation(Statistic):
             self.primary_array = "reached"
 
         self._pairs: Optional[ParticlePairs] = None
-        self._ctx: Optional[RunContext] = None
         self._steps: Optional[np.ndarray] = None
         self._sep_edges_m: Optional[np.ndarray] = (
             None if self._sep_edges_km is None
@@ -519,7 +504,6 @@ class PairSeparation(Statistic):
         self._sstride: Dict[str, int] = {}
         self._tstride: Dict[str, int] = {}
         self._arrays: Dict[str, np.ndarray] = {}
-        self._rows: List[Dict[str, np.ndarray]] = []
 
         # Reusable zero-length arrays for optional kernel inputs
         self._empty_i64: np.ndarray = np.empty(0, dtype=np.int64)
@@ -584,21 +568,9 @@ class PairSeparation(Statistic):
                cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
                track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
         """Dense array shapes of all enabled age and FSLE blocks."""
-        del windows, three_d, track_reason
-        by_dims: List[str] = []
-        by_shape: List[int] = []
-        for key in self.spec.by:
-            if key == "cohort":
-                by_dims.append("cohort")
-                by_shape.append(_n_cohorts(cohort_table, self.name))
-            elif key == "group":
-                by_dims.append("group")
-                by_shape.append(_n_groups(self.inputs, self.name))
-            else:
-                raise ValueError(
-                    f"statistics item {self.name!r}: by key {key!r} is not available for a "
-                    f"{self.type} item"
-                )
+        del three_d, track_reason
+        by_dims = self.spec.by
+        by_shape = [self._by_key_size(key, windows, cohort_table) for key in by_dims]
 
         out: Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]] = {}
         if self._ages:
@@ -731,8 +703,7 @@ class PairSeparation(Statistic):
             self._tstride = {}
         self._rows = []
 
-        if self._by_group:
-            _require_group(self.name, ctx)
+        self._require_run_columns(ctx, False)
 
         if state_in is None:
             self._k = np.zeros(n_pairs, dtype=np.int16)
@@ -780,14 +751,8 @@ class PairSeparation(Statistic):
         off = int(self._ctx.particle_offset)
         ga = off + int(self._pairs.a[p])
         gb = off + int(self._pairs.b[p])
-        val = float(raw[j])
-        qq = self._ctx.quantities["separation"]
-        raise ValueError(
-            f"statistics item {self.name!r}: quantity 'separation' = {val!r} at step {g} "
-            f"(particles {ga} and {gb}) is beyond its bound max = {qq.max!r} "
-            f"(i_max {qq.i_max}); valid: a larger statistics.quantities.separation.max, "
-            "or statistics.beyond_max: count"
-        )
+        raise _beyond_bound(self.name, "separation", float(raw[j]), g,
+                            f"particles {ga} and {gb}", self._ctx.quantities["separation"])
 
     def update(self, view: StepView) -> None:
         """Update per-pair state, FSLE passages and age statistics for one step."""
@@ -1041,7 +1006,7 @@ class PairSeparation(Statistic):
 
     def coords(self) -> Dict[str, np.ndarray]:
         """Coordinates of the dense dims."""
-        ctx = self._require()
+        self._require()
         out: Dict[str, np.ndarray] = {}
         if self._ages:
             out["ages_days"] = np.array(self._ages, dtype=np.float64)
@@ -1056,11 +1021,9 @@ class PairSeparation(Statistic):
             te = np.array(self._tau_edges_days, dtype=np.float64)
             out["tau_lo_days"] = te[:-1].copy()
             out["tau_hi_days"] = te[1:].copy()
-        if self._by_cohort:
-            for col, v in ctx.cohort_table.items():
-                out[col] = np.asarray(v).copy()
-        if self._by_group:
-            out["group"] = _group_values(self.inputs, self.name)
+        for key in ("cohort", "group"):
+            if key in self.spec.by:
+                out.update(self._by_key_coords(key))
         return out
 
     def coord_dims(self) -> Dict[str, str]:
@@ -1107,9 +1070,4 @@ class PairSeparation(Statistic):
         if not self._log:
             return {}
         chunks, self._rows = self._rows, []
-        if not chunks:
-            return {None: {col: np.zeros(0, dtype=dt) for col, dt in ROW_COLUMNS.items()}}
-        if len(chunks) == 1:
-            return {None: chunks[0]}
-        return {None: {col: np.concatenate([r[col] for r in chunks]).astype(dt, copy=False)
-                       for col, dt in ROW_COLUMNS.items()}}
+        return {None: _concat_rows(chunks, dict(ROW_COLUMNS))}

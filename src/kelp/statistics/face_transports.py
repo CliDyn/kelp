@@ -37,15 +37,12 @@ from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from . import clock as _clock
-from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StepView,
-                   register_item, scatter_add)
+from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StepView, _coord_dims,
+                   _strides, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import FACE_FAMILIES, ItemSpec
 from .face_walk import FaceEvents, find_face_crossings
-from .items import (_EVENT_COORD_DIM, _EventItem, _coord_dims, _crossing_eligible,
-                    _require_group, _require_hash_class, _require_weight_q, _strides,
-                    event_property)
+from .items import _EVENT_COORD_DIM, _EventItem, _crossing_eligible, event_property
 from .quantities import Quantity
 
 __all__ = ["LonLatFaces", "FaceTransports", "FACE_SIGN_CONVENTION", "FACE_MEASURE"]
@@ -180,7 +177,6 @@ class FaceTransports(_EventItem):
         #: the arrays whose elements are the item's bins
         self.primary_array = tuple(self._families)
         self._arrays: Dict[str, np.ndarray] = {}
-        self._by_shape: Tuple[int, ...] = ()
 
     # -- configuration -------------------------------------------------------
 
@@ -251,11 +247,8 @@ class FaceTransports(_EventItem):
         """As :meth:`accumulators`, with the window step bound on the face
         arrays (and their twins) when ``window`` is in ``by``."""
         del scope_steps, quantities
-        sp = self.spec
-        sb = None
-        if "window" in sp.by and sp.window is not None:
-            sb = _clock.window_step_bound(self.inputs.window_specs[sp.window], clock)
-        return self._accumulators(weight_term if self._weighted else 1, sb)
+        return self._accumulators(weight_term if self._weighted else 1,
+                                  self._step_bound(self.spec.by, clock))
 
     def _accumulators(self, weight_term: int, step_bound: Optional[int]) -> List[Accumulator]:
         accs = [Accumulator(fam, 1, 1, step_bound=step_bound) for fam in self._families]
@@ -277,14 +270,8 @@ class FaceTransports(_EventItem):
         self._ctx = ctx
         self._dims = {name: dims for name, (dims, _shape) in sh.items()}
         self._arrays = {name: np.zeros(shape, dtype=np.int64) for name, (_d, shape) in sh.items()}
-        self._by_shape = tuple(int(n) for n in by_s)
         self._stride = dict(zip(by_d, _strides(by_s)))         # the by dims alone
-        if "group" in self.spec.by:
-            _require_group(self.name, ctx)
-        if "class" in self.spec.by:
-            _require_hash_class(self.name, ctx)
-        if self._weighted:
-            _require_weight_q(self.name, ctx)
+        self._require_run_columns(ctx, self._weighted)
 
     def _vertical_bins(self, view: StepView, ev_particle: np.ndarray, ev_frac: np.ndarray,
                        walk_bin: np.ndarray, horizontal: np.ndarray) -> np.ndarray:

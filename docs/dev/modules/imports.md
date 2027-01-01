@@ -91,17 +91,18 @@ engine/streams.py ← lazy: api.preflight, engine.{primary_cadence,primary_ice,u
 engine/units.py ← nothing of KELP
 engine/velocity_terms.py ← core.{particles,rotation}, engine.streams; lazy: core.io,
     numerics.{column_mean,healpix_sampling,ice_drift,sampling,side_ice,stream_sampling}
-modules/bgc_traits.py ← api, api.ops
-modules/biofouling.py ← api, api.{ops,preflight,seawater}
-modules/buoyancy.py ← api, api.{ops,preflight,seawater}
-modules/dvm.py ← api, api.{ops,preflight}
-modules/iceberg.py ← api, api.{ops,seawater}
-modules/oil.py ← api, api.{ops,seawater}, modules.oil_record
+modules/_settings.py ← nothing of KELP
+modules/bgc_traits.py ← api, api.ops, modules._settings
+modules/biofouling.py ← api, api.{ops,preflight,seawater}, modules._settings
+modules/buoyancy.py ← api, api.{ops,preflight,seawater}, modules._settings
+modules/dvm.py ← api, api.{ops,preflight}, modules._settings
+modules/iceberg.py ← api, api.{ops,seawater}, modules._settings
+modules/oil.py ← api, api.{ops,seawater}, modules.{_settings,oil_record}
 modules/oil_record.py ← lazy: modules.oil
-modules/regulated_sinking.py ← api, api.{ops,preflight}
-modules/sea_ice.py ← api, api.ops
-modules/stokes.py ← api, api.ops
-modules/windage.py ← api, api.ops
+modules/regulated_sinking.py ← api, api.{ops,preflight}, modules._settings
+modules/sea_ice.py ← api, api.ops, modules._settings
+modules/stokes.py ← api, api.ops, modules._settings
+modules/windage.py ← api, api.ops, modules._settings
 readers/__init__.py ← core.config; lazy: core.release, engine.{primary_cadence,primary_ice},
     readers.{_declare,_eddy,_kh}, readers.fesom14._timeaxis, statistics.config
 readers/_az.py ← core.config, readers.{_records,_sides}

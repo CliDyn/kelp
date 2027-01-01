@@ -25,6 +25,7 @@ from typing import (TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Mapping,
 
 if TYPE_CHECKING:
     from ..api import PropertySpec
+    from ..engine.status import DeclaredCodes
 
 #: Version of the statistics store layout of a section without the sampled
 #: keys (root attribute ``kelp_statistics_format``); :func:`store_format` gives

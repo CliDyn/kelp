@@ -8,6 +8,10 @@
 
 - **`modules/__init__.py`** — package docstring for built-in physics modules;
   imports nothing. Notes: [engine.md](../engine.md).
+- **`modules/_settings.py`** — checks of configuration values shared by the
+  modules (`_is_bool`, `_real`, `_flag`, `_name`, `_choice`, `_unknown`): each
+  returns the value or refuses it with the key, the value and what is valid. No
+  kernels. A module whose refusal has another text keeps its own function.
 - **`modules/buoyancy.py`** — built-in physics module (`Buoyancy`,
   id `32`, version `"1"`): assigns a per-particle settling or rise speed
   `w_sink` (m/s, positive down, written to trajectory output) either once at

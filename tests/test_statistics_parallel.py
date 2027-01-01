@@ -675,8 +675,8 @@ def _ref_field_events_update(item: FieldEvents, view: StepView) -> None:
 
     if has_sampled and (v_parts or s_parts):
         item._flush_stream_batches(
-            view, g, v_parts, v_fields, v_vals, v_fracs, v_dirs, v_ords,
-            s_parts, s_fields, s_fracs, s_kinds, s_reasons, s_fvals,
+            view, g, list(zip(v_parts, v_fields, v_vals, v_fracs, v_dirs, v_ords)),
+            list(zip(s_parts, s_fields, s_fracs, s_kinds, s_reasons, s_fvals)),
             shared_x0, shared_x1)
 
     if im_p is not None:

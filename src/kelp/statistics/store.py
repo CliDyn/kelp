@@ -388,11 +388,6 @@ class EventStream:
         self._n = 0
         self._seq = 0
 
-    @property
-    def buffered(self) -> int:
-        """Rows appended and not yet written."""
-        return self._n
-
     def append(self, rows: Dict[str, np.ndarray]) -> None:
         """Buffer ``rows`` (one array per column, equal lengths); every
         :data:`EVENT_FLUSH_ROWS` buffered rows are written as one part."""
