@@ -5,6 +5,14 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## Unreleased
+
+### Fixed
+
+- **`failures` with a derived band label** (`statistics.labels` with `derived`): a particle that strands or leaves where the
+  field lies beyond the band is now counted in `outside` (and `outside_weight`), as the guide says and as with labels from a
+  file. It was left out of the store without a word. `counts` leaves such particles out on purpose, as before.
+
 ## [1.8.0] - 2026-12-31
 
 ### Added

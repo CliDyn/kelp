@@ -363,8 +363,11 @@ def _scatter_weights(acc: np.ndarray, idx: np.ndarray, q: np.ndarray) -> None:
 
 @njit(parallel=True, cache=True, nogil=True)
 def _add_label_layers(count, outside, weight, outside_weight, sel, labels, flat,
-                      stride_layer, stride_label, q, values, width, combine):
-    """Each worker owns disjoint layers of the destination arrays."""
+                      stride_layer, stride_label, q, values, width, combine, skip_beyond):
+    """Each worker owns disjoint layers of the destination arrays.
+
+    ``skip_beyond``: a particle beyond a derived band is no contribution at all (else it goes to ``outside``).
+    """
     has_seg = labels.size > 0
     s_lay = np.int64(stride_layer)
     s_lab = np.int64(stride_label)
@@ -380,7 +383,7 @@ def _add_label_layers(count, outside, weight, outside_weight, sel, labels, flat,
             else:
                 segment = np.int64(labels[lay, p]) if has_seg else lay
                 label = band_label(values[lay, p], width, segment, combine)
-                if label < 0:
+                if label < 0 and skip_beyond:
                     continue
             if label >= 0:
                 base = flat[i]
@@ -533,7 +536,7 @@ class _Binned(Statistic):
                 self._weight.reshape(-1) if self._weighted else None, self._outside_weight,
                 sel, _NO_SEGMENT_LABELS if labels is None else labels, flat,
                 self._stride["layer"], self._stride["label"], q,
-                values, width, combine,
+                values, width, combine, self._skip_derived_outside,
             )
             return
         cidx, bad = self._index(view, sel, extra)
