@@ -142,8 +142,8 @@ configuration has `mesh.time_origin: "2024-01-01T00:00:00"`. Without either the 
 
 **Means** (`AveragedTimeInterval`) are stamped at the **end** of their window: `data.time_averaging: mean`. KELP then moves each
 record to the middle of its window, by the length of the window that the file declares (`time_averaging_window`). So a single mean,
-means over one day written every five days, and means with a missing record between them all lie where they belong; between two
-records the speeds are interpolated in time, however far apart they are. One thing is special:
+means over one day written every five days, and the mean behind a missing record all lie where they belong; between two
+records the speeds are interpolated in time. A run that reads over a missing record needs `data.fill_gaps: true`. One thing is special:
 
 - **The first record is no mean.** The writer puts a snapshot of the start there. The reader leaves it out and prints
   `means over 1 day, stamped at the end; the first record (...) is left out`. The index 0 of `time.start_time_idx` is then the first

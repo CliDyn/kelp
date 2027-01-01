@@ -302,6 +302,39 @@ def test_records_that_can_hold_a_tide(tmp_path):
         assert ("a record every 1 h" in text, len(said)) == ((True, 1) if hours == 1 else (False, 0)), (name, said)
 
 
+def test_a_record_missing_in_the_currents(tmp_path):
+    """Hourly files without the record of hour 3.  Without ``data.fill_gaps`` ``kelp info`` and the run stop.  With it
+    both still say that the files can hold a tide, and the tide of the atlas is that of the instant, not a line
+    across the gap: over a steady current the tracks are those of the complete files."""
+    from kelp.core.config import load_config
+    from kelp.tracking import run_tracking
+    module = tides(atlas(tmp_path / "atlas"))
+    mesh, whole = patch(tmp_path, 0.1)
+    holed = sd.fesom2_flow(tmp_path / "data" / "holed.nc", mesh, np.delete(sd.hourly(7), 3), 0.1, 0.0)
+    got = {}
+    for name, data, fill in (("whole", whole, False), ("filled", holed, True), ("refused", holed, False)):
+        cfg = sd.config(tmp_path / name, mesh, data, modules=module, streams=None, dt=900.0, n_steps=20,
+                        seeds=[(10.0, 40.0)], integrator="rk4")
+        doc = yaml.safe_load(cfg.read_text())
+        doc["data"]["fill_gaps"] = fill
+        cfg.write_text(yaml.safe_dump(doc))
+        if name == "refused":
+            assert "a record is missing" in _info(cfg, 1)
+            with pytest.raises(ValueError, match="a record is missing"):
+                run_tracking(load_config(str(cfg)))
+            continue
+        text = _info(cfg)
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            with redirect_stdout(io.StringIO()):
+                run_tracking(load_config(str(cfg)))
+        assert "a record every 1 h" in text and any("a record every 1 h" in str(w.message) for w in seen), name
+        got[name] = sd.traj(doc["data"]["output_path"])
+    for key in ("lon", "lat", "vel_u", "vel_v"):
+        np.testing.assert_allclose(got["filled"][key], got["whole"][key], rtol=0, atol=1e-10)
+    assert np.ptp(got["whole"]["vel_u"]) > 0.05, "no tide in the run"
+
+
 def test_all_constituents_by_default(tmp_path):
     """Without a list a run takes the whole folder, and says what it took and left out.  The step is judged by
     the tides that matter: M8, a hundredth of M2, asks for none of 15 minutes."""

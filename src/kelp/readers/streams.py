@@ -525,7 +525,7 @@ def combine_source_variables(spec: "AuxStreamConfig", names: Sequence[str],
                              f"present: {', '.join(sorted(present)) or 'none'}")
     # 2. decode, every (file, variable) on its own
     opts = _ta.TimeOptions(stamp=spec.time_stamp, window=spec.time_window,
-                           offset=spec.time_offset)
+                           offset=spec.time_offset, fill_gaps=spec.fill_gaps)
     opts.validate()
     offset = (_ta._parse_offset(opts.offset) if opts.offset is not None
               else timedelta(0))

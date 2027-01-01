@@ -635,8 +635,8 @@ def test_info_lists_separate_store(tmp_path):
 @pytest.mark.parametrize("layout", ["yearly", "gap"])
 def test_multiyear_sample_vars_route(tmp_path, layout):
     """FESOM2 folders: the yearly files of ``temp`` are assembled as those of
-    ``mode.sample_vars`` are, across the year; a gap between the years stays the warning it is
-    for the run without the module.
+    ``mode.sample_vars`` are, across the year; over a gap between the years with
+    ``data.fill_gaps``, as the run without the module.
 
     Mutant: the name opened as a pure-ice run's concentration is -> red (the gap refused)."""
     mesh = _patch()
@@ -644,7 +644,7 @@ def test_multiyear_sample_vars_route(tmp_path, layout):
     years = {2005: 3, (2006 if layout == "yearly" else 2007): 3}
     for name, value in (("u", 0.1), ("v", 0.0), ("temp", _varying)):
         write_fesom2_yearly(folder, name, years, value, n_nodes=mesh.n_nodes, epoch=2005)
-    cfg = _fesom2(tmp_path, data=folder)
+    cfg = _edit(_fesom2(tmp_path, data=folder), "filled.yaml", data={"fill_gaps": layout == "gap"})
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         traj = _run(cfg)

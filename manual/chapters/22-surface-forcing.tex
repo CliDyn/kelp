@@ -189,7 +189,7 @@ covering the conventions encountered in ocean and atmospheric archives:
     and \conf{time\_window: 1 h} (or \code{6 h}, \code{1 d}, and so on). For calendar monthly or yearly means,
     \conf{time\_stamp: end} with \conf{time\_window: calendar\_month} or \code{calendar\_year} (plus an optional
     \conf{time\_offset} when stamps sit at the final model step rather than midnight) places every record at its
-    exact calendar window centre and refuses missing months; \conf{time\_averaging: mean} accepts regular
+    exact calendar window centre and refuses missing months (unless \conf{data.fill\_gaps} is true); \conf{time\_averaging: mean} accepts regular
     calendar months or years with a warning because its extrapolated first-record midpoint can differ from the
     true calendar centre by up to \SI{1.5}{\day}.
   \item \emph{Means stamped at the window centre.} NEMO and CMIP6 output takes \conf{time\_stamp: centre} with

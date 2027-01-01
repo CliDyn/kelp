@@ -428,16 +428,21 @@ def _tide_lines(config, mesh, ds, resolved, seeds=None):
     """
     import os
 
+    import numpy as np
+
     from ..engine.harmonics import info_lines, load_run_harmonics
-    from ..readers import run_axis, time_axis_epoch
+    from ..readers import _usual_interval, run_axis, time_axis_epoch
     from ..statistics.config import _info_steps
     path = config.data.inicloud
     if seeds is None and path and os.path.isfile(path):
         from ..core.release import read_seeds_with_release
         seeds = read_seeds_with_release(path)
     source = load_run_harmonics(config, mesh, resolved, time_axis_epoch(ds))
+    times, record_dt = run_axis(config, ds)
+    if record_dt is None and times is not None and len(times) > 1:      # uneven records, or one is missing
+        record_dt = _usual_interval(np.diff(times))
     return info_lines(source, None if seeds is None else tuple(seeds[:2]),
-                      dt=_info_steps(config, ds)[1], record_dt=run_axis(config, ds)[1], warn=False)
+                      dt=_info_steps(config, ds)[1], record_dt=record_dt, warn=False)
 
 
 def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
@@ -671,7 +676,8 @@ def _run_clock_lines(config, ds) -> list:
     ValueError
         The run's message.
     """
-    from ..readers import (_check_discrete_dt, _refuse_discrete_exact_cycle, exact_cycle,
+    from ..readers import (_check_discrete_dt, _realization_starts, _refuse_discrete_exact_cycle,
+                           check_missing_records, exact_cycle,
                            refuse_realization_starts, refuse_step_grid_starts, refuse_unknown_clock,
                            run_axis, run_clock_start, run_lines)
     from ..statistics.config import _info_steps
@@ -680,6 +686,8 @@ def _run_clock_lines(config, ds) -> list:
                          *run_axis(config, ds))
     n_steps, dt = _info_steps(config, ds)
     if n_steps is None or not dt:
+        if text := check_missing_records(config, ds):
+            print(f"warning: {text}", file=sys.stderr)
         return []
     dt = abs(float(dt))
     times, start_idx, sim_time_start, n_clock = run_clock_start(config, ds, dt=dt)
@@ -695,6 +703,15 @@ def _run_clock_lines(config, ds) -> list:
                  n_time_total=n_time, temporal_interp=temporal_interp, dt=dt, cyc=cyc)
     refuse_realization_starts(config, on_exhausted=on_exhausted, **clock)
     refuse_step_grid_starts(config, on_exhausted=on_exhausted, n_steps=n_clock, **clock)
+    text = check_missing_records(
+        config, ds, file_times=times, n_time_total=n_time, n_steps=n_clock, dt=dt,
+        time_dir=config.mode.time_dir, temporal_interp=temporal_interp, on_exhausted=on_exhausted,
+        cyc=cyc, starts=_realization_starts(
+            start_idx, sim_time_start, num_runs=config.time.num_runs,
+            run_interval=config.time.run_interval, file_times=times, n_time_total=n_time,
+            on_exhausted=on_exhausted, dt=dt, cyc=cyc))
+    if text is not None:
+        print(f"warning: {text}", file=sys.stderr)
     if config.data.eddy_velocity is not None:
         from ..readers._eddy import refuse_outside_eddy_records
         refuse_outside_eddy_records(config, ds, n_steps=n_clock, **clock)

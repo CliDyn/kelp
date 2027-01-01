@@ -564,7 +564,7 @@ def test_monthly_means_gap(tmp_path):
     assert "records 1 and 2 (2005-02-01T00:00:00 .. 2005-04-01T00:00:00) is 59 days" in msg
     assert "month index +2" in msg
     assert ("valid: only the records on one side of this interval, or the windows declared with "
-            "time_stamp and time_window, which refuses a missing window") in msg
+            "time_stamp and time_window (with data.fill_gaps: true where a record is missing)") in msg
     path = _cf_file(tmp_path / "gap.nc", {"PhyChl": _field(3), "DiaChl": _field(3, seed=1)},
                     [0, 31, 90], units="days since 2005-01-01 00:00:00")
     with pytest.raises(ValueError, match="no record covers 2005-02-01T00:00:00"):

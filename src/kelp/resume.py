@@ -48,7 +48,8 @@ EXIT_BUDGET = 75
 #: themselves.  ``numerics.output_freq`` stays in: an appended trajectory
 #: store depends on it.  ``numerics.output_float32`` is recorded in the
 #: ``outputs`` section instead (``trajectory_dtype``, only when set), so a
-#: run without it keeps its record.  ``data.ts_convention`` changes the
+#: run without it keeps its record.  ``data.fill_gaps`` decides only whether a
+#: run with a missing record goes on.  ``data.ts_convention`` changes the
 #: derived densities of the statistics and the modules that read it, and is
 #: recorded only as ``teos10``, so a run without it and a run with an explicit
 #: ``eos80`` keep one record: for the densities in ``outputs.statistics``
@@ -56,7 +57,7 @@ EXIT_BUDGET = 75
 #: ``reads_ts_convention()`` is true in ``run.data`` (:func:`run_sections`
 #: puts it back).
 RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
-    "data": ("output_path", "inicloud", "particle_offset", "ts_convention"),
+    "data": ("output_path", "inicloud", "particle_offset", "ts_convention", "fill_gaps"),
     "numerics": ("output_flush_every", "checkpoint_freq", "prefetch_size",
                  "prefetch_background",
                  "shared_fields_dir", "shared_fields_generation", "resume",

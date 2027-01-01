@@ -300,7 +300,8 @@ the largest eight.
   as before, so the current does not jump between them. The distance is that on the sphere, for east and north each on
   their own nodes, also beyond the mesh. The files of `tpxo9_atlas` hold transports; they are divided by the depth of the same node, east and
   north each on their own nodes.
-- **In time**: at the instant of every stage, without interpolation in time.
+- **In time**: at the instant of every stage, without interpolation in time. So the tide has no hole where a record of the
+  model is missing and `data.fill_gaps: true` lets the run go on: only the current of the model is a straight line there.
 - **The slope** (§5): the rate is `ln(H(x + d) / H(x)) / dt`, with `H` the water from the surface or the ice to the bed
   and `d` the way of the tide alone during the step, computed with the integrator of the run. Below the ice the change
   of its base is added.

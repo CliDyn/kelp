@@ -945,7 +945,8 @@ def test_resolve_stamps_offset_moves_the_stamps_first():
 
 
 GAP_FIX = ("Gaps are not allowed: add the missing record or file, or give "
-           "the run only the records on one side of the gap")
+           "the run only the records on one side of the gap, or set data.fill_gaps: true "
+           "(interpolation in time across the gap)")
 
 
 @pytest.mark.parametrize("stamps, opts, head, tail", [
@@ -1000,7 +1001,8 @@ def test_fesom14_gap_wording_unchanged():
                   TimeOptions("start", "calendar_day"))
     assert msg.startswith("variable 'uo': gap between a.nc and b.nc — "), msg
     assert msg.endswith("add the missing record or file, or leave out b.nc "
-                        "and the files after it"), msg
+                        "and the files after it, or set data.fill_gaps: true (interpolation in "
+                        "time across the gap)"), msg
 
 
 @pytest.mark.parametrize("opts", [TimeOptions(), TimeOptions(offset="+6 h")])

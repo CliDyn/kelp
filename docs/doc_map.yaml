@@ -49,13 +49,13 @@ aux_streams_healpix:
   - src/kelp/readers/streams.py:HealpixGrid
   - src/kelp/readers/healpix.py:HealpixReader
   doc: docs/aux_streams/healpix.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 aux_streams_repeating:
   code:
   - src/kelp/engine/streams.py:cycle_pass
   - src/kelp/engine/streams.py:repeat_axis
   doc: docs/aux_streams/repeating.md
-  verified_at: c0d262c0
+  verified_at: 9f8ac0f2
 beaching:
   code:
   - src/kelp/numerics/beaching.py:coastal_set
@@ -107,7 +107,7 @@ biofouling:
   - src/kelp/engine/primary_cadence.py:check_primary_cadence
   - src/kelp/engine/preflight.py:primary_depths
   doc: docs/biofouling.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 buoyancy:
   code:
   - src/kelp/modules/buoyancy.py:Buoyancy
@@ -185,7 +185,7 @@ configuration_input_files:
   - src/kelp/readers/fesomc.py:FesomCReader
   - src/kelp/readers/fesom14/reader.py:Fesom14Reader
   doc: docs/configuration/input_files.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 configuration_mesh:
   code:
   - src/kelp/core/config.py:MeshConfig
@@ -637,7 +637,7 @@ dev_engine_preflight:
   - src/kelp/api/preflight.py:Preflight
   - src/kelp/api/preflight.py:PreflightContext
   doc: docs/dev/engine/preflight.md
-  verified_at: c385dcb8
+  verified_at: 9f8ac0f2
 dev_engine_primary_ice:
   code:
   - src/kelp/engine/primary_ice.py:stream_units
@@ -783,7 +783,7 @@ dev_modules_readers_statistics:
   code:
   - src/kelp/readers/__init__.py:get_reader
   doc: docs/dev/modules/readers_statistics.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 dev_modules_top_level:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -900,7 +900,7 @@ dev_readers:
   code:
   - src/kelp/readers/__init__.py:get_reader
   doc: docs/dev/readers.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 dev_readers_cgrid:
   code:
   - src/kelp/readers/structured.py:build_structured_mesh
@@ -941,7 +941,7 @@ dev_readers_fesom14:
   code:
   - src/kelp/readers/fesom14/
   doc: docs/dev/readers/fesom14.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 dev_readers_fvcom:
   code:
   - src/kelp/readers/fvcom/
@@ -991,7 +991,7 @@ dev_readers_interface:
   - src/kelp/readers/_eddy.py:attach_eddy_velocity
   - src/kelp/readers/_declare.py:EddyVelocityNames
   doc: docs/dev/readers/interface.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 dev_readers_mom6:
   code:
   - src/kelp/readers/mom6/reader.py:Mom6Reader
@@ -1036,12 +1036,12 @@ dev_readers_streams:
   - src/kelp/readers/maps.py:load_map
   - src/kelp/readers/maps.py:load_bed
   doc: docs/dev/readers/streams.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 dev_statistics:
   code:
   - src/kelp/statistics/collection.py:StatisticsSet
   doc: docs/dev/statistics.md
-  verified_at: c385dcb8
+  verified_at: 9f8ac0f2
 dev_statistics_config_and_inputs:
   code:
   - src/kelp/statistics/config.py:parse_statistics
@@ -1111,7 +1111,7 @@ dev_statistics_store_and_reading:
   - src/kelp/statistics/seeding.py:seeds_by_transport
   - utils/seed_by_transport.py
   doc: docs/dev/statistics/store_and_reading.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 dev_statistics_tests:
   code:
   - tests/test_statistics_golden.py
@@ -1260,7 +1260,7 @@ eddy_velocity_time:
   - src/kelp/readers/_eddy.py:refuse_outside_eddy_records
   - src/kelp/engine/streams.py:check_mean_stamps
   doc: docs/eddy_velocity/time.md
-  verified_at: c0d262c0
+  verified_at: 9f8ac0f2
 field_sampling:
   code:
   - src/kelp/numerics/sampling.py:sample_field
@@ -1289,7 +1289,7 @@ healpix:
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/healpix.md
-  verified_at: 411c76e0
+  verified_at: 9f8ac0f2
 iceberg:
   code:
   - src/kelp/modules/iceberg.py:Iceberg
@@ -1401,7 +1401,7 @@ io_and_time_finding_files:
   - src/kelp/readers/__init__.py:_detect_engine
   - src/kelp/readers/fesom2.py:open_dataset
   doc: docs/io_and_time/finding_files.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 io_and_time_output:
   code:
   - src/kelp/writers.py:TrajectoryWriter
@@ -1434,7 +1434,7 @@ io_and_time_time_axis:
   - src/kelp/readers/fesom14/_timeaxis.py:resolve_axis
   - src/kelp/readers/fesom14/_timeaxis.py:resolve_stamps
   doc: docs/io_and_time/time_axis.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 localization:
   code:
   - src/kelp/core/mesh.py:Mesh
@@ -1678,7 +1678,7 @@ regulated_sinking:
   - src/kelp/engine/primary_cadence.py:check_primary_cadence
   - src/kelp/engine/preflight.py:primary_depths
   doc: docs/regulated_sinking.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 resume:
   code:
   - src/kelp/resume.py
@@ -1806,7 +1806,7 @@ sea_ice_data_checks:
   - src/kelp/readers/healpix.py:IceReadArgs
   - src/kelp/numerics/ice_drift.py:IceStreamRecords
   doc: docs/sea_ice/data_checks.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 sea_ice_more_models:
   code:
   - src/kelp/readers/_sides.py:ice_from_centres
@@ -1883,7 +1883,7 @@ statistics:
   - src/kelp/statistics/collection.py:StatisticsSet
   - src/kelp/statistics/base.py:Statistic
   doc: docs/statistics.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 statistics_age_moments:
   code:
   - src/kelp/statistics/age_moments.py:AgeMoments
@@ -2012,7 +2012,7 @@ statistics_velocity_and_seeds:
   - src/kelp/statistics/seeding.py:seeds_by_transport
   - utils/seed_by_transport.py
   doc: docs/statistics/velocity_and_seeds.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 statistics_weights:
   code:
   - src/kelp/statistics/config.py:check_weights_property
@@ -2171,7 +2171,7 @@ vertical_w:
   - src/kelp/readers/__init__.py:resolve_w_sign
   - src/kelp/readers/_w_source.py
   doc: docs/vertical/w.md
-  verified_at: 9c8f51cb
+  verified_at: 9f8ac0f2
 w_reconstruction:
   code:
   - src/kelp/w_reconstruct.py:reconstruct_w
