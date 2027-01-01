@@ -12,6 +12,8 @@ the tracker was developed privately from 2026-06.
 - **Tidal currents from an atlas** (`modules.tides`; `docs/tides.md`): the tidal current of FES2014 or TPXO (9, 10) is added to the current of a model run without tides, at the time and
   the place of every particle, in 2-D and 3-D, forward and backward, also below ice shelves, in the stress that lifts sediment and around icebergs. All constituents of the folder or a list. Where the atlas has land there is no tide, or with `on_missing: nearest` that of its nearest water. It runs on FESOM2, FESOM 1.4, FESOM-C, FVCOM, HEALPix, NEMO (C-grid), MITgcm, MOM6, ICON-O, ROMS, CROCO, Oceananigans and Copernicus Marine products. KELP brings no atlas: getting one and the permission to use it is up to you.
 
+## [1.8.1] - 2027-01-01
+
 ### Fixed
 
 - **`failures` with a derived band label** (`statistics.labels` with `derived`): a particle that strands or leaves where the
@@ -22,6 +24,9 @@ the tracker was developed privately from 2026-06.
 
 - **Barycentric sampling of scalars on several threads is faster** (`numerics.sample_interp: barycentric`): the threads no longer
   write into the same piece of memory. On 4 threads with 100,000 particles it took 61 to 87 % less time; the values are the same.
+- **Shorter source code.** Blocks that stood in several kernels, statistics and modules stand once. Results and speed of a run do not change otherwise.
+- **The documentation was compared with the code** page by page (guides, developer notes, manual, skills) and corrected where the two disagreed.
+- **The manual explains the licence**: KELP comes without warranty, and who uses its results is responsible for that use. The README names the families of AI models that were used in the development.
 
 ## [1.8.0] - 2026-12-31
 
