@@ -1,11 +1,9 @@
-"""Numba's names as KELP uses them, with stand-ins in plain Python where Numba cannot be imported."""
+"""Numba's names as KELP uses them, with stand-ins in plain Python where Numba is not installed."""
 
 try:
     from numba import get_num_threads, get_thread_id, njit, prange
     HAS_NUMBA = True
-# Not only ImportError: versions of NumPy and Numba that do not fit raise
-# other errors at the import, and KELP then runs without the compiled path.
-except Exception:  # pragma: no cover - only without numba
+except ImportError:  # pragma: no cover - only without numba
     HAS_NUMBA = False
     prange = range
 
