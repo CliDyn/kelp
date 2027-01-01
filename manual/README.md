@@ -33,8 +33,9 @@ overfull boxes, all references and citations resolved**.
 
 The **code is the source of truth**. When the engine changes, re-verify the
 affected chapter against the current source and its `docs/` topic doc, update the
-formula and the `file:function` anchor, and rebuild clean. `AUTHORING.md` records
-the full methodology used to produce this manual (parallel read-only code
-exploration, document structure, scientific-article style, and the LaTeX
-engineering pitfalls); follow it for any substantial revision or to regenerate a
-chapter from scratch.
+formula and the `file:function` anchor, and rebuild clean. Style: full
+sentences, "we" for what the manual does, every figure and table named in the text, a `\codeanchor` with the source
+at the end of a method.
+
+LaTeX: columns of a `longtable` need a width (`p{0.xx\linewidth}`), underscores in `\texttt` are escaped, `\degree`
+stands only inside `\SI{}{}` (in formulas `^{\circ}`), and TikZ `calc` cannot divide a coordinate (write `0.333*(C)`).
