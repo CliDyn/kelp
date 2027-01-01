@@ -677,6 +677,12 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   ([`docs/running/resume.md`](docs/running/resume.md)). Standalone numbered
   restart files (`write_restart_file`) remain for custom chain drivers.
 
+## Use of AI models in the development
+
+KELP was developed with the help of large language models of three families, in different versions: Claude
+(Anthropic), GPT (OpenAI) and Gemini (Google). They were used to write and to check code, tests and documentation.
+The responsibility for the content lies with the authors.
+
 ## Licence and citation
 
 KELP is released under the BSD 3-Clause licence (`LICENSE`).
