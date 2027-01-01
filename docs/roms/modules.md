@@ -18,6 +18,7 @@
 | `windage`, `oil`, `stokes` | yes | `windage` and `oil` run on real files, `stokes` tested on synthetic files; wind and waves come from files on a regular longitude-latitude grid (`reader: cf_latlon`) or on HEALPix (`reader: healpix`, [aux_streams.md](../aux_streams.md)) |
 | beaching (`numerics.beaching`, `criteria: [on_failure]`) | yes | with `depth` and `dry_mask_var: dry_rho` also in cells that fall dry ([layers.md](layers.md) §4); `use_eta` and `zone_depth` are refused |
 | `iceberg` | yes | means over the draft from the layers of the cell; in dense ice it goes with the ice of the files (`lock`, [sea_ice/more_models.md](../sea_ice/more_models.md) §15); without ice in the files `lock: false` and no `ice_stream` |
+| `tides` | yes | the tidal current of an atlas, only for a run without tides of its own: look for `SSH_TIDES`, `UV_TIDES` and `POT_TIDES` in the attribute `CPP_options` of the files ([tides.md](../tides.md) §1); tested on synthetic files |
 | `sea_ice` | yes, `mode: two_state` | needs `uice`, `vice`, `aice`, `hice` in the files; run on real files ([sea_ice/more_models.md](../sea_ice/more_models.md) §15). `mode: pure` runs in 2-D |
 
 In 2-D the modules follow the general table for C-grids ([cgrid_modules.md](../cgrid_modules.md) §1). An iceberg with the settings for surface output is accepted

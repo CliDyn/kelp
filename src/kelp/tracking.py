@@ -4195,8 +4195,8 @@ def _run_single_realization(
         if harmonics is not None:
             harmonics.add_to_columns(step_samples, column_fields, mesh, state, _step_start())
             step_samples.update(harmonics.sample_step(
-                mesh, state, _step_start(), dt, float(direction), deep=bool(mode.Fdrift3D) and not _sigma3d,
-                least=numerics.Dmin, integrator=numerics.integrator))
+                mesh, state, _step_start(), dt, float(direction), least=numerics.Dmin,
+                integrator=numerics.integrator))
         if step_samples is not None:
             _sampled_rows = passive_mask(state.status)
             for _key, (_f, _ok) in step_samples.items():

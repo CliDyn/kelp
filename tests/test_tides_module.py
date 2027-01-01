@@ -70,13 +70,15 @@ def test_names_refused(raw, text):
 def test_declaration():
     """What the resolution holds: the use of the atlas, its fields apart from those of the streams, one
     counter per trajectory, a vertical term in 3-D only."""
-    for vertical, writes in (("2d", {"velocity.add"}), ("z_level", {"velocity.add", "velocity.vertical"})):
-        r = _resolve(vertical=vertical)
+    for mesh, vertical, writes in (("fesom2", "z_level", {"velocity.add", "velocity.vertical"}),
+                                   ("fvcom", "sigma", {"velocity.add"}), ("side", "terrain", {"velocity.add"}),
+                                   ("fesom2", "2d", {"velocity.add"})):
+        r = _resolve(mesh=mesh, vertical=vertical)
         assert r.stream_fields == ()
         assert [(f.stream, f.role, f.north, f.kind) for f in r.harmonic_fields] == [
             ("harmonic constants", "u_tide", "v_tide", "active_stage"), ("harmonic constants", "tide_own", None, "passive_step"),
             ("harmonic constants", "tide_stretch", None, "passive_step"),
-            ("harmonic constants", "tide_sink", None, "passive_step")][:2 if vertical == "2d" else 4]
+            ("harmonic constants", "tide_sink", None, "passive_step")][:4 if vertical == "z_level" else 2]
         use = r.harmonics
         assert (use.module, use.atlas, use.path, use.constituents, use.on_missing) == (
             "tides", "fes2014", "/atlas", None, "zero")
@@ -91,8 +93,7 @@ def test_declaration():
 
 
 @pytest.mark.parametrize("kw,text", [
-    (dict(mesh="fvcom"), "tides_other"),
-    (dict(mesh="side", vertical="terrain"), "tides_other"), (dict(mesh="fvcom", vertical="sigma"), "tides_other"),
+    (dict(mesh="nemo"), "tides_other"),
     (dict(integrator="rk45"), "rk45")])
 def test_runs_refused(kw, text):
     with pytest.raises(ValueError) as exc:

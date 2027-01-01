@@ -120,7 +120,8 @@ class Tides:
         #: None: all constituents of the folder
         self.constituents = None if constituents is None else tuple(constituents)
         self.on_missing = on_missing
-        #: a 3-D run on z-levels, where the module gives a vertical speed; set by for_run, None before it
+        #: a 3-D run on z-levels, where the module gives a vertical speed; elsewhere the steps themselves keep a
+        #: particle in its layer.  Set by for_run, None before it
         self.deep = deep
 
     @classmethod
@@ -146,7 +147,7 @@ class Tides:
 
     def for_run(self, shape) -> "Tides":
         """A copy for the shape of the run."""
-        return type(self)(self.atlas, self.path, self.constituents, self.on_missing, shape.vertical not in ("2d", "sigma"))
+        return type(self)(self.atlas, self.path, self.constituents, self.on_missing, shape.vertical == "z_level")
 
     def harmonics(self) -> Tuple[str, str, Optional[Tuple[str, ...]], str]:
         """The atlas, its folder and the constituents (None: all of the folder) and what holds where the atlas

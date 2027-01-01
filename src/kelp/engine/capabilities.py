@@ -225,15 +225,11 @@ _TIDES = "tidal currents of an atlas for a model run without tides"
 ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
                   "the adaptive RK45 step has no module hooks"),
-    CapabilityRow("tides_fesom2", "numba", "fesom2", "*", "*", "*", "tides", True, _TIDES),
-    CapabilityRow("tides_fesom14", "numba", "fesom14", "*", "*", "*", "tides", True, _TIDES),
-    CapabilityRow("tides_healpix", "numba", "healpix", "*", "*", "*", "tides", True, _TIDES),
-    CapabilityRow("tides_side_2d", "numba", "side", "2d", "*", "*", "tides", True, _TIDES),
-    CapabilityRow("tides_side_z", "numba", "side", "z_level", "*", "*", "tides", True, _TIDES),
-    CapabilityRow("tides_fesomc", "numba", "fesomc", "*", "*", "*", "tides", True, _TIDES),
+    CapabilityRow("tides_nodes", "numba", "nodes", "*", "*", "*", "tides", True, _TIDES),
+    CapabilityRow("tides_side", "numba", "side", "*", "*", "*", "tides", True, _TIDES),
     CapabilityRow("tides_other", "*", "*", "*", "*", "*", "tides", False,
-                  "tidal currents of an atlas are added on the meshes of FESOM2, FESOM 1.4, FESOM-C and HEALPix "
-                  "and, in 2-D and on z-levels, on meshes with velocities on the cell sides"),
+                  "tidal currents of an atlas are not added on a mesh of NEMO's T-points; valid: "
+                  "mesh.nemo_grid: cgrid"),
     CapabilityRow("side_terrain", "numba", "side", "terrain", "*", "*",
                   "buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, "
                   "bgc_traits, windage, stokes, oil, sea_ice/two_state", True,

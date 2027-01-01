@@ -41,9 +41,11 @@ bed of the nodes linear in the element (at least `Dmin`): `mesh.depth`, and on c
 mean of the floors of the wet cells around a corner, at rest. Readers of C-grids write the deepest neighbour or zeros
 into `mesh.depth`. It is measured from the start of the step, not centred on
 it: then a run of the tide alone keeps `z / H` exactly, and backward too. `keep_share` returns `z (exp(rate dt_sub) - 1)
-/ dt_sub`, so the number of sub-steps does not matter. On sigma layers (`fesomc`) the steps carry `s = z / H` to the end of
-the way themselves (`integrators._sigma_carry`): there `Tides.deep` is False, the module writes no `velocity.vertical`, and
-`sample_step` is called with `deep=False`. The same rate on top would count the slope twice.
+/ dt_sub`, so the number of sub-steps does not matter. That holds on z-levels. On sigma layers (`fesomc`, `fvcom`) the steps
+carry `s = z / H`, or the layer and the place in it with `mesh.sigma_nodes`, to the end of the way themselves
+(`integrators._sigma_carry`). On cell sides with layers that follow the bottom (`terrain`) a particle keeps its layer and its
+place in it when it passes into the next cell. There `Tides.deep` is False, the module asks for no `tide_stretch` and writes
+no `velocity.vertical`. The same rate on top would count the slope twice.
 
 **Below the ice** (`HarmonicSource.node_top`, from `numerics/ceiling.py:node_tops`; None without cavities) `H` is the
 water from the base `B` of the ice to the bed, and the kernel solves `dz/dt = a + r z` exactly over a sub-step.
@@ -52,11 +54,10 @@ the nodes (0 at the front), not the base of the element, which has steps; `engin
 particle at these afterwards.
 
 **At the bed** (`HarmonicSource._share_at_bed`): the lowest wet layer at the nearest node, on cell sides that of the cell
-that holds the point.
+that holds the point. With `mesh.sigma_nodes` the levels of that node: `mesh.sigma` holds equal layers there.
 
-**Meshes**: the rows `tides_*` of `engine/capabilities.py`. A C-grid is `side` in the table whatever its model, so ROMS
-passes in 2-D and is refused in 3-D by its kind of layers (`terrain`). Nothing in the module or the source asks for a
-model. On land a step ends by the rule of every velocity term (`engine/coast.py`, `_end_on_land`): `OUTSIDE`, or with
+**Meshes**: the rows `tides_*` of `engine/capabilities.py`: all node and element meshes (`nodes`) and all cell sides
+(`side`). NEMO at the T-points is neither and is refused. Nothing in the module or the source asks for a model. On land a step ends by the rule of every velocity term (`engine/coast.py`, `_end_on_land`): `OUTSIDE`, or with
 `numerics.beaching` back at its start.
 
 **Traps**
@@ -73,4 +74,4 @@ model. On land a step ends by the rule of every velocity term (`engine/coast.py`
 
 **Tests:** `tests/test_tides_arguments.py`, `tests/test_tides_sampling.py`, `tests/test_tides_readers.py`,
 `tests/test_tides_module.py`, `tests/test_tides_run.py`, `tests/test_tides_depth.py`, `tests/test_tides_forces.py`,
-`tests/test_tides_meshes.py`, `tests/test_physics_ast.py`.
+`tests/test_tides_meshes.py`, `tests/test_tides_sigma.py`, `tests/test_tides_terrain.py`, `tests/test_physics_ast.py`.

@@ -106,13 +106,9 @@ Horizontal diffusion in 3-D uses `uniform` on every mesh, or `hastings1970` (one
 | Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
-| tides_fesom2 | numba | fesom2 | any | any | any | tides | yes | tidal currents of an atlas for a model run without tides |
-| tides_fesom14 | numba | fesom14 | any | any | any | tides | yes | tidal currents of an atlas for a model run without tides |
-| tides_healpix | numba | healpix | any | any | any | tides | yes | tidal currents of an atlas for a model run without tides |
-| tides_side_2d | numba | side | 2d | any | any | tides | yes | tidal currents of an atlas for a model run without tides |
-| tides_side_z | numba | side | z_level | any | any | tides | yes | tidal currents of an atlas for a model run without tides |
-| tides_fesomc | numba | fesomc | any | any | any | tides | yes | tidal currents of an atlas for a model run without tides |
-| tides_other | any | any | any | any | any | tides | no | tidal currents of an atlas are added on the meshes of FESOM2, FESOM 1.4, FESOM-C and HEALPix and, in 2-D and on z-levels, on meshes with velocities on the cell sides |
+| tides_nodes | numba | nodes | any | any | any | tides | yes | tidal currents of an atlas for a model run without tides |
+| tides_side | numba | side | any | any | any | tides | yes | tidal currents of an atlas for a model run without tides |
+| tides_other | any | any | any | any | any | tides | no | tidal currents of an atlas are not added on a mesh of NEMO's T-points; valid: mesh.nemo_grid: cgrid |
 | side_terrain | numba | side | terrain | any | any | buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, sea_ice/two_state | yes | the bed, the layer and the fields of the containing cell, whose layers follow the bottom |
 | side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |

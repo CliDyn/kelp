@@ -1263,7 +1263,7 @@ modules:
 \section{Tidal Currents of an Atlas (\texorpdfstring{\texttt{modules.tides}}{modules.tides})}\label{sec:surf-tides}
 
 Many ocean models run without tides, and daily means hold only a few per cent of the daily and half-daily ones. The module \conf{tides} (id~42) adds the
-tidal current of an atlas to the current of a run on FESOM2, FESOM~1.4, FESOM-C, HEALPix or a C-grid with z-levels. Its source has no records: the constants of the atlas are
+tidal current of an atlas to the current of a run on FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix or a C-grid. Its source has no records: the constants of the atlas are
 summed at the place and the time of every stage of the integrator. The model must not contain tides of its own, which
 KELP cannot check.
 
@@ -1296,7 +1296,7 @@ keeps its share of the depth. The module gives the matching vertical speed,
 \end{equation}
 with the depth $H$ of the nodes, linear in the element (on a C-grid a corner has the mean floor of the wet cells around it), the way $\mathbf{d}$ of the tide alone during the step $\Delta t$ (computed
 with the integrator of the run), and the vertical sub-step $\delta t$. A run with the tide alone then keeps $z/H$ for every number of
-sub-steps, forward and backward. On the sigma layers of FESOM-C the step keeps that share itself, and the module gives no $w$.
+sub-steps, forward and backward. Where the layers follow the bottom (FESOM-C, FVCOM, ROMS, CROCO) the step itself keeps a particle in its layer, and the module gives no $w$.
 
 Below an ice shelf $H$ is the water between the base $B$ of the ice and the bed, both linear between the nodes, and the particle keeps $(z-B)/H$. The
 module solves $\mathrm{d}z/\mathrm{d}t=a+rz$ exactly over a sub-step, with

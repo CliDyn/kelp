@@ -1,8 +1,8 @@
 # `tides`: tidal currents of an atlas
 
-The guide is `docs/tides.md`, the keys `docs/configuration/module_tides.md`. It runs on `fesom2`,
-`fesom14`, `healpix`, `nemo` (`cgrid`), `mitgcm`, `mom6`, `icon`, `oceananigans`, `lonlat_centre` and `fesomc`, in 2-D and 3-D; not in
-3-D on ROMS or CROCO, and not on FVCOM. Runs of FESOM-C have tides of their own as a rule: ask.
+The guide is `docs/tides.md`, the keys `docs/configuration/module_tides.md`. It runs on every mesh
+in 2-D and 3-D, NEMO as `cgrid` and HEALPix as `dual`. Runs of FESOM-C, FVCOM, ROMS and CROCO have tides of their own as a rule: ask, and for
+ROMS and CROCO look for `SSH_TIDES`, `UV_TIDES`, `POT_TIDES` in the attribute `CPP_options` (`CPP-options`) of the files.
 
 1. **Ask or look up whether the model run had tides** (the switch of each
    model is in `docs/tides.md` §1, e.g. `ln_tide` for NEMO, `TIDES` for MOM6). With tides in the

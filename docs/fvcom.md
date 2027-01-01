@@ -114,6 +114,7 @@ numerics:
 
 - **3-D:** all modules run: `buoyancy` (a given speed or a settling law, lift-off from the bed), `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`, `windage`, `stokes`, `oil`, `iceberg` and `sea_ice` with
   `mode: two_state`. **2-D:** `bgc_traits`, `windage`, `stokes`, `oil`, `iceberg` and `sea_ice` in both modes; the others move particles in the vertical ([capabilities.md](capabilities.md)).
+- **`tides`** (the tidal current of an atlas) runs in 2-D and 3-D, but most runs of FVCOM have the tide at their open boundary: then leave it out ([tides.md](tides.md) §1).
 - **Wind of the files** (`uwind_speed`, `vwind_speed`, 10 m above the water) and **ice of the files** come in as streams of `data.aux_streams` with `reader: fvcom`. Wind and waves of other files work as on every mesh ([aux_streams.md](aux_streams.md)).
 
 ```yaml

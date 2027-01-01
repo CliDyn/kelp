@@ -140,9 +140,8 @@ class HarmonicSource:
         got = self.current(t, lon, lat, sel, angles)
         return {(role, north): got for _mid, role, north in self.fields}
 
-    def sample_step(self, mesh, state, t_start: float, dt: float, time_dir: float, *, deep: bool,
-                    least: float, integrator: str
-                    ) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
+    def sample_step(self, mesh, state, t_start: float, dt: float, time_dir: float, *, least: float,
+                    integrator: str) -> Dict[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]]:
         """The fields of a step.  ``tide_own``: whether the atlas itself has a value at the start.
 
         ``tide_stretch`` is the rate ``r`` (1/s) at which ``ln H`` grows along the way of the tide, ``H`` the
@@ -150,7 +149,8 @@ class HarmonicSource:
         their values at the nodes, ``H`` at least ``least`` metres.  ``tide_sink`` is the speed ``a`` (m/s) with
         which ``dz/dt = a + r z`` leads the base ``B`` of the start to that of the end, 0 in the open sea.
         The way is that of the tide alone in one step of ``integrator``, the scheme that moves the
-        particles.  Both are 0 in a 2-D run (``deep`` false) and where the way ends outside the mesh.
+        particles.  Both are 0 where the way ends outside the mesh, and not worked out where the module
+        does not ask for them (in 2-D and on layers that move with the water).
         """
         from .velocity_terms import passive_mask
         sel = passive_mask(state.status)
@@ -159,7 +159,7 @@ class HarmonicSource:
         rate = np.zeros(lon.size)
         sink = np.zeros(lon.size)
         ok = self.has_value(lon, lat, sel, angles)
-        if deep and sel.any():
+        if any(role == "tide_stretch" for _mid, role in self.step_fields) and sel.any():
             u = v = mean_u = mean_v = np.zeros(lon.size)
             for c, weight in zip(STAGE_C[integrator], _WEIGHTS[integrator]):
                 ahead = c * time_dir * dt
@@ -213,15 +213,17 @@ class HarmonicSource:
         the nearest node, or of the cell that holds the point with velocities on the cell sides; 1 outside."""
         from ..core.mesh import find_nearest_nodes
         if self._bed_share is None:
-            if mesh.sides is None:
+            if mesh.sides is not None:
+                cells, levels = np.arange(mesh.n_elements), mesh.sides.cell_levels
+                wet, bed = levels > 0, mesh.sides.vertical.floor(cells, levels)
+                top = mesh.sides.vertical.top(np.maximum(levels - 1, 0), cells)
+            elif mesh.sigma_nodes is not None:
+                wet, bed, top = np.ones(mesh.n_nodes, dtype=bool), 1.0, 1.0 - mesh.sigma_nodes[-2]
+            else:
                 from ..numerics.column_mean import column_table
                 table = column_table(mesh, "node", mesh.sigma.size - 1)
                 wet, bed = table.last >= 0, table.bed
                 top = table.z[np.maximum(table.last, 0)]
-            else:
-                cells, levels = np.arange(mesh.n_elements), mesh.sides.cell_levels
-                wet, bed = levels > 0, mesh.sides.vertical.floor(cells, levels)
-                top = mesh.sides.vertical.top(np.maximum(levels - 1, 0), cells)
             above = 0.5 * (bed - top)
             water = bed - (0.0 if self.node_top is None else self.node_top)
             wet = wet & (above > 0.0) & (water > 0.0)

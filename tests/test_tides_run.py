@@ -351,7 +351,7 @@ def test_resumed_run(tmp_path):
     ({"path": "nowhere"}, "path: the folder"),
     ({"constituents": ["m2", "s2"]}, "constituents: no file for s2"), ("dry", "only land"),
     ("beside", "no value at any node of the mesh"), ("away", "no value at any node of the mesh"),
-    ("calendar", "calendar 360_day"), ("epoch", "has no epoch"), ("fvcom", "tides_other")])
+    ("calendar", "calendar 360_day"), ("epoch", "has no epoch"), ("tpoint", "tides_other")])
 def test_refused_before_any_output(tmp_path, change, text):
     """The run and ``kelp info`` refuse the same, and no file is written."""
     import xarray as xr
@@ -364,9 +364,9 @@ def test_refused_before_any_output(tmp_path, change, text):
     more = {"on_missing": "nearest"} if change == "away" else change if isinstance(change, dict) else {}
     cfg = sd.config(tmp_path / "a", mesh, data, modules=tides(folder, **more),
                     streams=None, n_steps=3, seeds=[(10.0, 40.0)])
-    if change == "fvcom":
+    if change == "tpoint":
         doc = yaml.safe_load(cfg.read_text())
-        doc["mesh"]["type"] = "fvcom"
+        doc["mesh"]["type"] = "nemo"
         cfg.write_text(yaml.safe_dump(doc))
     elif change in ("calendar", "epoch"):
         ds = xr.load_dataset(data, decode_times=False)

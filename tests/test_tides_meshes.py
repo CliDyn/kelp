@@ -182,7 +182,7 @@ def test_fesom14(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("mesh,vertical,allowed", [
     ("fesom14", "z_level", True), ("healpix", "2d", True), ("side", "2d", True), ("side", "z_level", True),
-    ("side", "terrain", False), ("fesomc", "sigma", True), ("fesomc", "2d", True), ("fvcom", "2d", False)])
+    ("side", "terrain", True), ("fesomc", "sigma", True), ("fvcom", "2d", True), ("fvcom", "sigma", True), ("nemo", "2d", False)])
 def test_where_it_runs(mesh, vertical, allowed):
     from kelp.engine.capabilities import RunFacts, verdict
     row = verdict(RunFacts(backend="numba", mesh=mesh, vertical=vertical, integrator="rk4", diffusion="off",

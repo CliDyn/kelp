@@ -528,13 +528,9 @@ Wildcard \code{*} matches any value; rows are evaluated top to bottom and the fi
 \normalfont\scriptsize Row & \normalfont\scriptsize Mesh & \normalfont\scriptsize Vert. & \normalfont\scriptsize Int. & \normalfont\scriptsize Diff. & \normalfont\scriptsize Module key & \normalfont\scriptsize Allow & \normalfont\scriptsize Reason \\
 \midrule \endhead
 rk45 & * & * & rk45 & * & * & no & Adaptive RK45 has no module hooks. \\
-tides\_fesom2 & fesom2 & * & * & * & tides & yes & Tidal currents of an atlas on the FESOM2 mesh. \\
-tides\_fesom14 & fesom14 & * & * & * & tides & yes & The same on the FESOM 1.4 mesh. \\
-tides\_healpix & healpix & * & * & * & tides & yes & The same on HEALPix pixels. \\
-tides\_side\_2d & side & 2d & * & * & tides & yes & The same on C-grids at the surface. \\
-tides\_side\_z & side & z\_level & * & * & tides & yes & The same on C-grids with z-levels. \\
-tides\_fesomc & fesomc & * & * & * & tides & yes & The same on FESOM-C, also on its sigma layers. \\
-tides\_other & * & * & * & * & tides & no & No tides on other meshes or, in 3-D, on layers that follow the bottom. \\
+tides\_nodes & nodes & * & * & * & tides & yes & Tidal currents of an atlas on FESOM2, FESOM 1.4, FESOM-C, FVCOM and HEALPix. \\
+tides\_side & side & * & * & * & tides & yes & The same on C-grids, whatever their layers. \\
+tides\_other & * & * & * & * & tides & no & No tides on NEMO's T-points. \\
 side\_terrain & side & terrain & * & * & buoyancy, buoyancy/v3, buoyancy/\allowbreak resuspend, dvm, biofouling, regulated\_\allowbreak sinking, bgc\_traits, windage, stokes, oil, sea\_ice/\allowbreak two\_state & yes & Bed, layer, and fields of the containing cell, whose layers follow the bottom. \\
 side\_3d\_\allowbreak buoyancy & side & z\_level & * & * & buoyancy & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak buoyancy\_v3 & side & z\_level & * & * & buoyancy/v3 & yes & Bed, layer, and fields of containing cell. \\

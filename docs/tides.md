@@ -45,6 +45,8 @@ the current of the model.
 | MOM6 | `TIDES = True`, or `OBC_TIDE_N_CONSTITUENTS` above 0 (open boundaries), in `MOM_parameter_doc` |
 | ICON-O | `use_tides = .TRUE.` in `&ocean_forcing_nml` |
 | FESOM-C | `key_obc = T` in `fv_run.dat` with the constituents in `Harmonics_tf` (open boundaries), or `T_potential = T` |
+| FVCOM | `OBC_ON = T` with `OBC_ELEVATION_FORCING_ON = T` in the namelist of the run (the sea level at the open boundary), or the compiler key `-DEQUI_TIDE` in `make.inc` (potential) |
+| ROMS, CROCO | the compiler keys `SSH_TIDES`, `UV_TIDES` (open boundaries) or `POT_TIDES` (potential). The output names them in its attribute `CPP_options` or `CPP-options`. A model inside a larger one can also get the tide with hourly data at its boundary, without these keys |
 | Oceananigans | the script of the run: a tidal forcing or a tidal speed at its open boundaries |
 | Copernicus Marine | the manual of the product. In the merged surface currents (SMOC) `uo` and `vo` are without tides, `utotal` and `vtotal` hold them. Products for one shelf sea often hold the tide |
 | HEALPix stores | the settings of the model the store was made from |
@@ -206,9 +208,9 @@ The water that moves up a slope with the tide is squeezed, and it moves down aga
 only went sideways would run into the slope. The module therefore keeps the share of the depth: a particle half-way
 between surface and bed stays half-way while the tide carries it. The depth comes from the nodes of the mesh, linear in
 the element. On a C-grid the depth at the corner of a cell is the mean of the floors of the wet cells around it.
-On the sigma layers of FESOM-C the step itself keeps the share, for the way of the model's current and the tide together
-and with the sea level of the model. There the module adds the sideways current alone, and the points below do not apply.
-On the other meshes:
+Where the layers follow the bottom (FESOM-C, FVCOM, ROMS, CROCO) the step itself keeps a particle in its layer and at its
+place in it, for the way of the model's current and the tide together and with the sea level of the model. There the
+module adds the sideways current alone, and the points below do not apply. On z-levels:
 
 - Only the way of the tide counts. The current of the model has its own vertical velocity.
 - The depth used here is smooth, the bed of a run is a staircase: every cell has its own flat bed, and a step of it is a
@@ -252,11 +254,10 @@ The module runs forward and backward, with `euler`, `rk2` and `rk4`:
 |---|---|---|
 | FESOM2, FESOM 1.4, HEALPix (`mesh.healpix_geometry: dual`) | yes | yes |
 | C-grids on z-levels: NEMO (`cgrid`), MITgcm, MOM6, ICON-O, Oceananigans, and `lonlat_centre` | yes | yes |
-| ROMS, CROCO | yes, for a run without tides of its own | refused |
-| FESOM-C | yes, for a run without tides of its own | yes, for a run without tides of its own |
-| FVCOM, NEMO at the T-points | refused | refused |
+| FESOM-C, FVCOM, ROMS, CROCO | yes, for a run without tides of its own | yes, for a run without tides of its own |
+| NEMO at the T-points | refused, take `mesh.nemo_grid: cgrid` | |
 
-ROMS, FVCOM and FESOM-C are used for coasts, where the model has the tide itself as a rule. On tidal flats a run without
+These four models are used for coasts, where the model has the tide itself as a rule. On tidal flats a run without
 tides never falls dry, and the atlas knows no flats: do not use the sum there.
 
 | Together with | |
