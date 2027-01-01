@@ -212,7 +212,7 @@ visualization/* ← core.{geometry,mesh,particles}; lazy: core.rotation
 cli/main.py ← __version__; lazy: core.{config,mesh,release},
     engine.{harmonics,maps,preflight,primary_cadence,primary_ice,registry,streams}, numerics.az_substeps, readers,
     resume, seedcheck, side_checks, tracking, readers.{_eddy,_kh,_velocities,_w_source,healpix}, statistics.{config,store}
-resume.py ← lazy: __version__, side_checks, core.config, engine.registry, numerics.az_substeps, readers._declare,
+resume.py ← lazy: __version__, side_checks, core.config, engine.registry, numerics.az_substeps, readers.{_declare,tides},
     statistics.{config,store}
 seedcheck.py ← core.{mesh,particles}, numerics.{bed,ceiling}; lazy: core.rotation, numerics.side_velocity, readers
 side_checks.py ← core.{config,geometry,mesh,side_grid}, numerics.{ceiling,vertical_uv}; lazy: readers,
