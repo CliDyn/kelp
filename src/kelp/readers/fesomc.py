@@ -10,7 +10,6 @@ import warnings
 import numpy as np
 import xarray as xr
 
-from ..core.config import MeshConfig, ModeConfig
 from ..core.io import VelocityField
 from ..core.mesh import (Mesh, build_node_to_elems, build_search,
                          validate_quad_convexity)
@@ -297,7 +296,7 @@ def _normalize_layer_field(arr, n_layers, n_items, name, dims=None):
                 )
             # C-order explicitly: ``arr.T`` is an F-ordered VIEW and would
             # drop the parallel whole-field time blends to their serial
-            # numpy fallback downstream (2026-08 review).  No-op when C.
+            # numpy fallback downstream.  No-op when C.
             return np.ascontiguousarray(result)
     if arr.shape == (n_layers, n_items):
         return np.ascontiguousarray(arr)
@@ -381,7 +380,7 @@ class FesomCReader:
                     RuntimeWarning, stacklevel=2)
             depth = np.asarray(ds["depth"].values, dtype=np.float64) if "depth" in ds else np.zeros_like(lon)
             conn = _sanitize_connectivity(ds["nv"].values)
-            # Load-time mesh-contract check (2026-07): the guard-free
+            # Load-time mesh-contract check: the guard-free
             # product-form Wachspress weights assume convex quads — fail
             # loud on a malformed file instead of NaN weights mid-run.
             validate_quad_convexity(conn, lon, lat,
@@ -399,9 +398,9 @@ class FesomCReader:
                     # elem_center_lon.  Anchor on the first vertex and
                     # average WRAPPED deltas only when the raw span exceeds
                     # 180 deg — off-seam cells keep the raw mean bitwise.
-                    # The value is correct modulo 360; since 2026-07 every
+                    # The value is correct modulo 360; every
                     # consumer wraps its deltas (the default leastsq cores
-                    # gained a gated antimeridian correction), so the
+                    # have a gated antimeridian correction), so the
                     # branch the value lands in no longer matters.
                     valid = row[row >= 0]
                     if valid.size == 0:
@@ -609,7 +608,7 @@ class FesomCReader:
             if name == "w_cart":
                 # mids stored on the interface dimension (last level unset):
                 # the scalar path would misplace it by half a layer, and it
-                # is not the vertical velocity anyway (review 2026-09-23)
+                # is not the vertical velocity anyway
                 raise ValueError(
                     "sample variable 'w_cart' is refused: FESOM-C stores it "
                     "at the layer mids on the interface dimension and it "

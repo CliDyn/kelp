@@ -95,8 +95,8 @@ def _blend(a: np.ndarray, b: np.ndarray, alpha: float) -> np.ndarray:
             return out
         # The field qualifies for the parallel kernel in every way EXCEPT
         # memory order — that is a reader handing back a Fortran-ordered /
-        # strided array, and the silent serial fallback cost ~10x per step
-        # on a real run before anyone noticed (2026-08).  Say so, once.
+        # strided array, and the silent serial fallback costs ~10x per step.
+        # Say so, once.
         if "blend" not in _CONTIG_WARNED:
             _CONTIG_WARNED.add("blend")
             warnings.warn(

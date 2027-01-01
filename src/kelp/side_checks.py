@@ -320,7 +320,7 @@ def refuse_run_options(config, reader, mesh, ds, resolved=None) -> None:
             and config.numerics.diffusion.scheme in ("em", "m1")):
         # Pre-writer twin of the reader's fail-fast: without it the
         # NotImplementedError fires on the first velocity read, AFTER
-        # the output file was created (2026-08 review round 3).
+        # the output file was created.
         raise ValueError(
             "healpix pixel geometry v1 does not support spatial Kh "
             "fields (em/m1 diffusion) — use the dual geometry or "
@@ -348,7 +348,7 @@ def refuse_run_options(config, reader, mesh, ds, resolved=None) -> None:
     # em/m1 + Euler auto-resolves to composition='combined', whose drift
     # kernel is element-centre leastsq math; without this guard the
     # conflict only surfaced inside step 0, AFTER the writer had created
-    # the output file (review 2026-07-02; the run_single_realization /
+    # the output file (the run_single_realization /
     # euler_step check remains as the backstop for direct callers).
     _diff_pre = config.numerics.diffusion
     if (_diff_pre.enabled and _diff_pre.scheme in ("em", "m1")
@@ -564,8 +564,8 @@ def _validate_periodic_windows(mesh, periodic_lon, periodic_lat,
         * with ``periodic_lon``: the mesh straddles the ±180 branch cut
           (the integrators normalize positions to [-180, 180) after
           every displacement, so a position crossing the cut RELOCATES
-          into the mesh's far side and the fold teleports it — round-2
-          review measured a 340° jump; dateline channels are
+          into the mesh's far side and the fold teleports it (a
+          340° jump was measured); dateline channels are
           unsupported with periodic lon windows).
 
     Warns (``warn=True``)
@@ -577,7 +577,7 @@ def _validate_periodic_windows(mesh, periodic_lon, periodic_lat,
     Longitude comparisons are BRANCH-AWARE: mesh node lons are unwrapped
     around the window centre first, so a mesh stored in the 0..360
     branch (e.g. nodes 349..356 with window [-10, -5]) validates
-    correctly (review round 2: raw min/max false-rejected it).
+    correctly (raw min/max would reject it falsely).
     """
     for _axis, _win, _vals in (
         ("lon", periodic_lon, mesh.nodes_lon),
@@ -592,8 +592,8 @@ def _validate_periodic_windows(mesh, periodic_lon, periodic_lat,
             c = 0.5 * (lo + hi)
             m = c + ((np.asarray(_vals) - c + 180.0) % 360.0) - 180.0
             vmin, vmax = float(np.min(m)), float(np.max(m))
-            # SYMMETRIC dateline rule (round-3 review: the previous
-            # wrap-span heuristic caught +180 but not -180): the whole
+            # SYMMETRIC dateline rule (a wrap-span heuristic would catch
+            # +180 but not -180): the whole
             # mesh — channel AND ghost band — must sit strictly inside
             # (-180, 180) in the window's branch.  The integrators
             # normalize positions to that branch after every

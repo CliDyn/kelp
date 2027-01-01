@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Collection, NamedTuple, Optional, Sequence, Tu
 import numpy as np
 import xarray as xr
 
-from ..core.config import MeshConfig, ModeConfig
 from ..core.io import VelocityField
 from ..core.mesh import (Mesh, _element_edges, build_elem_areas, build_node_to_elems,
                          build_search)
@@ -170,7 +169,7 @@ def _az_var_is_mid_layer(ds, var_az):
     dim names (``depth``/``level``) are classified by PRE-TRIM size
     against the dataset's interface dim ``nz`` when present — a
     ``max_levels`` trim would otherwise let a (K-1) variable slip past
-    the trimmed-shape check half-a-layer shifted (review 2026-08-15).
+    the trimmed-shape check half-a-layer shifted.
     """
     dims = ds[var_az].dims
     if "nz1" in dims:
@@ -275,6 +274,43 @@ def _read_sigma_levels(mesh_dir: Path) -> np.ndarray:
             if data.size > 0:
                 return data.ravel()
     return np.array([], dtype=np.float64)
+
+
+def _mesh_in_its_frame(lon, lat, lon_c, lat_c, depth, elem_nodes, n2e, n2e_count, sigma, r_earth,
+                       rotation_angles, metadata) -> Mesh:
+    """The :class:`Mesh` of the geographic nodes and element centres, rotated into the model frame
+    when ``rotation_angles`` are given.  Search structures are not built here: the caller builds
+    them on the coordinates of the mesh, which are the rotated ones."""
+    # Near-pole warning on the GEOGRAPHIC nodes, before any rotation.
+    _warn_near_pole_fesom2(lat, rotation_angles)
+
+    # Rotate into the model frame (factors from geographic carriers first,
+    # then coordinates as points — element centres are rotated as POINTS
+    # whether they were read from the file or computed, never recomputed
+    # from rotated nodes).
+    vec_rot_factors = None
+    if rotation_angles is not None:
+        (lon, lat, lon_c, lat_c, vec_rot_factors) = _apply_mesh_rotation(
+            lon, lat, lon_c, lat_c, rotation_angles)
+
+    mesh = Mesh(
+        name="fesom2",
+        nodes_lon=lon,
+        nodes_lat=lat,
+        depth=depth,
+        elem_nodes=elem_nodes,
+        elem_center_lon=lon_c,
+        elem_center_lat=lat_c,
+        node_to_elems=n2e,
+        node_to_elems_count=n2e_count,
+        sigma=sigma,
+        vertical_coord="zlevel",
+        r_earth=r_earth,
+        rotation_angles=rotation_angles,
+        metadata=metadata,
+    )
+    mesh._vec_rot_factors = vec_rot_factors
+    return mesh
 
 
 # ---------------------------------------------------------------------------
@@ -983,7 +1019,7 @@ def _load_mesh_nc(nc_path: Path, r_earth: float = 6_367_500.0,
     # nothing advects). Detect that (see _nod_in_elem2d_is_degenerate) and
     # rebuild from the (valid) element connectivity instead.
     if _nod_in_elem2d_is_degenerate(n2e, n2e_count):
-        print(f"    nod_in_elem2D is empty/inconsistent — rebuilding node_to_elems from elements ...")
+        print("    nod_in_elem2D is empty/inconsistent — rebuilding node_to_elems from elements ...")
         n2e, n2e_count = build_node_to_elems(n_nodes, elem_nodes)
         print(f"    node_to_elems rebuilt (max_conn={n2e.shape[1]})  ({_time.perf_counter() - t0:.1f}s)")
     else:
@@ -1032,41 +1068,16 @@ def _load_mesh_nc(nc_path: Path, r_earth: float = 6_367_500.0,
     ds.close()
 
     # --- Element centres (geographic, the rotation carriers) ---
-    print(f"    Computing element centres ...")
+    print("    Computing element centres ...")
     lon_c, lat_c = _compute_elem_centres(lon, lat, elem_nodes)
     print(f"    done  ({_time.perf_counter() - t0:.1f}s)")
 
-    # Near-pole warning on the GEOGRAPHIC nodes, before any rotation.
-    _warn_near_pole_fesom2(lat, rotation_angles)
-
-    # Rotate into the model frame (factors from geographic carriers first,
-    # then coordinates as points).  Search structures are built AFTER, on
-    # the rotated coordinates.
-    vec_rot_factors = None
-    if rotation_angles is not None:
-        (lon, lat, lon_c, lat_c, vec_rot_factors) = _apply_mesh_rotation(
-            lon, lat, lon_c, lat_c, rotation_angles)
-
-    mesh = Mesh(
-        name="fesom2",
-        nodes_lon=lon,
-        nodes_lat=lat,
-        depth=depth,
-        elem_nodes=elem_nodes,
-        elem_center_lon=lon_c,
-        elem_center_lat=lat_c,
-        node_to_elems=n2e,
-        node_to_elems_count=n2e_count,
-        sigma=sigma,
-        vertical_coord="zlevel",
-        r_earth=r_earth,
-        rotation_angles=rotation_angles,
+    mesh = _mesh_in_its_frame(
+        lon, lat, lon_c, lat_c, depth, elem_nodes, n2e, n2e_count, sigma, r_earth, rotation_angles,
         metadata={"meshpath": str(nc_path), "source": "netcdf", "ice_asked": False,
-                  **elem_levels, **node_levels, **cut},
-    )
+                  **elem_levels, **node_levels, **cut})
     if elem_areas is not None:
         mesh._elem_areas = elem_areas
-    mesh._vec_rot_factors = vec_rot_factors
 
     # --- spatial index ---
     print(f"    Building spatial index for {n_nodes:,} nodes ...")
@@ -1125,13 +1136,13 @@ def _load_mesh_zarr(zarr_path: Path, r_earth: float = 6_367_500.0,
         n2e -= 1  # 1-based→0-based; padding 0→-1
         n2e_count = np.asarray(ds["nod_in_elem2D_num"].values, dtype=np.int32)
         if _nod_in_elem2d_is_degenerate(n2e, n2e_count):
-            print(f"    nod_in_elem2D is empty/inconsistent — rebuilding node_to_elems from elements ...")
+            print("    nod_in_elem2D is empty/inconsistent — rebuilding node_to_elems from elements ...")
             n2e, n2e_count = build_node_to_elems(n_nodes, elem_nodes)
             print(f"    done  ({_time.perf_counter() - t0:.1f}s)")
         else:
             print(f"    node_to_elems precomputed (max_conn={n2e.shape[1]})  ({_time.perf_counter() - t0:.1f}s)")
     else:
-        print(f"    Building node_to_elems from scratch ...")
+        print("    Building node_to_elems from scratch ...")
         n2e, n2e_count = build_node_to_elems(n_nodes, elem_nodes)
         print(f"    done  ({_time.perf_counter() - t0:.1f}s)")
 
@@ -1152,7 +1163,7 @@ def _load_mesh_zarr(zarr_path: Path, r_earth: float = 6_367_500.0,
         lon_c = np.asarray(ds["elem_center_lon"].values, dtype=np.float64)
         lat_c = np.asarray(ds["elem_center_lat"].values, dtype=np.float64)
     else:
-        print(f"    Computing element centres ...")
+        print("    Computing element centres ...")
         lon_c, lat_c = _compute_elem_centres(lon, lat, elem_nodes)
 
     # Model-provided element areas take PRECEDENCE over the spherical-
@@ -1188,38 +1199,12 @@ def _load_mesh_zarr(zarr_path: Path, r_earth: float = 6_367_500.0,
     ds.close()
     print(f"    Zarr mesh loaded  ({_time.perf_counter() - t0:.1f}s)")
 
-    # Near-pole warning on the GEOGRAPHIC nodes, before any rotation.
-    _warn_near_pole_fesom2(lat, rotation_angles)
-
-    # Rotate into the model frame (factors from geographic carriers first,
-    # then coordinates as points — element centres are rotated as POINTS
-    # whether they were read from the store or computed, never recomputed
-    # from rotated nodes).  Search structures are built AFTER, rotated.
-    vec_rot_factors = None
-    if rotation_angles is not None:
-        (lon, lat, lon_c, lat_c, vec_rot_factors) = _apply_mesh_rotation(
-            lon, lat, lon_c, lat_c, rotation_angles)
-
-    mesh = Mesh(
-        name="fesom2",
-        nodes_lon=lon,
-        nodes_lat=lat,
-        depth=depth,
-        elem_nodes=elem_nodes,
-        elem_center_lon=lon_c,
-        elem_center_lat=lat_c,
-        node_to_elems=n2e,
-        node_to_elems_count=n2e_count,
-        sigma=sigma,
-        vertical_coord="zlevel",
-        r_earth=r_earth,
-        rotation_angles=rotation_angles,
+    mesh = _mesh_in_its_frame(
+        lon, lat, lon_c, lat_c, depth, elem_nodes, n2e, n2e_count, sigma, r_earth, rotation_angles,
         metadata={"meshpath": str(zarr_path), "source": "zarr", "ice_asked": False,
-                  **elem_levels, **node_levels, **cut},
-    )
+                  **elem_levels, **node_levels, **cut})
     if elem_areas is not None:
         mesh._elem_areas = elem_areas
-    mesh._vec_rot_factors = vec_rot_factors
 
     print(f"    Building spatial index for {n_nodes:,} nodes ...")
     build_search(mesh)
@@ -1828,34 +1813,9 @@ class Fesom2Reader:
 
         n2e, n2e_count = build_node_to_elems(lon.shape[0], elem_nodes)
 
-        # Near-pole warning on the GEOGRAPHIC nodes, before any rotation.
-        _warn_near_pole_fesom2(lat, rotation_angles)
-
-        # Rotate into the model frame (factors from geographic carriers
-        # first, then coordinates as points).  build_search runs AFTER, on
-        # the rotated coordinates.
-        vec_rot_factors = None
-        if rotation_angles is not None:
-            (lon, lat, lon_c, lat_c, vec_rot_factors) = _apply_mesh_rotation(
-                lon, lat, lon_c, lat_c, rotation_angles)
-
-        mesh = Mesh(
-            name="fesom2",
-            nodes_lon=lon,
-            nodes_lat=lat,
-            depth=depth,
-            elem_nodes=elem_nodes,
-            elem_center_lon=lon_c,
-            elem_center_lat=lat_c,
-            node_to_elems=n2e,
-            node_to_elems_count=n2e_count,
-            sigma=sigma,
-            vertical_coord="zlevel",
-            r_earth=r_earth,
-            rotation_angles=rotation_angles,
-            metadata={"meshpath": str(mesh_path), "ice_asked": False},
-        )
-        mesh._vec_rot_factors = vec_rot_factors
+        mesh = _mesh_in_its_frame(
+            lon, lat, lon_c, lat_c, depth, elem_nodes, n2e, n2e_count, sigma, r_earth, rotation_angles,
+            metadata={"meshpath": str(mesh_path), "ice_asked": False})
         # ASCII meshes never carry model areas; spherical-excess is used.
         print("    element areas: not in file -> spherical fallback on demand")
         build_search(mesh)
@@ -1960,7 +1920,7 @@ class Fesom2Reader:
                 # Even ONE yearly-pattern Az file here is anomalous: the
                 # broad glob would outer-align it against the velocity
                 # time axis and the NaN padding would silently zero the
-                # kick outside that year (round-2 review).
+                # kick outside that year.
                 raise ValueError(
                     f"mixed layout: {_va}.fesom.<year> file(s) present "
                     "but the velocity variables are not in the exact "
@@ -2424,7 +2384,7 @@ class Fesom2Reader:
         # C-order explicitly: for spatial-first storage _orient_vert_first is
         # a transpose VIEW, and asarray with a matching dtype makes no copy —
         # an F-ordered field would silently drop the parallel whole-field
-        # time blends to their serial numpy fallback (2026-08 review).
+        # time blends to their serial numpy fallback.
         u = np.ascontiguousarray(np.asarray(u_var.values, dtype=vd))
         v = np.ascontiguousarray(np.asarray(v_var.values, dtype=vd))
         if is_3d:
@@ -2515,7 +2475,7 @@ class Fesom2Reader:
                     # Orient by dim name like u/v/az: a spatial-first store
                     # (time, nod2, nz) otherwise returns w axis-SWAPPED
                     # (N, K) — silently corrupting every consumer that
-                    # trusts w.shape[0] == K (2026-08 review).
+                    # trusts w.shape[0] == K.
                     w_var = _orient_vert_first(w_var)
                     if sigma_keep is not None:
                         for dim in ("nz", "depth", "level"):
@@ -2597,7 +2557,7 @@ class Fesom2Reader:
             if _az_var_is_mid_layer(ds, var_az):
                 # Reject BEFORE any trimming: with max_levels set, a
                 # (K-1) mid-layer variable would pass the trimmed-shape
-                # check below half-a-layer shifted (review 2026-08-15).
+                # check below half-a-layer shifted.
                 # Catches the canonical nz1 name and, via the pre-trim
                 # size vs the file's nz dim, depth/level-named variants.
                 raise ValueError(

@@ -95,8 +95,7 @@ class StatusReason(IntEnum):
     optional (``None`` = not tracked).  Existing code that ignores it
     keeps working unchanged.
 
-    Coverage: ALL integrator paths populate the field since
-    2026-08-16 — the unfused / Python-side paths via
+    Coverage: ALL integrator paths populate the field — the unfused / Python-side paths via
     ``_update_failure_reason`` and every fused Numba kernel (2D
     Euler/RK2/RK4 incl. the tinterp and PCHIP twins, and 3D Euler)
     via a parallel int8 ``fr_out`` output merged sticky by
@@ -471,7 +470,7 @@ class ParticleState:
         and every property of ``extras``.
         Use it instead of slicing fields one by one: a hand-written field
         list silently misses fields added later (the release arrays of
-        output format 2, review 2026-10-13)."""
+        output format 2)."""
         kw = {name: np.asarray(getattr(self, name))[index].copy()
               for name in ("lon", "lat", "z", "status", "nearest_node")}
         for name in self._OPTIONAL_ARRAYS:

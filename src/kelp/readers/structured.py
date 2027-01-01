@@ -106,7 +106,7 @@ def build_structured_mesh(lon2d, lat2d, wet_mask, *,
     elem_center_lon = ((elon_unw.mean(axis=1) + 180.0) % 360.0) - 180.0
     elem_center_lat = elat.mean(axis=1)
 
-    # Load-time mesh-contract check (2026-07): strongly sheared curvilinear
+    # Load-time mesh-contract check: strongly sheared curvilinear
     # cells can go non-convex; the guard-free product-form Wachspress
     # weights would then produce garbage silently — fail loud instead.
     validate_quad_convexity(elem_nodes, nodes_lon, nodes_lat,

@@ -85,7 +85,7 @@ any kick, also that of a seed below the floor; an end in a dry cell is left to t
 """
 from __future__ import annotations
 
-from typing import NamedTuple, Tuple
+from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
 try:

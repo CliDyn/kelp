@@ -2,14 +2,8 @@
 Statistical operations on trajectory data.
 Computes probability density on uniform grids and on the mesh faces.
 """
-from typing import Tuple, Dict
+from typing import Dict
 import numpy as np
-
-try:
-    from numba import njit, prange
-    HAVE_NUMBA = True
-except ImportError:
-    HAVE_NUMBA = False
 
 from .core import TrajectoryDataset
 from kelp.core.mesh import (Mesh, build_search, build_elem_areas,

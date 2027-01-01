@@ -26,7 +26,7 @@ from typing import List, Optional, Sequence, Tuple
 import numpy as np
 import xarray as xr
 
-from ._layout import TIME_DIM, first_node_level, is_data
+from ._layout import first_node_level, is_data
 from ._timeaxis import (TOLERANCE, FileAxis, TimeOptions, _parse_offset, _recalendar,
                         _unify_calendars, decode_files, decoded_stamps)
 
