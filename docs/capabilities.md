@@ -56,11 +56,12 @@ temperature scaling and retirement below a threshold; `bgc_traits.md`),
 `biofouling` (`kelp.modules.biofouling`, id `39`: algal biofouling of
 microplastic spheres that sink and rise with their film, 3-D forward runs; `biofouling.md`), `regulated_sinking`
 (`kelp.modules.regulated_sinking`, id `40`: nutrient-regulated phytoplankton
-sinking, 3-D forward runs; `regulated_sinking.md`), and `iceberg`
+sinking, 3-D forward runs; `regulated_sinking.md`), `iceberg`
 (`kelp.modules.iceberg`, id `41`, version `"1"`: icebergs that drift
 with the current averaged over their draft, the wind and dense sea ice, melt,
 capsize, run aground and float again, and slide along coasts and ice shelves;
-`iceberg.md`).
+`iceberg.md`), and `tides` (`kelp.modules.tides`, id `42`: the tidal current of an
+atlas added to a run without tides; `tides.md`).
 Properties are carried, checkpointed (except
 `restart=False` diagnostics and transient flags), and resumed, and runs without
 modules remain byte-identical (except for the FESOM2 rotated-frame vector
@@ -105,6 +106,9 @@ Horizontal diffusion in 3-D uses `uniform` on every mesh, or `hastings1970` (one
 | Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
+| tides_nodes | numba | nodes | any | any | any | tides | yes | tidal currents of an atlas for a model run without tides |
+| tides_side | numba | side | any | any | any | tides | yes | tidal currents of an atlas for a model run without tides |
+| tides_other | any | any | any | any | any | tides | no | tidal currents of an atlas are not added on this mesh; valid: the mesh settings in docs/tides.md §7 |
 | side_terrain | numba | side | terrain | any | any | buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, bgc_traits, windage, stokes, oil, sea_ice/two_state | yes | the bed, the layer and the fields of the containing cell, whose layers follow the bottom |
 | side_3d_buoyancy | numba | side | z_level | any | any | buoyancy | yes | the bed, the layer and the fields of the containing cell |
 | side_3d_buoyancy_v3 | numba | side | z_level | any | any | buoyancy/v3 | yes | the bed, the layer and the fields of the containing cell |

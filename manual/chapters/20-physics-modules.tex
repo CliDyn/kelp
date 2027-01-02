@@ -54,6 +54,7 @@ Id & Name & Ver. & Physical process & Manual \\
 39 & \code{biofouling} & 2 & Algal biofilm growth on buoyant spherical microplastics (encounter kernel, exponential ODE sub-steps, seawater drag law) driving sinking and dark defouling in 3-D runs. & \cref{sec:col-biofouling} \\
 40 & \code{regulated\_sinking} & 1 & Nutrient-regulated phytoplankton sinking speed responding to 3-D dissolved inorganic nitrogen via exact relaxation or logistic laws in 3-D runs. & \cref{sec:col-regulated} \\
 41 & \code{iceberg} & 1 & Icebergs that drift with the current over their draft, the wind, and dense sea ice, melt, capsize, run aground and float again, in 2-D or 3-D runs. & \cref{ch:iceberg} \\
+42 & \code{tides} & 1 & The tidal current of an atlas added to the current of a run without tides (\code{velocity\_add}), with the share of the depth kept in 3-D runs. & \cref{sec:surf-tides} \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -117,6 +118,7 @@ Member & Kind / Return type & Role and contract \\
 \texttt{refuses\_resuspension()} & \fn{OPTIONAL\_METHODS} & Reason string refusing beaching with a resuspension other than \texttt{never} (used by \texttt{oil}); default \texttt{None}. \\
 \texttt{backward\_refusal()} & \fn{OPTIONAL\_METHODS} & Refusal text of a backward run under policy \texttt{REFUSE}, before the outcome and proposal rules; default \texttt{None}. \\
 \texttt{bed\_map()} & \fn{OPTIONAL\_METHODS} & Which map of \texttt{data.maps} gives the sea bed, how it is read (\texttt{footprint} or \texttt{centre}) and which property holds the length (used by \texttt{iceberg}); default \texttt{None}. \\
+\texttt{harmonics()} & \fn{OPTIONAL\_METHODS} & The atlas of tidal currents, its folder, the constituents and the rule for places without a value (used by \texttt{tides}); default \texttt{None}. \\
 \texttt{kernels\_under\_ice()} & optional $\to$ \texttt{Sequence[KernelSpec]} & Replacement kernels for runs with particles below an ice shelf (\texttt{PreflightContext.under\_ice}), allowed to read \texttt{under\_ice} (used by \texttt{dvm}); default \texttt{kernels()}. \\
 \texttt{preflight(ctx)} & optional $\to$ \texttt{Preflight} & Data-aware checks, sub-step/outer guards, run constants, notes, and metadata from \texttt{PreflightContext}; default \texttt{Preflight()}. \\
 \texttt{attributes(pf, sub)} & optional $\to$ \texttt{Mapping[str, Any]} & Global trajectory attributes, each named \texttt{<name>\_...} (str, int, finite float, or tuple of finite floats); default none. \\
@@ -475,8 +477,8 @@ Rule / Source & Matched pair or condition & Verdict and physical/numerical reaso
 \code{oil\_combined} & \code{oil} + \code{composition: combined} & Refused: combined Euler bypasses slick wind and ice terms. \\
 \code{oil\_biofouling} & \code{biofouling} + \code{oil} & Refused: oil starts as a slick, not a water-column plastic sphere. \\
 \code{oil\_regulated} & \code{regulated\_sinking} + \code{oil} & Refused: oil starts as a slick, not a water-column cell. \\
-\code{vertical\_biofouling} & \code{biofouling} + any other \code{velocity.vertical} writer & Refused: \code{biofouling} sets total vertical velocity from biofilm state. \\
-\code{vertical\_regulated} & \code{regulated\_sinking} + any other \code{velocity.vertical} writer & Refused: \code{regulated\_sinking} sets total vertical velocity from DIN history. \\
+\code{vertical\_biofouling} & \code{biofouling} + any other \code{velocity.vertical} writer but \code{tides} & Refused: \code{biofouling} sets total vertical velocity from biofilm state. \\
+\code{vertical\_regulated} & \code{regulated\_sinking} + any other \code{velocity.vertical} writer but \code{tides} & Refused: \code{regulated\_sinking} sets total vertical velocity from DIN history. \\
 \code{iceberg\_<name>} & \code{iceberg} + any other built-in module (nine rules) & Refused: every particle of a run with icebergs is a berg; the wind drift of a berg already contains the wind drag. \\
 \code{masked\_primary\_add} & primary \code{masked\_uv} + \code{velocity.add} writer & Refused: adding velocity terms to a masked primary ice field is undefined. \\
 \code{masked\_primary\_lock} & primary \code{masked\_uv} + \code{velocity.lock} writer & Refused: locking on top of a masked primary ice field is undefined. \\
@@ -527,6 +529,9 @@ Wildcard \code{*} matches any value; rows are evaluated top to bottom and the fi
 \normalfont\scriptsize Row & \normalfont\scriptsize Mesh & \normalfont\scriptsize Vert. & \normalfont\scriptsize Int. & \normalfont\scriptsize Diff. & \normalfont\scriptsize Module key & \normalfont\scriptsize Allow & \normalfont\scriptsize Reason \\
 \midrule \endhead
 rk45 & * & * & rk45 & * & * & no & Adaptive RK45 has no module hooks. \\
+tides\_nodes & nodes & * & * & * & tides & yes & Tidal currents of an atlas on FESOM2, FESOM 1.4, FESOM-C, FVCOM and HEALPix. \\
+tides\_side & side & * & * & * & tides & yes & The same on C-grids, whatever their layers. \\
+tides\_other & * & * & * & * & tides & no & No tides on NEMO's T-points. \\
 side\_terrain & side & terrain & * & * & buoyancy, buoyancy/v3, buoyancy/\allowbreak resuspend, dvm, biofouling, regulated\_\allowbreak sinking, bgc\_traits, windage, stokes, oil, sea\_ice/\allowbreak two\_state & yes & Bed, layer, and fields of the containing cell, whose layers follow the bottom. \\
 side\_3d\_\allowbreak buoyancy & side & z\_level & * & * & buoyancy & yes & Bed, layer, and fields of containing cell. \\
 side\_3d\_\allowbreak buoyancy\_v3 & side & z\_level & * & * & buoyancy/v3 & yes & Bed, layer, and fields of containing cell. \\

@@ -85,7 +85,7 @@ the valid values. A key set to `null` counts as not given.
 | `basal_law` | — | `weeks_campbell1973` | `weeks_campbell1973` or `three_equation`: the law of the melt at the base ([§2.4](iceberg/physics.md)). |
 | `basal_level` | — | `keel` | `keel` (3-D runs) or `surface`: the temperature for the base, and for the three equations also the salinity. |
 | `slip_ref` | — | `keel` | The water whose speed past the iceberg melts the base: `keel` (3-D runs with `current: draft_mean`), the layer that holds the keel; or `current`, the current that moves the iceberg. |
-| `slip_background` | m s-1 | `0.0` | The speed at the base that the ocean output does not have, such as tides; 0 to 0.3. Only for the melt at the base. |
+| `slip_background` | m s-1 | `0.0` | The speed at the base that the ocean output does not have, such as tides; 0 to 0.3. Only for the melt at the base. With [`modules.tides`](tides.md) leave the tides out of it. |
 | `basal_gate` | — | `freezing` | `freezing` or `none`. Only with `basal_law: weeks_campbell1973`; refused with `three_equation`. |
 | `heat_transfer`, `salt_transfer` | 1 | `1.1e-3`, `3.1e-5` | The transfer of heat and of salt per speed; above 0, at most 0.1. Only with `basal_law: three_equation`; refused with `weeks_campbell1973`. |
 | `ice_temperature` | °C | `-15.0` | The temperature inside the iceberg; -60 to 0. Only with `basal_law: three_equation`; refused with `weeks_campbell1973`. |
@@ -185,7 +185,7 @@ about as far as observed. For giant icebergs in the pack set `lock_max_length_m`
 ones still move with the ice ([§2.3](iceberg/physics.md)). The value of 80 km rests on only 12 observed icebergs longer
 than that, so compare a run without the limit.
 
-Choose another speed when you know the tides of your region or your ocean output holds them:
+Choose another speed when you know the tides of your region, or when your ocean output holds them or `modules.tides` adds them:
 
 ```yaml
 modules:
@@ -338,7 +338,7 @@ eddy-induced velocity ([eddy_velocity.md](eddy_velocity.md)), sea ice from
    Do not read grounding places, residence times on the shelf, or the melt there from such a run without
    a check of the bed. Compare `berg_water_depth` with a real relief first, or supply a finer
    sea-bed relief through `data.maps` and `bed_map` ([iceberg/bed_map.md](iceberg/bed_map.md) §15).
-3. **Only icebergs in a run.** Diffusion and all other physics modules are refused. To
+3. **Only icebergs in a run.** Diffusion and all other physics modules but [`tides`](tides.md) are refused. To
    track fragments and meltwater with passive 3-D advection and vertical mixing, use
    `utils/iceberg_seeds.py` to chain the parent run, the fragment run, and the meltwater
    run ([§11](iceberg/meltwater.md)).

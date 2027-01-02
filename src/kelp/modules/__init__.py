@@ -27,4 +27,6 @@ own package, NumPy and the standard library.
   dissolved inorganic nitrogen around them.
 - :mod:`kelp.modules.iceberg` -- icebergs that drift with the current over their
   draft, the wind and dense sea ice, melt, capsize, run aground and float again.
+- :mod:`kelp.modules.tides` -- the tidal current of an atlas, added to the current of a
+  model without tides.
 """

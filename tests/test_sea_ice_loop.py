@@ -529,12 +529,13 @@ def test_preflight_runs_per_realization_window(tmp_path, masked):
     gap between records 5 and 6, realization 1 (records 4-6) reads it and the
     run is refused naming realization 1, by ``run_tracking`` before any file
     and by ``kelp info`` (exit 1, the same text); with the gap after record 7,
-    outside both windows (records 0-2 and 4-6), both accept.
+    outside both windows (records 0-2 and 4-6), both accept.  ``data.fill_gaps``, which lets
+    the currents pass, does not help the ice.
 
     Mutant: ``kelp info`` preflighting realization 0 only -> red (exit 0)."""
     mesh = _patch()
     fields = {"uice": 0.02, "vice": 0.0, "a_ice": 0.9}
-    sections = dict(data={"time_averaging": "instant"},
+    sections = dict(data={"time_averaging": "instant", "fill_gaps": True},
                     time={"start_time_idx": 0, "n_steps": 2, "num_runs": 2,
                           "run_interval": 4})
     bad = tmp_path / "bad"
@@ -750,19 +751,19 @@ def _decision_of(cfg, monkeypatch):
 
 
 def test_cadence_on_source_stamps_configured(tmp_path, masked):
-    """Six-hourly means stamped at the window end, one record missing:
-    source hours 0, 6, 18, 24 (``time_averaging: mean`` moves them to -3, 3,
-    12, 21 h).  A two-step RK2 run from record 1 (hour 3) with
-    ``dt = 32400`` s reads records 1-3: the ocean run of the same
+    """Six-hourly means stamped at the window end, one of them three hours late:
+    source hours 0, 6, 15, 21 (``time_averaging: mean`` moves them to -3, 3,
+    10.5, 18 h).  A two-step RK2 run from record 1 (hour 3) with
+    ``dt = 27000`` s reads records 1-3: the ocean run of the same
     configuration runs (the shifted axis passes the step-grid check), the
     pure-ice run is refused on the source stamps, naming records 1 and 2 and
-    their stamps (12 h against 6 h).
+    their stamps (9 h against 6 h).
 
-    Mutant: the cadence on the shifted axis -> red (9 h, 9 h: accepted)."""
+    Mutant: the cadence on the shifted axis -> red (7.5 h, 7.5 h: accepted)."""
     mesh = _patch()
-    stamps = np.array([0.0, 6.0, 18.0, 24.0]) * 3600.0
+    stamps = np.array([0.0, 6.0, 15.0, 21.0]) * 3600.0
     fields = {"uice": 0.0, "vice": 0.0, "a_ice": 0.9}
-    sec = dict(numerics={"dt": 32400.0}, time={"start_time_idx": 1, "n_steps": 2})
+    sec = dict(numerics={"dt": 27000.0}, time={"start_time_idx": 1, "n_steps": 2})
     ocean = tmp_path / "ocean"
     cfg = _case(ocean, mesh, stamps, fields, seeds=[(1.0, 71.0)], modules={}, **sec)
     _run(cfg)
@@ -770,8 +771,8 @@ def test_cadence_on_source_stamps_configured(tmp_path, masked):
     ice = tmp_path / "ice"
     cfg = _case(ice, mesh, stamps, fields, seeds=[(1.0, 71.0)], **sec)
     text, _err = _refused_before_output(cfg, ice, "not evenly spaced")
-    assert ("the largest interval is 43200 s between record 1 (2005-01-01T06:00:00) and "
-            "record 2 (2005-01-01T18:00:00)") in text
+    assert ("the largest interval is 32400 s between record 1 (2005-01-01T06:00:00) and "
+            "record 2 (2005-01-01T15:00:00)") in text
 
 
 def test_cadence_under_stamp_options(tmp_path, masked):

@@ -70,7 +70,8 @@ from .capabilities import CapabilityRow, RunFacts
 from .primary_ice import CLOCK_REFUSAL
 from .status import DeclaredCodes, declared_codes
 
-__all__ = ["BED_MAP_RULES", "BOTTOM_OUTCOMES", "BedMapUse", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "IceSource",
+__all__ = ["BED_MAP_RULES", "BOTTOM_OUTCOMES", "BedMapUse", "BUILTIN_MODULES", "DRIVEN_HOOKS", "HARMONIC",
+           "HarmonicUse", "ID_LIMIT", "IceSource",
            "LOCK_OUTPUTS", "OPTIONAL_METHODS",
            "POST_STEP_OUTPUTS", "PROPOSABLE", "REASON_INPUTS", "ResolvedModule", "ResolvedModules",
            "SURFACE_OUTCOMES", "StreamField", "VELOCITY_ADD_OUTPUTS", "VELOCITY_WRITER_HOOKS",
@@ -90,7 +91,10 @@ BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
     "biofouling": "kelp.modules.biofouling:Biofouling",
     "regulated_sinking": "kelp.modules.regulated_sinking:RegulatedSinking",
     "iceberg": "kelp.modules.iceberg:Iceberg",
+    "tides": "kelp.modules.tides:Tides",
 })
+#: the ``stream`` of a field that is summed from the harmonic constants of an atlas
+HARMONIC = "harmonic constants"
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
 DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity", "post_step",
                                           "update_state", "velocity_add", "velocity_lock",
@@ -198,6 +202,7 @@ OPTIONAL_METHODS: Mapping[str, Callable[[Any], Any]] = MappingProxyType({
     "refuses_resuspension": lambda m: None,
     "backward_refusal": lambda m: None,
     "bed_map": lambda m: None,
+    "harmonics": lambda m: None,
 })
 #: how a map of the bed is read under a particle: the least depth within half of its length, or
 #: the depth at its centre
@@ -542,6 +547,10 @@ class ResolvedModules:
     column_fields: Tuple[ColumnField, ...] = ()
     # the map that gives the bed under the particles; None = the bed of the mesh
     bed_map: Optional["BedMapUse"] = None
+    # the fields summed from the harmonic constants of an atlas (never among stream_fields), and the
+    # atlas that gives them; None = no module asks for one
+    harmonic_fields: Tuple[StreamField, ...] = ()
+    harmonics: Optional["HarmonicUse"] = None
 
     @property
     def property_modules(self) -> Dict[str, str]:
@@ -1670,14 +1679,15 @@ def _check_fields(name: str, fields, module_id: int = 0,
     primary stream (``role="passive_step"``, ``params`` exactly ``{"volume": 0 or 1}``),
     scalars of the run's own output (``stream="primary"``, ``role="passive_step"``, no
     evaluator, ``source_var`` set: :func:`_check_primary_passive`), averages of the run's own
-    output over a depth (:func:`_check_column`), and
+    output over a depth (:func:`_check_column`), fields of an atlas (``stream`` :data:`HARMONIC`) and
     requirements on the run's auxiliary streams (:func:`_check_stream_requirement`).  Returns
-    ``(masked, requirements, stream_fields, thick, primary_fields, column_fields)``:
+    ``(masked, requirements, stream_fields, thick, primary_fields, column_fields, harmonic_fields)``:
     ``(var, floor)`` of the masked primary field or None, the stream, primary scalar and column
     requirements in order, the expanded :class:`StreamField` entries of the stream ones,
     ``(var, is_volume)`` of the primary
     ``conc_at`` or None (the ``masked_uv`` beside it is checked across the run by
-    :func:`_ice_source`), and the :class:`PrimaryField` and :class:`ColumnField` entries.
+    :func:`_ice_source`), the :class:`PrimaryField` and :class:`ColumnField` entries, and the
+    :class:`StreamField` entries of the atlas.
     Refuses (TypeError) an item that is not a FieldRequirement; (ValueError) any other
     requirement on the primary stream, a second masked one or a second ``conc_at``:
     "modules.<name>: field requirement <repr> arrives in a later version of KELP"; a stream
@@ -1689,6 +1699,7 @@ def _check_fields(name: str, fields, module_id: int = 0,
     stream_fields: List[StreamField] = []
     primary_fields: List[PrimaryField] = []
     column_fields: List[ColumnField] = []
+    harmonic_fields: List[StreamField] = []
     for req in fields:
         if not isinstance(req, FieldRequirement):
             raise TypeError(f"modules.{name}: required_fields must give FieldRequirement items, "
@@ -1707,10 +1718,15 @@ def _check_fields(name: str, fields, module_id: int = 0,
                 continue
             found = _check_primary(name, req, found)
             continue
+        if req.stream == HARMONIC:
+            requirements.append(req)
+            harmonic_fields.extend(_expand_stream_fields(name, module_id, req))
+            continue
         _check_stream_requirement(name, req, streams)
         requirements.append(req)
         stream_fields.extend(_expand_stream_fields(name, module_id, req))
-    return found, requirements, stream_fields, thick, primary_fields, column_fields
+    return (found, requirements, stream_fields, thick, primary_fields, column_fields,
+            harmonic_fields)
 
 
 def _primary_cadence(name: str, requirements: Sequence[FieldRequirement]) -> List[Tuple]:
@@ -1821,7 +1837,7 @@ def _requirement_source(req: FieldRequirement) -> str:
         if req.evaluator is not None:
             what += f", {req.evaluator}"
         return f"the run's dataset ({what})"
-    return f"data.aux_streams.{req.stream}"
+    return "the atlas" if req.stream == HARMONIC else f"data.aux_streams.{req.stream}"
 
 
 def _check_module_roles(name: str, requirements: List[FieldRequirement]) -> None:
@@ -1892,6 +1908,43 @@ def _check_bed_map(names: Sequence[str], parts: Mapping[str, Dict[str, Any]],
     for name in facts.maps:
         if use is None or name != use.map:
             raise ValueError(f"data.maps.{name} is read by no module; remove it")
+    return use
+
+
+@dataclass(frozen=True)
+class HarmonicUse:
+    """The atlas of harmonic constants a module asks for (its ``harmonics()``): the module, the name of
+    the atlas, its folder, the constituents (None: all of the folder) and what holds where the atlas has no
+    value (``zero`` or ``nearest``)."""
+    module: str
+    atlas: str
+    path: str
+    constituents: Optional[Tuple[str, ...]]
+    on_missing: str = "zero"
+
+
+def _check_harmonics(names: Sequence[str], parts: Mapping[str, Dict[str, Any]]
+                     ) -> Optional[HarmonicUse]:
+    """The one atlas the modules ask for, or None; refuses (ValueError) an atlas or a constituent
+    KELP does not know, a second module with one, and fields of an atlas without one."""
+    use = None
+    for name in names:
+        asked = parts[name]["optional"].get("harmonics")
+        if asked is None:
+            if parts[name]["harmonic_fields"]:
+                raise ValueError(f"modules.{name}: a field of an atlas is read and harmonics() is None")
+            continue
+        if use is not None:
+            raise ValueError(f"modules: one atlas per run: {use.module} and {name} both ask for one")
+        use = HarmonicUse(name, *asked)
+        from ..numerics.tides import CONSTITUENTS
+        from ..readers.tides import ATLASES
+        if use.atlas not in ATLASES:
+            raise ValueError(f"modules.{name}: atlas: {use.atlas!r}; valid: {', '.join(ATLASES)}")
+        for c in use.constituents or ():
+            if c not in CONSTITUENTS:
+                raise ValueError(f"modules.{name}: constituents: {c!r} is not known; valid: "
+                                 f"{', '.join(CONSTITUENTS)}")
     return use
 
 
@@ -2133,8 +2186,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                                  "trajectory output, and mode.sample_vars writes a sampled field "
                                  "of the same name; valid: a property name not in "
                                  "mode.sample_vars, or PropertySpec(..., to_write=False)")
-        masked, requirements, stream_fields, thick, primary_fields, column_fields = _check_fields(
-            name, tuple(inst.required_fields()), cls.module_id, facts)
+        (masked, requirements, stream_fields, thick, primary_fields, column_fields,
+         harmonic_fields) = _check_fields(name, tuple(inst.required_fields()), cls.module_id, facts)
         _check_depth_property(name, requirements, specs)
         _check_module_roles(name, requirements)
         kernels = tuple(inst.kernels())
@@ -2216,7 +2269,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                            needs_reasons=needs, kernels=kernels, masked=masked,
                            requirements=requirements, stream_fields=stream_fields,
                            thick=thick, initial=initial, capability_name=cap_name,
-                           primary_fields=primary_fields, column_fields=column_fields)
+                           primary_fields=primary_fields, column_fields=column_fields,
+                           harmonic_fields=harmonic_fields)
     # 4. across modules
     masked_names = [n for n in names if parts[n]["masked"] is not None]
     if len(masked_names) > 1:
@@ -2251,6 +2305,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     # the streams of data.aux_streams the modules read (a stream read by none refused)
     _check_stream_use(all_fields, facts)
     bed_map = _check_bed_map(names, parts, facts)
+    harmonics = _check_harmonics(names, parts)
     # the velocity writers in run order: the facts a run with velocity terms needs
     velocity_writers = tuple(n for n in order
                              if any(k.hook in VELOCITY_WRITER_HOOKS for k in parts[n]["kernels"]))
@@ -2307,7 +2362,10 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                            field_lock=field_lock,
                            primary_cadence=tuple(entry for entry, _key in cadence),
                            primary_cadence_keys=tuple(key for _entry, key in cadence),
-                           column_fields=column_fields, bed_map=bed_map)
+                           column_fields=column_fields, bed_map=bed_map,
+                           harmonic_fields=tuple(f for n in order
+                                                 for f in parts[n]["harmonic_fields"]),
+                           harmonics=harmonics)
 
 
 def resolve_config(config) -> Optional[ResolvedModules]:
@@ -2366,7 +2424,8 @@ def resolve_module_paths(raw, config_dir: Path) -> None:
 
 #: what the ``velocity_add`` kernels of a built-in module add to the current
 _ADDED_VELOCITY = {"windage": "windage", "stokes": "Stokes drift", "oil": "wind drift",
-                   "iceberg": "the draft mean and the wind drift of an iceberg"}
+                   "iceberg": "the draft mean and the wind drift of an iceberg",
+                   "tides": "tidal current"}
 
 
 def velocity_long_names(resolved: Optional[ResolvedModules]) -> Dict[str, str]:
@@ -2483,7 +2542,8 @@ def info_lines(resolved: ResolvedModules) -> List[str]:
         summaries = trajectory_properties(m.properties)
         if summaries:
             lines.append(f"      {'per trajectory:':<15} " + ", ".join(p.name for p in summaries))
-        fields = [_field_text(f) for f in resolved.stream_fields if f.module == m.name]
+        fields = [_field_text(f) for f in (*resolved.stream_fields, *resolved.harmonic_fields)
+                  if f.module == m.name]
         fields += [_own_field_text(f) for f in (
             *(f for f in resolved.primary_fields if f.depth_from is not None),
             *resolved.column_fields) if f.module == m.name]

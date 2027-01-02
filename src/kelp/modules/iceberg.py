@@ -130,7 +130,7 @@ Settings (defaults shown, except for the sizes and the names)
 
 A 2-D run has the surface layer only and needs ``current: surface``,
 ``side_melt: neshyba_josberger1980``, ``basal_level: surface`` and ``slip_ref: current``. Every
-particle of a run is a berg: other physics modules, diffusion and backward runs are refused.
+particle of a run is a berg: other physics modules but ``tides``, diffusion and backward runs are refused.
 
 References
 ==========

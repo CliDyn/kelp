@@ -58,7 +58,7 @@ The other three records gave the same: 1 to 3 % of `w`.
 `mode.uv_vertical: linear` against the default `layer`, 400 particles, 10 hours, no mixing: the end points lie 57 m apart (median), 0.56 km (90 %) and 5.1 km (largest), on a way of 1.2 km (median) from the seed. This says how much
 the choice matters, not which one is nearer to the model; that comparison was not made on ROMS files.
 
-### CROCO: one idealised run
+### CROCO: an idealised run
 
 Ten hourly records of an idealised CROCO run (Dong et al., 2020; https://doi.org/10.5281/zenodo.3988614, CC BY 4.0): cells of 556 m, 60 layers, a flat bottom at 150 m, periodic, no coast, a surface that moves by 2 mm.
 2000 particles from 1 to 149 m depth, 9 hours, RK4 with 60 s; the median way was 178 m, the largest 3.1 km. The second program is the one above.
@@ -71,7 +71,20 @@ Ten hourly records of an idealised CROCO run (Dong et al., 2020; https://doi.org
 | `temp` along the tracks (`sample_interp: nearest`) | equal to the value of the cell in all 2000 samples of one record |
 | 8000 particles spread evenly over the depth, mixed with `AKt` | still even after 9 hours |
 
-The run says nothing about layers over a slope or about a coast in CROCO files.
+The run says nothing about layers over a slope or about a coast in CROCO files; the next one does.
+
+### CROCO: a sea with a coast and a steep bottom
+
+Eight three-hourly means of the Alboran Sea (Capó, 2022; https://doi.org/10.5281/zenodo.6827621, grid in https://doi.org/10.5281/zenodo.7814822, both CC BY 4.0): cells of 500 m, 70 layers, depth 10 to 2942 m, tides at the open edges.
+In the means the sea level reaches 2.6 m below zero where the water at rest is 10 m deep. 1200 particles from the surface to near the bottom, 20 hours, RK4 with 150 s.
+
+| Quantity | Result |
+|---|---|
+| `temp` along the tracks at the times of 6 records, against the value computed from the file without KELP (cell of the nearest rho point, depth of the layers from `hc`, `sc_r`, `Cs_r`, `h` and `zeta`; 7181 samples) | difference 0.00006 °C (median), 0.0009 °C (99 %), 0.04 °C (largest) |
+| records below the bottom | none of 7181 |
+| particles lost | 9 of 1200 in 3-D, 32 in 2-D at the surface |
+
+The tracks were not compared with a second program here, and `w` of the file was not compared.
 
 ### Cells that fall dry: a tidal marsh
 
@@ -117,7 +130,7 @@ source of the model. The four forms give the same tracks. The physics modules on
 
 ### Not tried
 
-- Real files of the UCLA version and of ROMS-AGRIF; CROCO files with a sloping bottom, a coast or a tide.
+- Real files of the UCLA version and of ROMS-AGRIF.
 - Average files with a tide in the tracks of KELP itself; the cost of means was measured with the second program.
 - On real files: `biofouling`, `regulated_sinking`, `stokes`, statistics other than `crossings` and `budget`.
 - Runs longer than a day in Hood Canal, and three days in the second model.

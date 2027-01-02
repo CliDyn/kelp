@@ -765,6 +765,13 @@ only, without diffusion and without any other physics module. All 47 keys with t
 \code{meltwater} subcommands; \cref{sec:berg-meltwater}) turns iceberg trajectory stores into seed files for fragment
 and meltwater runs.
 
+\subsection*{\texttt{modules.tides} --- tidal currents of an atlas}
+Built-in module id~42 (\cref{sec:surf-tides}); all meshes but NEMO at the T-points and HEALPix pixels, in 2-D and 3-D, forward and backward. Four keys:
+\code{atlas} (required, \code{fes2014}, \code{tpxo9\_atlas} or \code{tpxo10}), \code{path} (required, the folder of the
+atlas, relative to the configuration), \code{constituents} (default: all that the folder holds; every named one needs its
+file), and \code{on\_missing} (default \code{zero}: no tide where the atlas has no value; \code{nearest}: that of its nearest
+point with one). The run needs a time axis with dates.
+
 \section*{\texttt{utils/seed\_by\_transport.py} --- the job file}
 The tool writes a seed file weighted by the volume transport through a section (\cref{sec:stats-seeding}); its job
 file is strict (an unknown key is refused), relative paths resolve against the job file, and every refusal names

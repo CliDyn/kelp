@@ -38,7 +38,7 @@ result, stands in [roms/hood_canal.md](roms/hood_canal.md) §3.
 
 ### Limits in short
 
-- Tested on real output of ROMS (Rutgers) and on one idealised CROCO run with a flat bottom and no coast. The UCLA version of ROMS and ROMS-AGRIF were tried on
+- Tested on real output of ROMS (Rutgers) and of CROCO: an idealised run with a flat bottom and no coast, and the Alboran Sea with a coast and a steep bottom. The UCLA version of ROMS and ROMS-AGRIF were tried on
   synthetic files alone ([roms/files.md](roms/files.md) §2).
 - 3-D runs are refused for ice shelves, a bed that moves and output of the non-hydrostatic CROCO (`NBQ_MASS`) ([roms/refusals.md](roms/refusals.md) §9).
 - The files must hold longitudes and latitudes. An idealised box in metres is refused.

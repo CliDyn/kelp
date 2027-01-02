@@ -130,6 +130,8 @@ class TimeOptions:
         ``data.time_offset``: a fixed shift ``"<±number> <s|min|h|d>"`` added
         to the decoded stamps, bounds and epoch of every file before anything
         else.
+    fill_gaps : bool
+        ``data.fill_gaps``: records may be missing; each one that is there keeps its window.
 
     ``stamp`` and ``window`` are given together or not at all; ``offset``
     may be given alone.
@@ -138,6 +140,7 @@ class TimeOptions:
     stamp: Optional[str] = None
     window: Optional[str] = None
     offset: Optional[str] = None
+    fill_gaps: bool = False
 
     @property
     def explicit(self) -> bool:
@@ -574,6 +577,20 @@ class _Rec:
     instant: object
 
 
+#: the last way out of the refusals of a gap
+_FILL_FIX = ", or set data.fill_gaps: true (interpolation in time across the gap)"
+
+
+def _warn_filled(gaps: list, recs: List[_Rec], variable: Optional[str]) -> None:
+    """One warning on the gaps ``[(from, to), ...]`` that ``data.fill_gaps`` lets pass."""
+    if gaps:
+        head = recs[0].path if variable is None else f"variable {variable!r}"
+        more = f" ({len(gaps)} gaps, this is the first)" if len(gaps) > 1 else ""
+        warnings.warn(f"{head}: data.fill_gaps: no record covers {_iso(gaps[0][0])} to "
+                      f"{_iso(gaps[0][1])}{more}; the run interpolates in time across the gap",
+                      RuntimeWarning, stacklevel=2)
+
+
 def _regular_gap(recs: List[_Rec], window: Optional[str], gap) -> str:
     """The likely cause of a gap when the records are equally far apart and there is one after
     each of them: ``data.time_window`` (``window``; None: the windows are from the files), not
@@ -592,8 +609,8 @@ def _regular_gap(recs: List[_Rec], window: Optional[str], gap) -> str:
 
 def _check_tiling(recs: List[_Rec], variable: Optional[str],
                   hint: str = "", short_gap_note: str = "",
-                  window: Optional[str] = None) -> None:
-    """Consecutive windows must touch: no gap, no overlap.
+                  window: Optional[str] = None, fill: bool = False) -> None:
+    """Consecutive windows must touch: no gap (but with ``fill``), no overlap.
 
     ``hint`` follows every gap's interval; ``short_gap_note`` is added to a
     gap shorter than one day; ``window``: as for :func:`_regular_gap`.
@@ -601,12 +618,17 @@ def _check_tiling(recs: List[_Rec], variable: Optional[str],
     :func:`resolve_stamps`): the messages name only the records' path, the
     dataset's label.
     """
+    filled = []
     for r, n in zip(recs[:-1], recs[1:]):
         if _same(r.end, n.start):
             continue
         files = (f"in {r.path}" if r.path == n.path
                  else f"between {r.path} and {n.path}")
         if n.start > r.end:
+            regular = _regular_gap(recs, window, lambda a, b: b.start - a.end)
+            if fill and not regular:
+                filled.append((r.end, n.start))
+                continue
             note = (short_gap_note
                     if n.start - r.end < timedelta(days=1) else "")
             if variable is None:
@@ -617,13 +639,13 @@ def _check_tiling(recs: List[_Rec], variable: Optional[str],
                 head = f"variable {variable!r}: gap {files}"
                 way_out = f"leave out {n.path} and the files after it"
             raise ValueError(
-                f"{head} — {_regular_gap(recs, window, lambda a, b: b.start - a.end)}"
+                f"{head} — {regular}"
                 "no record covers "
                 f"{_iso(r.end)} to {_iso(n.start)} (between the record at "
                 f"{_iso(r.instant)}, window {_iso(r.start)} – {_iso(r.end)}, "
                 f"and the record at {_iso(n.instant)}, window "
                 f"{_iso(n.start)} – {_iso(n.end)}){hint}.{note} Gaps are not "
-                f"allowed: add the missing record or file, or {way_out}")
+                f"allowed: add the missing record or file, or {way_out}{_FILL_FIX}")
         dup = " (a duplicate record)" if _same(r.instant, n.instant) else ""
         if variable is None:
             raise ValueError(
@@ -640,15 +662,17 @@ def _check_tiling(recs: List[_Rec], variable: Optional[str],
             f"record at {_iso(r.instant)} (window {_iso(r.start)} – "
             f"{_iso(r.end)}, {r.path}) and the record at {_iso(n.instant)} "
             f"(window {_iso(n.start)} – {_iso(n.end)}, {n.path}); {fix}")
+    _warn_filled(filled, recs, variable)
 
 
 def _check_cadence(recs: List[_Rec], step, variable: Optional[str],
-                   window: Optional[str] = None) -> None:
-    """Consecutive snapshots must be exactly one cadence step apart.
+                   window: Optional[str] = None, fill: bool = False) -> None:
+    """Consecutive snapshots must be exactly one cadence step apart, with ``fill`` at least.
 
     ``variable=None``: the single-axis wording of :func:`_check_tiling`;
     ``window``: as for :func:`_regular_gap`.
     """
+    filled = []
     for r, n in zip(recs[:-1], recs[1:]):
         expected = step(r.instant)
         if _same(n.instant, expected):
@@ -656,6 +680,10 @@ def _check_cadence(recs: List[_Rec], step, variable: Optional[str],
         files = (f"in {r.path}" if r.path == n.path
                  else f"between {r.path} and {n.path}")
         if n.instant > expected:
+            regular = _regular_gap(recs, window, lambda a, b: b.instant - step(a.instant))
+            if fill and not regular:
+                filled.append((r.instant, n.instant))
+                continue
             if variable is None:
                 head = f"{r.path}: gap"
                 way_out = ("give the run only the records on one side of "
@@ -665,10 +693,10 @@ def _check_cadence(recs: List[_Rec], step, variable: Optional[str],
                 way_out = f"leave out {n.path} and the files after it"
             raise ValueError(
                 f"{head} — "
-                f"{_regular_gap(recs, window, lambda a, b: b.instant - step(a.instant))}the snapshot at "
+                f"{regular}the snapshot at "
                 f"{_iso(expected)} is missing (between the records at "
                 f"{_iso(r.instant)} and {_iso(n.instant)}). Gaps are not "
-                f"allowed: add the missing record or file, or {way_out}")
+                f"allowed: add the missing record or file, or {way_out}{_FILL_FIX}")
         dup = (" (a duplicate record)" if _same(r.instant, n.instant) else "")
         if variable is None:
             raise ValueError(
@@ -682,6 +710,7 @@ def _check_cadence(recs: List[_Rec], step, variable: Optional[str],
             f"expected at {_iso(expected)} (data.time_window cadence); "
             "check data.time_window, or leave one of the overlapping files "
             "out")
+    _warn_filled(filled, recs, variable)
 
 
 def _to_axis(recs: List[_Rec], means: bool, source: str) -> ResolvedAxis:
@@ -698,7 +727,7 @@ def _to_axis(recs: List[_Rec], means: bool, source: str) -> ResolvedAxis:
 # source: time bounds
 # ----------------------------------------------------------------------------
 
-def _bounds_records(decoded: List[_Decoded], variable) -> List[_Rec]:
+def _bounds_records(decoded: List[_Decoded], variable, fill: bool = False) -> List[_Rec]:
     recs: List[_Rec] = []
     for d in decoded:
         for s, (a, b) in zip(d.stamps, d.bounds):
@@ -709,7 +738,7 @@ def _bounds_records(decoded: List[_Decoded], variable) -> List[_Rec]:
                     "in its time bounds; repair the bounds, or set "
                     "data.time_stamp and data.time_window to ignore them")
             recs.append(_Rec(d.path, a, b, _mid(a, b)))
-    _check_tiling(recs, variable)
+    _check_tiling(recs, variable, fill=fill)
     return recs
 
 
@@ -749,7 +778,7 @@ def _events(epoch, unit: str, first: int, rate: int) -> Iterator:
             year += rate
 
 
-def _schedule_records(d: _Decoded, variable) -> List[_Rec]:
+def _schedule_records(d: _Decoded, variable, fill: bool = False) -> List[_Rec]:
     who = _who(d.path, variable)
     try:
         unit, first, rate = parse_output_schedule(d.schedule)
@@ -784,17 +813,19 @@ def _schedule_records(d: _Decoded, variable) -> List[_Rec]:
     recs: List[_Rec] = []
     for s in d.stamps:
         if not _same(s, ev) and s > ev:
-            probe = ev
+            before, probe = prev, ev
             while probe < s - TOLERANCE:
-                probe = next(events)
-            if _same(probe, s):
+                before, probe = probe, next(events)
+            if _same(probe, s) and fill:
+                prev, ev = before, probe
+            elif _same(probe, s):
                 raise ValueError(
                     f"{who}: missing record — output_schedule "
                     f"{d.schedule!r} writes a record for the window "
                     f"{_iso(prev)} – {_iso(ev)} (stamped {_iso(ev)}), but "
                     f"the file's next record is stamped {_iso(s)}. Gaps are "
                     "not allowed: use complete files, or leave this file and "
-                    "the files after it out")
+                    f"the files after it out{_FILL_FIX}")
         if not _same(s, ev):
             ahead = ev - s
             fix = ""
@@ -814,11 +845,11 @@ def _schedule_records(d: _Decoded, variable) -> List[_Rec]:
     return recs
 
 
-def _schedule_all(decoded: List[_Decoded], variable) -> List[_Rec]:
+def _schedule_all(decoded: List[_Decoded], variable, fill: bool = False) -> List[_Rec]:
     recs: List[_Rec] = []
     for d in decoded:
-        recs.extend(_schedule_records(d, variable))
-    _check_tiling(recs, variable,
+        recs.extend(_schedule_records(d, variable, fill))
+    _check_tiling(recs, variable, fill=fill,
                   hint=(": a job segment must start at the previous one's "
                         "last output event"),
                   short_gap_note=(
@@ -887,9 +918,9 @@ def _options_records(decoded: List[_Decoded], opts: TimeOptions,
             step = lambda t: _next(t, val)  # noqa: E731
         else:
             step = lambda t: t + val  # noqa: E731
-        _check_cadence(recs, step, variable, opts.window)
+        _check_cadence(recs, step, variable, opts.window, opts.fill_gaps)
         return recs, False
-    _check_tiling(recs, variable, window=opts.window)
+    _check_tiling(recs, variable, window=opts.window, fill=opts.fill_gaps)
     return recs, True
 
 
@@ -905,7 +936,7 @@ def _file_source(d: _Decoded) -> Optional[str]:
     return None
 
 
-def _resolve_auto(decoded: List[_Decoded], variable) -> ResolvedAxis:
+def _resolve_auto(decoded: List[_Decoded], variable, fill: bool = False) -> ResolvedAxis:
     srcs = [(d, _file_source(d)) for d in decoded]
     for d, src in srcs:
         if src is None:
@@ -924,8 +955,8 @@ def _resolve_auto(decoded: List[_Decoded], variable) -> ResolvedAxis:
             f"needs one source of time: {_OPTIONS_FIX}, or leave out the "
             "files of the other kind")
     if "bounds" in kinds:
-        return _to_axis(_bounds_records(decoded, variable), True, "bounds")
-    return _to_axis(_schedule_all(decoded, variable), True, "schedule")
+        return _to_axis(_bounds_records(decoded, variable, fill), True, "bounds")
+    return _to_axis(_schedule_all(decoded, variable, fill), True, "schedule")
 
 
 def _describe_record(ax: ResolvedAxis, i: int) -> str:
@@ -951,7 +982,7 @@ def _warn_override(decoded: List[_Decoded], result: ResolvedAxis,
         names.append("output_schedule")
     what = " and the ".join(names)
     try:
-        auto = _resolve_auto(decoded, variable)
+        auto = _resolve_auto(decoded, variable, opts.fill_gaps)
     except ValueError as exc:
         detail = f"the files' own {what} could not be used anyway ({exc})"
     else:
@@ -1070,7 +1101,7 @@ def resolve_axis(files: Sequence[FileAxis], opts: TimeOptions, *,
         result = _to_axis(recs, means, "options")
         _warn_override(decoded, result, opts, variable)
         return result
-    return _resolve_auto(decoded, variable)
+    return _resolve_auto(decoded, variable, opts.fill_gaps)
 
 
 def resolve_stamps(stamps: Sequence, opts: TimeOptions, *,

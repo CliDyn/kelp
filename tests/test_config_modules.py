@@ -79,7 +79,8 @@ def test_examples_are_there():
         "config_iceberg.yaml", "config_oil_3d.yaml",
         "config_sea_ice_fesom2.yaml", "config_sea_ice_healpix.yaml",
         "config_sea_ice_two_state.yaml", "config_sediment.yaml",
-        "config_sediment_fesomc.yaml", "config_surface_drift.yaml"]
+        "config_sediment_fesomc.yaml", "config_surface_drift.yaml",
+        "config_tides.yaml"]
 
 
 @pytest.mark.parametrize("path", MODULE_EXAMPLES, ids=[p.name for p in MODULE_EXAMPLES])
@@ -94,6 +95,7 @@ def test_module_examples_load(path):
                 "config_sediment.yaml": {"buoyancy"},
                 "config_sediment_fesomc.yaml": {"buoyancy"},
                 "config_surface_drift.yaml": {"windage", "stokes"},
+                "config_tides.yaml": {"tides"},
                 }.get(path.name, {"sea_ice"})
     assert set(cfg.modules) == expected
 

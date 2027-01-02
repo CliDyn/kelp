@@ -58,7 +58,7 @@ from .readers import (EDDY_POSITION, get_reader, extract_time_info, time_axis_ep
                       _time_metadata, _time_option_kwargs, exact_cycle,
                       load_run_mesh, open_water_kwargs, refuse_stream_only)
 from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
-                      _resolve_start_date, averaging_warnings, default_time_averaging,
+                      _resolve_start_date, averaging_warnings, check_missing_records, default_time_averaging,
                       declared_window, resolved_time_averaging, run_auto_dt, run_record_axis)
 # what a run needs of the files, refused before any output: shared with `kelp info`
 from .readers import _refuse_beaching_inputs, _statistics_variable_error, refuse_unknown_clock
@@ -1405,7 +1405,7 @@ def _stream_stop_lines(stops, plans, status) -> List[str]:
 
 def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, records,
                          samples, mesh, sample_interp: str, on_family, lock=None, columns=None,
-                         covered=None, below_ice=None):
+                         covered=None, below_ice=None, harmonics=None):
     """The ``VelocityTerms`` of one step (``engine.velocity_terms``): the active sources
     over the step's stream records (``records``: ``{stream: {index: record}}``), the held
     Stage-2 samples, the properties of ``state`` (after Stage 2) as float64, the stage
@@ -1415,7 +1415,8 @@ def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, rec
     (``numerics.ice_drift.LockTerms`` or None), the run's own velocity for the means
     over a depth (``columns``: ``engine.velocity_terms.ColumnSource`` or None), and the
     particles below an ice shelf (``covered``, or None) with the search for the points below
-    it (``below_ice``)."""
+    it (``below_ice``).  ``harmonics``: the atlas of tidal currents
+    (``engine.harmonics.HarmonicSource`` or None), a source beside the streams."""
     from .engine.column import _release_g
     from .engine.streams import stream_band
     from .engine.velocity_terms import ActiveSource, VelocityTerms
@@ -1424,6 +1425,8 @@ def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, rec
         ActiveSource(stream=name, grid=plan.grid, times=times, records=records[name],
                      band=band, fields=fields, method=str(sample_interp))
         for name, plan, fields, times in setup["active"])
+    if harmonics is not None:
+        active += (harmonics,)
     age0 = (np.float64(g) - _release_g(state).astype(np.float64)) * float(dt)
     props = {name: np.ascontiguousarray(state.extras[name], dtype=np.float64)
              for name in setup["properties"]}
@@ -2427,6 +2430,7 @@ def _run_single_realization(
     module_seed_columns: Optional[Mapping[int, np.ndarray]] = None,
     aux_streams: Optional[Mapping[str, object]] = None,
     bed_map=None,
+    harmonics=None,
     seed_weights: Optional[np.ndarray] = None,
     start_nodes: Optional[np.ndarray] = None,
     _resources: ExitStack,
@@ -2678,6 +2682,9 @@ def _run_single_realization(
     bed_map : BedMap, optional
         The map of the bed of a run whose modules ask for one
         (``kelp.engine.maps.load_run_map``); such a run is refused without it.
+    harmonics : HarmonicSource, optional
+        The atlas of tidal currents of a run whose modules ask for one
+        (``kelp.engine.harmonics.load_run_harmonics``); such a run is refused without it.
     seed_weights : float64 array (P,), optional
         The weight column of the seed file, one value per particle (tiled for
         pulses): the start values of the module property with
@@ -2753,6 +2760,12 @@ def _run_single_realization(
                 f"modules.{_use.module}: the bed comes from the map {_use.map!r} and bed_map "
                 "does not give it; valid: bed_map=kelp.engine.maps.load_run_map(config, mesh, "
                 "modules) (run_tracking makes it from data.maps)")
+        _use = getattr(modules, "harmonics", None)
+        if _use is not None and harmonics is None:
+            raise ValueError(
+                f"modules.{_use.module}: the current comes from the atlas {_use.atlas!r} and harmonics "
+                "does not give it; valid: harmonics=kelp.engine.harmonics.load_run_harmonics(config, "
+                "mesh, modules, epoch) (run_tracking makes it)")
         if len(tuple(properties)):
             raise ValueError(
                 "modules and properties were both given; the properties of a run "
@@ -4148,7 +4161,7 @@ def _run_single_realization(
         # update_state kernels in module order; nothing runs without them
         step_samples = None
         update_stored = None
-        if stage2_plans or primary_fields or column_fields:
+        if stage2_plans or primary_fields or column_fields or harmonics is not None:
             from .engine.velocity_terms import passive_mask
             step_samples = {}
         if stage2_plans:
@@ -4177,6 +4190,11 @@ def _run_single_realization(
             step_samples.update(sample_columns(
                 column_fields, vel, mesh, state, tables=column_tables,
                 constants=module_plan.constants, sample_interp=sample_interp))
+        if harmonics is not None:
+            harmonics.add_to_columns(step_samples, column_fields, mesh, state, _step_start())
+            step_samples.update(harmonics.sample_step(
+                mesh, state, _step_start(), dt, float(direction), least=numerics.Dmin,
+                integrator=numerics.integrator))
         if step_samples is not None:
             _sampled_rows = passive_mask(state.status)
             for _key, (_f, _ok) in step_samples.items():
@@ -4303,7 +4321,7 @@ def _run_single_realization(
                 records=stream_step_records, samples=step_samples, mesh=mesh,
                 sample_interp=sample_interp,
                 on_family=family_log.at(global_step_i), lock=lock_terms, columns=columns,
-                covered=covered, below_ice=below_ice)
+                covered=covered, below_ice=below_ice, harmonics=harmonics)
         _step_call = _step_mobile if wrap_mobile else _step_direct
         state = _step_call(
             step_fn, state, vel, mesh, step_len, time_dir, layer=0, **_sig_kw,
@@ -4885,6 +4903,12 @@ def _run_single_realization(
     if stage2_missing:
         _names = {m.module_id: m.name for m in modules.modules}
         for (_stream, _mid, _role), (_miss, _total) in stage2_missing.items():
+            if harmonics is not None and _stream == harmonics.stream:
+                if _role != "tide_own":
+                    continue
+                print(f"  {'Tidal atlas:':<19}{_miss} of {_total} particle steps without a value "
+                      f"(modules.{_names.get(int(_mid), _mid)})")
+                continue
             print(f"  {'Stage-2 samples:':<19}{_stream}.{_role} "
                   f"({_names.get(int(_mid), _mid)}): {_miss} of {_total} "
                   "particle steps without a value")
@@ -7020,12 +7044,18 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         start_idx, sim_time_start, num_runs=config.time.num_runs,
         run_interval=config.time.run_interval, file_times=file_times,
         n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt, cyc=cyc)
+    gap = check_missing_records(
+        config, ds, starts=starts, file_times=file_times, n_time_total=n_time_total,
+        n_steps=n_steps, dt=dt, time_dir=config.mode.time_dir, temporal_interp=temporal_interp,
+        on_exhausted=on_exhausted, cyc=cyc)
+    if gap is not None:
+        warnings.warn(gap, RuntimeWarning, stacklevel=2)
     # every realization preflighted at its own start (its context, constants,
     # guards and attributes), all before any output
     module_seed_columns = None
     module_plans = None
     stream_plans = {}
-    bed_map = None
+    bed_map = harmonics = None
     if run_modules is not None:
         if getattr(run_modules, "bed_map", None) is not None:
             # the map of the bed (only with data.maps), read once for all realizations
@@ -7033,6 +7063,13 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             bed_map = load_run_map(config, mesh, run_modules)
             for line in map_info_lines(bed_map, _starting_positions(init_state, mesh),
                                        warn=True):
+                print(line)
+        if getattr(run_modules, "harmonics", None) is not None:
+            # the atlas of tidal currents, read once for all realizations
+            from .engine.harmonics import info_lines as tide_lines, load_run_harmonics
+            harmonics = load_run_harmonics(config, mesh, run_modules, time_axis_epoch(ds))
+            for line in tide_lines(harmonics, _starting_positions(init_state, mesh), dt=dt,
+                                   record_dt=display_file_dt, warn=True):
                 print(line)
         # present, with their units, and readable at the start record, before a
         # module's preflight asks for the units
@@ -7358,6 +7395,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                                 if any(k.hook == "velocity_add" for k in m.kernels))
                 if _adders:
                     meta["velocity_add_modules"] = " ".join(_adders)
+                if harmonics is not None:
+                    from .engine.harmonics import harmonic_attributes
+                    meta.update(harmonic_attributes(harmonics))
             # the auxiliary streams: each stream's canonical settings (file names, not
             # folders) and its clock (only with data.aux_streams; invariant over the run)
             if stream_plans:
@@ -7548,6 +7588,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 start_nodes=(start_nodes if resume_from is None else None),
                 **({"aux_streams": stream_plans} if stream_plans else {}),
                 **({"bed_map": bed_map} if bed_map is not None else {}),
+                **({"harmonics": harmonics} if harmonics is not None else {}),
                 **({"start_step_i": call_g0, "start_wet_streak": call_wet,
                     "record_t_g0": resume_from["t_g0"]} if resume_from is not None else {}),
                 **({"run_record": run_rec, "budget": budget,

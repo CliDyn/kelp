@@ -27,7 +27,8 @@ preflight checks. \Cref{sec:surf-rkdriver} details how \code{velocity\_add} term
 through blocked fused twins and unfused dispatch, together with the zero-term bit-identity guard and the
 benchmark structure. \Cref{sec:surf-windage,sec:surf-stokes} develop the governing equations, discrete
 single-step behaviour, exactness bounds, omissions, and worked configurations of \conf{modules.windage} and
-\conf{modules.stokes}. \Cref{sec:surf-limits} summarizes compatibility, scope refusals, and backward tracking,
+\conf{modules.stokes}. \Cref{sec:surf-tides} describes \conf{modules.tides}, which adds the tidal current of an atlas.
+\Cref{sec:surf-limits} summarizes compatibility, scope refusals, and backward tracking,
 and \cref{sec:surf-validation} records the verification tests and the quantitative bounds they hold.
 
 % =====================================================================
@@ -188,7 +189,7 @@ covering the conventions encountered in ocean and atmospheric archives:
     and \conf{time\_window: 1 h} (or \code{6 h}, \code{1 d}, and so on). For calendar monthly or yearly means,
     \conf{time\_stamp: end} with \conf{time\_window: calendar\_month} or \code{calendar\_year} (plus an optional
     \conf{time\_offset} when stamps sit at the final model step rather than midnight) places every record at its
-    exact calendar window centre and refuses missing months; \conf{time\_averaging: mean} accepts regular
+    exact calendar window centre and refuses missing months (unless \conf{data.fill\_gaps} is true); \conf{time\_averaging: mean} accepts regular
     calendar months or years with a warning because its extrapolated first-record midpoint can differ from the
     true calendar centre by up to \SI{1.5}{\day}.
   \item \emph{Means stamped at the window centre.} NEMO and CMIP6 output takes \conf{time\_stamp: centre} with
@@ -1262,6 +1263,79 @@ modules:
 \fn{stokes\_exponential\_fail}, \fn{stokes\_monochromatic\_zero}, \fn{stokes\_monochromatic\_fail},
 \fn{stokes\_surface\_zero}, \fn{stokes\_surface\_fail}, \fn{stokes\_wind\_fraction}, \fn{count\_missing},
 \fn{CAVEAT\_WAVES}, \fn{CAVEAT\_WIND\_FRACTION} (\srcfile{modules/stokes.py}).}
+
+% =====================================================================
+\section{Tidal Currents of an Atlas (\texorpdfstring{\texttt{modules.tides}}{modules.tides})}\label{sec:surf-tides}
+
+Many ocean models run without tides, and daily means hold only a few per cent of the daily and half-daily ones. The module \conf{tides} (id~42) adds the
+tidal current of an atlas to the current of a run on FESOM2, FESOM~1.4, FESOM-C, FVCOM, HEALPix or a C-grid. Its source has no records: the constants of the atlas are
+summed at the place and the time of every stage of the integrator. The model must not contain tides of its own.
+KELP warns when the files have more than one record a day, since such files would hold them; the look at the sea level
+over two days is left to the user.
+
+\subsection{Sum of the constituents}\label{sec:surf-tides-sum}
+
+With the amplitude $A_k$ and the Greenwich phase lag $G_k$ of constituent $k$, the current at the place $\mathbf{x}$ and the
+time $t$ is
+\begin{equation}\label{eq:surf-tide}
+  \mathbf{u}_{\text{tide}}(\mathbf{x},t)=\sum_k \operatorname{Re}\bigl[\mathbf{Z}_k(\mathbf{x})\,F_k(t)\bigr],\qquad
+  Z_k=A_k\,\mathrm{e}^{-\mathrm{i}G_k},\qquad F_k=f_k(t)\,\mathrm{e}^{\mathrm{i}\left(V_k(t)+u_k(t)\right)},
+\end{equation}
+where $V_k$ is the astronomical argument and $f_k$, $u_k$ are the corrections for the 18.6-year cycle of the moon
+\citep{schureman1958manual}. The longitudes of sun and moon follow \citet{meeus1998astronomical}. 36 constituents are
+known. The run takes all that the folder holds, or those of the list \conf{constituents}; a name on the list without a file stops the run.
+
+$Z_k$ is interpolated linearly between the four nodes of the atlas. Amplitude and phase themselves are not, since the
+phase jumps. Nodes on land are left out and the others share the weight; without any node in the water the tide is 0, or that of the nearest node in the
+water with \conf{on\_missing: nearest}, and the step is counted in \code{tides\_missing\_steps}. Three formats are read: FES2014 \citep{lyard2021fes2014} and TPXO10, with currents
+in \si{\centi\metre\per\second}, and the TPXO9 atlas \citep{egbert2002efficient}, with transports that are divided by the depth of
+the same node. On a mesh in the rotated frame (\cref{ch:frame}) the vector is turned into it. KELP brings no atlas; the terms
+of each atlas bind whoever uses it.
+
+\subsection{Three-dimensional runs}\label{sec:surf-tides-depth}
+
+The current of the atlas is the mean over the depth, and every particle gets it. Water that is carried up a slope by the tide
+keeps its share of the depth. The module gives the matching vertical speed,
+\begin{equation}\label{eq:surf-tide-w}
+  w=\frac{z}{\delta t}\Bigl[\exp(\tdir\,r\,\delta t)-1\Bigr],\qquad
+  r=\frac{\tdir}{\Delta t}\ln\frac{H(\mathbf{x}+\mathbf{d})}{H(\mathbf{x})},
+\end{equation}
+with the depth $H$ of the nodes, linear in the element (on a C-grid a corner has the mean floor of the wet cells around it), the way $\mathbf{d}$ of the tide alone during the step $\Delta t$ (computed
+with the integrator of the run), and the vertical sub-step $\delta t$. A run with the tide alone then keeps $z/H$ for every number of
+sub-steps, forward and backward. Where the layers follow the bottom (FESOM-C, FVCOM, ROMS, CROCO) the step itself keeps a particle in its layer, and the module gives no $w$.
+
+Below an ice shelf $H$ is the water between the base $B$ of the ice and the bed, both linear between the nodes, and the particle keeps $(z-B)/H$. The
+module solves $\mathrm{d}z/\mathrm{d}t=a+rz$ exactly over a sub-step, with
+\begin{equation}\label{eq:surf-tide-ice}
+  a=\frac{\tdir}{\Delta t}\,\bigl(B_1-g\,B_0\bigr)\,\frac{\ln g}{g-1},\qquad g=\frac{H_1}{H_0},
+\end{equation}
+where 0 and 1 stand for the two ends of $\mathbf{d}$. Wind and waves do not reach there, the tide does.
+
+\paragraph{Bed and icebergs.} The stress that lifts grains (\conf{buoyancy.resuspend}) is computed from the sum of the model current and the tide in the
+lowest wet layer. There the tide is weaker than its mean over the depth, by the power law of \citet{soulsby1997dynamics}:
+$(\zeta/0.32H)^{1/7}$ at the height $\zeta<H/2$ above the bed, 1.07 higher up. An iceberg drifts with the tide, and the tide flows past one that is aground.
+
+\paragraph{Coast.} The tide of the atlas does not follow the closed sides of the cells. It can push a particle onto land, where the
+particle ends as \code{outside}. With \conf{numerics.beaching}, \conf{criteria: [on\_failure]}, \conf{resuspension: auto} and
+\conf{min\_wet\_steps: 1} such a step is taken back and the particle stays in the water.
+
+\paragraph{What is left out.} The change of the sea level, the friction layer at the bed for the motion of the particles, internal tides and tidal mixing. The current is
+\emph{not adapted to the depth of the mesh}: where the mesh is half as deep as the atlas the true current is about twice as fast. A model run with tides
+also has another slow current, in shallow water above all, which the sum cannot give: the place of a particle after days is then no better than without the tide. In-run statistics of $u$ and $v$ are
+refused, as with every added velocity.
+
+\begin{lstlisting}[style=cfg,caption={The section \conf{modules.tides}.},label={lst:surf-tides-cfg}]
+modules:
+  tides:
+    atlas: fes2014                # or tpxo9_atlas, tpxo10
+    path: path/to/the/atlas
+    constituents: [m2, s2, k1, o1]   # without it all of the folder
+    on_missing: zero              # or nearest: the tide of the nearest water of the atlas
+\end{lstlisting}
+
+\codeanchor{\fn{Tides}, \fn{add\_tide}, \fn{keep\_share}, \fn{count\_missing} (\srcfile{modules/tides.py});
+\fn{HarmonicSource}, \fn{load\_run\_harmonics} (\srcfile{engine/harmonics.py}); \fn{time\_factors},
+\fn{harmonic\_vector\_stage} (\srcfile{numerics/tides.py}); \fn{read\_atlas} (\srcfile{readers/tides/\_\_init\_\_.py}).}
 
 % =====================================================================
 \section{Compatibility, Scope Limits, and Backward Tracking}\label{sec:surf-limits}

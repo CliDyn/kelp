@@ -1,6 +1,6 @@
 ---
 name: kelp-modules
-description: Use when KELP particles are more than passive water — microplastics, eggs, detritus or aggregates that sink or rise, sediment (sand, silt, mud) that settles and is lifted off the bed again, zooplankton with diel vertical migration, biofouled plastic, sinking phytoplankton, larvae with mortality, floating debris pushed by wind or waves, oil spills, sea-ice floes, icebergs and their meltwater — or when a `modules:` section of a config is written, checked or refused, two modules are to run together, or an output variable of a module (`w_sink`, `buoyancy_n_lifts`, `berg_mass`, `oil_mass`, `ice_*`, `bf_*`, `bgc_n`) has to be read.
+description: Use when KELP particles are more than passive water — microplastics, eggs, detritus or aggregates that sink or rise, sediment (sand, silt, mud) that settles and is lifted off the bed again, zooplankton with diel vertical migration, biofouled plastic, sinking phytoplankton, larvae with mortality, floating debris pushed by wind or waves, oil spills, sea-ice floes, icebergs and their meltwater — or when tidal currents of an atlas (FES2014, TPXO) are to be added to a model without tides, or when a `modules:` section of a config is written, checked or refused, two modules are to run together, or an output variable of a module (`w_sink`, `buoyancy_n_lifts`, `berg_mass`, `oil_mass`, `ice_*`, `bf_*`, `bgc_n`) has to be read.
 ---
 
 # Physics modules (`modules:`)
@@ -20,6 +20,7 @@ reference file** — not the others. The run itself follows **kelp-run**, the re
 | phytoplankton that sinks faster when nitrate runs out | `regulated_sinking` | [references/regulated_sinking.md](references/regulated_sinking.md) |
 | lose individuals or mass by mortality (larvae, super-individuals) | `bgc_traits` | [references/bgc_traits.md](references/bgc_traits.md) |
 | float and are pushed by the 10-m wind (`windage`) or drift with the waves (`stokes`): debris, drifters | `windage`, `stokes` | [references/surface_drift.md](references/surface_drift.md) |
+| water of a model run without tides, to which the tidal current of an atlas is added | `tides` | [references/tides.md](references/tides.md) |
 | an oil slick that evaporates and is mixed into the water by waves | `oil` | [references/oil.md](references/oil.md) |
 | sea-ice floes, or tracers that freeze in and melt out | `sea_ice` | [references/sea_ice.md](references/sea_ice.md) |
 | icebergs, their fragments and their meltwater | `iceberg` | [references/iceberg.md](references/iceberg.md) |
@@ -43,6 +44,7 @@ result (`docs/vertical/w.md` §3.1).
 | `oil` | 2-D, 3-D | `fesom2`, `fesom14`, `healpix` dual, `fesomc`, `fvcom`, C-grid | with `vertical: false` |
 | `sea_ice` | `pure` 2-D; `two_state` 2-D, 3-D | `fesom2`, `fesom14`, `healpix` dual, `fvcom`, C-grid | `pure` yes; `two_state` with `backward: symmetric` |
 | `iceberg` | 2-D, 3-D | `fesom2`, `fesom14`, `healpix` dual, `fesomc`, `fvcom`, C-grid | no |
+| `tides` | 2-D, 3-D | all but `nemo` `tpoint` and `healpix` `pixel` | yes |
 
 None runs with `integrator: rk45`. The table that decides is in `docs/capabilities.md`; `kelp info` applies it. For what is common to C-grid meshes (`mesh.nemo_grid: cgrid`, `mesh.type: mitgcm`, `oceananigans`, `mom6`, `icon`, `roms`, `lonlat_centre`), see `docs/cgrid_modules.md`. FVCOM files bring wind and ice themselves (`reader: fvcom`, `docs/fvcom.md` §6). Sea ice of ICON-O, MOM6, ROMS and Copernicus Marine files: names and rules in `docs/sea_ice/more_models.md`. On `fesomc` and `oceananigans` there is no stream of sea ice: no `sea_ice`, no ice options of `oil`, no `iceberg` with an `ice_stream`. On `roms` the bed of a module is the moving bed `h + zeta` (`docs/roms/modules.md`).
 
@@ -54,7 +56,10 @@ None runs with `integrator: rk45`. The table that decides is in `docs/capabiliti
 - `windage` + `stokes` (`source: waves`) needs `windage.stokes_attribution`; not with `source: wind_fraction`.
 - `sea_ice` `pure`: not with `windage` or `stokes`.
 - `oil`: only with `stokes` (`source: waves`); it has wind drag and ice of its own.
-- `iceberg`: alone, and without diffusion.
+- `iceberg`: alone or with `tides`, and without diffusion.
+- `tides`: with `windage`, `stokes`, `oil`, `dvm`, `bgc_traits`, `buoyancy`, `biofouling`, `regulated_sinking`, `iceberg`, and `sea_ice`
+  `two_state`; not with `sea_ice` `pure`. **Released near a coast, particles can be pushed onto land and lost: tell the
+  owner and let them choose the coast setting before the run** (`references/tides.md`, *Near a coast*).
 - With `data.eddy_velocity` (FESOM2, 3-D): no `iceberg`, no `buoyancy` with `resuspend`; `oil`, `windage` and `stokes`
   run with a warning (`docs/eddy_velocity.md` §6).
 

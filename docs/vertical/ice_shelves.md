@@ -165,6 +165,8 @@ The keys of the modules stay as they are. Below an ice shelf they act so:
 - **There is no wind, there are no waves and there is no light.** `windage` and `stokes` push nothing, `resuspend`
   lifts grains by the current alone (`buoyancy_n_no_waves` counts these steps), and for `dvm` it is night: the animals
   go to the night band, or up to the base where the band is shallower.
+- **The tide of `modules.tides` acts below the ice too**: particles keep their share of the water between the ice and the bed
+  ([tides.md](../tides.md) §5).
 - **Every field of a stream (`data.aux_streams`) without a depth is 0** below the ice, also where the file has no
   value there. This holds for a surface temperature or a surface chlorophyll too. Give such a field with its depth
   when it is meant for the water in the cavity: a field on the mesh with a depth is read as it is, and so are the

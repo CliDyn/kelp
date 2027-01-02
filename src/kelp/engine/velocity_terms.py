@@ -213,7 +213,8 @@ class VelocityTerms:
     adds : tuple of AddDriver
         The ``velocity_add`` drivers in module order; may be empty (``S = 0``).
     active : tuple of ActiveSource
-        The active stream sources.
+        The active stream sources; also a source that samples itself
+        (:class:`kelp.engine.harmonics.HarmonicSource`), whose module never fails a particle.
     passive : mapping
         ``(stream, module_id, role) -> (field, ok)``: the held Stage-2 samples
         (float64 arrays of length ``P``, ``field = 0`` where ``ok = 0``).
@@ -252,8 +253,9 @@ class VelocityTerms:
     columns : ColumnSource or None
         The means of the run's own velocity over a depth; None: no driver reads one.
     covered : bool array of length ``P`` or None
-        The particles below the base of an ice shelf at the start of the step: no term moves
-        them and none fails them; None: a run without ice shelves.
+        The particles below the base of an ice shelf at the start of the step: no term of a stream moves
+        them and none fails them (a source that samples itself does move them); None: a run without ice
+        shelves.
     below_ice : callable or None
         ``below_ice(lon, lat)``: which points lie below the base of an ice shelf.  Asked where a
         term failed: a stage below the ice, of a step that began in the open sea, takes no push
@@ -665,23 +667,25 @@ def _stage_columns(terms: VelocityTerms, k: int, step_len: float, lon, lat, sel,
     return out
 
 
-def _field_arrays(terms: VelocityTerms, k: int, t_k: float, lon, lat, z, sel, n, sl,
+def _field_arrays(terms: VelocityTerms, k: int, t_k: float, lon, lat, z, sel, open_sea, n, sl,
                   step_len: float) -> Dict[str, np.ndarray]:
     """The ``field_key`` / ``field_ok_key`` arrays of the stage (active samples and the means
-    over a depth first, then the held passive samples of the roles none of them feeds)."""
+    over a depth first, then the held passive samples of the roles none of them feeds).  A source that
+    samples itself is asked at ``sel``, a stream at ``open_sea``, the part not below an ice shelf."""
     from_key = {}
     for (_stream, mid, role), (f, okf) in terms.passive.items():
         from_key[(int(mid), role)] = (_float(_part(f, sl)), _float(_part(okf, sl)))
     if terms.active:
         for src in terms.active:
-            samples = _sample_source(src, t_k, lon, lat, z, sel, n, terms.angles)
+            samples = (src.sample(t_k, lon, lat, sel, terms.angles) if hasattr(src, "sample")
+                       else _sample_source(src, t_k, lon, lat, z, open_sea, n, terms.angles))
             for mid, role, north in src.fields:
                 got = samples[(role, north)]
                 from_key[(int(mid), role)] = (got[0], got[-1])
                 if north is not None:
                     from_key[(int(mid), north)] = (got[1], got[-1])
     if terms.columns is not None:
-        from_key.update(_stage_columns(terms, k, step_len, lon, lat, sel, sl))
+        from_key.update(_stage_columns(terms, k, step_len, lon, lat, open_sea, sl))
     out = {}
     for (mid, role), (f, okf) in from_key.items():
         out[f"field:{mid}:{role}"] = f
@@ -739,8 +743,10 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
     # sel = mask & ok, age = age0 + c_k·step_len, u_base = time_dir·U (one pass)
     sel, age, u_base, v_base = stage_inputs(np.ascontiguousarray(mask), ok, age0, has_age0,
                                             c_k * float(step_len), U, V, float(time_dir))
+    open_sea, own = sel, ()
     if terms.covered is not None:
-        sel = sel & ~_part(terms.covered, sl)       # no wind and no waves below an ice shelf
+        open_sea = sel & ~_part(terms.covered, sl)  # no wind and no waves below an ice shelf, but a tide
+        own = {int(mid) for src in terms.active if hasattr(src, "sample") for mid, _r, _n in src.fields}
     if terms.status is None:
         status = np.ones(n, dtype=np.float64)
     else:
@@ -751,11 +757,12 @@ def stage_terms(terms: VelocityTerms, k: int, lon, lat, z, U, V, ok, mask, step_
     lon_geo, lat_geo = lon, lat
     if terms.needs_geo_pos and terms.angles is not None:
         lon_geo, lat_geo = _geographic(lon, lat, terms.angles)
-    fields = _field_arrays(terms, k, t_k, lon, lat, z, sel, n, sl, step_len)
+    fields = _field_arrays(terms, k, t_k, lon, lat, z, sel, open_sea, n, sl, step_len)
     properties = {name: _float(_part(a, sl)) for name, a in terms.properties.items()}
     S_u = S_v = fail = None
     for driver, consts in zip(terms.adds, terms.constants):
-        du, dv, f = driver(sel, t=t_k, age=age, dt=float(step_len), time_dir=float(time_dir),
+        on = sel if terms.covered is None or driver.module_id in own else open_sea
+        du, dv, f = driver(on, t=t_k, age=age, dt=float(step_len), time_dir=float(time_dir),
                            stage=int(k), c_stage=c_k, lon=lon, lat=lat, z=z, lon_geo=lon_geo,
                            lat_geo=lat_geo, u_base=u_base, v_base=v_base, status=status,
                            fields=fields, properties=properties, consts=consts)

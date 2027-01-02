@@ -57,6 +57,15 @@ def ceiling_of(mesh: Mesh) -> Optional[Ceiling]:
     return Ceiling(top=top, layer=layer)
 
 
+def node_tops(mesh: Mesh) -> np.ndarray:
+    """The base of the ice at every node of a mesh with cavities, (N,) float64, m, positive down: the shallowest
+    of the elements around it, so 0.0 at the front of an ice shelf and in the open sea."""
+    md = mesh.metadata
+    full = md.get("sigma_full")
+    z = np.abs(np.asarray(mesh.sigma if full is None else full, dtype=np.float64))
+    return z[np.asarray(md["node_first_layer"])]
+
+
 @njit(parallel=True, cache=True)
 def _shallowest(lon, lat, elem, top, node_to_elems, node_to_elems_count, elem_nodes, nodes_lon,
                 nodes_lat):

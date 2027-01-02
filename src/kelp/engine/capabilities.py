@@ -220,9 +220,16 @@ _ICEBERG_DIFFUSION = (
     "numerics.diffusion.enabled: true; a random walk stands for unresolved eddies acting on water "
     "parcels, not on a berg of hundreds of metres; valid: numerics.diffusion.enabled: false")
 
+_TIDES = "tidal currents of an atlas for a model run without tides"
+
 ROWS: Tuple[CapabilityRow, ...] = (
     CapabilityRow("rk45", "numba", "*", "*", "rk45", "*", "*", False,
                   "the adaptive RK45 step has no module hooks"),
+    CapabilityRow("tides_nodes", "numba", "nodes", "*", "*", "*", "tides", True, _TIDES),
+    CapabilityRow("tides_side", "numba", "side", "*", "*", "*", "tides", True, _TIDES),
+    CapabilityRow("tides_other", "*", "*", "*", "*", "*", "tides", False,
+                  "tidal currents of an atlas are not added on this mesh; valid: the mesh settings in "
+                  "docs/tides.md §7"),
     CapabilityRow("side_terrain", "numba", "side", "terrain", "*", "*",
                   "buoyancy, buoyancy/v3, buoyancy/resuspend, dvm, biofouling, regulated_sinking, "
                   "bgc_traits, windage, stokes, oil, sea_ice/two_state", True,

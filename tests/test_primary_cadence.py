@@ -130,7 +130,7 @@ def test_cadence_only_the_records_read(tmp_path):
     """A long interval the run does not reach is no refusal; a later realization that reaches
     it is refused by its number; a backward run checks the records it reads.
     Mutants: the whole axis checked -> red; the first realization alone -> red."""
-    stamps = [0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 35.0]
+    stamps = [0.0, 5.0, 10.0, 15.0, 20.0, 27.0, 32.0]
     _accepted(_case(tmp_path / "a", stamps, n_steps=12))
     cfg = _case(tmp_path / "b", stamps, n_steps=12, time={"num_runs": 2, "run_interval": 3})
     text = _refusal(cfg)
@@ -162,12 +162,11 @@ def test_cadence_warning(tmp_path):
 
 def test_cadence_on_source_stamps(tmp_path):
     """Under ``time_averaging: mean`` the source stamps are checked, not the midpoints: a
-    missing record of a five-day series is one ten-day interval (the midpoints would give 7.5
-    days twice).  The record-time options move no stamp of the check.
+    seven-day interval of a five-day series is one (the midpoints would give six days twice).  The record-time options move no stamp of the check.
     Mutant: the run's shifted times -> red (the interval)."""
-    gap = [0.0, 5.0, 10.0, 20.0, 25.0, 30.0]
-    text = _refusal(_mean(_case(tmp_path / "a", gap, n_steps=20)))
-    assert "records 2 and 3 (2001-01-11T00:00:00 .. 2001-01-21T00:00:00) is 10 days" in text
+    wide = [0.0, 5.0, 10.0, 17.0, 22.0, 27.0]
+    text = _refusal(_mean(_case(tmp_path / "a", wide, n_steps=20)))
+    assert "records 2 and 3 (2001-01-11T00:00:00 .. 2001-01-18T00:00:00) is 7 days" in text
     cfg = _case(tmp_path / "b", np.arange(1, 8) * 5.0)
     _accepted(_edit(cfg, data={"time_averaging": None, "time_stamp": "end",
                                "time_window": "5 d"}))
@@ -181,7 +180,7 @@ def test_cadence_mean_looks_one_record_back(tmp_path):
     """The midpoint of a record is formed from its stamp and the one before, so that interval
     is read too: a start behind a long interval is refused under ``mean`` and accepted with
     the records at their stamps.  Mutant: the look-back dropped -> red."""
-    stamps = [0.0, 10.0, 15.0, 20.0, 25.0, 30.0]
+    stamps = [0.0, 7.0, 12.0, 17.0, 22.0, 27.0]
     cfg = _case(tmp_path / "a", stamps, n_steps=5, time={"start_time_idx": 1})
     _accepted(cfg)
     assert "records 0 and 1 " in _refusal(
@@ -258,7 +257,7 @@ def test_cadence_cycle_start_past_the_end(tmp_path):
 def test_cadence_cycle_checks_the_whole_axis(tmp_path):
     """A run that wraps reads every record: a long interval before its start record is
     refused.  Mutant: the records up to the end of the axis alone -> red."""
-    stamps = [0.0, 10.0, 15.0, 20.0, 25.0]
+    stamps = [0.0, 7.0, 12.0, 17.0, 22.0]
     kw = dict(limit=5 * DAY)
     cfg = _case(tmp_path / "a", stamps, n_steps=9, **kw,
                 time={"on_exhausted": "cycle", "start_time_idx": 2})
@@ -334,9 +333,9 @@ def test_cadence_yearly_files(tmp_path):
     folder.mkdir()
     for var in ("u", "v", "DiaC"):
         _stamped(folder / f"{var}.fesom.2001.nc", (var,), [350.0, 355.0, 360.0])
-        _stamped(folder / f"{var}.fesom.2002.nc", (var,), [370.0, 375.0, 380.0])
+        _stamped(folder / f"{var}.fesom.2002.nc", (var,), [367.0, 372.0, 377.0])
     text = _refusal(_case(tmp_path, None, data=folder, n_steps=20))
-    assert "records 2 and 3 (2001-12-27T00:00:00 .. 2002-01-06T00:00:00) is 10 days" in text
+    assert "records 2 and 3 (2001-12-27T00:00:00 .. 2002-01-03T00:00:00) is 7 days" in text
 
 
 @pytest.mark.parametrize("separate", [False, True], ids=["main", "scalars"])

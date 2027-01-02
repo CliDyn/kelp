@@ -7,7 +7,7 @@
 > `diffusion.md`, `beaching.md`, `coordinate_frame.md`, `field_sampling.md`,
 > `io_and_time.md`, `statistics.md`, `buoyancy.md`, `sea_ice.md`,
 > `aux_streams.md`, `surface_drift.md`, `bgc_traits.md`, `oil.md`,
-> `biofouling.md`, `regulated_sinking.md`, `iceberg.md`); config keys
+> `biofouling.md`, `regulated_sinking.md`, `iceberg.md`, `tides.md`); config keys
 > (see `configuration.md`).
 > **Code:** `src/kelp/tracking.py:run_tracking`,
 > `src/kelp/tracking.py:run_single_realization`.
@@ -689,12 +689,13 @@ names the boundaries; the depth lives there.
 - **`regulated_sinking.md`** — nutrient-regulated phytoplankton sinking
   (`modules.regulated_sinking`): relaxation and logistic sinking-index laws
   driven by 3-D dissolved inorganic nitrogen.
-- **`iceberg.md`** — icebergs (`modules.iceberg`): drift with the current over the
+- **`iceberg.md`** — `modules.iceberg`: drift with the current over the
   draft, the wind and the sea ice, melt, capsize, grounding, breakup: keys, choice of
   the melt, refusals, and the index of `iceberg/inputs.md` (fields, seed file, coasts),
   `iceberg/physics.md` (equations), `iceberg/output.md` (output, statistics) and
   `iceberg/meltwater.md` (runs of the fragments and the meltwater).
-- **`interpolation.md`** — formula-level reference for every
+- **`tides.md`** — tidal currents.
+- **`interpolation.md`** — formulas of every
   interpolation method, keyed by config option.
 - **`configuration.md`** — the full YAML configuration reference:
   every option, the file-discovery rules, and the common pitfalls.

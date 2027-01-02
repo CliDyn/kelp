@@ -25,7 +25,8 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-__all__ = ["PrimaryAxis", "check_primary_cadence", "not_checked_lines", "primary_axis"]
+__all__ = ["PrimaryAxis", "check_primary_cadence", "not_checked_lines", "primary_axis",
+           "records_of_start"]
 
 
 @dataclass(frozen=True)
@@ -153,6 +154,41 @@ def _wrapped(*, temporal_interp: bool, idx0: int, n_steps: int, direction: int, 
     return float(t_last) < float(file_times[0]) - float(snap)
 
 
+def records_of_start(start: tuple, *, n_records: int, file_times, n_time_total: int, n_steps: int,
+                     dt: float, time_dir: int, integrator: str, temporal_interp: bool,
+                     on_exhausted: str, cyc: Optional[Tuple[float, float]], mean: bool
+                     ) -> Tuple[np.ndarray, bool]:
+    """The records that a realization from ``start`` (``(start_idx, sim_time_start)``) reads,
+    ascending, and whether it passes the end of the axis under ``time.on_exhausted: cycle``
+    (then all of them).  With ``mean`` the record before the first too: the midpoint of a record
+    is formed from its stamp and the one before."""
+    from .preflight import preflight_clock
+    from .primary_ice import _snap_band, records_read
+    direction = 1 if time_dir >= 0 else -1
+    snap = _snap_band(integrator, bool(temporal_interp), dt)
+    cycling = on_exhausted == "cycle"
+    start_idx, sim_time_start = start
+    idx0, t_first, t_last = preflight_clock(
+        temporal_interp=bool(temporal_interp), sim_time_start=sim_time_start,
+        start_idx=start_idx, file_times=file_times, n_time_total=n_time_total,
+        n_steps=n_steps, dt=dt, time_dir=direction, on_exhausted=on_exhausted, cycle=cyc)
+    # a start outside the axis reads across the seam as an end outside it does
+    if cycling and (
+            _wrapped(temporal_interp=temporal_interp, idx0=idx0, n_steps=n_steps,
+                     direction=direction, n_time=n_time_total, t_last=t_last,
+                     file_times=file_times, snap=snap)
+            or (bool(temporal_interp) and not (float(file_times[0]) - snap <= t_first
+                                               <= float(file_times[-1]) + snap))):
+        return np.arange(n_records, dtype=np.int64), True
+    indices = np.sort(records_read(
+        temporal_interp=bool(temporal_interp), start_idx=idx0 if cycling else start_idx,
+        sim_time_start=sim_time_start, file_times=file_times, n_steps=n_steps, dt=dt,
+        time_dir=direction, snap=snap))
+    if mean and indices.size and indices[0] > 0:
+        indices = np.concatenate([[indices[0] - 1], indices])
+    return indices, False
+
+
 def _seam_text(axis: PrimaryAxis, role: str, seam: float, first: int, last: int) -> str:
     from .streams import _interval_text
     return (f"{axis.where}: role {role}: the interval between the last record {last} "
@@ -212,15 +248,10 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
         ``modules.<m>: [realization <k>: ]<the refusal>``.
     """
     from ..readers import resolved_time_averaging
-    from .preflight import _module_error, preflight_clock
-    from .primary_ice import _snap_band, records_read
+    from .preflight import _module_error
     from .streams import cadence_keys, check_cadence, merge_roles
 
-    direction = 1 if time_dir >= 0 else -1
-    integrator = config.numerics.integrator
-    snap = _snap_band(integrator, bool(temporal_interp), dt)
     mean = resolved_time_averaging(config)[0] == "mean"
-    cycling = on_exhausted == "cycle"
     keys = cadence_keys(resolved)
     axes = {}
     notes: List[str] = []
@@ -230,28 +261,10 @@ def check_primary_cadence(config, mesh_type: str, ds, resolved, *, starts: Seque
             axes[var] = primary_axis(config, mesh_type, ds, var, file_times)
         axis = axes[var]
         n = int(axis.seconds.size)
-        start_idx, sim_time_start = start
-        idx0, t_first, t_last = preflight_clock(
-            temporal_interp=bool(temporal_interp), sim_time_start=sim_time_start,
-            start_idx=start_idx, file_times=file_times, n_time_total=n_time_total,
-            n_steps=n_steps, dt=dt, time_dir=direction, on_exhausted=on_exhausted, cycle=cyc)
-        # a start outside the axis reads across the seam as an end outside it does
-        wrapped = cycling and (
-            _wrapped(temporal_interp=temporal_interp, idx0=idx0, n_steps=n_steps,
-                     direction=direction, n_time=n_time_total, t_last=t_last,
-                     file_times=file_times, snap=snap)
-            or (bool(temporal_interp) and not (float(file_times[0]) - snap <= t_first
-                                               <= float(file_times[-1]) + snap)))
-        if wrapped:
-            indices = np.arange(n, dtype=np.int64)
-        else:
-            indices = np.sort(records_read(
-                temporal_interp=bool(temporal_interp), start_idx=idx0 if cycling else start_idx,
-                sim_time_start=sim_time_start, file_times=file_times, n_steps=n_steps, dt=dt,
-                time_dir=direction, snap=snap))
-            if mean and indices.size and indices[0] > 0:
-                # the midpoint of a record is formed from its stamp and the one before
-                indices = np.concatenate([[indices[0] - 1], indices])
+        indices, wrapped = records_of_start(
+            start, n_records=n, file_times=file_times, n_time_total=n_time_total,
+            n_steps=n_steps, dt=dt, time_dir=time_dir, integrator=config.numerics.integrator,
+            temporal_interp=temporal_interp, on_exhausted=on_exhausted, cyc=cyc, mean=mean)
         out = [check_cadence(axis.seconds, axis.labels, indices, max_interval_s=max_s,
                              warn_interval_s=warn_s, name=axis.where, role=role, n_records=n,
                              where=axis.where, module=module, key=key)]

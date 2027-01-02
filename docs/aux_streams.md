@@ -350,9 +350,8 @@ wind.convert_calendar("noleap").to_netcdf("wind_2004_noleap.nc")
 
 The dates stay, 29 February is dropped, and the run blends from the last record of
 28 February to the first of 1 March. The other way round (a no-leap wind for a standard
-ocean) leaves 29 February without records in leap years, a gap that KELP interpolates
-over with a warning or, under `time_averaging: mean`, refuses: add that day to the
-converted file, for example as the mean of the two days beside it. A `360_day` calendar on either side needs `align_on`
+ocean) leaves 29 February without records in leap years, a gap: add that day, for example as the mean
+of the two days beside it, or set `data.fill_gaps: true`. A `360_day` calendar on either side needs `align_on`
 (`convert_calendar("360_day", align_on="date")`; see the xarray documentation for what is
 dropped or repeated).
 
@@ -364,8 +363,8 @@ planned sample time (`t_start` for `passive_step`; every stage time `t_k` for
 Otherwise the run is refused before any output, naming the stream, its span, the needed
 span, and the first possible start and last possible end of a run with these records. Means
 count from the middle of their window: a stream of 5-day means that begins on 1 January
-gives 3 January 12:00, monthly means 16 January 12:00; for a run of a whole calendar year
-add the last file of the year before and the first of the year after.
+gives 3 January 12:00, monthly means 16 January 12:00; a run of a whole year also needs
+the last file of the year before and the first of the year after.
 
 ### Streams that repeat with the ocean (`time.on_exhausted: cycle`)
 
@@ -386,9 +385,10 @@ one record earlier under `time_averaging: mean` when that record exists):
   first), **calendar month** (consecutive calendar months with intervals 28–31
   days `± 60 s`), or **calendar year** (consecutive years with intervals
   360–366 days `± 60 s`). Any gap (such as a missing month) is refused
-  regardless of module limits. Calendar month and year series under
+  whatever the module limits and `data.fill_gaps` say. Calendar month and year series under
   `time_averaging: mean` also emit one warning recommending `time_stamp` +
   `time_window`.
+- **A missing record** needs `data.fill_gaps` ([times](io_and_time/time_axis.md) §3).
 - **Records far apart:** source records further apart (by more than `60 s`)
   than the interval a module sets give a warning, and the run goes on; the
   fields are interpolated linearly in time as always. Roles and realizations
@@ -503,14 +503,14 @@ Auxiliary streams (data.aux_streams):
 ```
 
 When a run includes a `velocity_add` module, `kelp info` and the run summary
-also print:
+print:
 
 ```text
   Velocity terms:    <modules> through the generic RK driver (the family is chosen per step; fused families in blocks of 16384, unfused paths on the whole array)
 ```
 
-Stream refusals print as `error: data.aux_streams.<name>: <message>` on stderr
-and exit with status `1`. Before the block, a time-interpolated RK2/RK4/RK45
+Stream refusals print `error: data.aux_streams.<name>: <message>` on stderr,
+status `1`. Before the block, a time-interpolated RK2/RK4/RK45
 run whose steps do not land on the primary records is refused with the run's
 step-grid message (`error: numerics.dt = ... does not land on the records`,
 exit `1`), as `kelp run` refuses it. Without `numerics.dt` or a step count, `kelp info`

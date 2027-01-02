@@ -382,6 +382,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |
 | `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set (NEMO means: `centre`), and for FESOM 1.4 (the reader resolves each record's time; refused); `lonlat_centre` requires the other two |
 | `time_stamp`, `time_window`, `time_offset` | `null` | where each stamp sits in its averaging window, for every mesh type: `start`/`centre`/`end`/`instant` + `calendar_month`/`calendar_year`/`calendar_day`/`"<n> <s\|min\|h\|d>"`, and a fixed `"<±n> <unit>"` shift of the raw stamps; each record then sits at its window centre (e.g. means stamped at the window start: `start` + `calendar_day`). FESOM 1.4 needs them only for files that do not say what their stamps mean |
+| `fill_gaps` | `false` | a record missing in an otherwise even series (currents, streams, eddy-induced velocity) stops the run; `true`: one warning and interpolation in time across the gap ([`docs/io_and_time/time_axis.md`](docs/io_and_time/time_axis.md)) |
 | `ts_convention` | `eos80` | what the model's temperature and salinity are, for `statistics.derived` and the modules that need the density of seawater: `eos80` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, ROMS, MITgcm with EOS-80, NEMO with `ln_eos80`) or `teos10` (Conservative Temperature and Absolute Salinity: NEMO with `ln_teos10`, MITgcm or Oceananigans with TEOS-10); exact case-sensitive match, set from the model run's namelist |
 | `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, `fesom14`, `fvcom`, `healpix`, or `nemo`/`mitgcm`/`mom6`/`icon`/`roms`/`lonlat_centre` for sea ice on the run's C-grid mesh) read on their own clocks for physics modules (e.g. light for `modules.dvm`, 10-m wind for `modules.windage` and `modules.oil`, waves for `modules.stokes`, sea ice for `modules.sea_ice` and `modules.oil`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
 | `maps` | `null` | static maps on a longitude-latitude grid, so far the relief of the sea bed for the grounding of icebergs ([`docs/iceberg/inputs.md`](docs/iceberg/inputs.md)) |
@@ -411,7 +412,7 @@ wind_factor: 0.03}}`. The keys, defaults and refused combinations are in
 [`docs/configuration/modules.md`](docs/configuration/modules.md) section 8; ready templates:
 `examples/config_sea_ice_*.yaml`, `config_surface_drift.yaml`, `config_sediment.yaml`,
 `config_dvm_field_light.yaml`, `config_biofouling.yaml`, `config_bgc_traits.yaml`,
-`config_oil_3d.yaml`, `config_iceberg.yaml`, `config_iceberg_meltwater.yaml`.
+`config_oil_3d.yaml`, `config_iceberg.yaml`, `config_iceberg_meltwater.yaml`, `config_tides.yaml`.
 
 ### `statistics` (optional)
 
@@ -620,6 +621,8 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   - `iceberg` — icebergs that drift with the current, the wind and the sea ice,
     melt, capsize, break up and run aground ([`docs/iceberg.md`](docs/iceberg.md);
     fragment and meltwater seeds via `utils/iceberg_seeds.py`).
+  - `tides` — the tidal current of an atlas (FES2014, TPXO) added to a model run
+    without tides ([`docs/tides.md`](docs/tides.md)); you bring the atlas.
   - your own process as a small Python module
     ([`docs/dev/engine.md`](docs/dev/engine.md)).
 - **Forcing from other files** (`data.aux_streams`) — wind, waves, sea ice, light

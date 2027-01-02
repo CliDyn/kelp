@@ -146,9 +146,9 @@ of its window, as NEMO (XIOS), CMIP6 and ECCO v4r4 means are (`nemo/inputs_and_l
 midpoint shift follows (`configuration/data.md` §5, `io_and_time/time_axis.md` §3).
 `kelp run` and `kelp info` warn when `mean` meets stamps at the centre: where the time bounds of the
 files show it, or, in files without bounds, where the model is known to stamp so (NEMO, MOM6, ROMS). The run
-goes on with the records half a window early. They warn too when a record is missing (an interval more than
-1.5 times the usual one): `mean` takes the window of the record after the gap from the record before
-it and places it too early; with `instant` the current between the two records is a straight line in time. Complete the files, or run the parts before and after the gap separately.
+goes on with the records half a window early.
+Both refuse a run that reads over a **missing record** ([io_and_time/time_axis.md](io_and_time/time_axis.md) §3, "Missing records"): complete
+the files, run the parts before and after the gap separately, or set `data.fill_gaps: true`.
 FESOM 1.4 (`mesh.type: fesom14`) is the exception: its reader resolves what time each record
 represents (the window centre of a mean, from the files' time bounds or the raw output schedule, or
 from `data.time_stamp` + `data.time_window`), so leave `time_averaging` unset — it is refused there

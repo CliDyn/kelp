@@ -32,10 +32,10 @@ Look at the header of one file (`ncdump -h FILE`). A history file of ROMS usuall
 |---|---|---|
 | ROMS of Rutgers University (`myroms.org`) and set-ups built on it, such as LiveOcean | yes | real files of two models: Hood Canal with cells of 200 m, and a second shelf model with cells of 7 km |
 | UCLA version of ROMS | yes; it writes no `Vtransform`, so set `mesh.vertical_transform: 2`; its clock has no date | **synthetic files only** |
-| CROCO (`VertCoordType = "NEW"`) | yes; give the grid file as `mesh.meshpath`; the clock (`scrum_time`) may have no date | real files of one idealised run: flat bottom, no coast, layers with form 2 |
+| CROCO (`VertCoordType = "NEW"`) | yes; give the grid file as `mesh.meshpath`; the clock (`scrum_time`) may have no date | real files of two runs, both with layers of form 2: an idealised box with a flat bottom and no coast, and the Alboran Sea with cells of 500 m, a coast and a steep bottom |
 | ROMS-AGRIF and older CROCO (`scrum_time`, `sc_w`) | yes; the clock has no date | **synthetic files only** |
 
-If you run KELP on UCLA files, or on CROCO files with a sloping bottom and a coast, treat the first run as a test. Compare the depth of the cells and the sampled `temp` with the files,
+If you run KELP on UCLA files, treat the first run as a test. Compare the depth of the cells and the sampled `temp` with the files,
 and look at the tracks near the bottom.
 
 ### The keys

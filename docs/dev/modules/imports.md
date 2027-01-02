@@ -63,6 +63,7 @@ numerics/side_velocity.py ← core.{geometry,io,mesh,particles,side_grid}, numer
 numerics/sigma_nodes.py ← numerics.vertical_sigma
 numerics/stream_sampling.py ← core.rotation; lazy: core.{io,mesh,particles}, numerics.{sampling,side_velocity}
 numerics/temporal_reconstruct.py ← core.io
+numerics/tides.py ← numerics.stream_sampling [scipy lazy, for places without a value]
 numerics/varying_kh.py ← core.{io,mesh}, numerics.diffusion; lazy: engine.coast, numerics.side_velocity
 numerics/vertical.py ← core.mesh, numerics.temporal_reconstruct
 numerics/vertical_sigma.py ← core.mesh
@@ -74,6 +75,8 @@ engine/coast.py ← core.{geometry,mesh,particles,side_grid}
 engine/column.py ← api, core.particles, engine.{preflight,status}, numerics.{az_substeps,bed}; lazy:
     backends.numba.{driver_gen,hook_drivers}, core.{mesh,rotation}, engine.solar_time,
     numerics.{ice_drift,integrators,side_velocity,sigma_nodes,vertical_sigma}
+engine/harmonics.py ← core.{geometry,rotation}, engine.{ceiling,registry,solar_time,streams}, numerics.{ceiling,tides}; lazy: core.mesh,
+    numerics.vertical_sigma, readers.{maps,tides}
 engine/maps.py ← core.geometry, readers.maps; lazy: core.rotation, numerics.map_sampling
 engine/preflight.py ← api, side_checks, core.{config,particles}, engine.registry, numerics.az_substeps; lazy:
     backends.numba.{driver_gen,fingerprint,hook_drivers}, core.{mesh,release},
@@ -103,6 +106,7 @@ modules/oil_record.py ← lazy: modules.oil
 modules/regulated_sinking.py ← api, api.{ops,preflight}, modules._settings
 modules/sea_ice.py ← api, api.ops, modules._settings
 modules/stokes.py ← api, api.ops, modules._settings
+modules/tides.py ← api
 modules/windage.py ← api, api.ops, modules._settings
 readers/__init__.py ← core.config; lazy: core.release, engine.{primary_cadence,primary_ice},
     readers.{_declare,_eddy,_kh}, readers.fesom14._timeaxis, statistics.config
@@ -179,6 +183,11 @@ readers/roms/reader.py ← core.{io,mesh}, readers, readers.{_az,_records,_sides
     core.rotation, readers.fesom2
 readers/streams.py ← readers.fesom14._timeaxis
 readers/structured.py ← core.mesh
+readers/tides/__init__.py ← numerics.tides, readers.maps, readers.tides.{_grid,fes2014,tpxo9_atlas,tpxo10}
+readers/tides/_grid.py ← readers.{_lonlat,maps}
+readers/tides/fes2014.py ← readers.maps, readers.tides._grid
+readers/tides/tpxo10.py ← readers.maps, readers.tides.{_grid,tpxo9_atlas}
+readers/tides/tpxo9_atlas.py ← readers.maps, readers.tides._grid
 statistics/age_moments.py ← core.{geometry,particles}
 statistics/along_path.py ← core.{geometry,particles}
 statistics/analysis.py ← core.geometry
@@ -201,9 +210,9 @@ statistics/velocity.py ← core.{config,mesh,particles,release}, numerics.{bed,c
     readers._kh, side_checks, tracking; lazy: core.rotation, engine.registry, readers._eddy
 visualization/* ← core.{geometry,mesh,particles}; lazy: core.rotation
 cli/main.py ← __version__; lazy: core.{config,mesh,release},
-    engine.{maps,preflight,primary_cadence,primary_ice,registry,streams}, numerics.az_substeps, readers,
+    engine.{harmonics,maps,preflight,primary_cadence,primary_ice,registry,streams}, numerics.az_substeps, readers,
     resume, seedcheck, side_checks, tracking, readers.{_eddy,_kh,_velocities,_w_source,healpix}, statistics.{config,store}
-resume.py ← lazy: __version__, side_checks, core.config, engine.registry, numerics.az_substeps, readers._declare,
+resume.py ← lazy: __version__, side_checks, core.config, engine.registry, numerics.az_substeps, readers.{_declare,tides},
     statistics.{config,store}
 seedcheck.py ← core.{mesh,particles}, numerics.{bed,ceiling}; lazy: core.rotation, numerics.side_velocity, readers
 side_checks.py ← core.{config,geometry,mesh,side_grid}, numerics.{ceiling,vertical_uv}; lazy: readers,
@@ -211,7 +220,7 @@ side_checks.py ← core.{config,geometry,mesh,side_grid}, numerics.{ceiling,vert
 tracking.py ← core.{config,geometry,io,mesh,particles,properties,release}, engine.status,
     numerics.{diffusion,integrators,read_columns,vertical_uv}, readers, readers._kh, resume, seedcheck, side_checks; lazy: __version__,
     writers, core.{rotation,shared_fields},
-    engine.{bed,ceiling,coast,column,maps,preflight,primary_cadence,primary_ice,registry,streams,velocity_terms},
+    engine.{bed,ceiling,coast,column,harmonics,maps,preflight,primary_cadence,primary_ice,registry,streams,velocity_terms},
     numerics.{az_substeps,beaching,ice_drift,sampling,stream_sampling,temporal_reconstruct},
     readers.{_declare,_eddy,_velocities,_w_source}, statistics.{base,collection,config,pairs,store,weights}
 w_reconstruct.py ← core.geometry [FESOM 1.4 meshes are refused by their metadata, without an import]

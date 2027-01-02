@@ -48,7 +48,7 @@ modules:
 
 ## Checks before the run
 
-1. Records of the current: hourly where there are tides. Daily means lose the peaks of the stress; tell the owner.
+1. Records of the current: hourly where there are tides. Daily means lose the peaks of the stress; tell the owner. On FESOM2 without tides `modules.tides` can add them ([tides.md](tides.md)).
 2. On `fesomc` set `numerics.w_interp: barycentric` (the bed of the mesh, not a plane through its nodes) and
    `numerics.Dmin`, `numerics.z0b_min` to the values of the model's namelist (shallower water counts as dry), and keep
    `mode.max_levels: null`: the lowest layer is needed. A warning says when that layer is so thick that

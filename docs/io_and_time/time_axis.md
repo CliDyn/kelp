@@ -128,7 +128,7 @@ An optional `data.time_offset` is added to the raw stamps (and bounds and
 epochs) before any of this — for raw output of a job that started at a time of
 day other than 00:00, whose stamps all sit early by that time of day. A window
 is never estimated from the spacing of neighbouring stamps, and every record the
-source says must exist has to be there: a gap refuses the run. All variables of
+source says must exist has to be there: a gap refuses the run (without `data.fill_gaps: true`). All variables of
 a run must resolve to the same records (instants and windows), except a vertical
 diffusivity (`numerics.diffusion.var_az`), whose records are blended linearly in
 time onto u's instants (and held at the nearest record outside them;
@@ -168,7 +168,7 @@ exactly in the calendar of the axis (a `datetime64` axis in
 the first of the month at 00:00 with `start` / `calendar_month` sit at
 16 January 12:00, 15 February 00:00 (12:00 in a leap year), and so on. With a
 calendar window a stamp off its boundary (for `centre`, off the centre) is
-refused, as are gaps between windows, overlapping or duplicate records and a
+refused, as are gaps between windows (without `data.fill_gaps: true`, below), overlapping or duplicate records and a
 broken snapshot cadence; the messages name the configured data paths in place of
 a file and a variable. The resolved axis keeps its form — cftime stays cftime
 in its calendar, `datetime64` stays `datetime64` (in nanoseconds while every
@@ -205,6 +205,31 @@ data.time_offset=…]; first …, last …`, which `kelp info` prints too. A cal
 that opens a dataset with `reader.open_dataset` and passes it to
 `run_single_realization` or `track_particles` directly gets the raw stamps, and
 calls `apply_time_options` on it once before.
+
+### Missing records
+
+A record is missing where two neighbours lie more than 1.5 times the usual interval of the series apart (the median; months
+and years of unequal length stay below that). An even series of records far apart has no gap. The rule holds for the
+currents, for each stream of `data.aux_streams` and for `data.eddy_velocity`.
+
+| | `data.fill_gaps: false` (default) | `data.fill_gaps: true` |
+|---|---|---|
+| `time_averaging: instant`, or `time_stamp` + `time_window` | refused before any output, by `kelp info` too | one warning; interpolation in time across the gap |
+| `time_averaging: mean` | refused | refused: the window of the record behind the gap begins at the stamp that is missing. Set `time_stamp: end` and `time_window` in its place |
+
+For the currents and the streams only the records count that the run reads, over all its realizations: a run that ends before the gap or starts
+behind it goes on without a word. Under `time.on_exhausted: cycle` a run that passes the end of the records counts as one that reads all of them, and the time
+between two passes is the usual interval, also when the gap lies before the last record. `kelp info` without a number of steps
+cannot know what is read and gives a warning. With windows that are declared
+(`time_stamp` + `time_window`) or resolved by the reader (`fesom14`) the whole series is checked when it is opened, by the windows
+themselves. Of the eddy-induced velocity the records beside those of the currents count.
+
+A series whose interval changes for good (daily files, then monthly ones) is treated in the same way: give each part to a run of its own.
+
+The gap is filled as the time between any two records is: by a straight line, or by the curve of
+`numerics.temporal_reconstruction: pchip`. What lies there is then a guess: over a gap of some days the eddies of both records fade into each other.
+A run of pure sea ice (`modules.sea_ice`, mode `pure`) needs even records and refuses a gap with the key too. The key is not written to the output or to a restart file; the warning is in the log of the run. Nothing repairs files:
+add the missing record when it exists.
 
 ### Starting from a calendar date
 
@@ -266,12 +291,15 @@ the period, by what is known about the records:
   windows of equal length (daily, a fixed duration) and snapshots at a fixed
   cadence. A single record repeats with period `dt`.
 
+With a record missing (`data.fill_gaps: true`) the period runs from the start of the first window to the end of the last one,
+gaps included; without known windows the usual interval stands in for a last interval that holds a gap.
+
 The windows travel with the dataset as the coordinate `kelp_time_windows`
 (dimensions `time` and `kelp_time_window_edge`: the start and end of each
 record's window), which `readers.apply_time_options` and the FESOM 1.4 reader
 attach for means and leave out for snapshots. `readers.exact_cycle` reads it
 and selects the first rule only when the window lengths of the records the run
-uses differ by more than 1 ms. Records whose windows are not known — set with
+uses differ by more than 1 ms or the windows leave a gap. Records whose windows are not known — set with
 `data.time_averaging` — take the second rule; when they are irregularly spaced (for
 example monthly means under `time_averaging: mean`), the run warns once that the
 period is exact only for equally spaced records and that `data.time_stamp` with

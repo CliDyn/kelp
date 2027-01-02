@@ -247,6 +247,14 @@ def test_with_a_wind_drift(pair, tmp_path):
                "variables": {"u10": "u10", "v10": "v10"}, "time_averaging": "instant"}}})
 
 
+def test_with_a_tide(pair, tmp_path):
+    """The current, the eddy velocity and the tide of an atlas add up."""
+    from tests._tides_files import write_fes
+    write_fes(tmp_path / "atlas", ("m2",), lambda c, x, y: 0.2 + 0.1j, lambda c, x, y: 0.1j)
+    _agree(pair, tmp_path / "runs", modules={"tides": {
+        "atlas": "fes2014", "path": str(tmp_path / "atlas"), "constituents": ["m2"]}})
+
+
 def test_samples_are_those_of_the_place(pair, tmp_path):
     """The temperature along the way is that of the file at the particle, to which nothing is added;
     the speeds of the output are the sum.

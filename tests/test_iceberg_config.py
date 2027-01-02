@@ -691,7 +691,7 @@ def test_cell_sides_allowed(vertical, shape, change):
     assert got.modules[0].capability.row_id == "iceberg_side"
 
 
-@pytest.mark.parametrize("other", sorted(set(registry.BUILTIN_MODULES) - {"iceberg"}))
+@pytest.mark.parametrize("other", sorted(set(registry.BUILTIN_MODULES) - {"iceberg", "tides"}))
 def test_no_other_module(other):
     """Mutant: a module left out of the table -> red."""
     facts = RunFacts(backend="numba", mesh="fesom2", vertical="z_level", integrator="rk2",

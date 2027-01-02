@@ -5,6 +5,21 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [1.9.0] - 2027-01-02
+
+### Added
+
+- **Tidal currents from an atlas** (`modules.tides`; `docs/tides.md`): the tidal current of FES2014 or TPXO (9, 10) is added to the current of a model run without tides, at the time and
+  the place of every particle, in 2-D and 3-D, forward and backward, also below ice shelves, in the stress that lifts sediment and around icebergs. All constituents of the folder or a list. Where the atlas has land there is no tide, or with `on_missing: nearest` that of its nearest water. It runs on FESOM2, FESOM 1.4, FESOM-C, FVCOM, HEALPix, NEMO (C-grid), MITgcm, MOM6, ICON-O, ROMS, CROCO, Oceananigans and Copernicus Marine products. KELP brings no atlas: getting one and the permission to use it is up to you.
+- **`data.fill_gaps`** (default `false`; `docs/io_and_time/time_axis.md` §3): `true` lets a run go on over a record that is missing in the
+  forcing, with one warning and interpolation in time across the gap. It holds for the currents, the auxiliary streams and the eddy-induced velocity.
+
+### Changed
+
+- **A record missing in the forcing stops the run before any output**, and `kelp info` says the same. Before, a run with `time_averaging` set
+  went on with a warning. Only records that the run reads count, and an even series of records far apart is no gap. Ways out: complete files, a run on
+  one side of the gap, or `data.fill_gaps: true`.
+
 ## [1.8.1] - 2027-01-01
 
 ### Fixed

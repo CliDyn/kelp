@@ -83,7 +83,7 @@ class Outcomes:
     ``status.proposal`` exactly when the matching setting is not its default)."""
     name = "outcomes"
     version = "1.0"
-    module_id = 42
+    module_id = 142
     _KEYS = ("bottom", "proposals", "surface", "writes")
 
     def __init__(self, surface, bottom, proposals, writes):

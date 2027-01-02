@@ -92,7 +92,7 @@ PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._phy
                    "kelp.modules.sea_ice", "kelp.modules.windage",
                    "kelp.modules.stokes", "kelp.modules.bgc_traits", "kelp.modules.oil",
                    "kelp.modules.biofouling",
-                   "kelp.modules.regulated_sinking", "kelp.modules.iceberg")
+                   "kelp.modules.regulated_sinking", "kelp.modules.iceberg", "kelp.modules.tides")
 
 # ---------------------------------------------------------------------------
 # The checker
@@ -1745,6 +1745,17 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.oil.oil_stage2_v3_surface": _oil_fraction_rows(False),
     "kelp.modules.oil.oil_stage2_v3_column": _oil_fraction_rows(True),
     "kelp.modules.stokes.count_missing": [
+        (n, status, reason, ok) for n in (0.0, 5.0, 2.0 ** 31 - 2.0)
+        for status, reason in ((1.0, 0.0), (6.0, 3.0), (6.0, 11.0), (-128.0, 127.0))
+        for ok in (0.0, 1.0)],
+    "kelp.modules.tides.add_tide": [
+        (td, u, v, uok, vok) for td in (1.0, -1.0)
+        for u, v, uok, vok in ((0.5, -0.2, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0), (0.0, 0.3, 1.0, 0.0))],
+    "kelp.modules.tides.keep_share": [
+        (z, dt, td, rate, sink, *ok) for z in (0.0, 1e-3, 5000.0) for dt in (1.0, 3600.0) for td in (1.0, -1.0)
+        for rate, sink, *ok in ((0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 1.0, 1.0), (1e-4, 0.0, 1.0, 1.0), (-1e-4, 0.0, 1.0, 1.0),
+                                (0.0, -0.02, 1.0, 1.0), (1e-4, -0.02, 1.0, 1.0), (1e-4, 0.02, 1.0, 0.0))],
+    "kelp.modules.tides.count_missing": [
         (n, status, reason, ok) for n in (0.0, 5.0, 2.0 ** 31 - 2.0)
         for status, reason in ((1.0, 0.0), (6.0, 3.0), (6.0, 11.0), (-128.0, 127.0))
         for ok in (0.0, 1.0)],

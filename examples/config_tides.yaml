@@ -1,0 +1,47 @@
+# =========================================================================
+# Example: surface particles in daily FESOM2 currents without tides, to which
+# the tidal current of the FES2014 atlas is added.
+#
+# Paths below are placeholders -- edit them for your machine. The atlas is
+# not a part of KELP: getting it and the permission to use it is up to you.
+# Full reference: docs/tides.md and docs/configuration/module_tides.md (§8.11).
+# =========================================================================
+mode:
+  Fdrift2D: true
+  Fdrift3D: false
+  time_dir: 1.0                 # -1.0 runs back in time, with the tide of those days
+  var_u: unod
+  var_v: vnod
+  track_failure_reason: true
+
+numerics:
+  dt: 1200.0                    # 600 s and less where the tide is strong; must hit the records
+  integrator: rk4
+  uv_interp: barycentric        # currents on the nodes
+  temporal_interp: true         # the tide itself is computed for the instant of every stage
+  output_freq: 6                # a record every 2 hours; one a day would jump from phase to phase
+  checkpoint_freq: 720
+  # Released near a coast, particles can be pushed onto land by the tide and are lost there. These lines
+  # take such a step back (on regional FESOM and HEALPix meshes also at the open edge): docs/tides.md §4
+  # beaching: {enabled: true, criteria: [on_failure], resuspension: auto, min_wet_steps: 1}
+
+mesh:
+  type: fesom2                  # other models: docs/tides.md §7
+  meshpath: path/to/fesom.mesh.diag.nc
+
+data:
+  ncinput: path/to/fesom2_output/
+  inicloud: seeds.dat           # lon lat
+  output_path: with_tides.nc
+  time_averaging: mean          # daily means, stamped at the end of the day
+
+modules:
+  tides:
+    atlas: fes2014              # or tpxo9_atlas, tpxo10
+    path: path/to/fes2014       # holds eastward_velocity/ and northward_velocity/
+    # constituents: [m2, s2, k1, o1]   # these alone; without the key all of the folder
+    # on_missing: nearest       # where the atlas has land: the tide of its nearest water; default zero
+
+time:
+  start_date: "2005-01-02"
+  n_steps: 2160                 # 30 days

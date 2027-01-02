@@ -132,7 +132,7 @@ driver of the `kelp-experiment` skill does this). A resume without the
   resume that adds, removes or changes one is refused), `resolved` (what the run resolved: the
   integrator, the interpolation, the time averaging, the rotation, the kelp version
   and so on), `data_stat` (name, size and modification time of the mesh and of every
-  input file, those of auxiliary streams, maps and the eddy velocity included), `statistics` (the section without `output_path`, `max_memory_gb`,
+  input file, those of auxiliary streams, maps, the eddy velocity and a tidal atlas included), `statistics` (the section without `output_path`, `max_memory_gb`,
   `trajectories`, `job` and any `field_events` `pending_capacity` — so a resumed
   leg may raise `pending_capacity` after a capacity stop, [§6.5](field_events.md); when
   `data.ts_convention: teos10` and `statistics.derived` is configured, each entry

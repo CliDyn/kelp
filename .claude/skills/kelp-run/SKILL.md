@@ -53,6 +53,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
 | "how deep do they get" / subduction / any depth statistic | `mode.max_levels: null` (full column) — `max_levels` is a RAM lever that inserts an artificial bottom and CLAMPS exactly the quantity measured; never trim it "to save time" (it saves none) |
 | "vertical mixing" / "how deep" with turbulence | `diffusion.az_enabled: true` + `az_const` or `var_az` (3-D only, with `uniform` or `hastings1970`/split; `var_az` on vertical interfaces on every 3-D reader; separate files in `data.ncinput_scalars`; names per model in `docs/diffusion.md` §7) -- a second experiment after the deterministic one, never in a dt comparison |
 | sinking, rising, swimming, fouled, oily, frozen-in, melting or dying particles, wind and waves | `modules:` — skill **kelp-modules** |
+| tidal currents of an atlas (FES2014, TPXO) added to a run without tides | `modules.tides` — skill **kelp-modules** (`references/tides.md`) |
 | iceberg grounding on a finer sea-bed relief than the ocean mesh | `data.maps` + `modules.iceberg.bed_map` — skill **kelp-modules** (`references/iceberg.md`) and `docs/iceberg/bed_map.md` §15 |
 | a number, map or transport that the task fixes before the run | `statistics:` — [references/which-statistic.md](references/which-statistic.md); a question decided after the run needs the trajectories |
 
